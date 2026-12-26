@@ -47,7 +47,7 @@ impl Checker<'_, '_> {
                 ty
             }
             UnOp::Not if self.is_primitive(resolved) => {
-                if matches!(self.tcx().kind(resolved), TyKind::Bool) {
+                if matches!(self.tcx().kind_ref(resolved), TyKind::Bool) {
                     self.bool_ty()
                 } else {
                     ty
@@ -378,7 +378,7 @@ impl Checker<'_, '_> {
     /// An integer, or a type not known yet.
     pub(super) fn integer_like(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Int(_) | TyKind::Uint(_) | TyKind::Infer(_)
         )
     }
@@ -386,7 +386,7 @@ impl Checker<'_, '_> {
     /// A type `& | ^` applies to: an integer or `bool`.
     pub(super) fn bit_operand(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Infer(_)
         )
     }
@@ -469,7 +469,7 @@ impl Checker<'_, '_> {
         lhs: Ty,
         rhs: Option<Ty>,
     ) {
-        if matches!(self.tcx().kind(lhs), TyKind::Error | TyKind::Infer(_)) {
+        if matches!(self.tcx().kind_ref(lhs), TyKind::Error | TyKind::Infer(_)) {
             return;
         }
         let Some(trait_) = probe::named(self.ctxt, name, DefKind::Trait) else {
@@ -756,7 +756,7 @@ impl Checker<'_, '_> {
         };
         let blanket = (self.ctxt.impls_of_trait(obligation.trait_).iter()).filter(|&&id| {
             (self.ctxt.impl_trait_ref(id))
-                .is_some_and(|head| !matches!(tcx.kind(head.self_ty), TyKind::Adt(..)))
+                .is_some_and(|head| !matches!(tcx.kind_ref(head.self_ty), TyKind::Adt(..)))
         });
         let mut fitting = (self.ctxt.impls_of_trait_for(obligation.trait_, adt).iter())
             .chain(blanket)
@@ -792,7 +792,7 @@ impl Checker<'_, '_> {
     /// Whether an operator on `ty` is looked up through its trait.
     pub(super) fn overloadable(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Adt(..) | TyKind::Param(..) | TyKind::Ref(..) | TyKind::Opaque(..)
         ) && !self.is_primitive(ty)
     }

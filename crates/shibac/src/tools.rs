@@ -396,51 +396,6 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
     let mut per_file: BTreeMap<PathBuf, usize> = BTreeMap::new();
     let mut originals: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut verdicts = Verdicts::default();
-    while iterations < if import { 1 } else { 40 } {
-        iterations += 1;
-        let mut units = units_of(ctx, &report, wanted, likely, import);
-        inject(&mut units);
-        let units = verdicts.choose(&report, units);
-        if units.is_empty() {
-            break;
-        }
-        let edits: Vec<Edit> = units.iter().flat_map(|unit| unit.edits.clone()).collect();
-        let mut written = match apply(&report.sources, edits, &mut originals) {
-            Ok(written) => written,
-            Err(why) => return Report::internal(why),
-        };
-        let mut after = check(ctx);
-        let bad = verdicts.judge(&report, &after, &units);
-        if !bad.is_empty() {
-            // Take back the bad units alone: each file again from its text
-            // before this pass, with the good units only.
-            let good: Vec<Edit> = units
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| !bad.contains(at))
-                .flat_map(|(_, unit)| unit.edits.clone())
-                .collect();
-            written = match rewrite(&report.sources, &units, &bad, good, &mut originals) {
-                Ok(written) => written,
-                Err(why) => return Report::internal(why),
-            };
-            if bad.len() == units.len() {
-                // Every file is as `report` has it.
-                continue;
-            }
-            after = check(ctx);
-        }
-        report = after;
-        for (path, count) in written {
-            applied += count;
-            *per_file.entry(path.clone()).or_default() += count;
-            let path = path.display().to_string();
-            if count > 0 && !touched.contains(&path) {
-                touched.push(path);
-            }
-        }
-    }
-    ctx.digests.set(false);
     // Spliced fix text keeps its source indentation.
     let mut reformatted = false;
     let mut format_errors: Vec<String> = Vec::new();
@@ -476,6 +431,61 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
             }
         }
     };
+    while iterations < if import { 1 } else { 40 } {
+        iterations += 1;
+        let mut units = units_of(ctx, &report, wanted, likely, import);
+        inject(&mut units);
+        let units = verdicts.choose(&report, units);
+        if units.is_empty() {
+            break;
+        }
+        let edits: Vec<Edit> = units.iter().flat_map(|unit| unit.edits.clone()).collect();
+        let mut written = match apply(&report.sources, edits, &mut originals) {
+            Ok(written) => written,
+            Err(why) => return Report::internal(why),
+        };
+        // An import has one pass, so no later one needs the places of this check: it reads the
+        // files in their last form.
+        if import {
+            settle(&[], &mut reformatted, &mut format_errors);
+        }
+        let mut after = check(ctx);
+        let bad = verdicts.judge(&report, &after, &units);
+        if !bad.is_empty() {
+            // Take back the bad units alone: each file again from its text
+            // before this pass, with the good units only.
+            let good: Vec<Edit> = units
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !bad.contains(at))
+                .flat_map(|(_, unit)| unit.edits.clone())
+                .collect();
+            written = match rewrite(&report.sources, &units, &bad, good, &mut originals) {
+                Ok(written) => written,
+                Err(why) => return Report::internal(why),
+            };
+            if bad.len() == units.len() {
+                // Every file is as `report` has it.
+                continue;
+            }
+            if import {
+                settle(&[], &mut reformatted, &mut format_errors);
+            }
+            after = check(ctx);
+        }
+        reformatted = false;
+        report = after;
+        for (path, count) in written {
+            applied += count;
+            *per_file.entry(path.clone()).or_default() += count;
+            let path = path.display().to_string();
+            if count > 0 && !touched.contains(&path) {
+                touched.push(path);
+            }
+        }
+    }
+    ctx.digests.set(false);
+    format_errors.clear();
     settle(&touched, &mut reformatted, &mut format_errors);
     if reformatted {
         report = check(ctx);

@@ -183,7 +183,7 @@ impl Checker<'_, '_> {
         };
         let number = |ty: Ty| {
             matches!(
-                tcx.kind(ty),
+                tcx.kind_ref(ty),
                 TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_)
             )
         };
@@ -206,9 +206,9 @@ impl Checker<'_, '_> {
                 || self.ctxt.pkg().def(id).kind == DefKind::ExternFn)
         {
             Some(UNSAFE_FN_NOTE)
-        } else if matches!(tcx.kind(self.peel_refs(expected)), TyKind::FnPtr(..))
+        } else if matches!(tcx.kind_ref(self.peel_refs(expected)), TyKind::FnPtr(..))
             && matches!(
-                tcx.kind(self.peel_refs(actual)),
+                tcx.kind_ref(self.peel_refs(actual)),
                 TyKind::FnDef(..) | TyKind::Closure(..)
             )
         {
@@ -284,7 +284,7 @@ impl Checker<'_, '_> {
                 // `&` of a closure or of a function item is not a
                 // `&fn(..)` — the coercion to a `fn` pointer happens by value,
                 // so the borrow compiles only around an explicit cast.
-                if matches!(tcx.kind(inner), TyKind::FnPtr(..))
+                if matches!(tcx.kind_ref(inner), TyKind::FnPtr(..))
                     && matches!(actual_kind, TyKind::FnDef(..) | TyKind::Closure(..))
                 {
                     return None;
@@ -507,7 +507,7 @@ impl Checker<'_, '_> {
                             }
                         }
                         if let Some(inner) = inner {
-                            if !matches!(self.tcx().kind(inner), TyKind::Dyn(..))
+                            if !matches!(self.tcx().kind_ref(inner), TyKind::Dyn(..))
                                 && self.dyn_coercion(inner, &bounds, &bindings, span)
                             {
                                 return expected_ty;
@@ -588,7 +588,7 @@ impl Checker<'_, '_> {
     pub(super) fn lub_binders(&mut self, merged: Ty, natural: Ty, span: Span) -> bool {
         let tcx = self.tcx();
         let merged = self.infcx.resolve(merged);
-        if !matches!(tcx.kind(merged), TyKind::FnPtr(..)) {
+        if !matches!(tcx.kind_ref(merged), TyKind::FnPtr(..)) {
             return false;
         }
         let natural = self.infcx.resolve(natural);
@@ -723,7 +723,7 @@ impl Checker<'_, '_> {
     /// `ty` is a `Box<[T]>` (`Arc`, `Rc`).
     pub(super) fn boxed_slice(&self, ty: Ty) -> bool {
         self.boxed_inner(ty)
-            .is_some_and(|inner| matches!(self.tcx().kind(inner), TyKind::Slice(_)))
+            .is_some_and(|inner| matches!(self.tcx().kind_ref(inner), TyKind::Slice(_)))
     }
 
     /// A `Box` of `from` becomes a `Box` of `want` by an unsizing the
@@ -738,7 +738,7 @@ impl Checker<'_, '_> {
             };
         }
         self.boxed_slice(want)
-            && inner.is_some_and(|inner| matches!(self.tcx().kind(inner), TyKind::Array(..)))
+            && inner.is_some_and(|inner| matches!(self.tcx().kind_ref(inner), TyKind::Array(..)))
     }
 
     /// The `T` of a `Box<T>` (`Arc<T>`, `Rc<T>`).
@@ -906,7 +906,10 @@ impl Checker<'_, '_> {
             let never_output = sig.last().zip(wanted.last()).is_some_and(|(&have, &want)| {
                 self.is_never(have)
                     && !self.is_never(want)
-                    && !matches!(self.tcx().kind(self.infcx.resolve(want)), TyKind::Infer(_))
+                    && !matches!(
+                        self.tcx().kind_ref(self.infcx.resolve(want)),
+                        TyKind::Infer(_)
+                    )
             });
             if never_output {
                 let name = self.show(concrete);
@@ -924,11 +927,11 @@ impl Checker<'_, '_> {
             }
             return true;
         }
-        if !matches!(self.tcx().kind(concrete), TyKind::Closure(..)) {
+        if !matches!(self.tcx().kind_ref(concrete), TyKind::Closure(..)) {
             // The source of an unsizing must be `Sized`; `[u8]`, `str`
             // and `dyn` are already unsized, so there is nothing to erase.
             if matches!(
-                self.tcx().kind(self.normalize(concrete)),
+                self.tcx().kind_ref(self.normalize(concrete)),
                 TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
             ) {
                 return false;
@@ -1010,7 +1013,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn is_primitive(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Int(_)
                 | TyKind::Uint(_)
                 | TyKind::Float(_)
@@ -1028,7 +1031,7 @@ impl Checker<'_, '_> {
             (TyKind::Infer(_), other) | (other, TyKind::Infer(_))
                 if matches!(other, TyKind::Adt(..) | TyKind::Ref(..) | TyKind::Tuple(_)) =>
             {
-                let var = if matches!(self.tcx().kind(a), TyKind::Infer(_)) {
+                let var = if matches!(self.tcx().kind_ref(a), TyKind::Infer(_)) {
                     a
                 } else {
                     b
@@ -1059,17 +1062,17 @@ impl Checker<'_, '_> {
 
     pub(super) fn is_numeric(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Infer(_)
         )
     }
 
     pub(super) fn is_unit(&self, ty: Ty) -> bool {
-        matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Unit)
+        matches!(self.tcx().kind_ref(self.infcx.resolve(ty)), TyKind::Unit)
     }
 
     pub(super) fn is_never(&self, ty: Ty) -> bool {
-        matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Never)
+        matches!(self.tcx().kind_ref(self.infcx.resolve(ty)), TyKind::Never)
     }
 
     /// Whether `ty` is or holds a `dyn` anywhere.
@@ -1077,7 +1080,7 @@ impl Checker<'_, '_> {
         let tcx = self.tcx();
         let mut stack = vec![self.infcx.resolve(ty)];
         while let Some(ty) = stack.pop() {
-            if matches!(tcx.kind(ty), TyKind::Dyn(..)) {
+            if matches!(tcx.kind_ref(ty), TyKind::Dyn(..)) {
                 return true;
             }
             stack.extend(ty.walk(tcx));
@@ -1087,7 +1090,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn is_unsized(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..)
         )
     }

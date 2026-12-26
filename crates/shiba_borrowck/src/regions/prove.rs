@@ -1080,7 +1080,7 @@ impl Build<'_, '_> {
                 Some((id, substs))
             }
             // What its `impl Trait` names.
-            ImplSource::Param(_) if matches!(tcx.kind(self_ty), TyKind::Opaque(..)) => {
+            ImplSource::Param(_) if matches!(tcx.kind_ref(self_ty), TyKind::Opaque(..)) => {
                 let TyKind::Opaque(def, index, own) = tcx.kind(self_ty) else {
                     return None;
                 };
@@ -1174,7 +1174,7 @@ fn unbound(tcx: &TyCtxt<'_>, mut ty: Ty) -> bool {
             return false;
         };
         ty = inner;
-        if matches!(tcx.kind(ty), TyKind::Dyn(..)) {
+        if matches!(tcx.kind_ref(ty), TyKind::Dyn(..)) {
             return true;
         }
     }

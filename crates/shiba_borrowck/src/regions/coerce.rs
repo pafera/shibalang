@@ -209,7 +209,7 @@ impl Build<'_, '_> {
                     self.coerce(p, q);
                 } else {
                     // The lifetime of a `dyn` may get shorter behind a `*mut` too.
-                    let object = matches!(tcx.kind(q), TyKind::Dyn(..));
+                    let object = matches!(tcx.kind_ref(q), TyKind::Dyn(..));
                     let at = if m.is_mut() && !object {
                         Var::Inv
                     } else {

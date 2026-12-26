@@ -996,7 +996,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             if bound.trait_ != trait_ || base.is_some_and(|base| base != bound.self_ty) {
                 continue;
             }
-            if !matches!(self.ctxt.tcx().kind(bound.self_ty), TyKind::Param(..)) {
+            if !matches!(self.ctxt.tcx().kind_ref(bound.self_ty), TyKind::Param(..)) {
                 continue;
             }
             if found.is_some() {

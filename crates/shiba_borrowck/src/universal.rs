@@ -160,7 +160,7 @@ impl Universal {
             .collect();
         for (index, &ty) in inputs.iter().enumerate() {
             // The pointee's regions: the outer reference's own is first.
-            if matches!(tcx.kind(ty), TyKind::Ref(_, Mutability::Mut, _))
+            if matches!(tcx.kind_ref(ty), TyKind::Ref(_, Mutability::Mut, _))
                 && keys_of[index].len() > 1
             {
                 out.sinks.push((index, keys_of[index][1..].to_vec()));
@@ -225,7 +225,7 @@ impl Universal {
             return base;
         }
         let mut env = body.local(Local(1)).ty;
-        let by_ref = matches!(tcx.kind(env), TyKind::Ref(..));
+        let by_ref = matches!(tcx.kind_ref(env), TyKind::Ref(..));
         if let TyKind::Ref(_, _, inner) = tcx.kind(env) {
             env = inner;
         }
@@ -451,7 +451,7 @@ impl Universal {
                 let key = key(region, anon);
                 keys.push(key);
                 let mut below = Vec::new();
-                let held = if matches!(tcx.kind(inner), TyKind::Dyn(..)) {
+                let held = if matches!(tcx.kind_ref(inner), TyKind::Dyn(..)) {
                     below.push(
                         dyn_key(tcx, inner, true)
                             .unwrap_or_else(|| self::key(Region::Erased, anon)),
@@ -710,7 +710,7 @@ fn output_keys(tcx: &TyCtxt<'_>, ty: Ty) -> Option<Vec<Option<Key>>> {
             TyKind::Dyn(..) => out.push(dyn_key(tcx, ty, behind)),
             _ => {}
         }
-        let behind = matches!(tcx.kind(ty), TyKind::Ref(..));
+        let behind = matches!(tcx.kind_ref(ty), TyKind::Ref(..));
         stack.extend(ty.walk(tcx).map(|part| (part, behind)));
     }
     Some(out)

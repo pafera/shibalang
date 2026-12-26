@@ -19,9 +19,9 @@ pub use layout::{
     ScalarTy, VariantLayout, Variants,
 };
 pub use mangle::{
-    cannot_unwind, generated, is_mangled, path, raw_name, symbol, symbol_hashed, type_key,
-    PANIC_FLAGS,
+    cannot_unwind, generated, is_mangled, path, symbol, symbol_hashed, type_key, PANIC_FLAGS,
 };
+pub use shiba_typeck::raw_name;
 pub use unwind::{c_may_unwind, may_unwind, Unwinds};
 
 #[cfg(test)]

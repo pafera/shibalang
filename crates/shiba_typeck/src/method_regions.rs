@@ -50,7 +50,7 @@ const CHOSEN: u32 = 1 << 30;
 impl Folder for Mark {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let bound = self.bound;
-        self.bound |= matches!(tcx.kind(ty), TyKind::FnPtr(..) | TyKind::Dyn(..));
+        self.bound |= matches!(tcx.kind_ref(ty), TyKind::FnPtr(..) | TyKind::Dyn(..));
         let ty = shiba_types::fold_ty(self, tcx, ty);
         self.bound = bound;
         ty
@@ -782,7 +782,7 @@ pub fn strengthens(ctxt: &GlobalCtxt<'_>, owner: Option<DefId>, want: Ty, have: 
     match (tcx.kind(want), tcx.kind(have)) {
         (TyKind::FnPtr(inputs, output), _) => {
             called_sig(ctxt, have).is_some_and(|(sig, declared)| {
-                let closure = matches!(tcx.kind(have), TyKind::Closure(..));
+                let closure = matches!(tcx.kind_ref(have), TyKind::Closure(..));
                 !fits(
                     ctxt,
                     owner,

@@ -892,7 +892,7 @@ pub fn complete_env(ctxt: &GlobalCtxt<'_>, bounds: Vec<TraitRef>) -> Vec<TraitRe
     let mut env = elaborate(ctxt, bounds);
     let mut assumed = Vec::new();
     for bound in &env {
-        if !matches!(tcx.kind(bound.self_ty), TyKind::Param(..)) {
+        if !matches!(tcx.kind_ref(bound.self_ty), TyKind::Param(..)) {
             continue;
         }
         item_bounds(ctxt, bound, &mut assumed);
@@ -918,10 +918,10 @@ pub fn deep_env(ctxt: &GlobalCtxt<'_>, mut env: Vec<TraitRef>) -> Vec<TraitRef> 
         let to = env.len();
         let mut more = Vec::new();
         for bound in &env[from..to] {
-            let projection = matches!(tcx.kind(bound.self_ty), TyKind::Projection { .. });
+            let projection = matches!(tcx.kind_ref(bound.self_ty), TyKind::Projection { .. });
             if ctxt.lang_name(bound.trait_) == Some("Static") {
                 // `T::Id: 'static` says nothing of `T`.
-                if projection || matches!(tcx.kind(bound.self_ty), TyKind::Opaque(..)) {
+                if projection || matches!(tcx.kind_ref(bound.self_ty), TyKind::Opaque(..)) {
                     continue;
                 }
                 more.extend(bound.self_ty.walk(tcx).map(|part| TraitRef {
@@ -982,7 +982,7 @@ pub fn bindings_under(
         for binding in ctxt.own_bindings(bound.trait_) {
             add(binding);
         }
-        if !matches!(tcx.kind(bound.self_ty), TyKind::Param(..)) {
+        if !matches!(tcx.kind_ref(bound.self_ty), TyKind::Param(..)) {
             continue;
         }
         for &child in ctxt.pkg().children(bound.trait_) {
@@ -1202,7 +1202,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         let mut any = false;
         for ty in types {
             let ty = self.infcx.resolve(ty);
-            if matches!(self.tcx().kind(ty), TyKind::Infer(_))
+            if matches!(self.tcx().kind_ref(ty), TyKind::Infer(_))
                 && matches!(self.infcx.var_kind_of(ty), Some(VarKind::General))
             {
                 let unit = self.tcx().unit();
@@ -1636,7 +1636,7 @@ fn user_fn(
     struct Written<'x, 'a, 'pkg>(&'x InferCtxt<'a, 'pkg>, bool);
     impl shiba_types::Folder for Written<'_, '_, '_> {
         fn fold_ty(&mut self, tcx: &shiba_types::TyCtxt, ty: Ty) -> Ty {
-            if matches!(tcx.kind(ty), TyKind::Infer(_)) {
+            if matches!(tcx.kind_ref(ty), TyKind::Infer(_)) {
                 let ty = self.0.resolve(ty);
                 return shiba_types::Folder::fold_ty(&mut Erase, tcx, ty);
             }
@@ -2456,7 +2456,7 @@ fn static_dyns(tcx: &TyCtxt<'_>, ty: Ty, like: Ty) -> Option<Ty> {
 fn has_dyn(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Dyn(..)) {
+        if matches!(tcx.kind_ref(ty), TyKind::Dyn(..)) {
             return true;
         }
         stack.extend(ty.walk(tcx));

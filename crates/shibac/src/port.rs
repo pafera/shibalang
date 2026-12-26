@@ -6,14 +6,16 @@ use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use shiba_diag::Severity;
 use shiba_driver::Emit;
 use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
+use shiba_span::FileId;
 
 use crate::cli::Globals;
 use crate::context::Context;
+use crate::import_tests::Results;
 use crate::report::Report;
 use crate::settle::{self, Calls};
 use crate::{commands, tools};
@@ -73,16 +75,19 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
     let guarded = |work: &dyn Fn() -> Checked| {
         catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
     };
-    let mut fixes = vec![Checked::default(); imported.packages.len()];
+    let fixes = Mutex::new(vec![0; imported.packages.len()]);
     if fix {
-        for at in order(&imported.packages) {
+        let needs = needs(dest, &imported.packages);
+        after_needs(&order(&imported.packages), &needs, |at| {
             let root = dest.join(&imported.packages[at].dir);
             // The check of it below then reads this one's cache.
             let mut own = own.clone();
             own.target_dir = Some(target.join(at.to_string()));
-            fixes[at] = guarded(&|| fixed(&root, &own));
-        }
+            let done = guarded(&|| fixed(&root, &own)).fixes;
+            fixes.lock().unwrap_or_else(PoisonError::into_inner)[at] = done;
+        });
     }
+    let fixes = fixes.into_inner().unwrap_or_else(PoisonError::into_inner);
     let next = AtomicUsize::new(0);
     let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
     std::thread::scope(|scope| {
@@ -96,7 +101,7 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
                 let mut own = own.clone();
                 own.target_dir = Some(target.join(at.to_string()));
                 let mut checked = guarded(&|| check_one(dest, imported, package, &own));
-                checked.fixes = fixes[at].fixes;
+                checked.fixes = fixes[at];
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(at, checked);
@@ -310,6 +315,88 @@ fn order(packages: &[Package]) -> Vec<usize> {
         })
         .collect();
     leaves_first(&edges).into_iter().flatten().collect()
+}
+
+/// The packages of the project that each one's build reads.
+fn needs(dest: &Path, packages: &[Package]) -> Vec<BTreeSet<usize>> {
+    let real = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
+    let dirs: HashMap<PathBuf, usize> = (packages.iter().enumerate())
+        .map(|(at, package)| (real(dest.join(&package.dir)), at))
+        .collect();
+    let roots: Vec<PathBuf> = (packages.iter())
+        .map(|package| dest.join(&package.dir))
+        .collect();
+    (roots.iter().enumerate())
+        .map(|(at, root)| {
+            let mut found = BTreeSet::new();
+            let mut seen = BTreeSet::from([real(root.clone())]);
+            let mut open = vec![root.clone()];
+            while let Some(dir) = open.pop() {
+                let text = std::fs::read_to_string(dir.join(shiba_pkg::MANIFEST));
+                let manifest = text
+                    .ok()
+                    .and_then(|text| shiba_pkg::Manifest::parse(&text, FileId(0)).0);
+                for dep in manifest.iter().flat_map(|manifest| &manifest.dependencies) {
+                    let shiba_pkg::DepSpec::Path { path, .. } = &dep.spec else {
+                        continue;
+                    };
+                    let to = real(dir.join(path));
+                    found.extend(dirs.get(&to).filter(|to| **to != at));
+                    if seen.insert(to.clone()) {
+                        open.push(to);
+                    }
+                }
+            }
+            found
+        })
+        .collect()
+}
+
+/// Do `work` for each package of `order`, up to three at once, each after those it needs.
+fn after_needs(order: &[usize], needs: &[BTreeSet<usize>], work: impl Fn(usize) + Sync) {
+    struct State {
+        left: Vec<usize>,
+        running: usize,
+        done: BTreeSet<usize>,
+    }
+    let state = Mutex::new(State {
+        left: order.to_vec(),
+        running: 0,
+        done: BTreeSet::new(),
+    });
+    let changed = Condvar::new();
+    let run = || {
+        let mut now = state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let ready = (now.left.iter()).position(|at| needs[*at].is_subset(&now.done));
+            // Packages that need each other go one by one.
+            let next = ready.or((now.running == 0 && !now.left.is_empty()).then_some(0));
+            if let Some(next) = next {
+                let at = now.left.remove(next);
+                now.running += 1;
+                drop(now);
+                work(at);
+                now = state.lock().unwrap_or_else(PoisonError::into_inner);
+                now.running -= 1;
+                now.done.insert(at);
+                changed.notify_all();
+            } else if now.left.is_empty() {
+                return;
+            } else {
+                now = changed.wait(now).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..order.len().min(3) {
+            // As deep as the main thread's.
+            let thread = std::thread::Builder::new().stack_size(commands::PROGRAM_STACK);
+            if thread.spawn_scoped(scope, run).is_err() {
+                break;
+            }
+        }
+        run();
+    });
 }
 
 fn owners(packages: &[Package]) -> HashMap<&Path, usize> {
@@ -572,7 +659,7 @@ pub fn dir_name(package: &Package) -> String {
 }
 
 /// `text` on one line of at most `most` characters, safe inside backquotes.
-fn code(text: &str, most: usize) -> String {
+pub fn code(text: &str, most: usize) -> String {
     let line = text
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -648,8 +735,12 @@ pub fn write(
     imported: &Imported,
     checked: Option<&[Checked]>,
     std: Option<&Path>,
+    ran: Option<&Results>,
 ) -> Written {
     let mut sections = vec![state(imported, checked)];
+    if let Some(ran) = ran {
+        sections.push(compared(ran));
+    }
     let mut first = Vec::new();
     let mut not = Vec::new();
     for finding in &imported.findings {
@@ -692,7 +783,7 @@ pub fn write(
         limit: 2048,
         ..Section::default()
     });
-    sections.push(tests(imported));
+    sections.push(tests(imported, ran.is_some()));
     render(sections)
 }
 
@@ -1408,7 +1499,23 @@ fn gaps(checked: &[Checked]) -> Section {
     }
 }
 
-fn tests(imported: &Imported) -> Section {
+/// How to compare the tests, where that was not asked for.
+pub const RUN_TESTS: &str = "`shibac import --run-tests` also runs the tests in Rust and in shiba \
+     and lists the differences; it runs code of the project";
+
+fn compared(ran: &Results) -> Section {
+    Section {
+        title: "Tests in Rust and in shiba",
+        intro: "What the Rust tests do is right. A test that failed was run again alone \
+                there."
+            .to_string(),
+        lines: ran.lines.clone(),
+        limit: 3072,
+        ..Section::default()
+    }
+}
+
+fn tests(imported: &Imported, ran: bool) -> Section {
     let with: Vec<String> = (imported.packages.iter())
         .filter(|package| package.tests > 0)
         .map(|package| format!("`{}` {}", dir_name(package), package.tests))
@@ -1418,7 +1525,8 @@ fn tests(imported: &Imported) -> Section {
         let title = if at == 0 { "Tests: " } else { "" };
         format!("- {title}{}", some.join(", "))
     });
-    let lines = std::iter::once(first).chain(counts).collect();
+    let how = (!ran && !with.is_empty()).then(|| format!("- {RUN_TESTS}."));
+    let lines = (std::iter::once(first).chain(counts).chain(how)).collect();
     Section {
         title: "Last step: tests",
         intro: String::new(),

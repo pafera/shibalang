@@ -184,6 +184,9 @@ impl DefKind {
 /// How the name of a block's hidden module starts.
 pub const BLOCK_MODULE: &str = "{block#";
 
+/// The entry point that `shibac test` adds to the root module.
+pub const TEST_MAIN: &str = "__shiba_test_main";
+
 /// One definition: what it is, what it is called, and where it sits.
 #[derive(Debug, Clone)]
 pub struct DefData {
@@ -668,15 +671,33 @@ impl Package {
     /// Whether `id` is the `main` the runtime calls: a free function named
     /// `main` in the package's root module. A method is `AssocFn` and
     /// a nested module's `main` has that module for a parent, so neither is
-    /// the program entry: each is emitted under its own mangled symbol.
+    /// the program entry: each is emitted under its own mangled symbol. In a
+    /// test build it is [`TEST_MAIN`], and `main` is an ordinary function.
     #[must_use]
     pub fn is_program_main(&self, id: DefId) -> bool {
+        self.is_root_fn(id, TEST_MAIN) || (self.is_root_fn(id, "main") && !self.is_test_build())
+    }
+
+    /// Whether `id` is the program's own `main` in a test build.
+    #[must_use]
+    pub fn is_tested_main(&self, id: DefId) -> bool {
+        self.is_root_fn(id, "main") && self.is_test_build()
+    }
+
+    fn is_root_fn(&self, id: DefId, name: &str) -> bool {
         let data = self.def(id);
         data.kind == DefKind::Fn
-            && data.name.as_str() == "main"
+            && data.name.as_str() == name
             && data
                 .parent
                 .is_some_and(|parent| Some(parent) == self.root_module())
+    }
+
+    fn is_test_build(&self) -> bool {
+        self.root_module().is_some_and(|root| {
+            self.child_named(root, Symbol::intern(TEST_MAIN), false)
+                .is_some()
+        })
     }
 
     /// A child of `id` called `name` and visible in one namespace.

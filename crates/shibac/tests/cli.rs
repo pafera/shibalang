@@ -506,6 +506,59 @@ fn each_backend(main: &str, panic: &str, check: &dyn Fn(&str, &Run)) {
     }
 }
 
+/// `extern "c"` alone gives a function no plain name, and `#[unsafe_no_mangle]` none to a
+/// generic one: each is a function of its own on every backend.
+#[cfg(feature = "llvm")]
+#[test]
+fn functions_without_a_plain_name_stay_apart() {
+    let main = "mod a {\n    pub extern \"c\" fn same() -> i32 {\n        1\n    }\n}\n\nmod b {\n    pub extern \"c\" fn same() -> i32 {\n        2\n    }\n}\n\n#[unsafe_no_mangle]\nfn size<T>(_x: T) -> usize {\n    std::mem::size_of::<T>()\n}\n\nfn main() {\n    println(\"{} {}\", a::same(), b::same())\n    println(\"{} {}\", size(1u8), size(1u64))\n}\n";
+    each_backend(main, "abort", &|what, ran| {
+        assert_eq!(ran.code, 0, "{what}: {}", ran.stderr);
+        assert_eq!(ran.stdout, "1 2\n1 8\n", "{what}");
+    });
+}
+
+/// A plain name is one for a program and its dependencies: a second item with it is refused,
+/// also when an edit adds it, and one that `cfg` leaves out does not count.
+#[test]
+fn a_dependency_shares_the_plain_names() {
+    let own = |name: &str| {
+        format!("#[unsafe_no_mangle]\nstatic {name}: i32 = 1\n\nfn main() {{\n    println(\"{{}} {{}}\", {name}, dep::seven())\n}}\n")
+    };
+    let dir = package(&own("app_seven"));
+    let manifest = dir.path().join("shiba.toml");
+    let text = fs::read_to_string(&manifest).expect("manifest")
+        + "\n[dependencies]\ndep = { path = \"dep\" }\n";
+    fs::write(&manifest, text).expect("manifest");
+    fs::create_dir_all(dir.path().join("dep/src")).expect("dep");
+    fs::write(
+        dir.path().join("dep/shiba.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("dep manifest");
+    fs::write(
+        dir.path().join("dep/src/lib.shiba"),
+        "#[export(name = \"dep_seven\")]\npub extern \"c\" fn seven() -> i32 {\n    7\n}\n\n#[cfg(target_os = \"none\")]\n#[unsafe_no_mangle]\nfn app_seven() {\n}\n",
+    )
+    .expect("dep");
+    let ran = shibac(dir.path(), &["run"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.stdout, "1 7\n");
+    for command in [&["run"][..], &["check"], &["build", "--release"]] {
+        fs::write(dir.path().join("src/main.shiba"), own("dep_seven")).expect("main");
+        let refused = shibac(dir.path(), command);
+        let said = format!("{}{}", refused.stdout, refused.stderr);
+        assert_ne!(refused.code, 0, "{command:?}: {said}");
+        assert!(
+            said.contains("E0404") && said.contains("two items have the plain name `dep_seven`"),
+            "{command:?}: {said}"
+        );
+    }
+    fs::write(dir.path().join("src/main.shiba"), own("app_seven")).expect("main");
+    let ran = shibac(dir.path(), &["run"]);
+    assert_eq!(ran.stdout, "1 7\n", "{}", ran.stderr);
+}
+
 /// Under `abort` a panicking spawned thread unwinds and the process
 /// keeps running; the main thread aborts without drops under `abort` and
 /// drops first under `unwind`; a panic leaving a user `extern "c"` function,
@@ -1198,6 +1251,67 @@ fn check_tests_flag_nocapture_and_child_by_name() {
     let run = shibac(dir.path(), &["test", "--nocapture"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("from-child"), "{}", run.stdout);
+}
+
+/// A test calls the program's own `main`, under any name, attribute or
+/// backend, and gets its result; so does the test of a `[[bin]]`.
+#[test]
+fn a_test_calls_the_programs_own_main() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src/bin")).expect("mkdir");
+    fs::write(
+        dir.path().join("src/main.shiba"),
+        "use pkg::main as start\n\nfn main() -> Result<(), String> {\n    println(\"in main\")\n    Err(\"bad\".to_string())\n}\n\n#[test]\nfn direct() {\n    assert(main() == Err(\"bad\".to_string()))\n}\n\n#[test]\nfn by_path() {\n    assert(pkg::main().is_err())\n}\n\n#[test]\nfn alias() {\n    let f: fn() -> Result<(), String> = main\n    assert(start() == f())\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn from_super() {\n        assert(super::main().is_err())\n    }\n}\n",
+    )
+    .expect("main");
+    // A plain-named `main` must not clash with the C runtime's.
+    fs::write(
+        dir.path().join("src/bin/tool.shiba"),
+        "#[unsafe_no_mangle]\nfn main() {\n    println(\"in tool\")\n}\n\n#[test]\nfn runs() {\n    main()\n}\n",
+    )
+    .expect("tool");
+    let backends: &[&str] = if cfg!(feature = "llvm") {
+        &["cranelift", "llvm"]
+    } else {
+        &["cranelift"]
+    };
+    for backend in backends {
+        fs::write(
+            dir.path().join("shiba.toml"),
+            format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/tool.shiba\"\n\n[profile.debug]\nbackend = \"{backend}\"\n\n[profile.release]\nbackend = \"{backend}\"\n"),
+        )
+        .expect("manifest");
+        for args in [
+            &["test", "--show-output"][..],
+            &["test", "--show-output", "--release"],
+        ] {
+            let run = shibac(dir.path(), args);
+            let out = format!("{backend} {args:?}\n{}{}", run.stdout, run.stderr);
+            assert_eq!(run.code, 0, "{out}");
+            assert_eq!(run.stdout.matches(" ... ok").count(), 5, "{out}");
+            assert_eq!(run.stdout.matches("in main\n").count(), 5, "{out}");
+            assert_eq!(run.stdout.matches("in tool\n").count(), 1, "{out}");
+        }
+    }
+    // The program itself still starts at `main` and reports its `Err`.
+    let run = shibac(dir.path(), &["run"]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert_eq!(run.stdout, "in main\n");
+    assert!(run.stderr.contains("Error: \"bad\""), "{}", run.stderr);
+}
+
+/// A doc test's `fn main` may return a `Result`: `?` works in it and an
+/// `Err` fails it. The program's own `main` is another function.
+#[test]
+fn a_doc_tests_main_returns_a_result() {
+    let dir = package(
+        "/// One.\n///\n/// ```shiba\n/// fn main() -> Result<(), String> {\n///     let n = pkg::one()?\n///     assert(n == 1)\n///     Ok(())\n/// }\n/// ```\n///\n/// ```shiba\n/// fn main() -> Result<(), String> {\n///     Err(\"wrong\".to_string())\n/// }\n/// ```\npub fn one() -> Result<i64, String> {\n    Ok(1)\n}\n\nfn main() {\n    println(\"own\")\n}\n",
+    );
+    let run = shibac(dir.path(), &["test"]);
+    let out = format!("{}{}", run.stdout, run.stderr);
+    assert_ne!(run.code, 0, "{out}");
+    assert!(out.contains("1 passed; 1 failed"), "{out}");
+    assert!(out.contains("(line 11): Error: \"wrong\""), "{out}");
 }
 
 /// Only **parsing** is shared between `check`'s plain pass and its
@@ -1940,7 +2054,13 @@ fn a_cdylib_exports_every_plain_named_function() {
         "\n",
         "#[unsafe_no_mangle]\n",
         "pub extern \"c\" fn app_plain(a: i32) -> i32 {\n",
-        "    return a * 2\n",
+        "    #[unsafe_no_mangle]\n",
+        "    static APP_TWO: i32 = 2\n",
+        "    #[unsafe_no_mangle]\n",
+        "    extern \"c\" fn app_inner() -> i32 {\n",
+        "        APP_TWO\n",
+        "    }\n",
+        "    return a * app_inner()\n",
         "}\n",
         "\n",
         "fn main() {\n",
@@ -1962,6 +2082,11 @@ fn a_cdylib_exports_every_plain_named_function() {
     let text = shared_exports(&shared);
     assert!(text.contains("app_add"), "{text}");
     assert!(text.contains("app_plain"), "{text}");
+    assert!(text.contains("app_inner"), "{text}");
+    // `nm` lists a static too; a DLL's export table does not hold one yet.
+    if cfg!(unix) {
+        assert!(text.contains("APP_TWO"), "{text}");
+    }
 }
 
 /// A shared library may take the address of a function with a plain name, its own or the one
@@ -2261,6 +2386,21 @@ fn an_edit_that_exports_a_function_puts_it_in_the_library() {
     fs::write(&library, format!("#[unsafe_no_mangle]\n{late}{first}")).expect("write");
     build();
     assert!(has("exported_first") && has("exported_late"));
+    // One inside a function too, and then two with that name.
+    let around = |attr: &str, name: &str| {
+        format!("{late}pub fn around() -> i32 {{\n    {attr}\n    fn {name}() -> i32 {{\n        5\n    }}\n    {name}()\n}}\n")
+    };
+    fs::write(&library, around("", "exported_inner")).expect("write");
+    build();
+    assert!(!has("exported_inner"));
+    fs::write(&library, around("#[unsafe_no_mangle]", "exported_inner")).expect("write");
+    build();
+    assert!(has("exported_inner"));
+    let twice = format!("{first}{}", around("#[unsafe_no_mangle]", "exported_first"));
+    fs::write(&library, twice).expect("write");
+    let run = shibac(dir.path(), &["build", "--lib-type", "staticlib"]);
+    let said = format!("{}{}", run.stdout, run.stderr);
+    assert!(run.code != 0 && said.contains("E0404"), "{said}");
 }
 
 #[test]
@@ -4847,6 +4987,42 @@ fn doc_tests_run_from_doc_comments() {
     );
 }
 
+/// A doc test is compiled as written, so its items have their plain names: it may give the
+/// library a function that this declares, and two may not define one name.
+#[test]
+fn doc_tests_have_plain_names() {
+    let dir = package("fn main() {\n}\n");
+    fs::remove_file(dir.path().join("src/main.shiba")).expect("remove");
+    let test = |examples: &str| {
+        let library = format!("mod raw {{\n    extern \"c\" {{\n        #[export(name = \"app_hook\")]\n        fn raw_hook() -> i32\n    }}\n    pub fn call() -> i32 {{\n        unsafe {{ raw_hook() }}\n    }}\n}}\n\n{examples}pub fn run() -> i32 {{\n    raw::call()\n}}\n");
+        fs::write(dir.path().join("src/lib.shiba"), library).expect("write");
+        let run = shibac(dir.path(), &["test"]);
+        (run.code, format!("{}{}", run.stdout, run.stderr))
+    };
+    let example = |code: &str| format!("/// ```shiba\n{code}/// ```\n///\n");
+    let hook = "/// #[export(name = \"app_hook\")]\n/// extern \"c\" fn hook() -> i32 {\n///     42\n/// }\n";
+    let program = example(&format!(
+        "{hook}/// fn main() {{\n///     assert_eq(pkg::run(), 42)\n/// }}\n"
+    ));
+    let body = example(&format!("{hook}/// assert_eq(pkg::run(), 42)\n"));
+    // Items alone, which the hook's name then has once.
+    let items = example(hook);
+    let foreign = example("/// extern \"c\" {\n///     #[export(name = \"labs\")]\n///     fn toupper(x: i64) -> i64\n/// }\n/// assert_eq(unsafe { toupper(-97) }, 97)\n");
+    for own in [&program, &body, &items] {
+        let (code, said) = test(&format!("{own}{foreign}"));
+        assert!(code == 0 && said.contains("2 passed"), "{own}: {said}");
+    }
+    let (code, said) = test(&format!("{program}{body}"));
+    assert!(
+        code != 0 && said.contains("two items have the plain name `app_hook`"),
+        "{said}"
+    );
+    let (code, said) = test(&example(
+        "/// #[export]\n/// fn c(x: &str) {\n/// }\n/// let v = 1\n",
+    ));
+    assert!(code != 0 && said.contains("E0601"), "{said}");
+}
+
 #[test]
 fn test_failure_exits_one() {
     let dir = package(concat!(
@@ -5060,6 +5236,67 @@ fn a_hung_test_times_out_and_the_rest_still_report() {
         assert!(out.contains("timed out after 2 s"), "fork {fork}: {out}");
         assert!(out.contains("fine ... ok"), "fork {fork}: {out}");
         assert!(out.contains("1 passed; 1 failed"), "fork {fork}: {out}");
+    }
+}
+
+/// The mark of a test that is done is found after text without a newline, and no text of a
+/// test is taken for it.
+#[test]
+fn a_test_may_print_anything() {
+    let dir = package(concat!(
+        "mod app;\n",
+        "#[test]\n",
+        "fn half_a_line() {\n",
+        "    print(\"abc\")\n",
+        "}\n",
+        "#[test]\n",
+        "fn leaves_early() {\n",
+        "    println(\"-0\\n-1\\n-2\\n-3\")\n",
+        "    std::process::exit(0)\n",
+        "}\n",
+        "#[test]\n",
+        "fn x() {\n",
+        "    panic(\"root\")\n",
+        "}\n",
+    ));
+    fs::write(dir.path().join("src/app.shiba"), "#[test]\nfn x() {}\n").expect("write");
+    for fork in ["1", "0"] {
+        let env = [("SHIBA_TEST_FORK", fork)];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        let out = &run.stdout;
+        for wanted in [
+            "half_a_line ... ok\n---- app::half_a_line stdout ----\nabc",
+            "the test exited before it finished",
+            // A module with the package's name.
+            "test app::x ... FAILED",
+            "test app::app::x ... ok",
+            "2 passed; 2 failed",
+        ] {
+            assert!(out.contains(wanted), "fork {fork}: no `{wanted}` in {out}");
+        }
+        assert!(!out.contains('\u{1}'), "fork {fork}: {out}");
+    }
+}
+
+/// A process that a test leaves running neither holds the run up nor outlives it.
+#[cfg(unix)]
+#[test]
+fn a_child_that_a_test_leaves_is_ended() {
+    for fork in ["1", "0"] {
+        let nap = format!("96.{}{fork}", std::process::id());
+        let dir = package(&format!(
+            "#[test]\nfn leaves() {{\n    let mut sleeper = std::process::Command::new(\"sleep\")\n    \
+             sleeper.arg(\"{nap}\")\n    sleeper.spawn().unwrap()\n    println(\"said\")\n}}\n"
+        ));
+        let env = [("SHIBA_TEST_FORK", fork), ("SHIBA_TEST_TIMEOUT_SECS", "60")];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        assert_eq!(run.code, 0, "fork {fork}: {}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("said"), "fork {fork}: {}", run.stdout);
+        let start = std::time::Instant::now();
+        while !pids_with(&format!("sleep {nap}")).is_empty() {
+            assert!(start.elapsed().as_secs() < 10, "fork {fork}: it still runs");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 

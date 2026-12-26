@@ -335,7 +335,7 @@ fn literal(ctxt: &GlobalCtxt, lit: &Lit, ty: Ty) -> Option<Ctor> {
     }
     match lit {
         Lit::Bool(value) => {
-            matches!(ctxt.tcx().kind(ty), TyKind::Bool).then_some(Ctor::Bool(*value))
+            matches!(ctxt.tcx().kind_ref(ty), TyKind::Bool).then_some(Ctor::Bool(*value))
         }
         Lit::Int { .. } | Lit::Float { .. } if is_float(ctxt, ty) => Some(Ctor::Opaque(key(lit))),
         Lit::Int { .. } | Lit::NegInt { .. } | Lit::Float { .. } | Lit::Char(_) => None,
@@ -384,7 +384,7 @@ fn bound_key(ctxt: &GlobalCtxt, pat: &HirPat) -> Option<String> {
 }
 
 fn is_float(ctxt: &GlobalCtxt, ty: Ty) -> bool {
-    matches!(ctxt.tcx().kind(ty), TyKind::Float(_))
+    matches!(ctxt.tcx().kind_ref(ty), TyKind::Float(_))
 }
 
 /// The identity of an opaque literal: equal values give equal keys.
@@ -659,7 +659,7 @@ impl Usefulness<'_, '_> {
             _ => match domain(ctxt, ty) {
                 Some(domain) => {
                     ints = true;
-                    let char = matches!(ctxt.tcx().kind(ty), TyKind::Char);
+                    let char = matches!(ctxt.tcx().kind_ref(ty), TyKind::Char);
                     (intervals(domain, char, heads), false)
                 }
                 None => (Vec::new(), true),
@@ -1015,7 +1015,7 @@ fn render(ctxt: &GlobalCtxt, pat: &Pat, ty: Option<Ty>) -> String {
 
 /// An interval of an integer or `char` type: `_` for the whole domain.
 fn render_range(ctxt: &GlobalCtxt, low: i128, high: i128, ty: Option<Ty>) -> String {
-    let char = ty.is_some_and(|ty| matches!(ctxt.tcx().kind(ty), TyKind::Char));
+    let char = ty.is_some_and(|ty| matches!(ctxt.tcx().kind_ref(ty), TyKind::Char));
     if ty.and_then(|ty| domain(ctxt, ty)) == Some((low, high)) {
         return "_".to_string();
     }

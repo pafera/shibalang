@@ -29,7 +29,10 @@ impl Checker<'_, '_> {
         // (`(a, b) = return 5`) types as a fresh variable, as rustc's does and
         // not as `!` the pattern could not match. A destructuring assignment
         // already has its places typed, so rustc accepts it outright.
-        let diverges = matches!(self.tcx().kind(self.infcx.resolve(expected)), TyKind::Never);
+        let diverges = matches!(
+            self.tcx().kind_ref(self.infcx.resolve(expected)),
+            TyKind::Never
+        );
         // A bare binding or `_` constrains nothing, so `let x = return 5` and
         // `let _ = return 5` need no annotation; rustc accepts both.
         if diverges && (mode.exact || !Self::structural(pat)) {
@@ -448,7 +451,7 @@ impl Checker<'_, '_> {
             return self.error_ty();
         };
         let Some(mutability) = mode.by_ref else {
-            if matches!(self.tcx().kind(skipped), TyKind::Slice(_)) {
+            if matches!(self.tcx().kind_ref(skipped), TyKind::Slice(_)) {
                 let message = "`rest @ ..` on a slice by value would bind an unsized `[T]`; match a reference to the slice";
                 self.emit(codes::E0334, span, message.to_string());
                 return self.error_ty();
@@ -878,7 +881,8 @@ impl Checker<'_, '_> {
                     self.emit(codes::E0710, span, message);
                     return self.error_ty();
                 }
-                let aggregate = matches!(self.tcx().kind(ty), TyKind::Tuple(_) | TyKind::Adt(..));
+                let aggregate =
+                    matches!(self.tcx().kind_ref(ty), TyKind::Tuple(_) | TyKind::Adt(..));
                 let value = crate::consts::eval_declared(self.ctxt, id);
                 if value.as_ref().is_err_and(|error| error.waits) {
                     let message = format!(

@@ -447,7 +447,7 @@ impl Checker<'_, '_> {
         let flags: Vec<shiba_ast::Symbol> = variant
             .fields
             .iter()
-            .filter(|field| matches!(self.tcx().kind(field.ty), TyKind::Bool))
+            .filter(|field| matches!(self.tcx().kind_ref(field.ty), TyKind::Bool))
             .map(|field| field.name)
             .collect();
         let pkg = self.ctxt.pkg();

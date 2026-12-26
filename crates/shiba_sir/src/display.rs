@@ -109,7 +109,9 @@ impl DisplayBody<'_, '_> {
         match &constant.kind {
             ConstKind::Int(int) => {
                 let integral = match self.tcx() {
-                    Some(tcx) => matches!(tcx.kind(constant.ty), TyKind::Int(_) | TyKind::Uint(_)),
+                    Some(tcx) => {
+                        matches!(tcx.kind_ref(constant.ty), TyKind::Int(_) | TyKind::Uint(_))
+                    }
                     None => false,
                 };
                 if integral {

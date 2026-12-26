@@ -555,6 +555,7 @@ impl Server {
                 error_limit: globals.error_limit,
                 c_deps: Vec::new(),
                 build_scripts: Vec::new(),
+                root_script: true,
                 go_deps: Vec::new(),
                 zig_deps: Vec::new(),
                 rust_deps: Vec::new(),

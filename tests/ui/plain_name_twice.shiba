@@ -1,0 +1,97 @@
+// A plain name is one for the whole program: a link would take either item for the other.
+mod a {
+    #[unsafe_no_mangle]
+    pub static COUNT: i32 = 1
+
+    #[unsafe_no_mangle]
+    pub fn step() -> i32 {
+        1
+    }
+
+    pub extern "c" fn hidden() -> i32 {
+        1
+    }
+}
+
+mod b {
+    #[unsafe_no_mangle] //~ E0404 17:5
+    pub static COUNT: i32 = 2
+
+    #[unsafe_no_mangle] //~ E0404 20:5
+    pub fn step() -> i32 {
+        2
+    }
+
+    pub extern "c" fn hidden() -> i32 {
+        2
+    }
+}
+
+#[export(name = "COUNT")] //~ E0404 30:1
+pub extern "c" fn count() -> i32 {
+    3
+}
+
+#[export(name = "sized")] //~ E0601 35:1
+fn sized<T>(_x: T) -> usize {
+    std::mem::size_of::<T>()
+}
+
+#[unsafe_no_mangle] //~ W0012 40:1
+fn wide<T>(_x: T) -> usize {
+    std::mem::size_of::<T>()
+}
+
+struct Left
+
+struct Right
+
+impl Left {
+    #[unsafe_no_mangle]
+    pub fn turn() -> i32 {
+        1
+    }
+}
+
+impl Right {
+    #[unsafe_no_mangle] //~ E0404 57:5
+    pub fn turn() -> i32 {
+        2
+    }
+
+    #[export(name = "turn_right")]
+    pub fn other() -> i32 {
+        3
+    }
+}
+
+trait Named {
+    #[unsafe_no_mangle] //~ W0012 69:5
+    fn step(&self) -> i32
+
+    #[unsafe_no_mangle] //~ W0012 72:5
+    fn turn(&self) -> i32 {
+        1
+    }
+
+    #[export] //~ E0601 77:5
+    fn need(&self) -> i32
+
+    #[export(name = "given_plain")] //~ E0601 80:5
+    fn given(&self) -> i32 {
+        1
+    }
+}
+
+#[export(name = "main")] //~ E0404 86:1
+extern "c" fn entry() -> i32 {
+    7
+}
+
+fn main() {
+    #[unsafe_no_mangle]
+    fn step() -> i32 { //~ E0404 93:5
+        3
+    }
+    let _ = step()
+}

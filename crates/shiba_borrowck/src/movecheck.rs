@@ -780,7 +780,7 @@ impl Checker<'_, '_> {
                         proj: place.proj[..at].to_vec(),
                     };
                     matches!(
-                        self.ctxt.tcx().kind(prefix.ty(self.body, self.ctxt)),
+                        self.ctxt.tcx().kind_ref(prefix.ty(self.body, self.ctxt)),
                         TyKind::Ref(..)
                     )
                 }
@@ -907,7 +907,7 @@ impl Checker<'_, '_> {
             Some(Denied::Binding)
                 if place.proj.is_empty()
                     && matches!(
-                        self.ctxt.tcx().kind(self.body.local(place.local).ty),
+                        self.ctxt.tcx().kind_ref(self.body.local(place.local).ty),
                         TyKind::Ref(_, Mutability::Mut, _)
                     )
                     && self.captured_at(loc) =>

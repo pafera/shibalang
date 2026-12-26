@@ -143,10 +143,10 @@ impl Lowerer<'_, '_> {
     pub(super) fn cast_into(&mut self, expr: &HirExpr, inner: &HirExpr, dest: Place) {
         let target = self.ty_of(expr);
         // Typeck coerced `inner` to the pointer.
-        if matches!(self.tcx().kind(target), TyKind::FnPtr(..)) {
+        if matches!(self.tcx().kind_ref(target), TyKind::FnPtr(..)) {
             assert!(
                 matches!(
-                    self.tcx().kind(self.ty_of(inner)),
+                    self.tcx().kind_ref(self.ty_of(inner)),
                     TyKind::FnPtr(..) | TyKind::Never | TyKind::Error
                 ),
                 "a cast to a `fn` pointer typeck did not coerce"
@@ -233,7 +233,7 @@ impl Lowerer<'_, '_> {
             // `b as &[u8]` of a `&[u8]`: it has its length already.
             (TyKind::Ref(_, _, have), TyKind::Ref(_, _, want))
                 if matches!(
-                    (self.tcx().kind(*have), self.tcx().kind(*want)),
+                    (self.tcx().kind_ref(*have), self.tcx().kind(*want)),
                     (TyKind::Slice(_), TyKind::Slice(_)) | (TyKind::Str, TyKind::Str)
                 ) =>
             {

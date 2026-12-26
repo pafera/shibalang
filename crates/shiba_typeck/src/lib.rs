@@ -40,7 +40,7 @@ pub use consts::{
     eval_const, eval_const_at, eval_declared, eval_expr, is_open, is_scalar, may_fail_at,
     too_big_message, ConstError, ConstValue, LONG_STR,
 };
-pub use export::{body_digest, in_std};
+pub use export::{body_digest, in_std, plain_items, raw_name};
 pub use format::{parse_template, Align, Count, Format, Kind, Piece, Spec};
 pub use global::{
     AdtDef, AdtKind, Detached, FieldDef, FnSig, GenericParam, Generics, GlobalCtxt, OpaqueBounds,

@@ -918,6 +918,127 @@ fn import_depends_on_a_shiba_package_that_is_there() {
 
 /// A member gives way to a package that the used one needs.
 #[test]
+fn import_copies_no_build_script() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", include_str!(\"../build.shiba\").len());\n    println!(\"{}\", std::fs::read_to_string(\"data/build.shiba\").is_ok());\n}\n",
+        ),
+        (
+            "rs/tests/it.rs",
+            "#[test]\nfn reads() {\n    assert!(std::fs::read_to_string(\"Build.shiba\").is_ok());\n}\n",
+        ),
+        ("rs/build.shiba", "fn main() {\n    panic(\"it ran\")\n}\n"),
+        ("rs/data/build.shiba", "text"),
+    ]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let out = dir.path().join("out");
+    assert!(!out.join("build.shiba").exists(), "{all}");
+    assert!(out.join("data/build.shiba").is_file(), "{all}");
+    let (code, _, all) = shibac(&out, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("34\ntrue\n"), "{all}");
+}
+
+/// A Mac takes both spellings of each directory for one.
+#[test]
+fn import_runs_no_build_script_under_another_spelling() {
+    for (made, named) in [("stra\u{df}e", "STRASSE"), ("caf\u{e9}", "cafe\u{301}")] {
+        let app = format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = {{ path = \"{made}\" }}\n"
+        );
+        let main = format!(
+            "fn main() {{\n    println!(\"{{}}\", b::one());\n    println!(\"{{}}\", std::fs::read_to_string(\"{named}/build.shiba\").is_ok());\n}}\n"
+        );
+        let dir = tree(&[
+            ("rs/Cargo.toml", &app),
+            ("rs/src/main.rs", &main),
+            (
+                &format!("rs/{made}/Cargo.toml"),
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                &format!("rs/{made}/src/lib.rs"),
+                "pub fn one() -> i64 { 1 }\n",
+            ),
+            (
+                &format!("rs/{made}/build.shiba"),
+                "fn main() {\n    panic(\"it ran\")\n}\n",
+            ),
+        ]);
+        let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+        assert_eq!(code, 0, "{all}");
+        assert_eq!(json["data"]["errors"], 0, "{all}");
+        let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+        assert!(!port.contains("it ran"), "{port}");
+        let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with("1\n"), "{all}");
+    }
+}
+
+/// The app's copied files are in another spelling of the package's directory.
+#[test]
+fn import_keeps_the_converted_file_under_another_spelling() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nb = { path = \"stra\u{df}e\" }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}{}\", b::one(), include_str!(\"../STRASSE/data.txt\"));\n    println!(\"{}\", include_str!(\"../STRASSE/src/lib.shiba\").len());\n}\n",
+        ),
+        (
+            "rs/stra\u{df}e/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/stra\u{df}e/src/lib.rs",
+            "pub fn one() -> String { format!(\"1{}\", include_str!(\"../data.txt\")) }\n",
+        ),
+        ("rs/stra\u{df}e/src/lib.shiba", "pub fn one() -> i64 { 99 }\n"),
+        ("rs/stra\u{df}e/data.txt", "x"),
+        // Elsewhere the file system has two directories.
+        ("rs/STRASSE/src/lib.shiba", "pub fn one() -> i64 { 99 }\n"),
+        ("rs/STRASSE/data.txt", "x"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(!port.contains("data.txt` was not copied"), "{port}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("1xx\n"), "{all}");
+}
+
+#[test]
+fn import_copies_a_directory_with_the_name_of_a_build_script() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", include_str!(\"../build.shiba/data.txt\"));\n}\n",
+        ),
+        ("rs/build.shiba/data.txt", "hi"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("hi\n"), "{all}");
+}
+
+#[test]
 fn import_sees_the_names_a_used_package_needs() {
     let dir = tree(&[
         (
@@ -997,6 +1118,60 @@ fn import_sees_the_names_a_used_package_needs() {
         let port = fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read");
         assert!(port.contains("would both be mounted"), "{out}: {port}");
     }
+    // The same by a name that the second has for the third, and from files that it has in
+    // other places.
+    let other = dir.path().join("rs/other");
+    fs::create_dir_all(other.join("src/target")).expect("create");
+    let manifest = "[package]\nname = \"util_lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    for (out, from, more, lib) in [
+        ("self", "", "", "use third as t;\npub use self::t::*;\n"),
+        ("crate", "", "", "use third;\npub use crate::third::*;\n"),
+        (
+            "super",
+            "::a",
+            "",
+            "use third as t;\npub mod a {\n    pub use super::t::*;\n}\n",
+        ),
+        (
+            "extern",
+            "",
+            "",
+            "extern crate third as t;\npub use self::t::*;\n",
+        ),
+        (
+            "again",
+            "",
+            "",
+            "use third as t;\nuse self::t as u;\npub use self::u::*;\n",
+        ),
+        ("target", "::target", "", "pub mod target;\n"),
+        ("elsewhere", "", "[lib]\npath = \"../third/kept.rs\"\n", ""),
+        (
+            "spaced",
+            "::m",
+            "",
+            "#[ path = \"../../third/kept.rs\"]\npub mod m;\n",
+        ),
+    ] {
+        let module = if out == "target" { module } else { "" };
+        let main = format!(
+            "use util_lib{from}::*;\nfn main() {{\n    println!(\"{{}}\", util::one());\n}}\n"
+        );
+        for (path, text) in [
+            ("src/target/mod.rs", module),
+            ("Cargo.toml", &format!("{manifest}{more}")),
+            ("src/lib.rs", lib),
+            ("../app/src/main.rs", &main),
+        ] {
+            fs::write(other.join(path), text).expect("write");
+        }
+        let args = ["import", "rs", out, "--with", "x", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let port = fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read");
+        assert!(port.contains("would both be mounted"), "{out}: {port}");
+    }
+    fs::write(other.join("Cargo.toml"), manifest).expect("write");
     // Neither a pipe nor a link is read.
     #[cfg(unix)]
     {
@@ -1128,4 +1303,895 @@ fn import_runs_no_script_of_a_package_it_uses() {
     assert!(port.contains("it ran"), "{port}");
     let (code, _, all) = shibac(&dir.path().join("a"), &["check"]);
     assert!(code != 0 && all.contains("it ran"), "{all}");
+}
+
+/// Import with `--run-tests`: the data, `PORT.md`, and all that was printed. The source
+/// must not change.
+fn compare(dir: &TempDir, more: &[&str], env: &[(&str, &str)]) -> (Value, String, String) {
+    let before = contents(&dir.path().join("rs"));
+    let args = [
+        &["import", "rs", "out", "--no-fix", "--run-tests", "--json"],
+        more,
+    ]
+    .concat();
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let all = format!("{text}{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{all}");
+    assert_eq!(before, contents(&dir.path().join("rs")), "the source moved");
+    let json: Value = serde_json::from_str(text.trim()).expect("JSON");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    (json["data"]["tests"].clone(), port, all)
+}
+
+/// The numbers of `compared`, `same`, `differ`, `both_fail` and `ignored`.
+fn counts(tests: &Value) -> [u64; 5] {
+    ["compared", "same", "differ", "both_fail", "ignored"]
+        .map(|key| tests[key].as_u64().unwrap_or(u64::MAX))
+}
+
+#[test]
+fn import_runs_the_tests_of_a_workspace_on_both_sides() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"one\", \"two\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "rs/one/Cargo.toml",
+            "[package]\nname = \"one\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [features]\ndefault = [\"more\"]\nmore = []\nrest = []\n",
+        ),
+        (
+            "rs/one/src/lib.rs",
+            "mod deep;\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\n\
+             mod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        \
+             assert_eq!(add(1, 2), 3);\n    }\n\n    #[cfg(feature = \"more\")]\n    #[test]\n    \
+             fn more() {}\n\n    #[cfg(feature = \"rest\")]\n    #[test]\n    fn rest() {}\n}\n",
+        ),
+        (
+            "rs/one/src/deep.rs",
+            "#[test]\nfn here() {\n    std::fs::write(\"left.txt\", \"x\").unwrap();\n}\n",
+        ),
+        (
+            "rs/one/tests/api.rs",
+            "mod common;\n\n#[test]\nfn adds() {\n    assert_eq!(one::add(2, 2), \
+             common::four());\n}\n",
+        ),
+        (
+            "rs/one/tests/common/mod.rs",
+            "pub fn four() -> i32 {\n    4\n}\n",
+        ),
+        (
+            "rs/two/Cargo.toml",
+            "[package]\nname = \"two\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\none = { path = \"../one\" }\n",
+        ),
+        (
+            "rs/two/src/main.rs",
+            "fn main() {\n    println!(\"{}\", one::add(1, 1));\n}\n\n#[test]\nfn runs() {\n    \
+             assert_eq!(one::add(1, 1), 2);\n}\n",
+        ),
+    ]);
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [5, 5, 0, 0, 0], "{all}");
+    assert_eq!(tests["only_shiba"], 0, "{all}");
+    assert!(
+        port.contains("5 tests compared: 5 pass in both, 0 only in Rust"),
+        "{port}"
+    );
+    assert!(!port.contains("--run-tests"), "{port}");
+}
+
+#[test]
+fn import_lists_the_tests_that_differ() {
+    // An integer that nothing gives a type is `i64` in shiba, so `big` is positive there.
+    let source = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same() {}
+
+    #[test]
+    fn differs() {
+        let big = 1 << 31;
+        assert!(big < 0, "a `b`\u{1b}[31m | c\nsecond");
+    }
+
+    #[test]
+    #[ignore]
+    fn later() {
+        panic!("not run");
+    }
+
+    #[test]
+    fn wrong() {
+        assert_eq!(1 + 1, 3);
+    }
+
+    #[test]
+    fn hangs() {
+        let big = 1 << 31;
+        if big > 0 {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
+    #[test]
+    fn hangs_in_both() {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+"#;
+    let dir = tree(&[APP, ("rs/src/lib.rs", source)]);
+    let (tests, port, all) = compare(&dir, &[], &[("SHIBA_TEST_TIMEOUT_SECS", "5")]);
+    assert_eq!(counts(&tests), [6, 1, 2, 2, 1], "{all}");
+    let kinds: Vec<_> = (tests["differences"].as_array().expect("differences").iter())
+        .map(|one| (one["rust"].as_str(), one["kind"].as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Some("tests::differs"), Some("fails")),
+            (Some("tests::hangs"), Some("times out"))
+        ],
+        "{all}"
+    );
+    let line = port.lines().find(|line| line.contains("tests::differs"));
+    let line = line.unwrap_or_else(|| panic!("{port}"));
+    assert!(line.contains("fails, `src/lib.shiba:"), "{line}");
+    assert!(
+        line.contains("a 'b'[31m | c") && !line.contains("second"),
+        "{line}"
+    );
+    assert!(!port.contains('\u{1b}'), "{port}");
+    let both = "`tests::wrong` fails in both, in shiba with `assert_eq: left=2 right=3";
+    assert!(port.contains(both), "{port}");
+}
+
+/// Each run of the test finds what the one before left.
+#[test]
+fn import_runs_a_failed_test_again_alone() {
+    let source = r#"
+#[test]
+fn second_time() {
+    let big = 1 << 31;
+    let side = if big < 0 { "rs" } else { "shiba" };
+    let mark = format!("{}/{side}", std::env::var("MARK_DIR").unwrap());
+    let before = std::path::Path::new(&mark).exists();
+    std::fs::write(&mark, "x").unwrap();
+    assert!(before);
+}
+"#;
+    let dir = tree(&[APP, ("rs/src/lib.rs", source), ("marks/x", "")]);
+    let marks = dir.path().join("marks");
+    let marks = marks.to_str().expect("UTF-8");
+    let (tests, port, all) = compare(&dir, &[], &[("MARK_DIR", marks)]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    assert!(port.contains("`app`: `second_time` passes alone"), "{port}");
+}
+
+/// What cannot be compared is a line, and the import still succeeds.
+#[test]
+fn import_says_why_the_tests_were_not_run() {
+    let test = "#[test]\nfn one() {}\n";
+    let broken = "#[cfg(not(any()))]\nconst _: () = assert!(!cfg!(test));\n#[test]\nfn one() {}\n";
+    let errors = "pub fn f() -> u8 {\n    nowhere::f()\n}\n#[test]\nfn one() {}\n";
+    for (source, path, why) in [
+        (test, Some(""), "`cargo` is not installed"),
+        (
+            broken,
+            None,
+            "The Rust tests of `app` were not run: cargo says `error",
+        ),
+        (errors, None, "`app` has errors: its tests were not run (1)"),
+    ] {
+        let dir = tree(&[APP, ("rs/src/lib.rs", source)]);
+        let env: Vec<_> = path.map(|path| ("PATH", path)).into_iter().collect();
+        let (tests, port, all) = compare(&dir, &[], &env);
+        assert_eq!(tests["compared"], 0, "{all}");
+        assert!(port.contains(why), "{why}: {port}");
+    }
+    let dir = tree(&[APP, ("rs/src/lib.rs", test)]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert!(code == 0 && json["data"]["tests"].is_null(), "{all}");
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("--run-tests"), "{port}");
+}
+
+/// A library with programs, a crate outside the project, and a test whose
+/// child process hangs.
+#[test]
+fn import_finds_each_test_where_it_went() {
+    // Of this run: another may be beside it.
+    let nap = format!("86.{}", std::process::id());
+    let inner =
+        "#[test]\nfn deep() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n#[test]\n\
+             fn child() {\n    std::process::Command::new(\"sleep\").arg(\"NAP\").status()\
+             .unwrap();\n}\n"
+            .replace("NAP", &nap);
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nfar = { path = \"../x/far\" }\n",
+        ),
+        (
+            "rs/src/lib.rs",
+            "#[cfg(not(windows))]\nmod inner;\n\npub fn seven() -> i32 {\n    far::seven()\n}\n",
+        ),
+        ("rs/src/inner.rs", &inner),
+        (
+            "rs/src/main.rs",
+            "mod part;\n\nfn main() {}\n\n#[test]\nfn in_main() {}\n",
+        ),
+        ("rs/src/part.rs", "#[test]\nfn in_part() {}\n"),
+        (
+            "rs/src/bin/my-tool.rs",
+            "fn main() {}\n\n#[test]\nfn in_tool() {}\n",
+        ),
+        (
+            "rs/tests/api.rs",
+            "#[test]\nfn seven() {\n    assert_eq!(app::seven(), 7);\n}\n",
+        ),
+        (
+            "x/far/Cargo.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "x/far/src/lib.rs",
+            "pub fn seven() -> i32 {\n    7\n}\n\n#[test]\nfn one() {}\n",
+        ),
+    ]);
+    let env = [("SHIBA_TEST_TIMEOUT_SECS", "5")];
+    let (tests, port, all) = compare(&dir, &["--with", "x"], &env);
+    if cfg!(windows) {
+        assert_eq!(counts(&tests), [4, 4, 0, 0, 0], "{all}");
+        return;
+    }
+    assert_eq!(counts(&tests), [6, 4, 1, 1, 0], "{all}");
+    let differs = &tests["differences"][0];
+    assert_eq!(differs["shiba"], "app::inner::deep", "{all}");
+    assert_eq!(differs["file"], "app/src/lib.shiba", "{all}");
+    assert!(port.contains("`far` is not of the project"), "{port}");
+    let left = std::process::Command::new("pgrep")
+        .args(["-f", &format!("sleep {nap}")])
+        .output()
+        .expect("run pgrep");
+    assert!(left.stdout.is_empty(), "a child still runs");
+}
+
+/// `rs` with this library, and more files.
+fn library(text: &str, more: &[(&str, &str)]) -> TempDir {
+    tree(&[&[APP, ("rs/src/lib.rs", text)], more].concat())
+}
+
+/// The kind of each difference by its Rust name.
+fn differences(tests: &Value) -> Vec<(&str, &str)> {
+    let all = tests["differences"].as_array().expect("differences").iter();
+    all.map(|one| {
+        let text = |key: &str| one[key].as_str().expect("text");
+        (text("rust"), text("kind"))
+    })
+    .collect()
+}
+
+#[test]
+fn import_tells_apart_tests_with_like_names() {
+    let dir = library(
+        "mod app;\nmod r#match;\n\n#[test]\nfn x() {\n    let big = 1 << 31;\n    \
+         assert!(big < 0);\n}\n",
+        &[
+            ("rs/src/app.rs", "#[test]\nfn x() {}\n"),
+            (
+                "rs/src/match.rs",
+                "#[test]\nfn r#type() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n\
+                 #[test]\nfn type_() {}\n",
+            ),
+        ],
+    );
+    let (tests, _, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [4, 2, 2, 0, 0], "{all}");
+    let mut found = differences(&tests);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [("r#match::r#type", "fails"), ("x", "fails")],
+        "{all}"
+    );
+}
+
+/// `cargo test` in the root would run the tests of `default-members`.
+#[test]
+fn import_runs_the_tests_of_a_root_beside_its_default_members() {
+    let test =
+        "#[test]\nfn here() {\n    assert!(std::path::Path::new(\"NAME.txt\").exists());\n}\n";
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [workspace]\nmembers = [\"m\"]\ndefault-members = [\"m\"]\n",
+        ),
+        ("rs/src/lib.rs", &test.replace("NAME", "./app")),
+        ("rs/app.txt", ""),
+        (
+            "rs/m/Cargo.toml",
+            "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/m/src/lib.rs", &test.replace("NAME", "./m")),
+        ("rs/m/m.txt", ""),
+    ]);
+    let (tests, _, all) = compare(&dir, &[], &[]);
+    assert_eq!(tests["compared"], 2, "{all}");
+    assert_eq!(tests["both_fail"], 0, "{all}");
+    assert_eq!(tests["only_rust_fails"], 0, "{all}");
+}
+
+/// The second run finds what the first left, so it may not take back a pass.
+#[test]
+fn import_keeps_a_difference_that_a_second_run_would_hide() {
+    let dir = library(
+        "#[test]\nfn once() {\n    std::fs::create_dir(\"made\").unwrap();\n    \
+         let big = 1 << 31;\n    assert!(big < 0, \"differs\");\n}\n",
+        &[],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 0, 1, 0, 0], "{all}");
+    assert!(port.contains("`differs at "), "{port}");
+}
+
+/// Cargo's variables, those of a configuration above the project, and `OUT_DIR`; a build
+/// script of an outside crate writes into a copy.
+#[test]
+fn import_gives_the_tests_what_cargo_gives_them() {
+    let dir = tree(&[
+        (
+            "up/rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"1.2.3\"\nedition = \"2021\"\n\
+             [dependencies]\nfar = { path = \"../x/far\" }\n",
+        ),
+        (
+            "up/rs/build.rs",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             std::fs::write(out + \"/made.txt\", \"made\").unwrap();\n}\n",
+        ),
+        (
+            "up/rs/src/lib.rs",
+            "pub use far::one;\n\n#[test]\nfn version() {\n    \
+             assert_eq!(std::env::var(\"CARGO_PKG_VERSION\").unwrap(), \"1.2.3\");\n    \
+             assert_eq!(std::env::var(\"CARGO_PKG_NAME\").unwrap(), \"app\");\n}\n\n\
+             #[test]\nfn configured() {\n    \
+             assert_eq!(std::env::var(\"FROM_ABOVE\").unwrap(), \"yes\");\n    \
+             let file = std::env::var(\"FILE_ABOVE\").unwrap();\n    \
+             assert_eq!(std::fs::read_to_string(file).unwrap(), \"above\");\n}\n\n\
+             #[test]\nfn built() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             let text = std::fs::read_to_string(format!(\"{out}/made.txt\")).unwrap();\n    \
+             assert_eq!(text, \"made\");\n}\n",
+        ),
+        (
+            ".cargo/config.toml",
+            "[env]\nFROM_ABOVE = \"yes\"\nFILE_ABOVE = { value = \"above.txt\", relative = true }\n",
+        ),
+        ("above.txt", "above"),
+        (
+            "up/x/far/Cargo.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "up/x/far/build.rs",
+            "fn main() {\n    std::fs::write(\"written.txt\", \"x\").unwrap();\n}\n",
+        ),
+        ("up/x/far/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+    ]);
+    let before = contents(&dir.path().join("up"));
+    let args = [
+        "import",
+        "up/rs",
+        "out",
+        "--with",
+        "up/x",
+        "--run-tests",
+        "--json",
+    ];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let tests = &json["data"]["tests"];
+    // `shibac test` alone does not set them.
+    assert_eq!(counts(tests), [3, 0, 3, 0, 0], "{all}");
+    let mut needs: Vec<String> = (tests["differences"].as_array().expect("differences").iter())
+        .map(|one| {
+            assert_eq!(one["kind"], "needs variables", "{all}");
+            format!("{}: {}", one["rust"], one["variables"])
+        })
+        .collect();
+    needs.sort();
+    assert_eq!(
+        needs,
+        [
+            r#""built": ["OUT_DIR"]"#,
+            r#""configured": ["FILE_ABOVE","FROM_ABOVE"]"#,
+            r#""version": ["CARGO_PKG_NAME","CARGO_PKG_VERSION"]"#,
+        ]
+    );
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("`built` fails in `shibac test`"), "{port}");
+    assert!(
+        port.contains("it needs `OUT_DIR`, which cargo sets"),
+        "{port}"
+    );
+    assert_eq!(before, contents(&dir.path().join("up")), "the source moved");
+}
+
+/// A test that leaves a process, one that leaves a read-only directory, one that prints a
+/// lot, and a test program without libtest.
+#[cfg(unix)]
+#[test]
+fn import_clears_up_after_the_tests() {
+    let nap = format!("97.{}", std::process::id());
+    let text = "#[test]\nfn leaves() {\n    \
+         std::process::Command::new(\"sleep\").arg(\"NAP\").spawn().unwrap();\n}\n\n\
+         #[test]\nfn locks() {\n    use std::os::unix::fs::PermissionsExt;\n    \
+         std::fs::create_dir(\"locked\").unwrap();\n    \
+         std::fs::write(\"locked/file\", \"x\").unwrap();\n    \
+         std::fs::set_permissions(\"locked\", std::fs::Permissions::from_mode(0o500)).unwrap();\n}\n\n\
+         #[test]\nfn talks() {\n    print!(\"no newline\");\n}\n";
+    let dir = library(
+        &text.replace("NAP", &nap),
+        &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [[test]]\nname = \"own\"\nharness = false\n",
+            ),
+            (
+                "rs/tests/own.rs",
+                "fn main() {\n    std::fs::write(\"ran.txt\", \"x\").unwrap();\n}\n",
+            ),
+            ("tmp/x", ""),
+        ],
+    );
+    let tmp = dir.path().join("tmp");
+    let start = std::time::Instant::now();
+    let env = [("TMPDIR", tmp.to_str().expect("UTF-8"))];
+    let (tests, port, all) = compare(&dir, &[], &env);
+    assert!(start.elapsed().as_secs() < 80, "it waited for the child");
+    assert_eq!(counts(&tests), [3, 3, 0, 0, 0], "{all}");
+    let own = "`tests/own.rs` has a harness of its own";
+    assert!(port.contains(own), "{port}");
+    assert!(tests["notes"].to_string().contains(own), "{all}");
+    assert_eq!(running(&nap), "");
+    assert_eq!(kept(&tmp), Vec::<String>::new());
+    // The one in the new project is the user's.
+    let locked = dir.path().join("out/locked");
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    fs::set_permissions(locked, open).expect("chmod");
+}
+
+/// The processes whose command line has `text`.
+#[cfg(unix)]
+fn running(text: &str) -> String {
+    let found = std::process::Command::new("pgrep")
+        .args(["-fl", text])
+        .output()
+        .expect("run pgrep");
+    String::from_utf8_lossy(&found.stdout).into_owned()
+}
+
+/// What `--run-tests` left in the directory for temporary files.
+#[cfg(unix)]
+fn kept(tmp: &Path) -> Vec<String> {
+    let names = fs::read_dir(tmp).expect("read_dir");
+    let names = names.map(|entry| entry.expect("entry").file_name());
+    let names = names.map(|name| name.to_string_lossy().into_owned());
+    names
+        .filter(|name| name.starts_with("shibac-tests-"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn import_ends_its_tests_on_a_signal() {
+    // In Rust and in shiba.
+    for (side, sign) in [("rust", "<"), ("shiba", ">")] {
+        let nap = format!("98.{}{}", std::process::id(), side.len());
+        let text = format!(
+            "#[test]\nfn hangs() {{\n    let big = 1 << 31;\n    if big {sign} 0 {{\n        \
+             std::process::Command::new(\"sleep\").arg(\"{nap}\").status().unwrap();\n    }}\n}}\n"
+        );
+        let dir = library(&text, &[("tmp/x", "")]);
+        let tmp = dir.path().join("tmp");
+        let mut import = crate::shibac_cmd()
+            .current_dir(dir.path())
+            .args(["import", "rs", "out", "--no-fix", "--run-tests"])
+            .env("TMPDIR", &tmp)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let start = std::time::Instant::now();
+        while running(&format!("sleep {nap}")).is_empty() {
+            assert!(start.elapsed().as_secs() < 300, "{side}: it never ran");
+            assert!(
+                import.try_wait().expect("wait").is_none(),
+                "{side}: it ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // SAFETY: signals the process this test started.
+        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        // Another one does not stop the clean-up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // SAFETY: as above; it was not waited for.
+        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        let status = import.wait().expect("wait");
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        assert_eq!(signal, Some(libc::SIGTERM), "{side}");
+        let start = std::time::Instant::now();
+        while !running(&format!("sleep {nap}")).is_empty() {
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "{side}: the test still runs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(kept(&tmp), Vec::<String>::new(), "{side}");
+        assert!(dir.path().join("out/PORT.md").is_file(), "{side}");
+    }
+}
+
+/// The target that `rustc` builds for.
+#[cfg(unix)]
+fn host() -> String {
+    let said = std::process::Command::new("rustc").arg("-vV").output();
+    let said = String::from_utf8(said.expect("run rustc").stdout).expect("UTF-8");
+    let host = said.lines().find_map(|line| line.strip_prefix("host: "));
+    host.expect("host").to_string()
+}
+
+/// A runner of the project written as a string, and variables whose names start with `RUST`.
+#[cfg(unix)]
+#[test]
+fn import_keeps_the_projects_runner_and_variables() {
+    let host = host();
+    let text = "#[test]\nfn both() {\n    \
+         assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
+         assert_eq!(std::env::var(\"RUST_LOG_OF_APP\").unwrap(), \"debug\");\n}\n";
+    let (line, list) = ("\"env FROM_RUNNER=1\"", "[\"env\", \"FROM_RUNNER=1\"]");
+    // The last two are in cargo's own directory.
+    for (runner, file) in [
+        (line, "rs/.cargo/config.toml"),
+        (list, "rs/.cargo/config.toml"),
+        (line, "home/config.toml"),
+        (list, "home/config.toml"),
+    ] {
+        let config =
+            format!("[env]\nRUST_LOG_OF_APP = \"debug\"\n[target.{host}]\nrunner = {runner}\n");
+        let dir = library(text, &[(file, &config), ("home/x", "")]);
+        let home = dir.path().join("home");
+        let env = [("CARGO_HOME", home.to_str().expect("UTF-8"))];
+        let (tests, port, all) = compare(&dir, &[], &env);
+        assert_eq!(counts(&tests), [1, 0, 1, 0, 0], "{all}");
+        let differs = &tests["differences"][0];
+        assert_eq!(differs["kind"], "needs variables", "{all}");
+        let names = "it needs `FROM_RUNNER`, `RUST_LOG_OF_APP`, which cargo sets";
+        assert!(port.contains(names), "{port}");
+    }
+}
+
+/// Rust leaves out a test whose `required-features` are off; shiba runs it.
+#[test]
+fn import_names_the_failing_tests_that_only_shiba_runs() {
+    let dir = library(
+        "#[test]\nfn plain() {}\n",
+        &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [features]\nextra = []\n\
+                 [[test]]\nname = \"gated\"\nrequired-features = [\"extra\"]\n",
+            ),
+            (
+                "rs/tests/gated.rs",
+                "#[test]\nfn wrong() {\n    panic!(\"gated\");\n}\n\n#[test]\nfn right() {}\n",
+            ),
+        ],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    assert_eq!(tests["only_shiba"], 2, "{all}");
+    let failed = tests["only_shiba_failed"].as_array().expect("failed");
+    assert_eq!(failed.len(), 1, "{all}");
+    assert_eq!(failed[0]["shiba"], "app::gated_tests::wrong", "{all}");
+    let line = "`app::gated_tests::wrong` fails, and Rust did not run it: `gated at ";
+    assert!(port.contains(line), "{port}");
+}
+
+/// What a link out of the project leads to is copied, so nothing is written there.
+#[cfg(unix)]
+#[test]
+fn import_writes_through_no_link() {
+    use std::os::unix::fs::symlink;
+    let config = format!("[target.{}]\nrunner = \"env A=1\"\n", host());
+    let text = "#[test]\nfn writes() {\n    \
+         assert_eq!(std::fs::read_to_string(\"data/file.txt\").unwrap(), \"data\");\n    \
+         std::fs::write(\"data/file.txt\", \"new\").unwrap();\n    \
+         std::fs::write(\"data/more.txt\", \"new\").unwrap();\n}\n";
+    for whole in [false, true] {
+        let dir = library(
+            text,
+            &[
+                ("shared/config.toml", &config),
+                ("data/file.txt", "data"),
+                ("rs/x", ""),
+            ],
+        );
+        let at = dir.path();
+        if whole {
+            symlink("../shared", at.join("rs/.cargo")).expect("link");
+        } else {
+            fs::create_dir(at.join("rs/.cargo")).expect("mkdir");
+            symlink("../../shared/config.toml", at.join("rs/.cargo/config.toml")).expect("link");
+        }
+        symlink("../data", at.join("rs/data")).expect("link");
+        // Leads back to where it is.
+        symlink("..", at.join("data/up")).expect("link");
+        let outside = || {
+            ["shared/config.toml", "data/file.txt"]
+                .map(|name| fs::read(at.join(name)).expect("read"))
+        };
+        let before = outside();
+        let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
+        let (code, json, all) = shibac(at, &args);
+        assert_eq!(code, 0, "{all}");
+        let tests = &json["data"]["tests"];
+        assert_eq!(tests["compared"], 1, "{all}");
+        // Not `both_fail`: in the copy it finds the file.
+        assert_eq!(tests["both_fail"], 0, "{all}");
+        assert_eq!(before, outside(), "{whole}: {all}");
+        assert!(!at.join("data/more.txt").exists(), "{whole}: {all}");
+    }
+}
+
+/// Variables that the code does not read by a plain call, and the directory.
+#[cfg(unix)]
+#[test]
+fn import_finds_each_use_of_cargos_variables() {
+    let dir = library(
+        "#[test]\nfn by_shell() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"test \\\"$CARGO_PKG_VERSION\\\" = 0.1.0\").status().unwrap();\n    \
+         assert!(done.success());\n}\n\n\
+         #[test]\nfn by_name() {\n    \
+         let mut all = [\"CARGO_PKG_VERSION\"].into_iter().map(std::env::var);\n    \
+         assert_eq!(all.next().unwrap().unwrap(), \"0.1.0\");\n}\n\n\
+         #[test]\nfn directory() {\n    let said = std::env::var(\"PWD\").unwrap();\n    \
+         let said = std::path::Path::new(&said).canonicalize().unwrap();\n    \
+         assert_eq!(said, std::env::current_dir().unwrap().canonicalize().unwrap());\n}\n",
+        &[],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [3, 1, 2, 0, 0], "{all}");
+    let mut found = differences(&tests);
+    found.sort_unstable();
+    let needs = "needs variables";
+    assert_eq!(found, [("by_name", needs), ("by_shell", needs)], "{all}");
+    let names = "it needs `CARGO_PKG_VERSION`, which cargo sets";
+    assert_eq!(port.matches(names).count(), 2, "{port}");
+}
+
+/// The directory that the tests run in is open to no other user, whatever the umask is.
+#[cfg(unix)]
+#[test]
+fn import_runs_its_tests_in_a_private_directory() {
+    let text = "#[test]\nfn mode() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"ls -ld ../.. >> \\\"$MODES\\\"\").status().unwrap();\n    \
+         assert!(done.success());\n}\n";
+    let dir = library(text, &[]);
+    let modes = dir.path().join("modes");
+    let own = crate::shibac_cmd();
+    let output = std::process::Command::new("sh")
+        .args(["-c", "umask 0; exec \"$0\" \"$@\""])
+        .arg(own.get_program())
+        .args(["import", "rs", "out", "--no-fix", "--run-tests", "--json"])
+        .envs(
+            own.get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .env("MODES", &modes)
+        .current_dir(dir.path())
+        .output()
+        .expect("run sh");
+    let all = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{all}");
+    // Rust's test is the first.
+    let modes = fs::read_to_string(&modes).expect("read");
+    assert!(modes.starts_with("drwx------"), "{modes}{all}");
+}
+
+/// Tests that call git find no repository, by a `.git` file, a variable or a directory above.
+#[cfg(unix)]
+#[test]
+fn import_hides_the_projects_repository_from_its_tests() {
+    use std::os::unix::fs::symlink;
+    let text = "#[test]\nfn no_repository() {\n    \
+         let done = std::process::Command::new(\"sh\").arg(\"-c\")\
+         .arg(\"for d in . linked $(test -e ../out || echo ../x); do (cd $d && git config --local hit.it yes); done; \
+         ! git rev-parse --git-dir\").status().unwrap();\n    \
+         assert!(done.success());\n}\n";
+    let dir = library(
+        text,
+        &[
+            ("rs/.git", "gitdir: ../.git\n"),
+            ("work/.git", "gitdir: ../.git\n"),
+            ("work/a.txt", ""),
+            ("x/.git", "gitdir: ../.git\n"),
+            ("x/far/Cargo.toml", FAR),
+            ("x/far/src/lib.rs", ""),
+            ("t/a.txt", ""),
+        ],
+    );
+    let at = dir.path();
+    let manifest = format!("{}[dependencies]\nfar = {{ path = \"../x/far\" }}\n", APP.1);
+    fs::write(at.join("rs/Cargo.toml"), manifest).expect("write");
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(at)
+        .status();
+    assert!(made.expect("run git").success());
+    symlink("../work", at.join("rs/linked")).expect("link");
+    let before = fs::read(at.join(".git/config")).expect("read");
+    let text = |name: &str| at.join(name).to_str().expect("UTF-8").to_string();
+    let (repository, tree, temporary) = (text(".git"), text("rs"), text("t"));
+    let env = [
+        ("GIT_DIR", repository.as_str()),
+        ("GIT_WORK_TREE", &tree),
+        ("TMPDIR", &temporary),
+    ];
+    let (tests, _, all) = compare(&dir, &["--with", "x"], &env);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    let after = fs::read(at.join(".git/config")).expect("read");
+    assert_eq!(before, after, "{all}");
+}
+
+#[cfg(unix)]
+const FAR: &str = "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+/// Links in directories of `--with` that lead to the project, one of them by another link,
+/// and one such directory in another.
+#[cfg(unix)]
+#[test]
+fn import_leads_links_back_to_the_copy() {
+    use std::os::unix::fs::symlink;
+    // From the new package `../x` is the original.
+    let text = "#[test]\nfn writes() {\n    \
+         if std::path::Path::new(\"../out\").exists() {\n        return;\n    }\n    \
+         assert_eq!(std::fs::read_to_string(\"../x/plain/a.txt\").unwrap(), \"a\");\n    \
+         for way in [\"../x/deep/back\", \"../x/up/rs\", \"../x/over/back\"] {\n        \
+         std::fs::write(format!(\"{way}/file.txt\"), \"new\").unwrap();\n    }\n    \
+         assert_eq!(std::fs::read_to_string(\"file.txt\").unwrap(), \"new\");\n}\n";
+    let dir = library(
+        text,
+        &[
+            ("rs/file.txt", "old"),
+            ("x/deep/b.txt", "b"),
+            ("x/plain/a.txt", "a"),
+        ],
+    );
+    let at = dir.path();
+    symlink("../../rs", at.join("x/deep/back")).expect("link");
+    symlink("..", at.join("x/up")).expect("link");
+    symlink("deep", at.join("x/over")).expect("link");
+    // The project is as before: `compare` looks.
+    let more = ["--with", "x/deep", "--with", "x", "--with", "x"];
+    let (tests, _, all) = compare(&dir, &more, &[]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+}
+
+/// A configuration that cannot be written, and the temporary directory in a linked one.
+#[cfg(unix)]
+#[test]
+fn import_takes_a_read_only_configuration() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let config = format!("[target.{}]\nrunner = \"env FROM_RUNNER=1\"\n", host());
+    let text = "#[test]\nfn both() {\n    \
+         assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
+         assert_eq!(std::fs::read_to_string(\"data/a.txt\").unwrap(), \"a\");\n}\n";
+    let more = [
+        ("rs/.cargo/config.toml", config.as_str()),
+        ("data/a.txt", "a"),
+        ("data/t/b.txt", "b"),
+    ];
+    let dir = library(text, &more);
+    let at = dir.path();
+    let file = at.join("rs/.cargo/config.toml");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).expect("mode");
+    symlink("../data", at.join("rs/data")).expect("link");
+    let temporary = at.join("data/t");
+    let env = [("TMPDIR", temporary.to_str().expect("UTF-8"))];
+    let (tests, _, all) = compare(&dir, &[], &env);
+    assert_eq!(tests["compared"], 1, "{all}");
+    assert_eq!(tests["both_fail"], 0, "{all}");
+}
+
+/// A test that needs the repository fails in both, which may hide a difference.
+#[test]
+fn import_names_the_tests_that_fail_in_both() {
+    let text = "#[test]\nfn head() {\n    \
+         let done = std::process::Command::new(\"git\").args([\"rev-parse\", \"HEAD\"])\
+         .output().unwrap();\n    \
+         assert!(done.status.success(), \"no repository\");\n    \
+         let big = 1 << 31;\n    assert!(big < 0);\n}\n";
+    let dir = library(text, &[]);
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
+            .args(args)
+            .current_dir(dir.path().join("rs"))
+            .status();
+        assert!(done.expect("run git").success());
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 0, 0, 1, 0], "{all}");
+    let one = &tests["both_failed"][0];
+    assert_eq!(one["rust"], "head", "{all}");
+    assert_eq!(
+        one["text"]
+            .as_str()
+            .map(|text| text.contains("no repository")),
+        Some(true),
+        "{all}"
+    );
+    assert!(port.contains("`app`: `head` fails in both"), "{port}");
+    let why = "has no `.git`, so those that need the repository fail for that reason";
+    assert!(port.contains(why), "{port}");
+    assert!(
+        tests["notes"][0].as_str().expect("note").contains(why),
+        "{all}"
+    );
+}
+
+/// Too much beside a link back to the project, and a path that git's variable cannot hold.
+#[cfg(unix)]
+#[test]
+fn import_says_what_it_cannot_copy_or_hide() {
+    let dir = library("#[test]\nfn one() {}\n", &[("x/a.txt", "")]);
+    let at = dir.path();
+    fs::create_dir(at.join("a:b")).expect("mkdir");
+    let run = |more: &[&str], out: &str| {
+        let args = ["import", "rs", out, "--no-fix", "--run-tests", "--json"];
+        let (code, json, all) = shibac(at, &[&args, more].concat());
+        assert_eq!(code, 0, "{all}");
+        (json["data"]["tests"].clone(), all)
+    };
+    let (tests, all) = run(&[], "a:b/out");
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    let note = tests["notes"][0].as_str().expect("note");
+    assert!(
+        note.contains("`GIT_CEILING_DIRECTORIES` takes no such path"),
+        "{all}"
+    );
+
+    std::os::unix::fs::symlink("../rs", at.join("x/back")).expect("link");
+    let big = fs::File::create(at.join("x/big")).expect("create");
+    // Takes no room on the disk.
+    big.set_len(2 << 30).expect("set_len");
+    let (tests, all) = run(&["--with", "x"], "out");
+    let why = tests["failed"].as_str().expect("why");
+    assert!(
+        why.contains("too much to copy outside the project"),
+        "{all}"
+    );
 }

@@ -294,7 +294,7 @@ impl Lowerer<'_, '_> {
         let output = tcx.intern(TyKind::Ref(Region::Erased, mutability, self.ty_of(expr)));
         let this = self.temp(by_ref);
         let place_ty = place.ty(&self.body, self.ctxt);
-        if matches!(self.tcx().kind(place_ty), TyKind::Array(..)) && place_ty != receiver {
+        if matches!(self.tcx().kind_ref(place_ty), TyKind::Array(..)) && place_ty != receiver {
             // An array sliced by a range is borrowed as `[T]`.
             let array_ref = self
                 .tcx()
@@ -331,7 +331,7 @@ impl Lowerer<'_, '_> {
         }
         let ty = self.ty_of(expr);
         // A temporary guard's target is a place too (`lock.write().x = 1`).
-        if !matches!(self.tcx().kind(ty), TyKind::Ref(..) | TyKind::Ptr(..))
+        if !matches!(self.tcx().kind_ref(ty), TyKind::Ref(..) | TyKind::Ptr(..))
             && self.overloaded(ty).is_none()
         {
             return None;
@@ -377,7 +377,7 @@ impl Lowerer<'_, '_> {
                 TyKind::Array(..) | TyKind::Tuple(_) | TyKind::Adt(..) => true,
                 TyKind::Ref(_, _, inner) => match tcx.kind(inner) {
                     TyKind::Slice(element) => {
-                        !matches!(tcx.kind(element), TyKind::Uint(UintTy::U8))
+                        !matches!(tcx.kind_ref(element), TyKind::Uint(UintTy::U8))
                     }
                     TyKind::Dyn(..) => true,
                     _ => false,
@@ -527,7 +527,7 @@ impl Lowerer<'_, '_> {
         let mut base = base;
         for _ in 0..8 {
             let ty = base.ty(&self.body, self.ctxt);
-            if matches!(self.tcx().kind(ty), TyKind::Ref(..) | TyKind::Ptr(..)) {
+            if matches!(self.tcx().kind_ref(ty), TyKind::Ref(..) | TyKind::Ptr(..)) {
                 base = base.deref();
             } else if self.boxed(ty).is_some() {
                 base = base.field(0).deref();
@@ -621,11 +621,14 @@ impl Lowerer<'_, '_> {
         for _ in 0..8 {
             let ty = base.ty(&self.body, self.ctxt);
             let boxed = matches!(self.tcx().kind(ty), TyKind::Adt(id, _) if self.is_box_ty(id));
-            if boxed || matches!(self.tcx().kind(ty), TyKind::Ref(..) | TyKind::Ptr(..)) {
+            if boxed || matches!(self.tcx().kind_ref(ty), TyKind::Ref(..) | TyKind::Ptr(..)) {
                 base = base.deref();
                 continue;
             }
-            if matches!(self.tcx().kind(ty), TyKind::Array(..) | TyKind::Slice(_)) {
+            if matches!(
+                self.tcx().kind_ref(ty),
+                TyKind::Array(..) | TyKind::Slice(_)
+            ) {
                 break;
             }
             // Or behind a user `Deref`.

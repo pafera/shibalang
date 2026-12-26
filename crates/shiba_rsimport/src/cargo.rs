@@ -43,6 +43,8 @@ pub struct CargoPackage {
     pub features: BTreeMap<String, Vec<String>>,
     /// The optional dependencies each feature turns on itself.
     pub needs: BTreeMap<String, BTreeSet<String>>,
+    /// What is left of `default`, if some of it was turned off.
+    pub defaults: Option<Vec<String>>,
 }
 
 /// A crate root.
@@ -609,6 +611,7 @@ impl Reader<'_> {
             deps,
             features,
             needs,
+            defaults: None,
             name,
         })
     }

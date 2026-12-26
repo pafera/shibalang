@@ -133,7 +133,7 @@ impl Lowerer<'_, '_> {
     /// Evaluate `left bin right` into `dest`, asserting that it cannot
     /// overflow or divide by zero.
     pub(super) fn arith(&mut self, bin: BinOp, left: Operand, right: Operand, ty: Ty, dest: Place) {
-        let integer = matches!(self.tcx().kind(ty), TyKind::Int(_) | TyKind::Uint(_));
+        let integer = matches!(self.tcx().kind_ref(ty), TyKind::Int(_) | TyKind::Uint(_));
         if integer && bin.is_checkable() {
             let pair = self
                 .tcx()
@@ -315,7 +315,7 @@ impl Lowerer<'_, '_> {
             let in_place = resolution.as_ref().is_some_and(|resolution| {
                 self.ctxt
                     .fn_sig(resolution.def)
-                    .is_some_and(|sig| matches!(self.tcx().kind(sig.output), TyKind::Unit))
+                    .is_some_and(|sig| matches!(self.tcx().kind_ref(sig.output), TyKind::Unit))
             });
             if let (Some(resolution), true) = (&resolution, in_place) {
                 // `text += more` on a `String`: `push_str(&mut text, more)`.
@@ -528,7 +528,7 @@ impl Lowerer<'_, '_> {
         }
         // A tuple, struct, enum or slice constant in a mutable place: a copy.
         if let Res::Def(def) = res {
-            let array = matches!(self.tcx().kind(self.ty_of(expr)), TyKind::Array(..));
+            let array = matches!(self.tcx().kind_ref(self.ty_of(expr)), TyKind::Array(..));
             let in_place = !array || self.holds_dyn(*def) || self.holds_closure(*def);
             if in_place && self.const_data(*def) {
                 let place = self.const_data_place(*def, expr);

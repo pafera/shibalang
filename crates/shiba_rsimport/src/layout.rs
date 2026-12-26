@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
+use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
@@ -110,6 +111,8 @@ pub fn build(
             name: plan.name.clone(),
             dir: plan.dir.clone(),
             cargo: package.name.clone(),
+            rust: package.dir.clone(),
+            defaults: package.defaults.clone(),
             edition: package.edition,
             files: plan.modules.len(),
             lines: 0,
@@ -201,7 +204,11 @@ pub fn build(
     out.files = files
         .out
         .into_iter()
-        .map(|(path, contents)| OutFile { path, contents })
+        .map(|(path, contents)| OutFile {
+            copied: files.copied.contains(&path),
+            path,
+            contents,
+        })
         .collect();
     let (types, mut said): (Vec<_>, Vec<_>) = (extensions.into_iter())
         .map(|other| ((other.ty, other.method), other.finding))
@@ -485,60 +492,115 @@ fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
 }
 
 /// Whether the crate in `dir` may give the name `name`: a Rust file of it has the word, or
-/// passes on something from outside, or cannot be read. Links are not followed.
+/// it passes on something from outside, or cannot be read. Links are not followed.
 fn mentions(dir: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return true;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            return true;
-        };
-        if kind.is_dir() {
-            return entry.file_name() != "target" && mentions(&path, name);
-        }
-        if kind.is_symlink() {
-            return true;
-        }
-        if path.extension().is_none_or(|end| end != "rs") {
-            return false;
-        }
-        if !kind.is_file() {
-            return true;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return true;
-        };
-        let word = |c: char| c == '_' || c.is_alphanumeric();
-        // The last two may bring in a file from elsewhere.
-        text.split(|c| !word(c))
-            .any(|one| one == name || one == "include" || one == "path" && text.contains("#[path"))
-            || tree::parse(&text, syn::parse_file).map_or(true, |file| passes_on(&file.items))
-    })
+    let mut passed = Passed::default();
+    passed.dir(dir, name, true).is_none() || passed.on()
 }
 
-/// Whether one of `items` is a `use` that others see and that does not start at a module there,
-/// or a public `extern crate`.
-fn passes_on(items: &[syn::Item]) -> bool {
-    let own = |head: &String| {
-        ["crate", "self", "super"].contains(&head.as_str())
-            || (items.iter()).any(|item| matches!(item, syn::Item::Mod(one) if one.ident == *head))
-    };
-    items.iter().any(|item| match item {
-        syn::Item::ExternCrate(item) => !matches!(item.vis, syn::Visibility::Inherited),
-        syn::Item::Use(item) => {
-            item.leading_colon.is_some()
-                || crate::names::leaves(&item.tree).iter().any(|leaf| {
-                    (leaf.glob || !matches!(item.vis, syn::Visibility::Inherited))
-                        && leaf.path.first().is_none_or(|head| !own(head))
-                })
+/// What the `use`s of a crate bring in.
+#[derive(Default)]
+struct Passed {
+    /// Names for something of another crate.
+    taken: BTreeSet<String>,
+    /// Those that start in the crate itself, and whether others may see what they bring.
+    own: Vec<(crate::names::Leaf, bool)>,
+}
+
+impl Passed {
+    /// `None` when the crate may give `name`, whatever else it has.
+    fn dir(&mut self, dir: &Path, name: &str, root: bool) -> Option<()> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let (path, kind) = (entry.path(), entry.file_type().ok()?);
+            if kind.is_dir() {
+                if !root || entry.file_name() != "target" {
+                    self.dir(&path, name, false)?;
+                }
+            } else if kind.is_symlink() {
+                return None;
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                let text = (kind.is_file())
+                    .then(|| std::fs::read_to_string(&path).ok())
+                    .flatten()?;
+                let word = |c: char| c == '_' || c.is_alphanumeric();
+                // `include!` brings in a file from elsewhere.
+                if (text.split(|c| !word(c))).any(|one| one == name || one == "include") {
+                    return None;
+                }
+                // Not `tree::parse`: the spans of the files parsed before are still used.
+                self.items(&syn::parse_file(&text).ok()?.items)?;
+            }
         }
-        syn::Item::Mod(item) => (item.content.as_ref()).is_some_and(|(_, items)| passes_on(items)),
-        // What it makes is not known.
-        syn::Item::Macro(item) => item.ident.is_none(),
-        _ => false,
-    })
+        Some(())
+    }
+
+    fn items(&mut self, items: &[syn::Item]) -> Option<()> {
+        let own = |head: &String| {
+            ["crate", "self", "super"].contains(&head.as_str())
+                || (items.iter())
+                    .any(|item| matches!(item, syn::Item::Mod(one) if one.ident == *head))
+        };
+        let shown = |vis: &syn::Visibility| !matches!(vis, syn::Visibility::Inherited);
+        for item in items {
+            match item {
+                syn::Item::ExternCrate(item) => {
+                    if shown(&item.vis) {
+                        return None;
+                    }
+                    let name = item.rename.as_ref().map_or(&item.ident, |(_, name)| name);
+                    self.taken.insert(name.to_string());
+                }
+                syn::Item::Use(item) => {
+                    for leaf in crate::names::leaves(&item.tree) {
+                        let seen = leaf.glob || shown(&item.vis);
+                        if item.leading_colon.is_none() && leaf.path.first().is_some_and(own) {
+                            self.own.push((leaf, seen));
+                        } else if seen {
+                            return None;
+                        } else {
+                            self.taken.insert(leaf.local().to_string());
+                        }
+                    }
+                }
+                syn::Item::Mod(item) => {
+                    // A file from elsewhere.
+                    if item.attrs.iter().any(|attr| {
+                        attr.path().is_ident("path")
+                            || attr.path().is_ident("cfg_attr")
+                                && attr.to_token_stream().to_string().contains("path")
+                    }) {
+                        return None;
+                    }
+                    if let Some((_, items)) = &item.content {
+                        self.items(items)?;
+                    }
+                }
+                // What it makes is not known.
+                syn::Item::Macro(item) if item.ident.is_none() => return None,
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// Whether something of another crate is passed on by a name the crate has for it.
+    fn on(mut self) -> bool {
+        loop {
+            let before = self.taken.len();
+            for (leaf, seen) in &self.own {
+                if leaf.path.iter().any(|part| self.taken.contains(part)) {
+                    if *seen {
+                        return true;
+                    }
+                    self.taken.insert(leaf.local().to_string());
+                }
+            }
+            if self.taken.len() == before {
+                return false;
+            }
+        }
+    }
 }
 
 /// A shiba package name: lower case, `_` for anything else.
@@ -1239,8 +1301,12 @@ fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
     false
 }
 
+/// What a build of a package runs: no file of the project may take its place.
+const BUILD_SCRIPT: &str = "build.shiba";
+
 fn lower(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    // A Mac's file system takes `ſ` for an `s` too.
+    path.to_string_lossy().to_lowercase().replace('ſ', "s")
 }
 
 /// The files of the output, and what is where.
@@ -1257,6 +1323,8 @@ struct Files<'a> {
     converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>,
     /// Source directories whose contents move, longest first.
     moved: Vec<(PathBuf, PathBuf)>,
+    /// The places of files that are the project's own, unchanged.
+    copied: BTreeSet<PathBuf>,
     /// Where each asset went.
     assets: HashMap<PathBuf, PathBuf>,
     /// What strings name, by the package they are in: it is copied.
@@ -1278,7 +1346,7 @@ impl<'a> Files<'a> {
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut taken = BTreeSet::from(["port.md".to_string(), "port-rest.md".to_string()]);
         for plan in plans {
-            for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE] {
+            for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE, BUILD_SCRIPT] {
                 taken.insert(lower(&plan.dir.join(name)));
             }
             let src = packages[plan.cargo].dir.join("src");
@@ -1318,6 +1386,7 @@ impl<'a> Files<'a> {
             derived: BTreeSet::new(),
             converted,
             moved,
+            copied: BTreeSet::new(),
             assets: HashMap::new(),
             named: BTreeSet::new(),
             taken,
@@ -1327,6 +1396,11 @@ impl<'a> Files<'a> {
 
     fn add(&mut self, path: PathBuf, contents: Vec<u8>) {
         self.out.insert(path, contents);
+    }
+
+    fn copy(&mut self, path: PathBuf, contents: Vec<u8>) {
+        self.copied.insert(path.clone());
+        self.add(path, contents);
     }
 
     /// What a crate's stand-in does otherwise, once for each package.
@@ -1422,7 +1496,13 @@ impl<'a> Files<'a> {
                 let target = (packages.iter()).find(|one| Some(&one.dir) == dep.path.as_ref())?;
                 (called(dep, target) == *head).then_some(target)
             });
-            dep.is_none_or(|dep| mentions(&self.source.join(&dep.dir), name))
+            dep.is_none_or(|dep| {
+                let inside = |lib: &Target| {
+                    lib.path.starts_with(&dep.dir)
+                        && lib.path.extension().is_some_and(|end| end == "rs")
+                };
+                !dep.lib.as_ref().is_some_and(inside) || mentions(&self.source.join(&dep.dir), name)
+            })
         };
         // A build mounts what a used package needs too. Where the name may mean something
         // else in the code, the check reports the clash.
@@ -1667,6 +1747,13 @@ impl<'a> Files<'a> {
             rust: rust.clone(),
             out: own,
             inlined: placed.module.inline.is_some(),
+            root: plan.modules[placed.walk].module.rust.clone(),
+            path: placed
+                .test
+                .iter()
+                .chain(&placed.module.path)
+                .cloned()
+                .collect(),
             names,
             uses,
         });
@@ -1868,7 +1955,7 @@ impl<'a> Files<'a> {
             ));
         }
         self.assets.insert(file, place.clone());
-        self.add(place.clone(), contents);
+        self.copy(place.clone(), contents);
         Some(place)
     }
 
@@ -1959,6 +2046,14 @@ impl<'a> Files<'a> {
             };
             // An `include_str!` may have put it there.
             if !self.taken.insert(lower(&place)) {
+                let name = place.file_name().unwrap_or_default();
+                if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(&file) {
+                    let text = format!(
+                        "`{}` was not copied: a build runs a file of that name",
+                        slashed(&file)
+                    );
+                    self.finding(rust, line, text);
+                }
                 continue;
             }
             if let Ok(contents) = std::fs::read(self.source.join(&file)) {
@@ -1971,7 +2066,7 @@ impl<'a> Files<'a> {
                     self.findings.push(found);
                 }
                 self.assets.entry(file).or_insert_with(|| place.clone());
-                self.add(place, contents);
+                self.copy(place, contents);
             }
         }
     }

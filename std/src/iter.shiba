@@ -16,6 +16,7 @@ pub use std::iter_ext::FlatMap
 pub use std::iter_ext::Flatten
 pub use std::iter_ext::FromIterator
 pub use std::iter_ext::Fuse
+pub use std::iter_ext::FusedIterator
 pub use std::iter_ext::Inspect
 pub use std::iter_ext::Map
 pub use std::iter_ext::MapWhile

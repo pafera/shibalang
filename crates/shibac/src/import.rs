@@ -2,22 +2,24 @@
 
 use std::fmt::Write;
 use std::fs;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 use shiba_diag::ErrorSink;
 use shiba_pkg::{resolve_in, Locked, ResolveOptions};
-use shiba_rsimport::{Imported, Kind, Options, Package};
+use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
 use shiba_span::SourceMap;
 
 use crate::cli::Globals;
 use crate::context::default_std;
+use crate::import_tests::{self, Results};
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
 use crate::settle;
 
 /// `shibac import`.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub fn import(
     globals: &Globals,
     source: &Path,
@@ -27,6 +29,7 @@ pub fn import(
     fix: bool,
     check: bool,
     macros: bool,
+    tests: bool,
 ) -> Report {
     let (source, dest) = match places(source, dest) {
         Ok(places) => places,
@@ -67,7 +70,7 @@ pub fn import(
     let mut staging = dest.clone().into_os_string();
     staging.push(format!(".import-{}", std::process::id()));
     let staging = PathBuf::from(staging);
-    let written = write(&staging, &imported, std)
+    let written = write(&staging, &mut imported, std)
         .and_then(|()| match resolve(&staging, &imported.packages) {
             // What such a package needs may be missing here: the check says so.
             Err(_) if imported.linked => Ok(()),
@@ -86,6 +89,7 @@ pub fn import(
             &dest,
             &imported,
             &port::unchecked(&imported, "`--no-check`"),
+            None,
         );
     }
     // A compiler crash from here on leaves a whole project.
@@ -94,10 +98,17 @@ pub fn import(
     own.scripts_in = (!macros).then_some(options.bundled);
     let checked = port::check(&dest, &imported, &own, fix);
     settle::settle(&dest, &mut imported, &checked);
-    if let Err(why) = write_port(&dest, &imported, Some(&checked), std) {
+    if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
         return Report::internal(why.text);
     }
-    report(&dest, &imported, &checked)
+    let ran =
+        tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
+    if ran.is_some() {
+        if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
+            return Report::internal(why.text);
+        }
+    }
+    report(&dest, &imported, &checked, ran.as_ref())
 }
 
 /// Both directories, canonical, once they are fit to use.
@@ -175,12 +186,15 @@ fn failure(path: &Path, why: impl std::fmt::Display) -> Failure {
     }
 }
 
-fn write(staging: &Path, imported: &Imported, std: Option<&Path>) -> Result<(), Failure> {
+fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<(), Failure> {
     fs::create_dir(staging).map_err(|why| Failure {
         foreign: true,
         ..failure(staging, why)
     })?;
-    for file in &imported.files {
+    // Copied files last: one may have a name that the file system takes for a new file's.
+    let (rest, first): (Vec<_>, Vec<_>) = (imported.files.iter()).partition(|file| file.copied);
+    let mut same = Vec::new();
+    for file in first.into_iter().chain(rest) {
         let plain = file
             .path
             .components()
@@ -192,9 +206,39 @@ fn write(staging: &Path, imported: &Imported, std: Option<&Path>) -> Result<(), 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
         }
-        fs::write(&path, &file.contents).map_err(|why| failure(&path, why))?;
+        let made = fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents));
+        match made {
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {
+                if !fs::read(&path).is_ok_and(|there| there == file.contents) {
+                    same.push(file.path.clone());
+                }
+            }
+            made => made.map_err(|why| failure(&path, why))?,
+        }
     }
-    write_port(staging, imported, None, std)
+    // The importer makes none, so it is a file of the project under some name for it.
+    for package in &imported.packages {
+        let script = package.dir.join(shiba_driver::BUILD_SCRIPT);
+        let path = staging.join(&script);
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|why| failure(&path, why))?;
+            same.push(script);
+        }
+    }
+    for path in same {
+        let text = format!(
+            "`{}` was not copied: a file of the new project has that name, or a build would run it",
+            path.display()
+        );
+        imported.findings.push(Finding {
+            kind: Kind::NotConverted,
+            file: path,
+            line: 0,
+            text,
+            within: None,
+        });
+    }
+    write_port(staging, imported, None, std, None)
 }
 
 fn write_port(
@@ -202,8 +246,9 @@ fn write_port(
     imported: &Imported,
     checked: Option<&[Checked]>,
     std: Option<&Path>,
+    ran: Option<&Results>,
 ) -> Result<(), Failure> {
-    let text = port::write(root, imported, checked, std);
+    let text = port::write(root, imported, checked, std, ran);
     let port = root.join("PORT.md");
     fs::write(&port, text.port).map_err(|why| failure(&port, why))?;
     let rest = root.join(port::REST);
@@ -243,7 +288,7 @@ fn install(staging: &Path, dest: &Path) -> Result<(), Failure> {
     fs::rename(staging, dest).map_err(|why| failure(dest, why))
 }
 
-fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
+fn report(dest: &Path, imported: &Imported, checked: &[Checked], ran: Option<&Results>) -> Report {
     let mut report = Report::new();
     let mut text = String::new();
     let mut total = 0;
@@ -267,6 +312,11 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
             text,
             "crates outside the project were left out: `{flags}` uses them too"
         );
+    }
+    if let Some(ran) = ran {
+        let _ = writeln!(text, "tests: {}", ran.summary);
+    } else if imported.packages.iter().any(|package| package.tests > 0) {
+        let _ = writeln!(text, "{}", port::RUN_TESTS);
     }
     let _ = writeln!(
         text,
@@ -352,6 +402,7 @@ fn report(dest: &Path, imported: &Imported, checked: &[Checked]) -> Report {
         "findings": findings,
         "errors": checked.iter().any(|checked| checked.failed.is_none()).then_some(total),
         "causes": causes,
+        "tests": ran.map(|ran| &ran.data),
     });
     report
 }

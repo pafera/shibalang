@@ -11,6 +11,7 @@ use crate::context::{self, Context};
 use crate::daemon;
 use crate::harness;
 use crate::import;
+use crate::import_tests;
 use crate::lsp;
 use crate::report::{Rendered, Report};
 use crate::targets;
@@ -291,6 +292,13 @@ pub enum Command {
         /// runs code of the project, and may download what that depends on.
         #[arg(long = "run-macros")]
         run_macros: bool,
+        /// Run the project's tests with cargo and the new ones with `shibac test`,
+        /// and list the differences in `PORT.md`. This runs code of the project,
+        /// and may download what that depends on. The Rust tests run in a copy,
+        /// but directories of `--with` that the project does not use are links in
+        /// it, so a test may write there. The shiba tests run in `DEST` itself.
+        #[arg(long = "run-tests", conflicts_with = "no_check")]
+        run_tests: bool,
     },
     /// Compile the package.
     Build {
@@ -547,6 +555,16 @@ pub enum TargetCommand {
 /// command line clap rejects still gets a JSON envelope.
 #[must_use]
 pub fn start() -> u8 {
+    // Not a command: only cargo calls this.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|first| first == import_tests::RUNNER)
+    {
+        if let (Some(dir), Some(program)) = (args.next(), args.next()) {
+            return import_tests::runner(Path::new(&dir), &program);
+        }
+    }
     match Cli::try_parse() {
         Ok(mut cli) => {
             // `lsp` merges the env itself: an initializationOptions dir sits between.
@@ -685,6 +703,7 @@ pub fn run(cli: Cli) -> u8 {
             no_fix,
             no_check,
             run_macros,
+            run_tests,
         } => (
             "import",
             import::import(
@@ -696,6 +715,7 @@ pub fn run(cli: Cli) -> u8 {
                 !*no_fix,
                 !*no_check,
                 *run_macros,
+                *run_tests,
             ),
         ),
         Command::Build {

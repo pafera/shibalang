@@ -48,7 +48,7 @@ impl Checker<'_, '_> {
         let Some(sig) = self.ctxt.fn_sig(callee) else {
             return;
         };
-        if !matches!(self.tcx().kind(sig.output), TyKind::Param(..)) {
+        if !matches!(self.tcx().kind_ref(sig.output), TyKind::Param(..)) {
             return;
         }
         // Only a parameter whose `Fn*` bound returns that very `R` (not a
@@ -151,7 +151,7 @@ impl Checker<'_, '_> {
                     // noise that trains the reader to ignore it. `W0004`
                     // (`#[must_use]`, e.g. `Result`) applies everywhere.
                     let mut warned = self.check_discarded(tail, natural);
-                    if matches!(self.tcx().kind(resolved), TyKind::Infer(_)) {
+                    if matches!(self.tcx().kind_ref(resolved), TyKind::Infer(_)) {
                         // Only the use can tell: `()`, if nothing else does.
                         self.open_units.push(natural);
                         warned = true;
@@ -220,7 +220,11 @@ impl Checker<'_, '_> {
                 ty
             }
             None => match last {
-                Some(ty) if matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Never) => ty,
+                Some(ty)
+                    if matches!(self.tcx().kind_ref(self.infcx.resolve(ty)), TyKind::Never) =>
+                {
+                    ty
+                }
                 _ => self.unit(),
             },
         };
@@ -454,10 +458,12 @@ impl Checker<'_, '_> {
             self.results.ref_coerced_from.insert(key, natural);
         }
         if matches!(
-            self.tcx().kind(self.infcx.resolve(natural)),
+            self.tcx().kind_ref(self.infcx.resolve(natural)),
             TyKind::FnDef(..) | TyKind::Closure(..)
-        ) && matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::FnPtr(..))
-        {
+        ) && matches!(
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
+            TyKind::FnPtr(..)
+        ) {
             let key = self.hir(expr.id);
             self.results.reified_from.insert(key, natural);
         }
@@ -768,7 +774,7 @@ impl Checker<'_, '_> {
                 self.qualified.clear();
                 let ty = self.res_ty(*res, args, expr.span);
                 let written = std::mem::take(&mut self.qualified);
-                if !written.is_empty() && matches!(self.tcx().kind(ty), TyKind::FnDef(..)) {
+                if !written.is_empty() && matches!(self.tcx().kind_ref(ty), TyKind::FnDef(..)) {
                     self.user_paths.push((self.hir(expr.id), written));
                 }
                 ty
@@ -817,7 +823,7 @@ impl Checker<'_, '_> {
                         match self.tcx().kind(self.infcx.resolve(ty)) {
                             TyKind::Ref(_, _, pointee) => {
                                 if matches!(
-                                    self.tcx().kind(self.infcx.resolve(pointee)),
+                                    self.tcx().kind_ref(self.infcx.resolve(pointee)),
                                     TyKind::Infer(_)
                                 ) {
                                     Some(pointee)

@@ -188,8 +188,8 @@ pub fn match_ty(
     bindings: &mut [Option<Ty>],
 ) -> bool {
     let tcx = ctxt.tcx();
-    match (tcx.kind(pattern), tcx.kind(actual)) {
-        (TyKind::Param(index, _), _) => match bindings.get_mut(index as usize) {
+    match (tcx.kind_ref(pattern), tcx.kind_ref(actual)) {
+        (&TyKind::Param(index, _), _) => match bindings.get_mut(index as usize) {
             Some(slot) => match *slot {
                 None => {
                     *slot = Some(actual);
@@ -199,21 +199,19 @@ pub fn match_ty(
             },
             None => false,
         },
-        (TyKind::Adt(a, sa), TyKind::Adt(b, sb)) => {
-            a == b && match_substs(ctxt, &sa, &sb, bindings)
-        }
+        (TyKind::Adt(a, sa), TyKind::Adt(b, sb)) => a == b && match_substs(ctxt, sa, sb, bindings),
         (TyKind::Opaque(a, i, sa), TyKind::Opaque(b, j, sb)) => {
-            (a, i) == (b, j) && match_substs(ctxt, &sa, &sb, bindings)
+            (a, i) == (b, j) && match_substs(ctxt, sa, sb, bindings)
         }
-        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => match_tys(ctxt, &xs, &ys, bindings),
-        (TyKind::Array(x, n), TyKind::Array(y, m)) => {
+        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => match_tys(ctxt, xs, ys, bindings),
+        (&TyKind::Array(x, n), &TyKind::Array(y, m)) => {
             match_ty(ctxt, n, m, bindings) && match_ty(ctxt, x, y, bindings)
         }
-        (TyKind::Slice(x), TyKind::Slice(y)) => match_ty(ctxt, x, y, bindings),
-        (TyKind::Ref(_, ma, x), TyKind::Ref(_, mb, y)) => {
+        (&TyKind::Slice(x), &TyKind::Slice(y)) => match_ty(ctxt, x, y, bindings),
+        (&TyKind::Ref(_, ma, x), &TyKind::Ref(_, mb, y)) => {
             ma == mb && match_ty(ctxt, x, y, bindings)
         }
-        (TyKind::Ptr(ma, x), TyKind::Ptr(mb, y)) => ma == mb && match_ty(ctxt, x, y, bindings),
+        (&TyKind::Ptr(ma, x), &TyKind::Ptr(mb, y)) => ma == mb && match_ty(ctxt, x, y, bindings),
         (TyKind::FnPtr(ins_a, out_a), TyKind::FnPtr(ins_b, out_b)) => {
             // A higher-ranked `fn(&str) -> &str` (`for<'x>`) is not the
             // instance `fn(&'a str) -> &'a str`, nor `fn(&'static str)`. The
@@ -231,7 +229,7 @@ pub fn match_ty(
             if captures_late_bound(ctxt, pattern, actual) {
                 return false;
             }
-            match_tys(ctxt, &ins_a, &ins_b, bindings) && match_ty(ctxt, out_a, out_b, bindings)
+            match_tys(ctxt, ins_a, ins_b, bindings) && match_ty(ctxt, *out_a, *out_b, bindings)
         }
         (TyKind::Error | TyKind::Infer(_), _) | (_, TyKind::Error | TyKind::Infer(_)) => true,
         // A `dyn`'s region is borrowck's, as a reference's is.
@@ -279,9 +277,9 @@ fn captures_late_bound(ctxt: &GlobalCtxt<'_>, pattern: Ty, actual: Ty) -> bool {
         .copied()
         .zip(ins_a.iter().copied())
         .chain(std::iter::once((out_p, out_a)));
-    pairs
-        .into_iter()
-        .any(|(pattern, actual)| matches!(tcx.kind(pattern), TyKind::Param(..)) && bound(actual))
+    pairs.into_iter().any(|(pattern, actual)| {
+        matches!(tcx.kind_ref(pattern), TyKind::Param(..)) && bound(actual)
+    })
 }
 
 /// Whether two types bind their regions differently — the same number
@@ -374,7 +372,7 @@ fn same_ignoring_regions(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
     use crate::impls::Erase;
     let tcx = ctxt.tcx();
     // A variable still to be inferred (`&1`'s integer) matches anything.
-    let open = |ty: Ty| matches!(tcx.kind(ty), TyKind::Infer(_) | TyKind::Error);
+    let open = |ty: Ty| matches!(tcx.kind_ref(ty), TyKind::Infer(_) | TyKind::Error);
     if a == b || open(a) || open(b) || Erase.fold_ty(tcx, a) == Erase.fold_ty(tcx, b) {
         return true;
     }
@@ -386,15 +384,15 @@ fn same_ignoring_regions(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
     let same = |x: Ty, y: Ty| same_ignoring_regions(ctxt, x, y);
     let all =
         |xs: &[Ty], ys: &[Ty]| xs.len() == ys.len() && xs.iter().zip(ys).all(|(&x, &y)| same(x, y));
-    match (tcx.kind(a), tcx.kind(b)) {
+    match (tcx.kind_ref(a), tcx.kind_ref(b)) {
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
             x == y && all(&xs.tys().collect::<Vec<_>>(), &ys.tys().collect::<Vec<_>>())
         }
-        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => all(&xs, &ys),
-        (TyKind::Array(x, n), TyKind::Array(y, m)) => same(n, m) && same(x, y),
-        (TyKind::Slice(x), TyKind::Slice(y)) => same(x, y),
-        (TyKind::Ref(_, ma, x), TyKind::Ref(_, mb, y)) => ma == mb && same(x, y),
-        (TyKind::Ptr(ma, x), TyKind::Ptr(mb, y)) => ma == mb && same(x, y),
+        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => all(xs, ys),
+        (&TyKind::Array(x, n), &TyKind::Array(y, m)) => same(n, m) && same(x, y),
+        (&TyKind::Slice(x), &TyKind::Slice(y)) => same(x, y),
+        (&TyKind::Ref(_, ma, x), &TyKind::Ref(_, mb, y)) => ma == mb && same(x, y),
+        (&TyKind::Ptr(ma, x), &TyKind::Ptr(mb, y)) => ma == mb && same(x, y),
         _ => false,
     }
 }
@@ -413,8 +411,8 @@ fn match_substs(
     actual: &Substs,
     bindings: &mut [Option<Ty>],
 ) -> bool {
-    let (xs, ys): (Vec<_>, Vec<_>) = (pattern.tys().collect(), actual.tys().collect());
-    match_tys(ctxt, &xs, &ys, bindings)
+    pattern.tys().count() == actual.tys().count()
+        && (pattern.tys().zip(actual.tys())).all(|(x, y)| match_ty(ctxt, x, y, bindings))
 }
 
 /// The name of the trait a binary operator is defined by.

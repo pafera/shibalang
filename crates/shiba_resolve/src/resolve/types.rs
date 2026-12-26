@@ -656,8 +656,13 @@ impl Resolver<'_> {
     }
 
     /// Allocate a definition for an item written inside a block, which
-    /// [`crate::collect`] does not reach.
-    pub(super) fn alloc_item(&mut self, parent: DefId, item: &ast::Item) -> Option<DefId> {
+    /// [`crate::collect`] does not reach. The parser gave `attrs` to its statement.
+    pub(super) fn alloc_item(
+        &mut self,
+        parent: DefId,
+        item: &ast::Item,
+        attrs: &[ast::Attr],
+    ) -> Option<DefId> {
         let (kind, name) = match &item.kind {
             ast::ItemKind::Fn(decl) => (DefKind::Fn, decl.name.name),
             ast::ItemKind::Struct(decl) => (DefKind::Struct, decl.name.name),
@@ -673,7 +678,11 @@ impl Resolver<'_> {
             parent: Some(parent),
             vis: item.vis,
             span: item.span,
-            attrs: item.attrs.clone(),
+            // As in Rust, a test in a function never runs.
+            attrs: (attrs.iter().chain(&item.attrs))
+                .filter(|attr| attr.name.name.as_str() != "test")
+                .cloned()
+                .collect(),
         });
         let mut generics = None;
         match &item.kind {

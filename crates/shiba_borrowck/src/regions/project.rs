@@ -242,7 +242,7 @@ impl Build<'_, '_> {
                     let (of, found) = (binding.bound.self_ty, binding.value);
                     // `V::View<'static>: Iterator<Item = &'static str>` says nothing
                     // of another `V::View<'x>`.
-                    if matches!(tcx.kind(self_ty), TyKind::Projection { .. }) {
+                    if matches!(tcx.kind_ref(self_ty), TyKind::Projection { .. }) {
                         let of = self.own(of);
                         self.eq(self_ty, of);
                     }
@@ -287,7 +287,9 @@ impl Build<'_, '_> {
         // is the answer, not a gap.
         // A `dyn` is the spec's `Object` carve-out (`holds` answers it), and a
         // rigid head has no impl to select yet: neither is a gap.
-        if found.is_none() && !rigid(tcx, self_ty) && !matches!(tcx.kind(self_ty), TyKind::Dyn(..))
+        if found.is_none()
+            && !rigid(tcx, self_ty)
+            && !matches!(tcx.kind_ref(self_ty), TyKind::Dyn(..))
         {
             self.gap();
         }

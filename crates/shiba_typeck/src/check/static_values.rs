@@ -143,7 +143,7 @@ impl Checker<'_, '_> {
         let lends = |ty: Ty| {
             let mut parts = vec![self.infcx.resolve(ty)];
             while let Some(ty) = parts.pop() {
-                if matches!(self.tcx().kind(ty), TyKind::Ref(_, Mutability::Mut, _)) {
+                if matches!(self.tcx().kind_ref(ty), TyKind::Ref(_, Mutability::Mut, _)) {
                     return true;
                 }
                 parts.extend(ty.walk(self.tcx()));
@@ -219,7 +219,7 @@ impl Checker<'_, '_> {
                     TyKind::Ref(_, _, on) => {
                         place(receiver)
                             || !matches!(
-                                self.tcx().kind(self.infcx.resolve(on)),
+                                self.tcx().kind_ref(self.infcx.resolve(on)),
                                 TyKind::Ref(..) | TyKind::Param(..)
                             ) && self.is_shared(receiver)
                                 && from(receiver)
@@ -236,7 +236,7 @@ impl Checker<'_, '_> {
     fn is_shared(&self, expr: &HirExpr) -> bool {
         (self.results.expr(self.hir(expr.id))).is_some_and(|ty| {
             matches!(
-                self.tcx().kind(self.infcx.resolve(ty)),
+                self.tcx().kind_ref(self.infcx.resolve(ty)),
                 TyKind::Ref(_, Mutability::Not, _)
             )
         })

@@ -220,6 +220,8 @@ pub extern "c" fn add(a: i32, b: i32) -> i32 { a + b }
 
 `shibac build --lib-type cdylib` writes a shared library and a C header, `<name>.h`. A `cdylib` or `staticlib` keeps every non-generic `#[unsafe_no_mangle]` function, called or not; an executable keeps only the ones it reaches. `--emit python` also writes a Python module based on `ctypes`, and `--emit rust` a `-sys` crate. A C program that links a `staticlib` names it before the runtime, `libshiba_rt.a`: in the other order a panic may abort without its drops.
 
+Only `#[export]` and `#[unsafe_no_mangle]` give a plain name; `extern "c"` alone does not, nor does either on a generic function or a trait's own method (`W0012`, and `E0601` for `#[export]`). Two items with one plain name are `E0404`; `main` is the plain name of the root module's `fn main`, also in a library.
+
 Only `#[repr(c)]` types, primitives, raw pointers, and `extern "c" fn` pointers may cross an `export` boundary (`E0601`).
 
 ### 8.7 ABI

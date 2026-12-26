@@ -55,7 +55,7 @@ impl Build<'_, '_> {
                 }
             }
             Rvalue::BinOp(_, left, _) => {
-                if matches!(tcx.kind(want), TyKind::Ptr(..)) {
+                if matches!(tcx.kind_ref(want), TyKind::Ptr(..)) {
                     let have = self.operand_ty(left);
                     self.sub(have, want);
                 }
@@ -66,7 +66,7 @@ impl Build<'_, '_> {
                 // a vtable is for.
                 let free = match (tcx.kind(have), tcx.kind(want)) {
                     (TyKind::Ptr(..), TyKind::Ptr(_, to)) if *kind == CastKind::PtrToPtr => {
-                        !matches!(tcx.kind(to), TyKind::Dyn(..))
+                        !matches!(tcx.kind_ref(to), TyKind::Dyn(..))
                     }
                     _ => false,
                 };
