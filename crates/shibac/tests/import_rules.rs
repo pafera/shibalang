@@ -2103,6 +2103,66 @@ pub fn named(input: TokenStream) -> TokenStream {
     assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
 }
 
+/// R48: `include!` of the project's own code, and of what its build script writes.
+#[test]
+fn included_code_is_pasted() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"1.2.3\"\nedition = \"2021\"\n\
+             [features]\ndefault = [\"extra-one\"]\nextra-one = []\n",
+        ),
+        ("rs/words.txt", "one\ntwo\n"),
+        (
+            "rs/build.rs",
+            r#"use std::{env, fs, path::Path};
+fn main() {
+    let out = env::var("OUT_DIR").unwrap();
+    let words = fs::read_to_string("words.txt").unwrap();
+    let mut text = String::from("/// Made.\npub static WORDS: &[&str] = &[\n");
+    for word in words.lines() { text.push_str(&format!("    {word:?},\n")); }
+    text.push_str("];\n");
+    fs::write(Path::new(&out).join("words.rs"), text).unwrap();
+    let on = env::var("CARGO_FEATURE_EXTRA_ONE").is_ok();
+    let version = env::var("CARGO_PKG_VERSION_MINOR").unwrap();
+    fs::write(Path::new(&out).join("value.rs"), format!("({on}, {version}) // end")).unwrap();
+    fs::write(Path::new(&out).join("note.txt"), "a \"note\"\n").unwrap();
+    println!("cargo:rerun-if-changed=words.txt");
+}
+"#,
+        ),
+        ("rs/src/more.in", "pub fn twice(n: i32) -> i32 { n * 2 }\n"),
+        (
+            "rs/src/main.rs",
+            r#"mod made { include!(concat!(env!("OUT_DIR"), "/words.rs")); }
+include!("more.in");
+const NOTE: &str = include_str!(concat!(env!("OUT_DIR"), "/note.txt"));
+fn main() {
+    let value: (bool, i32) = include!(concat!(env!("OUT_DIR"), "/value.rs"));
+    println!("{:?} {value:?} {} {NOTE:?}", made::WORDS, twice(4));
+}
+"#,
+        ),
+    ]);
+    let port = |args: &[&str], out: &str| {
+        let args = [&["import"], args, &["rs", out]].concat();
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        std::fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read PORT.md")
+    };
+    let text = port(&["--no-check"], "plain");
+    assert!(
+        text.contains("`words.rs` is written by `build.rs`"),
+        "{text}"
+    );
+    let text = port(&["--run-macros"], "out");
+    assert!(text.contains("this is what `build.rs` wrote"), "{text}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let rust = "[\"one\", \"two\"] (true, 2) 8 \"a \\\"note\\\"\\n\"\n";
+    assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
 /// R33: labelled blocks and what else has another spelling.
 #[test]
 fn forms_with_another_spelling_mean_the_same() {

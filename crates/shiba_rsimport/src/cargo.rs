@@ -37,6 +37,8 @@ pub struct CargoPackage {
     pub bins: Vec<Target>,
     /// Integration tests: each a crate of its own.
     pub tests: Vec<Target>,
+    /// Its build script.
+    pub script: Option<PathBuf>,
     pub deps: Vec<Dep>,
     pub features: BTreeMap<String, Vec<String>>,
     /// The optional dependencies each feature turns on itself.
@@ -583,7 +585,13 @@ impl Reader<'_> {
                 ));
             }
         }
-        self.left_out(dir, package, &table, findings);
+        let script = match package.get("build") {
+            Some(Value::String(path)) => Some(dir.join(path)),
+            Some(Value::Boolean(false)) => None,
+            _ => Some(dir.join("build.rs")),
+        };
+        let script = script.filter(|script| self.source.join(script).is_file());
+        self.left_out(dir, script.as_deref(), &table, findings);
         Ok(CargoPackage {
             dir: dir.to_path_buf(),
             workspace: self.base.to_path_buf(),
@@ -597,6 +605,7 @@ impl Reader<'_> {
             macros,
             bins,
             tests: self.found(dir, &table, "test", "tests"),
+            script,
             deps,
             features,
             needs,
@@ -746,19 +755,20 @@ impl Reader<'_> {
     }
 
     /// Findings for the targets an import does not convert.
-    fn left_out(&self, dir: &Path, package: &Table, table: &Table, findings: &mut Vec<Finding>) {
+    fn left_out(
+        &self,
+        dir: &Path,
+        script: Option<&Path>,
+        table: &Table,
+        findings: &mut Vec<Finding>,
+    ) {
         let mut left = |path: PathBuf, text: String| {
             findings.push(Finding::new(Kind::NotConverted, &path, 0, text));
         };
-        let script = match package.get("build") {
-            Some(Value::String(path)) => Some(dir.join(path)),
-            Some(Value::Boolean(false)) => None,
-            _ => Some(dir.join("build.rs")),
-        };
         if let Some(script) = script {
-            if let Ok(text) = std::fs::read_to_string(self.source.join(&script)) {
+            if let Ok(text) = std::fs::read_to_string(self.source.join(script)) {
                 left(
-                    script,
+                    script.to_path_buf(),
                     format!("build script, {} lines", text.lines().count()),
                 );
             }

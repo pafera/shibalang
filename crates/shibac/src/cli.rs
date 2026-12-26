@@ -286,7 +286,8 @@ pub enum Command {
         /// Do not check the new packages, nor fix them: `PORT.md` then has no errors in it.
         #[arg(long = "no-check", conflicts_with = "fix")]
         no_check: bool,
-        /// Build the project's own derive macros with cargo and run them. This
+        /// Build the project's own derive macros with cargo and run them, and the
+        /// build scripts whose files the code includes. This
         /// runs code of the project, and may download what that depends on.
         #[arg(long = "run-macros")]
         run_macros: bool,

@@ -7,6 +7,7 @@ mod axum;
 mod behaviour;
 mod blocks;
 mod bounds;
+mod builds;
 mod calls;
 mod cargo;
 mod comments;
@@ -55,6 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
+pub use builds::{BuildScript, Builder};
 pub use cargo::Unmapped;
 pub use comments::code_only;
 pub use deps::{table, Changed, Entry};
@@ -77,6 +79,8 @@ pub struct Options {
     pub dest: PathBuf,
     /// Runs the project's own derive macros; `None` leaves them.
     pub macros: Option<Runner>,
+    /// Runs the build scripts whose files the code includes; `None` leaves them.
+    pub builds: Option<Builder>,
 }
 
 /// Everything an import produces. Paths are relative to the destination.
@@ -236,6 +240,13 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let linked = deps.any(|dep| dep.shiba.is_some());
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
+    builds::run(
+        source,
+        &project.packages,
+        options.builds,
+        &mut expanded,
+        &mut findings,
+    );
     derives::run(
         source,
         &mut project,

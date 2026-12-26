@@ -50,6 +50,7 @@ pub fn import(
         with,
         dest: dest.clone(),
         macros: macros.then_some(crate::import_macros::run),
+        builds: macros.then_some(crate::import_macros::build),
     };
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,
