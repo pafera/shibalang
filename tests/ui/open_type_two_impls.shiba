@@ -1,0 +1,32 @@
+// An impl for every type is one of the impls that fit, so nothing decides the open type.
+use std::fmt::Display
+
+trait Conv<T> {
+    fn conv(&self) -> T
+}
+
+struct A
+
+impl Conv<u8> for A {
+    fn conv(&self) -> u8 {
+        1
+    }
+}
+
+impl<X> Conv<String> for X {
+    fn conv(&self) -> String {
+        "blanket".to_string()
+    }
+}
+
+fn go<X, T>(x: X) where X: Conv<T>, T: Display {
+    println("{}", x.conv())
+}
+
+fn main() {
+    go(A)
+//~ E0722 27:5
+    let b: Box<u8> = Box::from("5".parse().unwrap())
+//~ E0722 29:22
+    println("{b}")
+}

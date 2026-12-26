@@ -1491,28 +1491,50 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             .is_some_and(|predicate| self.select(&predicate, param_env).is_ok())
     }
 
+    /// What the parameters of the impl `id` with this `head` are if `obligation`, with what is
+    /// open in it, can be of that impl.
+    pub(crate) fn header_fits(
+        &self,
+        id: DefId,
+        head: &TraitRef,
+        obligation: &TraitRef,
+    ) -> Option<Vec<Option<Ty>>> {
+        let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
+        let have = std::iter::once(head.self_ty).chain(head.substs.tys());
+        let want = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+        let fits = have.zip(want).all(|(have, want)| {
+            !self.literal_clash(have, want) && probe::match_ty(self.ctxt, have, want, &mut bindings)
+        });
+        fits.then_some(bindings)
+    }
+
     /// `predicate` with its unbound literal variables at their defaults
     /// (`i64`, `f64`); `None` when it has none.
     pub(crate) fn at_default(&self, predicate: &TraitRef) -> Option<TraitRef> {
-        struct Default<'s, 'a, 'pkg>(&'s InferCtxt<'a, 'pkg>, bool);
+        self.with_ints(predicate, IntTy::I64)
+    }
+
+    /// [`Self::at_default`] with integers as `int`.
+    pub(crate) fn with_ints(&self, predicate: &TraitRef, int: IntTy) -> Option<TraitRef> {
+        struct Default<'s, 'a, 'pkg>(&'s InferCtxt<'a, 'pkg>, IntTy, bool);
         impl Folder for Default<'_, '_, '_> {
             fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
                 match self.0.var_kind_of(ty) {
                     Some(VarKind::Int) => {
-                        self.1 = true;
-                        tcx.int(IntTy::I64)
+                        self.2 = true;
+                        tcx.int(self.1)
                     }
                     Some(VarKind::Float) => {
-                        self.1 = true;
+                        self.2 = true;
                         tcx.float(FloatTy::F64)
                     }
                     _ => shiba_types::fold_ty(self, tcx, self.0.resolve(ty)),
                 }
             }
         }
-        let mut folder = Default(self.infcx, false);
+        let mut folder = Default(self.infcx, int, false);
         let defaulted = folder.fold_trait_ref(self.tcx(), predicate.clone());
-        folder.1.then_some(defaulted)
+        folder.2.then_some(defaulted)
     }
 
     /// Whether an integer or float literal variable in `actual` sits where
@@ -1530,7 +1552,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 | TyKind::Array(..)
                 | TyKind::Str
                 | TyKind::Char
-                | TyKind::Bool,
+                | TyKind::Bool
+                | TyKind::Ptr(..)
+                | TyKind::FnPtr(..)
+                | TyKind::Dyn(..),
                 TyKind::Infer(_),
             ) => matches!(
                 self.infcx.var_kind_of(actual),
@@ -1542,7 +1567,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             (TyKind::Int(_) | TyKind::Uint(_), TyKind::Infer(_)) => {
                 self.infcx.var_kind_of(actual) == Some(VarKind::Float)
             }
-            (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y)) => self.literal_clash(x, y),
+            (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y))
+            | (TyKind::Slice(x), TyKind::Slice(y))
+            | (TyKind::Array(x, _), TyKind::Array(y, _)) => self.literal_clash(x, y),
             (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => xs
                 .tys()
                 .zip(ys.tys())
@@ -2261,7 +2288,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             (_, TyKind::Param(..) | TyKind::Infer(_) | TyKind::Error) => true,
             (Some(VarKind::Int), kind) => matches!(kind, TyKind::Int(_) | TyKind::Uint(_)),
             (Some(VarKind::Float), kind) => matches!(kind, TyKind::Float(_)),
-            _ => true,
+            // `Box<{integer}>` is not a `Box<str>`.
+            _ => !self.literal_clash(pattern, actual),
         }
     }
 
@@ -2385,7 +2413,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
-            if probe::heads_differ(self.tcx(), reference.self_ty, probe) {
+            if probe::heads_differ(self.tcx(), reference.self_ty, probe)
+                // `Box<{integer}>` is not a `Box<str>`.
+                || self.literal_clash(reference.self_ty, probe)
+            {
                 continue;
             }
             let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];

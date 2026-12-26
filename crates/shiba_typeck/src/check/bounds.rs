@@ -658,7 +658,8 @@ impl Checker<'_, '_> {
             };
             if let Some((source, target)) = conversion {
                 if source.has_infer(tcx) || target.has_infer(tcx) {
-                    if !self.solve_into(source, target) {
+                    let span = self.obligations[index].1;
+                    if !self.solve_into(source, target, span) {
                         self.open_bounds.push(index);
                     }
                     continue;
@@ -726,11 +727,16 @@ impl Checker<'_, '_> {
     /// `x: Into<Vec<_>>`: the one `From` impl of the target's type that takes
     /// `x` decides the rest of both (`vec![1, 2, 3]`, and the
     /// literals of `let v: Vec<u8> = [1, 2].into()`).
-    pub(super) fn solve_into(&mut self, source: Ty, target: Ty) -> bool {
-        match self.source_for_into(source, target) {
-            Some(pattern) => self.infcx.unify(source, pattern),
-            None => false,
+    pub(super) fn solve_into(&mut self, source: Ty, target: Ty, span: Span) -> bool {
+        let Some((pattern, id, substs)) = self.source_for_into(source, target) else {
+            return false;
+        };
+        let found = self.infcx.unify(source, pattern);
+        // `SocketAddr: From<(I, u16)>` leaves `I: Into<IpAddr>` to decide `I`.
+        if found && self.infcx.resolve(source).has_infer(self.tcx()) {
+            self.register_predicates(id, &substs, span);
         }
+        found
     }
 
     /// What an array literal passed as `S: Into<Target>` is checked against,
@@ -761,7 +767,7 @@ impl Checker<'_, '_> {
         if by_ref {
             shape = tcx.intern(TyKind::Ref(Region::Erased, Mutability::Not, shape));
         }
-        let pattern = self.source_for_into(shape, target)?;
+        let (pattern, ..) = self.source_for_into(shape, target)?;
         self.infcx.unify(shape, pattern).then_some(pattern)
     }
 
@@ -800,8 +806,12 @@ impl Checker<'_, '_> {
     }
 
     /// The source type of the one `From` impl of `target`'s type that takes
-    /// `source`, with `target` unified into it.
-    pub(super) fn source_for_into(&mut self, source: Ty, target: Ty) -> Option<Ty> {
+    /// `source`, with `target` unified into it, and that impl.
+    pub(super) fn source_for_into(
+        &mut self,
+        source: Ty,
+        target: Ty,
+    ) -> Option<(Ty, DefId, Substs)> {
         let tcx = self.tcx();
         let TyKind::Adt(adt, _) = tcx.kind(self.infcx.shallow(target)) else {
             return None;
@@ -834,14 +844,15 @@ impl Checker<'_, '_> {
             if found.is_some() {
                 return None;
             }
-            found = Some((pattern, reference.self_ty, params));
+            found = Some((pattern, reference.self_ty, params, id));
         }
-        let (pattern, self_ty, params) = found?;
+        let (pattern, self_ty, params, id) = found?;
         let args = (0..params)
             .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, Span::DUMMY)))
             .collect();
         let substs = Substs::new(args);
-        (self.infcx.unify(target, substs.subst(tcx, self_ty))).then(|| substs.subst(tcx, pattern))
+        (self.infcx.unify(target, substs.subst(tcx, self_ty)))
+            .then(|| (substs.subst(tcx, pattern), id, substs))
     }
 
     /// Infer the placeholders of a partly written self type from the one
@@ -875,6 +886,110 @@ impl Checker<'_, '_> {
                 .self_ty_of(&obligation, self_ty, &self.param_env)
             {
                 self.infcx.unify(self_ty, found);
+            }
+        }
+    }
+
+    /// `Result<F, _>: PartialEq<Result<bool, E>>`: the one impl whose header fits decides
+    /// what is still open, as rustc's selection does. Whether any did.
+    pub(super) fn solve_only_impls(&mut self) -> bool {
+        let tcx = self.tcx();
+        let mut any = false;
+        for index in 0..self.obligations.len() {
+            let mut obligation = self.obligations[index].0.clone();
+            let span = self.obligations[index].1;
+            obligation.self_ty = self.normalize(obligation.self_ty);
+            obligation.substs = Substs::new(
+                (obligation.substs.0.iter())
+                    .map(|arg| match *arg {
+                        GenericArg::Ty(ty) => GenericArg::Ty(self.normalize(ty)),
+                        region @ GenericArg::Region(_) => region,
+                    })
+                    .collect(),
+            );
+            let TyKind::Adt(adt, _) = tcx.kind(obligation.self_ty) else {
+                continue;
+            };
+            let general = |ty: Ty| ty.has_infer(tcx) && !self.only_literal_vars(ty);
+            if !(general(obligation.self_ty) || obligation.substs.tys().any(general))
+                || (self.param_env.iter()).any(|bound| bound.trait_ == obligation.trait_)
+            {
+                continue;
+            }
+            // `impl<T> From<T> for T` is one of the impls of every type.
+            let blanket = (self.ctxt.impls_of_trait(obligation.trait_).iter()).filter(|&&id| {
+                (self.ctxt.impl_trait_ref(id))
+                    .is_some_and(|head| !matches!(tcx.kind(head.self_ty), TyKind::Adt(..)))
+            });
+            let mut fitting = (self.ctxt.impls_of_trait_for(obligation.trait_, adt).iter())
+                .chain(blanket)
+                .filter_map(|&id| {
+                    let head = self.ctxt.impl_trait_ref(id)?;
+                    let params = self.solver().header_fits(id, head, &obligation)?;
+                    Some((head, params))
+                });
+            let (Some((head, params)), None) = (fitting.next(), fitting.next()) else {
+                continue;
+            };
+            let head = head.clone();
+            // A parameter is the type it met first, so that one stays open under its own span.
+            let args = (params.into_iter())
+                .map(|met| {
+                    let open = || self.infcx.var_at(VarKind::General, span);
+                    GenericArg::Ty(met.unwrap_or_else(open))
+                })
+                .collect();
+            let substs = Substs::new(args);
+            let have = std::iter::once(head.self_ty).chain(head.substs.tys());
+            let want = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+            for (have, want) in have.zip(want) {
+                let have = substs.subst(tcx, have);
+                any |= self.infcx.resolve(want) != self.infcx.resolve(have)
+                    && self.infcx.unify(want, have);
+            }
+        }
+        any
+    }
+
+    /// Before literals take their defaults: one whose bounds hold for rustc's `i32` and
+    /// not for `i64` is an `i32` (`f64::from(2)`).
+    pub(super) fn solve_i32_literals(&mut self) {
+        let tcx = self.tcx();
+        for index in 0..self.obligations.len() {
+            let mut obligation = self.obligations[index].0.clone();
+            obligation.self_ty = self.normalize(obligation.self_ty);
+            let args = (obligation.substs.tys()).map(|ty| self.normalize(ty));
+            obligation.substs = Substs::new(args.map(GenericArg::Ty).collect());
+            let mut literals = Vec::new();
+            let mut parts: Vec<Ty> = (obligation.substs.tys())
+                .chain([obligation.self_ty])
+                .collect();
+            while let Some(ty) = parts.pop() {
+                let ty = self.infcx.resolve(ty);
+                if self.infcx.var_kind_of(ty) == Some(VarKind::Int) {
+                    literals.push(ty);
+                }
+                parts.extend(ty.walk(tcx));
+            }
+            if literals.is_empty() {
+                continue;
+            }
+            let select = |int| {
+                let at = self.solver().with_ints(&obligation, int)?;
+                Some(self.solver().select(&at, &self.param_env))
+            };
+            let never = |int| {
+                matches!(
+                    select(int),
+                    None | Some(Err(SelectionError::NotImplemented))
+                )
+            };
+            if never(shiba_types::IntTy::I64)
+                && matches!(select(shiba_types::IntTy::I32), Some(Ok(_)))
+            {
+                for literal in literals {
+                    self.infcx.unify(literal, tcx.int(shiba_types::IntTy::I32));
+                }
             }
         }
     }
@@ -1755,6 +1870,16 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// A `?` whose error nothing has said converts it into itself.
+    pub(super) fn settle_open_tries(&mut self) {
+        for &(target, source, _) in &self.try_converts {
+            let source = self.infcx.resolve(source);
+            if self.infcx.var_kind_of(source) == Some(VarKind::General) {
+                self.infcx.unify(source, target);
+            }
+        }
+    }
+
     /// The `?` conversions whose error was an open projection when seen.
     pub(super) fn check_try_converts(&mut self) {
         let seen = std::mem::take(&mut self.try_converts);
@@ -1767,7 +1892,10 @@ impl Checker<'_, '_> {
             .try_converts
             .split_off(before.min(self.try_converts.len()));
         let (later, now): (Vec<_>, _) = seen.into_iter().partition(|(_, source, _)| {
-            matches!(self.tcx().kind(*source), TyKind::Projection { .. })
+            matches!(
+                self.tcx().kind(self.infcx.resolve(*source)),
+                TyKind::Projection { .. } | TyKind::Infer(_)
+            )
         });
         self.settle_tries(now);
         self.try_converts.extend(later);

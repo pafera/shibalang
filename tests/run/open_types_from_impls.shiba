@@ -1,0 +1,109 @@
+//! stdout:
+//! 127.0.0.1:80 [::1]:80
+//! 2 3 6 4
+//! 251 252
+//! 5 7 1.5 [1, 2]
+//! ok None
+//! 2 true
+//! 32 8
+//! unit
+//! exit: 0
+use std::error::Error
+use std::net::IpAddr
+use std::net::Ipv4Addr
+use std::net::SocketAddr
+use std::num::Wrapping
+
+// `f64` takes no `i64`: the literal is an `i32`, as in Rust.
+fn twice(x: impl Into<f64>) -> f64 {
+    x.into() * 2.0
+}
+
+trait Name {
+    fn name(&self) -> u8
+}
+
+impl Name for i32 {
+    fn name(&self) -> u8 {
+        32
+    }
+}
+
+impl Name for u8 {
+    fn name(&self) -> u8 {
+        8
+    }
+}
+
+fn name<T>(t: T) -> u8 where T: Name {
+    t.name()
+}
+
+// The impl of `FromIterator` says what the error is, not the function's own.
+fn count(items: &[&str]) -> Result<usize, Box<dyn Error>> {
+    let numbers: Vec<i32> = items.iter().map(fn(s) { s.parse::<i32>() }).collect::<Result<_, _>>()?
+    Ok(numbers.len())
+}
+
+trait Load<T> {
+    fn load(&self) -> T
+}
+
+struct Conn
+
+impl Load<u8> for Conn {
+    fn load(&self) -> u8 {
+        println("u8")
+        1
+    }
+}
+
+impl<X> Load<()> for X {
+    fn load(&self) -> () {
+        println("unit")
+    }
+}
+
+fn load<X, T>(x: X) -> Result<T, String> where X: Load<T> {
+    Ok(x.load())
+}
+
+// Two impls fit, the one for every type too: an unused value is `()`.
+fn unused() -> Result<(), String> {
+    load(Conn)?
+    Ok(())
+}
+
+fn main() {
+    // Of the two impls for arrays, the length picks one.
+    let a: SocketAddr = ([127, 0, 0, 1], 80).into()
+    let b: SocketAddr = ([0, 0, 0, 0, 0, 0, 0, 1], 80).into()
+    println("{a} {b}")
+    let three: f64 = 3.into()
+    println("{} {three} {} {}", f64::from(2), twice(3), i64::from(4))
+    let mut w = Wrapping(250u8)
+    w += 1
+    let first = w
+    w += 10
+    w -= 1
+    w *= 3
+    w += Wrapping(240)
+    println("{first} {w}")
+    let boxed: Box<u8> = Box::new(7).clone()
+    println(
+        "{} {boxed} {} {:?}",
+        Box::new(5).clone(),
+        Box::new(1.5).clone(),
+        Box::new([1, 2]).clone(),
+    )
+    let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
+    assert_eq("127.0.0.1".parse(), Ok(ip))
+    let yes = "true".parse()
+    assert_eq(yes, Ok(true))
+    let found: Option<Vec<_>> = [Some(2), None].into_iter().collect()
+    assert_eq(found, None)
+    println("ok {found:?}")
+    println("{} {}", count(&["1", "2"]).unwrap(), count(&["x"]).is_err())
+    println("{} {}", name(5), name(5u8))
+    unused().unwrap()
+}

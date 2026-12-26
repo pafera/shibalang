@@ -2520,6 +2520,13 @@ impl<T> AddAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     }
 }
 
+// `w += 1`: the plain number too, as in Rust.
+impl<T> AddAssign<T> for Wrapping<T> where T: WrapInt {
+    fn add_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_add(rhs)
+    }
+}
+
 impl<T> Sub<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     type Output = Wrapping<T>
     fn sub(self, rhs: Wrapping<T>) -> Wrapping<T> {
@@ -2533,6 +2540,12 @@ impl<T> SubAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     }
 }
 
+impl<T> SubAssign<T> for Wrapping<T> where T: WrapInt {
+    fn sub_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_sub(rhs)
+    }
+}
+
 impl<T> Mul<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     type Output = Wrapping<T>
     fn mul(self, rhs: Wrapping<T>) -> Wrapping<T> {
@@ -2543,6 +2556,12 @@ impl<T> Mul<Wrapping<T>> for Wrapping<T> where T: WrapInt {
 impl<T> MulAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     fn mul_assign(&mut self, rhs: Wrapping<T>) {
         self.0 = self.0.wrap_mul(rhs.0)
+    }
+}
+
+impl<T> MulAssign<T> for Wrapping<T> where T: WrapInt {
+    fn mul_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_mul(rhs)
     }
 }
 
@@ -2561,6 +2580,13 @@ impl<T> DivAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     }
 }
 
+impl<T> DivAssign<T> for Wrapping<T> where T: WrapInt {
+    #[track_caller]
+    fn div_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_div(rhs)
+    }
+}
+
 impl<T> Rem<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     type Output = Wrapping<T>
     #[track_caller]
@@ -2573,6 +2599,13 @@ impl<T> RemAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     #[track_caller]
     fn rem_assign(&mut self, rhs: Wrapping<T>) {
         self.0 = self.0.wrap_rem(rhs.0)
+    }
+}
+
+impl<T> RemAssign<T> for Wrapping<T> where T: WrapInt {
+    #[track_caller]
+    fn rem_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_rem(rhs)
     }
 }
 
@@ -2589,6 +2622,12 @@ impl<T> BitAndAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     }
 }
 
+impl<T> BitAndAssign<T> for Wrapping<T> where T: WrapInt {
+    fn bitand_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_and(rhs)
+    }
+}
+
 impl<T> BitOr<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     type Output = Wrapping<T>
     fn bitor(self, rhs: Wrapping<T>) -> Wrapping<T> {
@@ -2602,6 +2641,12 @@ impl<T> BitOrAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     }
 }
 
+impl<T> BitOrAssign<T> for Wrapping<T> where T: WrapInt {
+    fn bitor_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_or(rhs)
+    }
+}
+
 impl<T> BitXor<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     type Output = Wrapping<T>
     fn bitxor(self, rhs: Wrapping<T>) -> Wrapping<T> {
@@ -2612,6 +2657,12 @@ impl<T> BitXor<Wrapping<T>> for Wrapping<T> where T: WrapInt {
 impl<T> BitXorAssign<Wrapping<T>> for Wrapping<T> where T: WrapInt {
     fn bitxor_assign(&mut self, rhs: Wrapping<T>) {
         self.0 = self.0.wrap_xor(rhs.0)
+    }
+}
+
+impl<T> BitXorAssign<T> for Wrapping<T> where T: WrapInt {
+    fn bitxor_assign(&mut self, rhs: T) {
+        self.0 = self.0.wrap_xor(rhs)
     }
 }
 
