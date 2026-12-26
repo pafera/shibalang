@@ -1,0 +1,40 @@
+//! stdout:
+//! 24
+//! exit: 0
+// Each nested `collect` of a body is worked out by itself, however many come before it.
+fn total(s: &str) -> Result<usize, String> {
+    let mut n = 0
+    let v0: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v0?.unwrap().len()
+    let v1: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v1?.unwrap().len()
+    let v2: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v2?.unwrap().len()
+    let v3: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v3?.unwrap().len()
+    let v4: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v4?.unwrap().len()
+    let v5: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v5?.unwrap().len()
+    let v6: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v6?.unwrap().len()
+    let v7: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v7?.unwrap().len()
+    let v8: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v8?.unwrap().len()
+    let v9: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(fn(x) { Ok(x.parse()) }).collect()
+    n += v9?.unwrap().len()
+    let v10: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(
+        fn(x) { Ok(x.parse()) },
+    ).collect()
+    n += v10?.unwrap().len()
+    let v11: Result<Result<Vec<u8>, _>, String> = s.split(' ').map(
+        fn(x) { Ok(x.parse()) },
+    ).collect()
+    n += v11?.unwrap().len()
+    Ok(n)
+}
+
+fn main() {
+    println("{}", total("1 2").unwrap())
+}

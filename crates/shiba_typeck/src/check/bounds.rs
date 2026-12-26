@@ -895,10 +895,12 @@ impl Checker<'_, '_> {
     pub(super) fn solve_only_impls(&mut self) -> bool {
         let tcx = self.tcx();
         let mut any = false;
-        // The bounds of a chosen impl come after, up to a limit: they may have no end.
-        let limit = self.obligations.len() + 64;
+        // The bounds of a chosen impl come after, up to a limit for each of the first ones:
+        // they may have no end.
+        let mut first: Vec<usize> = (0..self.obligations.len()).collect();
+        let mut added = vec![0; first.len()];
         let mut next = 0;
-        while next < self.obligations.len().min(limit) {
+        while next < self.obligations.len() {
             let index = next;
             next += 1;
             let obligation = self.normalize_trait(&self.obligations[index].0.clone());
@@ -951,8 +953,11 @@ impl Checker<'_, '_> {
             // `Result<Vec<u8>, _>: FromIterator<Result<A, E>>` leaves its impl's
             // `Vec<u8>: FromIterator<A>` to decide `A`.
             let mut parts = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
-            if found && parts.any(|ty| general(self.infcx.resolve(ty))) {
+            let root = first[index];
+            if found && added[root] < 64 && parts.any(|ty| general(self.infcx.resolve(ty))) {
                 self.register_predicates(id, &substs, span);
+                added[root] += self.obligations.len() - first.len();
+                first.resize(self.obligations.len(), root);
             }
             any |= found;
         }
