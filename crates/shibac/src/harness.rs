@@ -1026,7 +1026,10 @@ fn outcome_of(
     if output.status.success() {
         return Outcome::Failed(String::from("the test exited before it finished"));
     }
-    Outcome::Failed(panic_message(&String::from_utf8_lossy(&output.stderr)))
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // It ended without a panic: one before its error was caught.
+    let own = (stderr.rfind("\nError: ")).filter(|_| !panicked && !aborted);
+    Outcome::Failed(panic_message(own.map_or(&stderr, |at| &stderr[at + 1..])))
 }
 
 /// Run bench `index` and read the numbers it printed.

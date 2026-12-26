@@ -5991,6 +5991,12 @@ fn other_panic() {
 }
 
 #[test]
+fn caught() -> Result<(), String> {
+    let _ = std::panic::catch_unwind(fn() { panic("inside") })
+    Err("after it".to_string())
+}
+
+#[test]
 #[should_panic(expected = "boom")]
 fn right_panic() {
     let _bye = Bye
@@ -6010,7 +6016,8 @@ fn right_panic() {
         "app::no_panic: the test is marked `should_panic` but returned normally",
         "test app::right_panic ... ok",
         "panic message: \"other\"",
-        "3 passed; 5 failed",
+        "app::caught: Error: \"after it\"",
+        "3 passed; 6 failed",
     ] {
         assert!(
             run.stdout.contains(line),
