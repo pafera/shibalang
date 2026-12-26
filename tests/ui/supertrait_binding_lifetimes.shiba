@@ -1,0 +1,34 @@
+trait De {
+    type Out
+    fn go(&self) -> Self::Out
+}
+
+trait Sub<'e>: De<Out = &'e str> {}
+
+trait Two<'p, 'e>: Sub<'e> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De for Q<'q> {
+    type Out = &'q str
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'q> Sub<'static> for Q<'q> {}
+//~ E0744 19:27
+
+struct Fixed
+
+impl De for Fixed {
+    type Out = &'static str
+    fn go(&self) -> &'static str {
+        "st"
+    }
+}
+
+impl<'z> Sub<'z> for Fixed {}
+//~ E0744 31:22
+
+fn main() {}

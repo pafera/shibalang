@@ -4328,7 +4328,7 @@ fn supertrait_mismatch(
 ) -> Option<String> {
     let (ctxt, tcx) = (solver.ctxt, solver.tcx());
     for bound in crate::check::elaborate(ctxt, vec![reference.clone()]) {
-        let substs = crate::check::trait_substs(ctxt, &bound);
+        let substs = crate::check::bound_substs(ctxt, &bound);
         for binding in ctxt.own_bindings(bound.trait_) {
             let data = ctxt.pkg().def(binding.assoc);
             let value = solver.normalize(substs.subst(tcx, binding.value), env);
