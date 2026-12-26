@@ -1180,6 +1180,8 @@ pub struct Here<'a> {
     pub apart: bool,
     /// The new file's path.
     pub file: String,
+    /// The Rust file's line of each line of the text; none if they are the same.
+    pub lines: Vec<usize>,
 }
 
 impl<'a> Here<'a> {
@@ -1189,6 +1191,7 @@ impl<'a> Here<'a> {
             program: at.1.is_empty(),
             trial: false,
             file: "src/lib.shiba".to_string(),
+            lines: Vec::new(),
             apart: false,
             at,
             blocks: Vec::new(),

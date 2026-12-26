@@ -110,6 +110,10 @@ fn a_skipped_field_with_a_default_of_its_own_is_left() {
             format!("{start}enum E {{\n    V {{\n        #[serde(skip_deserializing)]\n        on: bool,\n    }},\n}}\nfn main() {{}}\n"),
             true,
         ),
+        (
+            format!("{start}struct S {{\n    #[serde(skip_deserializing)]\n    on: bool,\n    #[serde(flatten)]\n    rest: std::collections::HashMap<String, bool>,\n}}\nfn main() {{}}\n"),
+            true,
+        ),
         (item(start, "skip_deserializing"), false),
     ] {
         let dir = tree(&[("rs/Cargo.toml", SKIPS), ("rs/src/main.rs", &source)]);

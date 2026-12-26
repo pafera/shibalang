@@ -747,7 +747,7 @@ struct Held {
     newtype: bool,
     /// Whether the struct takes a name that it does not read.
     lax: bool,
-    /// Whether the struct has a `default` for its fields.
+    /// Whether the struct has a `default` for its fields, or a flattened one.
     defaults: bool,
     /// A field of such a struct with no function of its own.
     plain: bool,
@@ -814,7 +814,9 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
         }
         self.1.newtype = false;
         self.1.lax = !tokens(&item.attrs).contains("deny_unknown_fields");
-        self.1.defaults = has_default(&item.attrs);
+        // serde gives a flattened field the member of the name, too.
+        let flat = (item.fields.iter()).any(|field| tokens(&field.attrs).contains("flatten"));
+        self.1.defaults = flat || has_default(&item.attrs);
         self.visit_generics(&item.generics);
         self.visit_fields(&item.fields);
         self.1.lax = false;

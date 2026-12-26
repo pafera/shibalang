@@ -13,22 +13,30 @@ use syn::{Expr, Item, Stmt, Type};
 use crate::edits::Edits;
 use crate::names::Crate;
 use crate::rules::{arguments, count, range, Rewritten};
+use crate::scopes::Here;
 
 const RULE: &str = "R49 spellings";
 
-/// `path` is the new file's.
 pub fn rewrite(
     text: &str,
     file: &syn::File,
     crates: &Crate,
-    path: &str,
+    here: &Here<'_>,
     edits: &mut Edits,
     out: &mut Rewritten,
 ) {
     let mut raw = Vec::new();
     if raws(file.to_token_stream(), &mut raw) {
+        let mut taken = BTreeSet::new();
+        words(file.to_token_stream(), &mut taken);
+        let name = (1..=u16::MAX)
+            .map(|n| match n {
+                1 => "async_".to_string(),
+                n => format!("async_{n}"),
+            })
+            .find(|name| !taken.contains(name));
         for place in raw {
-            edits.replace(place, "async_");
+            edits.replace(place, name.clone().unwrap_or_default());
             count(&mut out.counts, RULE, 1);
         }
     }
@@ -36,7 +44,7 @@ pub fn rewrite(
         text,
         file,
         crates,
-        path,
+        here,
         whole: Vec::new(),
         closures: BTreeSet::new(),
         readers: BTreeSet::new(),
@@ -44,6 +52,28 @@ pub fn rewrite(
         out,
     }
     .visit_file(file);
+}
+
+/// Every name in `tokens`, and those a format string may take.
+fn words(tokens: TokenStream, found: &mut BTreeSet<String>) {
+    for token in tokens {
+        match token {
+            TokenTree::Ident(word) => {
+                found.insert(word.to_string());
+            }
+            TokenTree::Group(group) => words(group.stream(), found),
+            TokenTree::Literal(text) => {
+                let text = text.to_string();
+                let parts = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+                found.extend(
+                    parts
+                        .filter(|part| part.starts_with("async"))
+                        .map(str::to_string),
+                );
+            }
+            TokenTree::Punct(_) => {}
+        }
+    }
 }
 
 /// The places of `r#async`, if all may be those of variables.
@@ -72,7 +102,7 @@ struct Spells<'a> {
     text: &'a str,
     file: &'a syn::File,
     crates: &'a Crate,
-    path: &'a str,
+    here: &'a Here<'a>,
     /// The variables that are closures of one argument.
     closures: BTreeSet<String>,
     /// The variables that are a `serde_json::Deserializer`.
@@ -231,8 +261,11 @@ impl Spells<'_> {
         };
         let start = call.span().start();
         let new = match name.to_string().as_str() {
-            "file" => format!("{:?}", self.path),
-            "line" => start.line.to_string(),
+            "file" => format!("{:?}", self.here.file),
+            "line" => {
+                let line = self.here.lines.get(start.line - 1).unwrap_or(&start.line);
+                line.to_string()
+            }
             "column" => (start.column + 1).to_string(),
             _ => return,
         };

@@ -260,6 +260,22 @@ impl Selects<'_> {
         }
     }
 
+    /// Whether `path` is that name of tokio's.
+    pub fn names(&self, path: &syn::Path, name: &str) -> bool {
+        let parts: Vec<String> = (path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        match parts.as_slice() {
+            [only] => self.imported.get(only).is_some_and(|there| there == name),
+            [head, .., last] => {
+                let known =
+                    self.imported.contains_key(head) || self.crates.package(head) == Some("tokio");
+                last == name && known
+            }
+            [] => false,
+        }
+    }
+
     /// The branches of a `select!` that this rule can write.
     pub fn branches(&self, call: &syn::Macro) -> Option<Branches> {
         if !self.is(call, "select") || !matches!(call.delimiter, syn::MacroDelimiter::Brace(_)) {

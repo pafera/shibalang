@@ -411,7 +411,7 @@ fn plain(name: &str) -> String {
     name.strip_prefix("r#").unwrap_or(name).to_string()
 }
 
-fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
+pub fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
     attributes.iter().find_map(|attribute| {
         let syn::Meta::NameValue(pair) = &attribute.meta else {
             return None;
@@ -427,7 +427,7 @@ fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
 }
 
 /// Whether a `#[cfg_attr(.., path = "..")]` is there.
-fn conditional_path(attributes: &[syn::Attribute]) -> bool {
+pub fn conditional_path(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         let syn::Meta::List(list) = &attribute.meta else {
             return false;

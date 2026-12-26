@@ -65,7 +65,7 @@ pub fn rewrite_in(
     let mut out = Rewritten::default();
     let mut text = text.to_string();
     let passes: [&Pass<'_>; 35] = [
-        &|text, file, edits, out| spells::rewrite(text, file, crates, &here.file, edits, out),
+        &|text, file, edits, out| spells::rewrite(text, file, crates, here, edits, out),
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),

@@ -2,6 +2,8 @@
 //! `select!` that borrows it, a timer is the time at which it ends, and a parameter that a
 //! loop borrows is boxed, for `selects.rs` to go on from.
 
+use std::collections::BTreeSet;
+
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::spanned::Spanned;
@@ -30,14 +32,18 @@ pub fn rewrite(
     }
     let mut unused = Edits::default();
     let mut ignored = Rewritten::default();
+    let selects = Selects::new(text, file, crates, &mut unused, &mut ignored);
     let timers = text.contains("Sleep") && {
-        let mut kept = Timers(false);
+        let mut kept = Timers(&selects, false);
         kept.visit_file(file);
-        kept.0
+        kept.1
     };
+    let mut own = Own(BTreeSet::new());
+    own.visit_file(file);
     let mut pins = Pins {
         text,
-        selects: Selects::new(text, file, crates, &mut unused, &mut ignored),
+        selects,
+        own: own.0,
         params: Vec::new(),
         timers,
         edits,
@@ -49,6 +55,8 @@ pub fn rewrite(
 struct Pins<'a, 'b> {
     text: &'a str,
     selects: Selects<'b>,
+    /// The functions of the file.
+    own: BTreeSet<String>,
     /// The parameters of the function whose own block is next.
     params: Vec<String>,
     /// Whether the file keeps a `Pin<Box<Sleep>>`.
@@ -57,39 +65,106 @@ struct Pins<'a, 'b> {
     out: &'a mut Rewritten,
 }
 
-/// Whether a type is `Pin<Box<Sleep>>`.
-fn is_timer(ty: &Type) -> bool {
-    let text = ty.to_token_stream().to_string().replace(' ', "");
-    let inner = |text: &str, name: &str| {
-        let (head, rest) = text.split_once('<')?;
-        let inner = rest.strip_suffix('>')?.to_string();
-        (head.rsplit("::").next() == Some(name)).then_some(inner)
+/// Whether a type is `Pin<Box<Sleep>>` of tokio's `Sleep`.
+fn is_timer(ty: &Type, selects: &Selects<'_>) -> bool {
+    let inner = |ty: &Type, name: &str| {
+        let Type::Path(ty) = ty else {
+            return None;
+        };
+        let last = ty.path.segments.last().filter(|last| last.ident == name)?;
+        let syn::PathArguments::AngleBracketed(given) = &last.arguments else {
+            return None;
+        };
+        match given.args.first() {
+            Some(syn::GenericArgument::Type(ty)) => Some(ty.clone()),
+            _ => None,
+        }
     };
-    (inner(&text, "Pin").and_then(|text| inner(&text, "Box")))
-        .is_some_and(|text| text == "Sleep" || text.ends_with("time::Sleep"))
+    (inner(ty, "Pin").and_then(|ty| inner(&ty, "Box")))
+        .is_some_and(|ty| matches!(ty, Type::Path(ty) if selects.names(&ty.path, "Sleep")))
 }
 
-struct Timers(bool);
-impl<'ast> Visit<'ast> for Timers {
+struct Timers<'a, 'b>(&'a Selects<'b>, bool);
+impl<'ast> Visit<'ast> for Timers<'_, '_> {
     fn visit_type(&mut self, ty: &'ast Type) {
-        self.0 |= is_timer(ty);
+        self.1 |= is_timer(ty, self.0);
         visit::visit_type(self, ty);
     }
 }
 
-/// The time at which `sleep(d)` or `sleep_until(t)` ends.
-fn end_of(text: &str, value: &Expr) -> Option<String> {
-    let Expr::Call(call) = bare(value) else {
-        return None;
-    };
-    let Expr::Path(callee) = &*call.func else {
-        return None;
-    };
-    let given = &text[range(call.args.first().filter(|_| call.args.len() == 1)?)];
-    match callee.path.segments.last()?.ident.to_string().as_str() {
-        "sleep" => Some(format!("tokio::time::after({given})")),
-        "sleep_until" => Some(given.to_string()),
-        _ => None,
+/// The functions that the file defines.
+struct Own(BTreeSet<String>);
+impl<'ast> Visit<'ast> for Own {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.0.insert(item.sig.ident.to_string());
+        visit::visit_item_fn(self, item);
+    }
+}
+
+/// Whether nothing in `arm` can tell if a future is dropped yet.
+fn is_quiet(arm: &syn::Block) -> bool {
+    arm.stmts.iter().all(|stmt| match stmt {
+        Stmt::Expr(value, _) => is_still(value),
+        Stmt::Macro(call) => is_text(&call.mac),
+        _ => false,
+    })
+}
+
+/// `format!("{name} ..")`
+fn is_text(call: &syn::Macro) -> bool {
+    let (mut tokens, plain) = (
+        call.tokens.clone().into_iter(),
+        call.path.is_ident("format"),
+    );
+    plain
+        && matches!(
+            (tokens.next(), tokens.next()),
+            (Some(TokenTree::Literal(_)), None)
+        )
+}
+
+fn is_still(value: &Expr) -> bool {
+    match value {
+        Expr::Lit(_) | Expr::Path(_) | Expr::Continue(_) => true,
+        Expr::Paren(value) => is_still(&value.expr),
+        Expr::Reference(value) => is_still(&value.expr),
+        Expr::Tuple(all) => all.elems.iter().all(is_still),
+        Expr::Macro(call) => is_text(&call.mac),
+        Expr::Block(block) => is_quiet(&block.block),
+        Expr::Return(syn::ExprReturn { expr, .. }) | Expr::Break(syn::ExprBreak { expr, .. }) => {
+            expr.as_deref().is_none_or(is_still)
+        }
+        // `Ok(x)`
+        Expr::Call(call) => {
+            matches!(&*call.func, Expr::Path(path)
+                if path.path.segments.last().is_some_and(|last|
+                    ["Ok", "Err", "Some"].iter().any(|name| last.ident == name)))
+                && call.args.iter().all(is_still)
+        }
+        _ => false,
+    }
+}
+
+impl Pins<'_, '_> {
+    /// The time at which `sleep(d)` or `sleep_until(t)` of tokio ends.
+    fn end_of(&self, value: &Expr) -> Option<String> {
+        let Expr::Call(call) = bare(value) else {
+            return None;
+        };
+        let Expr::Path(callee) = &*call.func else {
+            return None;
+        };
+        let path = &callee.path;
+        let own = path.get_ident().map(ToString::to_string);
+        if own.is_some_and(|name| self.own.contains(&name)) {
+            return None;
+        }
+        let given = &self.text[range(call.args.first().filter(|_| call.args.len() == 1)?)];
+        if self.selects.names(path, "sleep") {
+            Some(format!("tokio::time::after({given})"))
+        } else {
+            (self.selects.names(path, "sleep_until")).then(|| given.to_string())
+        }
     }
 }
 
@@ -166,9 +241,7 @@ impl<'ast> Visit<'ast> for Uses<'_, '_> {
         };
         let arms = call.parse_body::<Arms>().map(|arms| arms.0);
         let arms = arms.unwrap_or_default();
-        let waits = arms
-            .iter()
-            .any(|arm| arm.to_token_stream().to_string().contains(". await"));
+        let waits = !arms.iter().all(is_quiet);
         for branch in &found.all {
             if lent(&branch.work).as_deref() == Some(self.name) {
                 self.lent.push((range(&branch.work), waits));
@@ -237,7 +310,7 @@ impl Pins<'_, '_> {
         });
         let line = whole_line(self.text, range(stmt));
         if let Some((kept, end)) =
-            made.and_then(|(kept, made)| Some((kept, (made, end_of(self.text, made)?))))
+            made.and_then(|(kept, made)| Some((kept, (made, self.end_of(made)?))))
         {
             let (made, end) = end;
             if kept.mutability.is_none() && !resets.is_empty() {
@@ -442,7 +515,7 @@ impl<'ast> Visit<'ast> for Pins<'_, '_> {
     }
 
     fn visit_type(&mut self, ty: &'ast Type) {
-        if self.timers && is_timer(ty) {
+        if self.timers && is_timer(ty, &self.selects) {
             self.edits.replace(range(ty), "tokio::time::Instant");
             self.count();
         } else {
@@ -452,7 +525,7 @@ impl<'ast> Visit<'ast> for Pins<'_, '_> {
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         let made = call.func.to_token_stream().to_string() == "Box :: pin";
-        let end = (call.args.first()).and_then(|made| end_of(self.text, made));
+        let end = (call.args.first()).and_then(|made| self.end_of(made));
         match end.filter(|_| made && self.timers) {
             Some(end) => {
                 self.edits.replace(range(call), end);
@@ -481,6 +554,10 @@ mod tests {
     use crate::names::Crate;
 
     fn new(body: &str) -> String {
+        made(body).0
+    }
+
+    fn made(body: &str) -> (String, usize) {
         let mut crates = Crate::default();
         crates.standing.insert("tokio".into());
         crates.crates.insert("tokio".into(), "tokio".into());
@@ -488,7 +565,44 @@ mod tests {
         let mut edits = crate::edits::Edits::default();
         let mut out = crate::rules::Rewritten::default();
         super::rewrite(body, &file, &crates, &mut edits, &mut out);
-        edits.apply(body).expect("edits")
+        let text = edits.apply(body).unwrap_or_else(|| body.to_string());
+        (text, out.differ.len())
+    }
+
+    #[test]
+    fn an_arm_that_may_notice_the_drop_is_told() {
+        let of = |arm: &str| {
+            made(&format!("async fn f<F: Future>(work: F) -> u32 {{\n    tokio::pin!(work);\n    tokio::select! {{\n        _ = &mut work => 1,\n        _ = g() => {arm},\n    }}\n}}\n")).1
+        };
+        assert_eq!(of("LIVE.load(SeqCst)"), 1);
+        assert_eq!(of("{ println!(\"{}\", live()); 2 }"), 1);
+        assert_eq!(of("h().await"), 1);
+        assert_eq!(of("2"), 0);
+        assert_eq!(of("return 2"), 0);
+    }
+
+    #[test]
+    fn a_sleep_of_the_project_is_no_timer() {
+        let text = |head: &str, sleep: &str| {
+            format!("{head}async fn f(d: Duration) {{\n    let nap = {sleep}(d);\n    tokio::pin!(nap);\n    loop {{\n        tokio::select! {{\n            _ = &mut nap => {{}}\n            _ = g() => {{}}\n        }}\n    }}\n}}\n")
+        };
+        for (head, sleep) in [
+            ("async fn sleep(d: Duration) {}\n", "sleep"),
+            ("use crate::clock::sleep;\n", "sleep"),
+            ("", "crate::clock::sleep"),
+            ("", "clock::sleep_until"),
+        ] {
+            let made = new(&text(head, sleep));
+            assert!(made.contains(&format!("Box::pin({sleep}(d))")), "{made}");
+        }
+        for (head, sleep) in [
+            ("use tokio::time::sleep;\n", "sleep"),
+            ("use tokio::time;\n", "time::sleep"),
+            ("", "tokio::time::sleep"),
+        ] {
+            let made = new(&text(head, sleep));
+            assert!(made.contains("tokio::time::after(d)"), "{made}");
+        }
     }
 
     #[test]
@@ -506,7 +620,7 @@ mod tests {
     fn a_timer_is_the_time_at_which_it_ends() {
         let made = new("async fn f(d: Duration) {\n    let nap = tokio::time::sleep(d);\n    tokio::pin!(nap);\n    loop {\n        tokio::select! {\n            _ = &mut nap => nap.as_mut().reset(Instant::now() + d),\n            _ = g() => {}\n        }\n    }\n}\n");
         assert_eq!(made, "async fn f(d: Duration) {\n    let mut nap = tokio::time::after(d);\n    loop {\n        tokio::select! {\n            _ = tokio::time::sleep_until(nap) => nap = Instant::now() + d,\n            _ = g() => {}\n        }\n    }\n}\n");
-        let made = new("async fn f(end: &mut Option<Pin<Box<tokio::time::Sleep>>>) {\n    match end {\n        Some(end) => end.as_mut().await,\n        None => {}\n    }\n}\nfn g(d: Duration) -> Option<Pin<Box<Sleep>>> {\n    Some(Box::pin(tokio::time::sleep(d)))\n}\n");
-        assert_eq!(made, "async fn f(end: &mut Option<tokio::time::Instant>) {\n    match end {\n        Some(end) => tokio::time::sleep_until(*end).await,\n        None => {}\n    }\n}\nfn g(d: Duration) -> Option<tokio::time::Instant> {\n    Some(tokio::time::after(d))\n}\n");
+        let made = new("use tokio::time::Sleep;\nasync fn f(end: &mut Option<Pin<Box<tokio::time::Sleep>>>) {\n    match end {\n        Some(end) => end.as_mut().await,\n        None => {}\n    }\n}\nfn g(d: Duration) -> Option<Pin<Box<Sleep>>> {\n    Some(Box::pin(tokio::time::sleep(d)))\n}\n");
+        assert_eq!(made, "use tokio::time::Sleep;\nasync fn f(end: &mut Option<tokio::time::Instant>) {\n    match end {\n        Some(end) => tokio::time::sleep_until(*end).await,\n        None => {}\n    }\n}\nfn g(d: Duration) -> Option<tokio::time::Instant> {\n    Some(tokio::time::after(d))\n}\n");
     }
 }

@@ -20,7 +20,13 @@ fn same(source: &str) {
 /// The same, with these findings.
 #[track_caller]
 fn same_but(source: &str, said: &[&str]) {
-    let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
+    same_files(&[("rs/src/main.rs", source)], said);
+}
+
+/// The same, of a program in these files.
+#[track_caller]
+fn same_files(files: &[(&str, &str)], said: &[&str]) {
+    let dir = tree(&[&[MANIFEST], files].concat());
     let exe = dir.path().join(crate::exe_name("rust"));
     let built = Command::new("rustc")
         .args(["--edition=2021", "-Awarnings", "-o"])
@@ -2127,6 +2133,8 @@ fn main() {
     let version = env::var("CARGO_PKG_VERSION_MINOR").unwrap();
     fs::write(Path::new(&out).join("value.rs"), format!("({on}, {version}) // end")).unwrap();
     fs::write(Path::new(&out).join("note.txt"), "a \"note\"\n").unwrap();
+    fs::write("stray.txt", "").unwrap();
+    fs::write(Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/stray.txt"), "").unwrap();
     println!("cargo:rerun-if-changed=words.txt");
 }
 "#,
@@ -2157,10 +2165,89 @@ fn main() {
     );
     let text = port(&["--run-macros"], "out");
     assert!(text.contains("this is what `build.rs` wrote"), "{text}");
+    for stray in ["rs/stray.txt", "rs/src/stray.txt"] {
+        assert!(!dir.path().join(stray).exists(), "{stray}");
+    }
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}\n{text}");
     let rust = "[\"one\", \"two\"] (true, 2) 8 \"a \\\"note\\\"\\n\"\n";
     assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
+}
+
+/// R48: the attributes of an `include!`, the paths in what it includes, and lines after it.
+#[test]
+fn included_code_means_the_same_here() {
+    let main = r#"struct Plain;
+#[cfg(target_os = "none")]
+include!("other.in");
+include!("gen/more.in");
+fn main() {
+    println!("{}", line!());
+    drop(Plain);
+    println!("{TEXT} {} {} {} {}", deep::name(), low::name(), side(), here());
+    println!("{}", include!("gen/value.in"));
+}
+"#;
+    same_files(
+        &[
+            ("rs/src/main.rs", main),
+            (
+                "rs/src/other.in",
+                "fn extra() {}\nimpl Drop for Plain {\n    fn drop(&mut self) { println!(\"gone\"); }\n}\n",
+            ),
+            (
+                "rs/src/gen/more.in",
+                "const TEXT: &str = include_str!(\"x.txt\");\nmod deep;\n#[path = \"far/low.rs\"]\nmod low;\ninclude!(\"far/again.in\");\n\nfn here() -> u32 { line!() }\n",
+            ),
+            ("rs/src/gen/value.in", "include_str!(\"x.txt\").len()"),
+            ("rs/src/gen/x.txt", "right"),
+            ("rs/src/x.txt", "wrong!"),
+            ("rs/src/gen/deep.rs", "pub fn name() -> &'static str { \"deep\" }\n"),
+            ("rs/src/gen/far/low.rs", "pub fn name() -> &'static str { \"low\" }\n"),
+            (
+                "rs/src/gen/far/again.in",
+                "fn side() -> &'static str { include_str!(\"../x.txt\") }\n",
+            ),
+        ],
+        &["main.rs:6 `line!()` is the number that it was in Rust"],
+    );
+}
+
+/// R48: code outside the project is not pasted, and the report says what would.
+#[test]
+fn an_include_outside_the_project_is_named() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"../../far/a.in\");\nfn main() {}\n",
+        ),
+        ("far/a.in", "fn a() {}\n"),
+    ]);
+    let found = findings(&import(&dir).0);
+    let far = dir.path().join("far").canonicalize().expect("far");
+    let far = far.display().to_string();
+    has(&found, &format!("`--with {far}` lets it be read"));
+    let args = ["import", "--no-check", "--with", &far, "rs", "with"];
+    let (code, _, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let text = std::fs::read_to_string(dir.path().join("with/src/main.shiba")).expect("read");
+    assert!(text.contains("fn a()"), "{text}");
+}
+
+/// R49: the new name of `r#async` is a free one.
+#[test]
+fn a_variable_called_async_gets_a_free_name() {
+    same(
+        r#"
+fn main() {
+    let async_ = 1;
+    let r#async = 2;
+    println!("{} {}", async_, r#async);
+    println!("{async_}");
+}
+"#,
+    );
 }
 
 /// R49.

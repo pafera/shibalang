@@ -64,6 +64,7 @@ pub fn rewrite(
         takes: HashMap::new(),
         settled: BTreeSet::new(),
         wanted: HashMap::new(),
+        used_up: BTreeSet::new(),
         flat: BTreeSet::new(),
         detached: BTreeSet::new(),
         owned: false,
@@ -228,6 +229,8 @@ struct Futures<'a> {
     settled: BTreeSet<(usize, usize)>,
     /// The calls given to a parameter that is a future.
     wanted: HashMap<(usize, usize), Place>,
+    /// The streams of a method that waits for their end.
+    used_up: BTreeSet<(usize, usize)>,
     /// What a closure given to one of `FLAT` ends with.
     flat: BTreeSet<(usize, usize)>,
     /// The calls given to what surely, or by its name, starts a task: it can borrow no local.
@@ -558,6 +561,23 @@ const KEEPS: [&str; 6] = [
     "try_unfold",
     "unfold",
 ];
+
+/// Methods that wait for a stream's end.
+const USED_UP: [&str; 9] = [
+    "collect",
+    "count",
+    "fold",
+    "for_each",
+    "forward",
+    "try_collect",
+    "try_concat",
+    "try_fold",
+    "try_for_each",
+];
+
+const ROUND: &str = "`buffered` and `buffer_unordered` run rounds of that many futures, and a wait \
+                     for the next that a `select!` or `timeout` stops loses the round: Rust goes on \
+                     with it";
 
 /// Those of the cells of `tokio`.
 const FLAT_CELLS: [&str; 2] = ["get_or_init", "get_or_try_init"];
@@ -1579,6 +1599,28 @@ impl Futures<'_> {
                 }
                 self.flat.insert(key(body));
             }
+        }
+    }
+
+    /// `s.buffered(n)` that is not used up where it is made: a wait for its next may be cut.
+    fn rounds(&mut self, expr: &Expr) {
+        let Expr::MethodCall(call) = expr else {
+            return;
+        };
+        if USED_UP.iter().any(|name| call.method == name) {
+            let mut inner = bare(&call.receiver);
+            while let Expr::MethodCall(call) = inner {
+                self.used_up.insert(key(inner));
+                inner = bare(&call.receiver);
+            }
+        }
+        let stands = ["futures", "futures-util", "tokio-stream"]
+            .iter()
+            .any(|name| self.crates.standing.contains(*name));
+        let rounds = call.method == "buffered" || call.method == "buffer_unordered";
+        if stands && rounds && !self.used_up.contains(&key(expr)) {
+            let line = call.method.span().start().line;
+            self.out.differ.push((line, ROUND.to_string()));
         }
     }
 
@@ -3231,6 +3273,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let call = matches!(expr, Expr::Call(_) | Expr::MethodCall(_));
+        self.rounds(expr);
         if call && is_flat(&self.called(expr), expr, self.crates) {
             self.flatten(expr);
         }
@@ -4208,6 +4251,19 @@ mod tests {
         ));
         assert!(!told("s.then(|n| async move { n });"));
         assert!(!told("s.for_each(|n| async move { wait(n).await });"));
+    }
+
+    #[test]
+    fn a_round_that_may_be_lost_is_told() {
+        let told = |text: &str| {
+            let out = run(&format!("async fn f() {{\n    {text}\n}}\n"), true);
+            out.differ.iter().any(|(_, why)| why == super::ROUND)
+        };
+        assert!(told("let mut s = s.map(g).buffer_unordered(2);"));
+        assert!(told("s.buffered(2).next().await;"));
+        assert!(!told(
+            "let v: Vec<u8> = s.map(g).buffered(2).collect().await;"
+        ));
     }
 
     #[test]

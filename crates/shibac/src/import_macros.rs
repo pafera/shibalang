@@ -188,8 +188,8 @@ fn resolved(source: &Path, at: &Path, lock: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
-/// What the package's build script writes: it is built elsewhere, and runs in the
-/// package's own directory, as with cargo.
+/// What the package's build script writes: it is built elsewhere, and runs in a copy of
+/// the package's directory, since it may write there.
 pub fn build(given: &BuildScript<'_>) -> Result<BTreeMap<String, String>, String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     let whole = |path: &Path| {
@@ -263,8 +263,10 @@ pub fn build(given: &BuildScript<'_>) -> Result<BTreeMap<String, String>, String
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
     let name = format!("shibac_build_script{}", std::env::consts::EXE_SUFFIX);
     let mut command = Command::new(at.join("target/debug").join(name));
-    command.current_dir(&own).env("OUT_DIR", &out);
-    variables(&mut command, given, &own)?;
+    let (copy, _) = crate::import_tests::copied(given.source, &[], &[], &at.join("copy"))?;
+    let copy = copy.join(given.dir);
+    command.current_dir(&copy).env("OUT_DIR", &out);
+    variables(&mut command, given, &copy)?;
     let done = command.output().map_err(|why| why.to_string())?;
     if !done.status.success() {
         let text = String::from_utf8_lossy(&done.stderr);

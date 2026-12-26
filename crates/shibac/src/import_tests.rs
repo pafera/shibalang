@@ -1353,7 +1353,7 @@ const CONFIG: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 /// Copy the project below `to`, and the crates `outside` it that it uses, beside links to
 /// the rest of what `with` names, so that relative paths still lead there. Returns the
 /// project's copy, and whether git would find a repository from the original.
-fn copied(
+pub fn copied(
     source: &Path,
     with: &[PathBuf],
     outside: &[PathBuf],
