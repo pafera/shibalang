@@ -544,7 +544,12 @@ fn a_dependency_shares_the_plain_names() {
     let ran = shibac(dir.path(), &["run"]);
     assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
     assert_eq!(ran.stdout, "1 7\n");
-    for command in [&["run"][..], &["check"], &["build", "--release"]] {
+    let release: &[&str] = if cfg!(feature = "llvm") {
+        &["build", "--release"]
+    } else {
+        &["build"]
+    };
+    for command in [&["run"][..], &["check"], release] {
         fs::write(dir.path().join("src/main.shiba"), own("dep_seven")).expect("main");
         let refused = shibac(dir.path(), command);
         let said = format!("{}{}", refused.stdout, refused.stderr);
