@@ -97,7 +97,12 @@ impl ProcessLock {
     fn open(&self, kind: &str) -> Result<File, io::Error> {
         // Users may share the directory.
         let user = env::var("USER").or_else(fn(_) { env::var("USERNAME") }).unwrap_or_default()
-        let name = format("shiba-{user}-{}.{kind}", self.name).replace(['/', '\\', ':'], ".")
-        OpenOptions::new().write(true).create(true).nofollow(true).open(env::temp_dir().join(&name))
+        let name = format("shiba-{user}-{}.{kind}", self.name).replace(
+            ['/', '\\', ':', '<', '>', '"', '|', '?', '*'],
+            ".",
+        )
+        OpenOptions::new().write(true).create(true).nofollow(true).nonblocking(true).open(
+            env::temp_dir().join(&name),
+        )
     }
 }

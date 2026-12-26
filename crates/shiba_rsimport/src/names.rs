@@ -296,7 +296,7 @@ pub struct Crate {
     /// What each module holds, by its crate root and path.
     pub levels: BTreeMap<Place, Level>,
     /// The modules that are there for tests only.
-    pub trials: BTreeSet<Vec<String>>,
+    pub trials: BTreeSet<Place>,
     /// Where the locks are that its tests take turns with.
     pub turns: BTreeSet<String>,
     /// Whether it names a lock.
@@ -401,9 +401,9 @@ impl Crate {
                 }
                 syn::Item::Mod(item) => {
                     if crate::turns::tested(&item.attrs) {
-                        let mut path = place.1.clone();
-                        path.push(item.ident.to_string());
-                        self.trials.insert(path);
+                        let mut module = place.clone();
+                        module.1.push(item.ident.to_string());
+                        self.trials.insert(module);
                     }
                     if let Some((_, items)) = &item.content {
                         let mut inner = place.clone();

@@ -415,9 +415,39 @@ fn uses(packages: &[CargoPackage]) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Whether `file` gives `name` to something of its own, or takes all of one of `crates`, which
-/// may have it: `name::` may then not be the crate.
-fn binds(file: &syn::File, name: &str, crates: &[String]) -> bool {
+/// The names in `crates`, and those that a `use` gives something of one of them.
+fn from_crates<'a>(
+    files: impl Iterator<Item = &'a syn::File> + Clone,
+    crates: Vec<String>,
+) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = crates.into_iter().collect();
+    loop {
+        let count = names.len();
+        for file in files.clone() {
+            for (of, alias, _) in deps::extern_crates(file) {
+                if names.contains(&of) {
+                    names.extend(alias);
+                }
+            }
+            for leaf in crate::names::uses(file)
+                .iter()
+                .flat_map(|item| &item.leaves)
+            {
+                if !leaf.glob && leaf.path.iter().any(|part| names.contains(part)) {
+                    names.insert(leaf.local().to_string());
+                }
+            }
+        }
+        if names.len() == count {
+            return names;
+        }
+    }
+}
+
+/// Whether `file` gives `name` to something of its own, or takes all of a module of one of
+/// `crates`, which may have it: `name::` may then not be the crate. If a module of that crate
+/// itself had another, Rust would refuse the name.
+fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
     struct Items<'a>(&'a str, bool);
     impl<'ast> Visit<'ast> for Items<'_> {
         fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -442,7 +472,9 @@ fn binds(file: &syn::File, name: &str, crates: &[String]) -> bool {
     items.1
         || leaves.any(|leaf| {
             if leaf.glob {
-                leaf.path.first().is_some_and(|head| crates.contains(head)) || leaf.path == ["std"]
+                leaf.path == ["std"]
+                    || leaf.path.first().is_some_and(|head| head != name)
+                        && leaf.path.iter().any(|part| crates.contains(part))
             } else {
                 leaf.local() == name && leaf.path != [name]
             }
@@ -450,6 +482,41 @@ fn binds(file: &syn::File, name: &str, crates: &[String]) -> bool {
         || deps::extern_crates(file)
             .iter()
             .any(|(of, alias, _)| of != name && alias.as_deref() == Some(name))
+}
+
+/// Whether a Rust file below `dir` has the word `name`, takes all of something from outside, or
+/// cannot be read.
+fn mentions(dir: &Path, name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            return true;
+        };
+        if kind.is_dir() {
+            return entry.file_name() != "target" && mentions(&path, name);
+        }
+        if path.extension().is_none_or(|end| end != "rs") {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return true;
+        };
+        let word = |c: char| c == '_' || c.is_alphanumeric();
+        text.split(|c| !word(c)).any(|one| one == name)
+            || tree::parse(&text, syn::parse_file).map_or(true, |file| {
+                (crate::names::uses(&file)
+                    .iter()
+                    .flat_map(|item| &item.leaves))
+                .any(|leaf| {
+                    leaf.glob
+                        && (leaf.path.first())
+                            .is_none_or(|head| !["crate", "self", "super"].contains(&head.as_str()))
+                })
+            })
+    })
 }
 
 /// A shiba package name: lower case, `_` for anything else.
@@ -1327,9 +1394,22 @@ impl<'a> Files<'a> {
         let heads: Vec<String> = (package.deps.iter().map(self::head))
             .chain(own.iter().cloned())
             .collect();
+        // The project's crates that have no such name anywhere give none either.
+        let gives = |head: &String, name: &str| {
+            let dep = package.deps.iter().find_map(|dep| {
+                let target = (packages.iter()).find(|one| Some(&one.dir) == dep.path.as_ref())?;
+                (called(dep, target) == *head).then_some(target)
+            });
+            dep.is_none_or(|dep| mentions(&self.source.join(&dep.dir), name))
+        };
         // A build mounts what a used package needs too. Where the name may mean something
         // else in the code, the check reports the clash.
         for name in own.iter().filter(|name| uses.contains(&*mount(name))) {
+            let parsed = files.iter().filter_map(|(.., file)| file.as_ref());
+            let giving = heads
+                .iter()
+                .filter(|head| *head == name || gives(head, name));
+            let heads = from_crates(parsed, giving.cloned().collect());
             let bound = (plan.modules.iter()).any(|placed| placed.module.path.contains(name))
                 || (files.iter())
                     .any(|(.., file)| file.as_ref().is_none_or(|f| binds(f, name, &heads)));
@@ -1377,8 +1457,9 @@ impl<'a> Files<'a> {
         }
         for (placed, _, file) in &files {
             if let Some(file) = file {
-                let path = &placed.module.path;
-                let found = turns::homes(file, &crates, path, placed.test.is_some());
+                let trial = placed.test.is_some()
+                    || turns::trial(placed.walk, &placed.module.path, &crates);
+                let found = turns::homes(file, &crates, trial);
                 crates.turns.extend(found);
             }
         }
@@ -1661,6 +1742,8 @@ impl<'a> Files<'a> {
         let mut here = known.here(&place);
         here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
+        here.apart = placed.test.is_some();
+        here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),
             Some(Err(why)) => {

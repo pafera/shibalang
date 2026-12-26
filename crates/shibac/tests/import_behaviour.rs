@@ -377,6 +377,7 @@ pub mod c;
 pub mod d;
 #[doc(hidden)]
 pub mod e;
+#[doc = \"The fn.\"] pub fn g() {}
 
 pub fn f() -> i64 {
     1
@@ -403,6 +404,8 @@ pub fn f() -> i64 {
             .all(|text| new.contains(text)),
         "{new}"
     );
+    assert!(new.contains("/// The fn.\npub fn g()"), "{new}");
+    let new = new.replace("/// The fn.", "");
     assert!(
         !new.contains("///") && !new.contains("mod ") && !new.contains("doc"),
         "{new}"

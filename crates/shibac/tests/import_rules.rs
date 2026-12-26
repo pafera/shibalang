@@ -777,12 +777,16 @@ fn tests_of_two_files_take_turns() {
         pub fn all() {\n    {\n        let _turn = TURN.lock().unwrap();\n        alone(\"turn\");\n    }\n    \
         {\n        let _turn = LAZY.lock().unwrap();\n        alone(\"lazy\");\n    }\n    \
         let _turn = once().lock().unwrap();\n    alone(\"once\");\n}\n";
-    let test = "mod common;\nuse std::sync::MutexGuard;\nfn db() -> MutexGuard<'static, ()> { common::Db::turn() }\n\
+    let test = "#[cfg(test)]\nmod common;\nuse std::sync::MutexGuard;\nfn db() -> MutexGuard<'static, ()> { common::Db::turn() }\n\
         #[test]\nfn one() {\n    let _db = db();\n    let _port = common::Port::turn();\n    common::all();\n}\n\
         #[test]\nfn two() {\n    common::all();\n}\n#[test]\nfn three() {\n    common::all();\n}\n";
     let dir = tree(&[
         MANIFEST,
-        ("rs/src/lib.rs", "pub fn one() -> i32 { 1 }\n"),
+        ("rs/src/lib.rs", "pub mod common;\n"),
+        (
+            "rs/src/common.rs",
+            "pub static LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());\n",
+        ),
         ("rs/tests/common/mod.rs", common),
         ("rs/tests/a.rs", test),
         ("rs/tests/b.rs", test),
@@ -791,6 +795,8 @@ fn tests_of_two_files_take_turns() {
     let found = findings(&data);
     assert_eq!(found.len(), 1, "{found:#?}");
     has(&found, "was copied into each");
+    let text = &files["src/common.shiba"];
+    assert!(text.contains("LIST: std::sync::Mutex<()>"), "{text}");
     let temp = dir.path().join("temp");
     std::fs::create_dir(&temp).expect("temp");
     let run = crate::shibac_cmd()
@@ -810,6 +816,7 @@ fn a_fixed_import_prints_the_same() {
     let source = r#"
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard};
 struct Queue { jobs: RefCell<Vec<u32>> }
 impl Queue {
     fn len(&self) -> usize { self.jobs.borrow().len() }
@@ -837,6 +844,28 @@ fn quiet(o: Option<i32>) -> i32 {
     let v = match o { Some(v) => v, None => return 3 };
     v
 }
+fn arm(some: bool) -> i32 {
+    let v = match Unlink("value").read(some) { Some(v) => v, None => { let _x = Unlink("arm"); return 1; } };
+    v
+}
+struct State { n: i32 }
+struct Held(Mutex<State>);
+impl Held {
+    fn g(&self) -> MutexGuard<'_, State> { self.0.lock().unwrap() }
+    fn both(&self) {
+        match self.g().n > 3 { true => println!("more"), false => println!("free {}", self.0.try_lock().is_ok()) }
+        match self.0.lock().unwrap().n == 1 { true => println!("free {}", self.0.try_lock().is_ok()), _ => {} }
+    }
+}
+fn plain(on: bool) -> i32 { match on { true => 1, false => 2 } }
+fn sizes(a: Box<[i32]>, b: Rc<Vec<i32>>) -> i32 {
+    let mut sum = 0;
+    let mut i = 0;
+    while i < a.len() { sum += a[i]; i += 1; }
+    let mut k = 0;
+    while k < b.len() { sum += b[k]; k += 1; }
+    sum
+}
 fn main() {
     let q = Rc::new(Queue { jobs: RefCell::new(vec![2]) });
     let same = Rc::clone(&q);
@@ -848,6 +877,9 @@ fn main() {
         i += 1;
     }
     println!("{} {} {} {} {} {}", value(true), value(false), both(true), both(false), quiet(None), quiet(Some(1)));
+    println!("{} {}", arm(false), arm(true));
+    Held(Mutex::new(State { n: 1 })).both();
+    println!("{} {}", plain(true), sizes(vec![1, 2].into_boxed_slice(), Rc::new(vec![3])));
 }
 "#;
     let dir = tree(&[MANIFEST, ("rs/src/main.rs", source)]);
@@ -856,9 +888,15 @@ fn main() {
     assert_eq!(json["data"]["errors"], 0, "{all}");
     let text = std::fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("read");
     assert!(text.contains("let Some(v) = o else {"), "{text}");
+    assert!(
+        text.contains("if on {") && !text.contains("i < a.len()"),
+        "{text}"
+    );
+    assert!(!text.contains("k < b.len()"), "{text}");
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}");
-    let wanted = "job 2\njob 1\njob 0\nremoved tmp\nreading failed\nremoved tmp\nfailed\nloud\n2 1 5 2 3 1\n";
+    let wanted = "job 2\njob 1\njob 0\nremoved tmp\nreading failed\nremoved tmp\nfailed\nloud\n2 1 5 2 3 1\n\
+                  removed arm\nremoved value\nremoved value\n1 1\nfree false\nfree false\n1 6\n";
     assert!(all.starts_with(wanted), "{all}\n{text}");
 }
 

@@ -28,14 +28,14 @@ pub fn rewrite(
 ) {
     let mut path: Vec<String> = module.split("::").map(str::to_string).collect();
     // Cargo runs one test file after the other, so those with a module in common share its lock.
-    if here.test.is_some() {
+    if here.apart {
         path[0].clone_from(&crates.name);
     }
     let mut turns = Turns {
         scope: Scope::of(file),
         crates,
         path,
-        inside: here.test.is_some() || for_tests(&here.at.1, file, crates),
+        inside: here.trial || tested(&file.attrs),
         found: BTreeSet::new(),
         names: BTreeMap::new(),
         later: Vec::new(),
@@ -53,12 +53,12 @@ pub fn rewrite(
 }
 
 /// Where the locks are that stand in for those of this file's tests.
-pub fn homes(file: &syn::File, crates: &Crate, path: &[String], test: bool) -> BTreeSet<String> {
+pub fn homes(file: &syn::File, crates: &Crate, trial: bool) -> BTreeSet<String> {
     let mut turns = Turns {
         scope: Scope::of(file),
         crates,
         path: Vec::new(),
-        inside: test || for_tests(path, file, crates),
+        inside: trial || tested(&file.attrs),
         found: BTreeSet::new(),
         names: BTreeMap::new(),
         later: Vec::new(),
@@ -71,9 +71,9 @@ pub fn homes(file: &syn::File, crates: &Crate, path: &[String], test: bool) -> B
     turns.found
 }
 
-/// Whether the file of the module at `path` is there for tests only.
-fn for_tests(path: &[String], file: &syn::File, crates: &Crate) -> bool {
-    tested(&file.attrs) || (1..=path.len()).any(|end| crates.trials.contains(&path[..end]))
+/// Whether the module at `path` of a crate root is declared for tests only.
+pub fn trial(walk: usize, path: &[String], crates: &Crate) -> bool {
+    (1..=path.len()).any(|end| crates.trials.contains(&(walk, path[..end].to_vec())))
 }
 
 /// Whether what has these attributes is there for tests only.
@@ -304,6 +304,22 @@ fn is_lock(name: &str) -> bool {
     matches!(name, "Mutex" | "RwLock")
 }
 
+/// Whether a `cfg` keeps it for tests and for something else.
+fn also_tested(attributes: &[syn::Attribute]) -> bool {
+    fn asks(meta: &Meta) -> bool {
+        match meta {
+            Meta::Path(path) => path.is_ident("test"),
+            Meta::List(list) if !list.path.is_ident("not") => list
+                .parse_args_with(syn::punctuated::Punctuated::<Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|all| all.iter().any(asks)),
+            _ => false,
+        }
+    }
+    attributes.iter().any(|one| {
+        one.path().is_ident("cfg") && one.parse_args::<Meta>().is_ok_and(|meta| asks(&meta))
+    })
+}
+
 /// Whether tests that share one of these see what the others do.
 fn shared(ty: &Type) -> bool {
     struct Names(bool);
@@ -384,7 +400,12 @@ impl<'ast> Visit<'ast> for Turns<'_> {
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        if (self.inside || tested(&item.attrs)) && !self.lock(item) && shared(&item.ty) {
+        let left = if self.inside || tested(&item.attrs) {
+            !self.lock(item)
+        } else {
+            also_tested(&item.attrs)
+        };
+        if left && shared(&item.ty) {
             let line = item.ident.span().start().line;
             self.out.differ.push((line, ANEW.to_string()));
         }
@@ -538,6 +559,10 @@ mod tests {
         let both =
             format!("{own}#[test]\nfn t() {{\n    static T: Mutex<()> = Mutex::new(());\n}}\n");
         assert!(new(&both).text.starts_with(own));
+        let old = "#[cfg(any(test, feature = \"x\"))]\npub static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());\n";
+        let out = new(old);
+        assert_eq!(out.text, old);
+        assert!(out.differ[0].1.contains("starts anew"), "{:?}", out.differ);
         // Another file may make it.
         let old = "#[cfg(test)]\nmod t {\n    static T: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();\n}\n";
         let out = new(old);

@@ -1142,6 +1142,10 @@ pub struct Here<'a> {
     pub test: Option<(String, usize)>,
     /// Whether the file is a crate root that is neither a library's nor a test's.
     pub program: bool,
+    /// Whether the file is there for tests only.
+    pub trial: bool,
+    /// Whether it is of an integration test.
+    pub apart: bool,
 }
 
 impl<'a> Here<'a> {
@@ -1149,6 +1153,8 @@ impl<'a> Here<'a> {
         Self {
             calls,
             program: at.1.is_empty(),
+            trial: false,
+            apart: false,
             at,
             blocks: Vec::new(),
             owner: None,

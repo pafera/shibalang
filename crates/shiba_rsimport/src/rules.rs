@@ -561,16 +561,21 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     let start = self.text[..place.start].rfind('\n').map_or(0, |at| at + 1);
                     let before = &self.text[start..place.start];
                     let rest = &self.text[place.end..];
-                    if before.trim().is_empty()
-                        && rest.trim_start_matches([' ', '\r']).starts_with('\n')
-                    {
+                    if before.trim().is_empty() {
+                        let blank = rest.len() - rest.trim_start_matches([' ', '\r']).len();
+                        // What follows on the line gets one of its own.
+                        let (place, end) = if rest[blank..].starts_with('\n') {
+                            (place, String::new())
+                        } else {
+                            (place.start..place.end + blank, format!("\n{before}"))
+                        };
                         let value = value.value();
                         let lines: Vec<String> = value
                             .split('\n')
                             .map(|line| format!("{mark} {}", line.trim()).trim_end().to_string())
                             .collect();
                         self.edits
-                            .replace(place, lines.join(&format!("\n{before}")));
+                            .replace(place, lines.join(&format!("\n{before}")) + &end);
                         self.count("R3 attributes");
                         return;
                     }
@@ -1353,7 +1358,14 @@ impl Names<'_> {
             Expr::Index(at) => &*at.expr,
             lock => lock,
         };
-        let Some(name) = owner(lock) else {
+        let name = match (lock, &self.of) {
+            (Expr::Field(field), Some(of)) if is_self(&field.base) => match &field.member {
+                syn::Member::Unnamed(at) => Some(format!("{of}.{}", at.index)),
+                syn::Member::Named(_) => owner(lock),
+            },
+            _ => owner(lock),
+        };
+        let Some(name) = name else {
             return false;
         };
         let has = |word: &str| match self.given.get(&name) {
@@ -1370,6 +1382,10 @@ impl Names<'_> {
         self.edits.replace(word.start..end, "");
         self.count("R13 async");
     }
+}
+
+fn is_self(value: &Expr) -> bool {
+    matches!(value, Expr::Path(path) if path.path.is_ident("self"))
 }
 
 /// The last name of `b`, `a::b` or `b()`; of `a.b` it is `.b`.

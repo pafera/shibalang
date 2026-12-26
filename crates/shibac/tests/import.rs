@@ -965,6 +965,16 @@ fn import_sees_the_names_a_used_package_needs() {
     let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("1 1 5 2\n"), "{all}");
+    // All of the crate itself, and of one with no such name: still the crate.
+    let main = "use util::*;\nuse util_lib::*;\nfn main() {\n    println!(\"{} {} {}\", one(), util::one(), five());\n}\n";
+    fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
+    let args = ["import", "rs", "all", "--with", "x", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let (code, _, all) = shibac(&dir.path().join("all/app"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("1 1 5\n"), "{all}");
     // A module that may be meant instead: nothing is renamed.
     fs::write(
         dir.path().join("rs/other/src/lib.rs"),
@@ -978,6 +988,7 @@ fn import_sees_the_names_a_used_package_needs() {
             "    pub mod util {\n        pub fn one() -> i64 { 77 }\n    }\n",
         ),
         ("three", "    use util_lib::*;\n"),
+        ("four", "    use util_lib as pb;\n    use pb::*;\n"),
     ] {
         let main = format!("mod a {{\n{module}{call}");
         fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
