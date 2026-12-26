@@ -1,0 +1,40 @@
+//! stdout:
+//! Login { name: "a", shown: 0, secret: "s" }
+//! {"name":"b","shown":7}
+//! true
+//! Start { at: 3 }
+//! true
+//! Unknown
+//! false
+//! exit: 0
+// A field that is only written or only read, and a tag that no variant names.
+use std::json
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Login {
+    name: String
+    #[json(default, with = "std::json::write_only")]
+    shown: u32
+    #[json(skip_if = "std::json::always")]
+    secret: String
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "kind")]
+enum Event {
+    Start { at: u32 }
+    #[json(other)]
+    Unknown
+}
+
+fn main() {
+    let login: Login = json::from_str(r#"{"name":"a","shown":"no number","secret":"s"}"#).unwrap()
+    println("{login:?}")
+    println("{}", json::to_string(&Login { name: "b".into(), shown: 7, secret: "t".into() }))
+    for text in [r#"{"kind":"Start","at":3}"#, r#"{"kind":"Stop","why":[1]}"#, r#"{"at":3}"#] {
+        println("{:?}", json::from_str::<Event>(text).is_ok())
+        if let Ok(event) = json::from_str::<Event>(text) {
+            println("{event:?}")
+        }
+    }
+}

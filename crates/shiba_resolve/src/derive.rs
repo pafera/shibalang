@@ -998,8 +998,8 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
                 "`other` variant `{}` is not a unit variant",
                 one.name
             )),
-            [_] if target.json.tag.is_some() || target.json.untagged => {
-                Some("`other` needs an externally tagged enum, not `tag` or `untagged`".into())
+            [_] if target.json.content.is_some() || target.json.untagged => {
+                Some("`other` cannot go with `content` or `untagged`".into())
             }
             [_] => None,
             _ => Some("more than one variant is marked `other`".into()),
@@ -2643,6 +2643,14 @@ fn deserialize_tagged(out: &mut Out, target: &Target, tag: &str) {
         out.line(&format!(
             "return std::result::Result::Ok({})",
             construct(target, variant, &values)
+        ));
+        out.line("}");
+    }
+    if let Some(other) = target.variants.iter().find(|variant| variant.json.other) {
+        out.line("if !std::json::is_fitted() {");
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            path_of(target, other)
         ));
         out.line("}");
     }

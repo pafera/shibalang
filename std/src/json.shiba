@@ -6325,6 +6325,28 @@ pub fn to_writer_pretty<W, T>(writer: W, value: &T) -> Result<(), JsonError> whe
     writer.write_all(to_string_pretty(value).as_bytes()).map_err(JsonError::io)
 }
 
+/// `#[json(default, with = "std::json::write_only")]`: a field that is written and never read,
+/// as serde's `skip_deserializing`.
+pub mod write_only {
+    use std::json::{JsonError, Serialize, Value}
+
+    /// The default, whatever `value` is.
+    pub fn from_json<T>(_value: &Value) -> Result<T, JsonError> where T: Default {
+        Ok(T::default())
+    }
+
+    /// `value` as its own JSON.
+    pub fn to_json<T>(value: &T) -> Value where T: Serialize {
+        value.to_json()
+    }
+}
+
+/// `#[json(skip_if = "std::json::always")]`: a field that is read and never written, as serde's
+/// `skip_serializing`.
+pub fn always<T>(_value: &T) -> bool {
+    true
+}
+
 /// `#[json(with = "std::json::via_i64")]`: an integer field read through `as_i64`.
 pub mod via_i64 {
     use std::json::{JsonError, Serialize, Value}
