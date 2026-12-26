@@ -1,0 +1,45 @@
+use std::cell::Cell
+
+fn longer<'a>(k: &'a &'a str) -> &'static str {
+    let p = k as *const &'static str
+    unsafe {
+//~ E0805 5:5
+        *p
+    }
+}
+
+fn longer_mut<'a>(k: &mut Vec<&'a str>) -> *mut Vec<&'static str> {
+    (k as *mut Vec<&'static str>)
+//~ E0805 12:5
+}
+
+// A `*mut` writes too, so a shorter lifetime is wrong as well.
+fn shorter_mut<'a>(k: &mut Vec<&'static str>, s: &'a str) {
+    let p = (k as *mut Vec<&'a str>)
+//~ E0805 18:13
+    unsafe {
+        (&mut *p).push(s)
+    }
+}
+
+struct Name<'a> { s: Cell<&'a str> }
+
+fn shorter_cell<'a>(n: &Name<'static>, s: &'a str) {
+    let p = (n as *const Name<'a>)
+//~ E0805 28:13
+    unsafe {
+        (&*p).s.set(s)
+    }
+}
+
+fn element<'a>(k: &[&'a str; 2]) -> *const &'static str {
+    k as *const &'static str
+//~ E0805 36:5
+}
+
+fn slice<'a>(k: &[&'a str; 2]) -> *const [&'static str] {
+    k as *const [&'static str]
+//~ E0805 41:5
+}
+
+fn main() {}

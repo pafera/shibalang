@@ -4,7 +4,7 @@ use shiba_hir::{DefId, DefKind};
 use shiba_sir::{ConstKind, Local, Operand, Place, Proj};
 use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyKind};
 
-use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
+use super::ty::{erase, is_fn_trait, map, variances, vars_of, Site, Var};
 use super::{infer, same_head, split, unsizes, var, Build, STATIC};
 
 impl Build<'_, '_> {
@@ -204,11 +204,28 @@ impl Build<'_, '_> {
                     self.relate(p, q, at);
                 }
             }
-            (TyKind::Ref(_, _, p) | TyKind::Ptr(_, p), TyKind::Ptr(_, q)) => {
+            (TyKind::Ref(_, _, p) | TyKind::Ptr(_, p), TyKind::Ptr(m, q)) => {
                 if unsizes(tcx, p, q) {
                     self.coerce(p, q);
-                } else if same_head(tcx, p, q) {
-                    self.sub(p, q);
+                } else {
+                    // The lifetime of a `dyn` may get shorter behind a `*mut` too.
+                    let object = matches!(tcx.kind(q), TyKind::Dyn(..));
+                    let at = if m.is_mut() && !object {
+                        Var::Inv
+                    } else {
+                        Var::Co
+                    };
+                    let (p, q, at) = match (tcx.kind(p), tcx.kind(q)) {
+                        (TyKind::Array(x, _), TyKind::Slice(y)) => (x, y, at),
+                        // `&[T; 3] as *const T`, where Rust lets a `*mut T` be shorter.
+                        (TyKind::Array(x, _), _) if erase(tcx, x) == erase(tcx, q) => {
+                            (x, q, Var::Co)
+                        }
+                        _ => (p, q, at),
+                    };
+                    if same_head(tcx, p, q) {
+                        self.relate(p, q, at);
+                    }
                 }
             }
             (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => {

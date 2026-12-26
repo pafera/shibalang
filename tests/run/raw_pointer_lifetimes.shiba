@@ -1,0 +1,79 @@
+//! stdout:
+//! w w
+//! abc abc abc
+//! 2 5
+//! exit: 0
+// A reference cast to a raw pointer keeps the lifetimes in what it points at. Its own
+// is forgotten.
+fn inferred<'a>(k: &'a &'a str) -> &'a str {
+    let p = k as *const _
+    let q: *const &'a str = p
+    unsafe {
+        *q
+    }
+}
+
+fn elided<'a>(k: &'a &'a str) -> &'a str {
+    let p = k as *const &str
+    unsafe {
+        *p
+    }
+}
+
+fn shorter<'a>(k: &&'static str, _s: &'a str) -> *const &'a str {
+    k as *const &'a str
+}
+
+fn push<'a>(k: &mut Vec<&'a str>, s: &'a str) {
+    let p = (k as *mut Vec<&str>)
+    unsafe {
+        (&mut *p).push(s)
+    }
+}
+
+struct Held { p: *const u8 }
+
+fn hold(k: &u8) -> Held {
+    Held { p: k as *const u8 }
+}
+
+// Between raw pointers `as` changes any lifetime.
+fn other<'a>(k: *const &'a str) -> *const &'static str {
+    k as *const &'static str
+}
+
+fn row<'a>(k: &[[&'a str; 2]; 2]) -> *const &'a str {
+    k as *const [&'a str; 2] as *const &'a str
+}
+
+fn main() {
+    let grid = [["w", "x"], ["y", "z"]]
+    println(
+        "{} {}",
+        unsafe {
+            *row(&grid)
+        },
+        unsafe {
+            *other(row(&grid))
+        },
+    )
+    let s = "abc"
+    println(
+        "{} {} {}",
+        inferred(&s),
+        elided(&s),
+        unsafe {
+            *shorter(&s, "d")
+        },
+    )
+    let mut v = vec!["a"]
+    push(&mut v, "b")
+    let five = 5u8
+    println(
+        "{} {}",
+        v.len(),
+        unsafe {
+            *hold(&five).p
+        },
+    )
+}
