@@ -541,7 +541,7 @@ pub fn check_valued(
     // A span the checker could not relate is an error, not a pass. This
     // build and `loans::check`'s are not the same one, so each reports what it
     // found; the driver drops a report both of them make.
-    for diag in crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps)) {
+    for diag in crate::regions::gap_diagnostics(build.tcx(), std::mem::take(&mut build.gaps)) {
         sink.emit(diag);
     }
 }
@@ -761,6 +761,6 @@ fn header_faults<'pkg>(
             }
         }
     }
-    let gaps = crate::regions::gap_diagnostics(std::mem::take(&mut build.gaps));
+    let gaps = crate::regions::gap_diagnostics(build.tcx(), std::mem::take(&mut build.gaps));
     (gaps, missed)
 }

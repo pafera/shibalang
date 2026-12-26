@@ -1,0 +1,20 @@
+trait Two<'d, 'f> {
+    type Out
+    fn two(&self, s: &'d str, t: &'f str) -> Self::Out
+}
+
+struct Unit
+
+impl<'x, 'y> Two<'x, 'y> for Unit {
+    type Out = &'x str
+    fn two(&self, s: &'x str, _t: &'y str) -> &'x str {
+        s
+    }
+}
+
+trait Swapped<'e, 'g>: Two<'g, 'e, Out = &'e str> {}
+
+impl<'e, 'g> Swapped<'e, 'g> for Unit {}
+//~ E0744 17:34
+
+fn main() {}

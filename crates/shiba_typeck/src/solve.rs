@@ -1232,7 +1232,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 let Some(have) = binding.reference(self.ctxt) else {
                     continue;
                 };
-                let substs = crate::check::trait_substs(self.ctxt, bound);
+                let substs = crate::check::bound_substs(self.ctxt, bound);
                 let have = self.substitute(&have, &substs);
                 let pairs = std::iter::once((have.self_ty, reference.self_ty))
                     .chain(have.substs.tys().zip(reference.substs.tys()));
@@ -2011,6 +2011,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             probe::match_regions(self.ctxt, pattern, actual, &mut regions);
             probe::match_ty(self.ctxt, pattern, actual, &mut types);
         }
+        // `impl<'x> De<'x> for U` has its lifetime from the trait alone.
+        for index in 0..self.ctxt.generics_of(header.trait_).lifetimes.len() {
+            if let Some(Region::Param(own)) = header.substs.region(index) {
+                if let Some(slot @ None) = regions.get_mut(own as usize) {
+                    *slot = reference.substs.region(index);
+                }
+            }
+        }
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
         self.ctxt.impl_assoc_value(id, name, &substs, own)
@@ -2089,9 +2097,35 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let bounds = self.ctxt.opaque_bounds(def, index, &substs).bindings;
             let bounds: Vec<Binding> =
                 (bounds.iter().map(|binding| binding.of(reference.self_ty))).collect();
-            return of(&bounds);
+            return of(&bounds).or_else(|| self.opaque_binding(reference, name, param_env));
         }
         of(self.bindings)
+    }
+
+    /// What a supertrait clause of the opaque type of `reference` binds `name` to:
+    /// `impl Sub` where `trait Sub: Table<Key = u8>`. It may name the type itself, as
+    /// `Add<Output = Self>` does, so it is no part of the type's own bounds.
+    fn opaque_binding(
+        &self,
+        reference: &TraitRef,
+        name: &str,
+        param_env: &[TraitRef],
+    ) -> Option<Ty> {
+        let pkg = self.ctxt.pkg();
+        for bound in self.opaque_env(reference.self_ty) {
+            for binding in self.ctxt.own_bindings(bound.trait_) {
+                let data = pkg.def(binding.assoc);
+                if data.name.as_str() != name || data.parent != Some(reference.trait_) {
+                    continue;
+                }
+                let substs = crate::check::bound_substs(self.ctxt, &bound);
+                let binding = binding.subst(self.tcx(), &substs);
+                if self.binds(&binding, reference, param_env) {
+                    return Some(binding.value);
+                }
+            }
+        }
+        None
     }
 
     /// Whether `binding` is of `reference`: of its trait, for its type and arguments.

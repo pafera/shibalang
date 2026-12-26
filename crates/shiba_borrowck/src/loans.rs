@@ -3763,7 +3763,7 @@ pub(crate) fn check(
         .as_mut()
         .map(|nll| std::mem::take(&mut nll.gaps))
         .unwrap_or_default();
-    for diag in crate::regions::gap_diagnostics(gaps) {
+    for diag in crate::regions::gap_diagnostics(ctxt.tcx(), gaps) {
         checker.sink.emit(diag);
     }
     // The region errors go last, so a line the loan check already

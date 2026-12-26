@@ -849,15 +849,15 @@ impl Build<'_, '_> {
         (!maybe).then_some(false)
     }
 
-    /// What a trait of the `dyn` `self_ty` binds the associated type `name` of its
-    /// supertrait `trait_` at `args` to: `trait Sub: Table<Key = i32>`.
+    /// What a trait of the `dyn` or `impl Trait` `self_ty` binds the associated type `name`
+    /// of its supertrait `trait_` at `args` to: `trait Sub: Table<Key = i32>`.
     pub(super) fn object_item(
         &mut self,
         self_ty: Ty,
         refs: Vec<TraitRef>,
         (trait_, args): (DefId, &[Ty]),
         name: shiba_ast::Symbol,
-    ) -> Option<Ty> {
+    ) -> Option<shiba_typeck::Binding> {
         let (ctxt, tcx) = (self.ctxt, self.tcx());
         let refs = refs.into_iter().map(|own| TraitRef { self_ty, ..own });
         for bound in shiba_typeck::elaborate(ctxt, refs.collect()) {
@@ -875,7 +875,23 @@ impl Build<'_, '_> {
                 if same(want.self_ty, self_ty)
                     && (want.substs.tys().zip(args)).all(|(have, &want)| same(have, want))
                 {
-                    return Some(self.put(binding.value, &substs));
+                    let args = want.substs.0.iter().map(|arg| match *arg {
+                        GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, &substs)),
+                        GenericArg::Region(region) => GenericArg::Region(match region {
+                            Region::Param(at) => substs.region(at as usize).unwrap_or(region),
+                            region => region,
+                        }),
+                    });
+                    let bound = TraitRef {
+                        trait_: want.trait_,
+                        self_ty,
+                        substs: Substs(args.collect()),
+                    };
+                    return Some(shiba_typeck::Binding {
+                        bound,
+                        assoc: binding.assoc,
+                        value: self.put(binding.value, &substs),
+                    });
                 }
             }
         }

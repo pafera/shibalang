@@ -8,16 +8,61 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
 use super::ty::{capture, captures, erase, is_fn_trait, opaque_method};
-use super::{infer, split, Build, STATIC};
+use super::{infer, split, Build, Gap, STATIC};
+
+/// How many types one call of `normalize` may look at, for an associated type whose
+/// arguments grow at each step. The fixtures and packages stay below 100, but a deep nest
+/// with many `where` clauses looks at each level again and again.
+const STEP_LIMIT: u32 = 1 << 16;
+
+/// How often an associated type may be met inside of what it is: its lifetimes may differ
+/// a few times, but one bound to a pair of itself doubles at each step.
+const REPEAT_LIMIT: usize = 8;
 
 impl Build<'_, '_> {
+    /// `ty` with each associated type replaced by what it is known to be.
     pub(super) fn normalize(&mut self, ty: Ty) -> Ty {
+        let outermost = self.steps.is_none();
+        if outermost {
+            self.steps = Some(0);
+        }
+        let out = self.normalize_part(ty);
+        if outermost {
+            self.steps = None;
+        }
+        out
+    }
+
+    /// Reports that `normalize` stopped early: an associated type has no end, or the type is
+    /// too deep.
+    fn cut_short(&mut self) {
+        let again = (self.expanding.iter().enumerate())
+            .rfind(|&(at, ty)| self.endless || self.expanding[..at].contains(ty));
+        let item = again.and_then(|(_, &ty)| match self.tcx().kind(ty) {
+            TyKind::Projection { trait_, name, .. } => Some((trait_, name)),
+            _ => None,
+        });
+        // Everything stops after the first, which is the one to name.
+        if self.endless {
+            self.no_end = self.no_end.or(item);
+        }
+        self.gaps.push(Gap {
+            span: self.span,
+            no_end: if self.endless { self.no_end } else { item },
+        });
+    }
+
+    fn normalize_part(&mut self, ty: Ty) -> Ty {
         let tcx = self.tcx();
         if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
             return ty;
         }
-        if self.depth > 24 {
-            self.gap();
+        if let Some(steps) = &mut self.steps {
+            *steps += 1;
+            self.endless |= *steps > STEP_LIMIT;
+        }
+        if self.depth > 24 || self.endless {
+            self.cut_short();
             return ty;
         }
         self.depth += 1;
@@ -48,7 +93,15 @@ impl Build<'_, '_> {
                 let out = self.project(trait_, &substs, name);
                 self.depth -= 1;
                 return match out {
-                    Some(out) if out != ty => self.normalize(out),
+                    Some(out) if out != ty => {
+                        let erased = erase(tcx, ty);
+                        let met = self.expanding.iter().filter(|&&one| one == erased).count();
+                        self.endless |= met >= REPEAT_LIMIT;
+                        self.expanding.push(erased);
+                        let out = self.normalize(out);
+                        self.expanding.pop();
+                        out
+                    }
                     _ => tcx.intern(TyKind::Projection {
                         trait_,
                         substs,
@@ -153,6 +206,11 @@ impl Build<'_, '_> {
                     self.eq_args(&found, &args, &named);
                     return Some(found.value);
                 }
+                let found = self.object_item(self_ty, bounds.traits, (trait_, &args), name);
+                if let Some(found) = found {
+                    self.eq_args(&found, &args, &named);
+                    return Some(found.value);
+                }
                 // Else an impl for all types says it, as that of `IntoIterator` for
                 // each `Iterator`.
             }
@@ -164,8 +222,10 @@ impl Build<'_, '_> {
                 // An impl says it for the trait at other arguments.
                 match self.object_at(self_ty, &refs, trait_, &args) {
                     Some(true) => {
-                        return found
-                            .or_else(|| self.object_item(self_ty, refs, (trait_, &args), name));
+                        return found.or_else(|| {
+                            let item = self.object_item(self_ty, refs, (trait_, &args), name);
+                            item.map(|binding| binding.value)
+                        });
                     }
                     None => return None,
                     Some(false) => {}

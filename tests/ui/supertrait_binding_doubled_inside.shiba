@@ -1,0 +1,30 @@
+// `Outer` binds `X` to a type with an end, but for `Out` in it: that one is named.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Twice: Give<Out = (<Self as Give>::Out, <Self as Give>::Out)> {}
+
+trait Other {
+    type Y
+}
+
+trait Outer {
+    type X
+    fn x(&self) -> Self::X
+}
+
+trait All: Twice + Other + Outer<X = (<Self as Give>::Out, <Self as Other>::Y)> {}
+
+fn take<A>(a: A) -> i64 {
+    3
+}
+
+fn outer<T>(w: T) where T: All {
+    let a = take(w.x())
+//~ E0723 25:18
+//~ note: Give::Out
+}
+
+fn main() {}

@@ -1,0 +1,28 @@
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Text<'x, 'y>: Give<Out = &'y str> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> Give for Q<'q> {
+    type Out = &'q str
+    fn give(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'x, 'q> Text<'x, 'q> for Q<'q> {}
+
+fn text<'a, 'b>(s: &'a str, _t: &'b str) -> impl Text<'b, 'a> {
+    Q(s)
+}
+
+fn longer<'a>(s: &'a str) -> &'static str {
+    text(s, "x").give()
+//~ E0805 24:5
+}
+
+fn main() {}
