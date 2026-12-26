@@ -164,7 +164,13 @@ fn buffered_runs_a_few_at_once() {
 #[test]
 fn try_join_all_gives_the_values_or_the_first_error() {
     let work = fn(n: i32) {
-        move fn() { if n < 3 { Ok(n) } else { Err(format("{n} is too much")) } }
+        move fn() {
+            if n < 3 {
+                Ok(n)
+            } else {
+                Err(format("{n} is too much"))
+            }
+        }
     }
     assert_eq(try_join_all((0..3).map(work)), Ok(vec![0, 1, 2]))
     assert_eq(try_join_all((0..4).map(work)), Err("3 is too much".to_string()))

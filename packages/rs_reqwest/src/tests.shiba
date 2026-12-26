@@ -765,11 +765,10 @@ impl Resolve for Here {
 
 #[test]
 fn a_resolver_of_the_program_is_asked() {
-    let address = serve(
-        fn(_, _) { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi".to_vec() },
-    )
-    let client = Client::builder().no_proxy().dns_resolver(Arc::new(Here(address)))
-        .tcp_keepalive(Duration::from_secs(30)).danger_accept_invalid_certs(false).build().unwrap()
+    let address = serve(fn(_, _) { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi".to_vec() })
+    let client = Client::builder().no_proxy().dns_resolver(Arc::new(Here(address))).tcp_keepalive(
+        Duration::from_secs(30),
+    ).danger_accept_invalid_certs(false).build().unwrap()
     let port = address.port()
     let got = client.get(&format("http://shop.test:{port}/")).send().unwrap()
     assert_eq(got.text().unwrap(), "hi")

@@ -209,7 +209,8 @@ pub struct Buffered<S, T> {
     sorted: bool
 }
 
-impl<S, F, T> Stream for Buffered<S, T> where S: Stream<Item = F>, F: FnOnce() -> T + Send, T: Send {
+impl<S, F, T> Stream for Buffered<S, T> where S: Stream<Item = F>, F: FnOnce() -> T + Send,
+    T: Send {
     type Item = T
     fn wait_next(&mut self) -> Option<T> {
         if self.made.is_empty() {

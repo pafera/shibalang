@@ -273,7 +273,10 @@ impl<T, E> Result<T, E> {
     }
     /// The value dereferenced and the error by reference: `Result<String, E>`
     /// gives `Result<&str, &E>`.
-    pub fn as_deref<'a>(&'a self) -> Result<<T as DerefView<'a>>::View, &'a E> where T: DerefView<'a> {
+    pub fn as_deref<'a>(&'a self) -> Result<
+        <T as DerefView<'a>>::View,
+        &'a E,
+    > where T: DerefView<'a> {
         match self {
             Ok(value) => Ok(value.deref_view())
             Err(error) => Err(error)

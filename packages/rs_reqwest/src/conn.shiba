@@ -140,9 +140,33 @@ fn keep_alive(stream: &TcpStream, idle: Duration) {
     let idle = i32::saturating_from(idle.as_secs())
     unsafe {
         // SOL_SOCKET, SO_KEEPALIVE
-        if setsockopt(fd, if mac { 0xffff } else { 1 }, if mac { 8 } else { 9 }, &on, 4) == 0 {
+        if setsockopt(
+            fd,
+            if mac {
+                0xffff
+            } else {
+                1
+            },
+            if mac {
+                8
+            } else {
+                9
+            },
+            &on,
+            4,
+        ) == 0 {
             // IPPROTO_TCP, TCP_KEEPALIVE or TCP_KEEPIDLE
-            setsockopt(fd, 6, if mac { 16 } else { 4 }, &idle, 4)
+            setsockopt(
+                fd,
+                6,
+                if mac {
+                    16
+                } else {
+                    4
+                },
+                &idle,
+                4,
+            )
         }
     }
 }
@@ -306,14 +330,22 @@ impl Connector {
                 Err(e) => return Err(Box::new(ConnectError::dns(e)))
             }
             // A port in the URL is taken before that of an address.
-            let given = port != if secure { 443 } else { 80 }
+            let given = port != if secure {
+                443
+            } else {
+                80
+            }
             let list: Vec<SocketAddr> = found.map(
-                fn(a) { if given || a.port() == 0 { SocketAddr::new(a.ip(), port) } else { a } },
+                fn(a) {
+                    if given || a.port() == 0 {
+                        SocketAddr::new(a.ip(), port)
+                    } else {
+                        a
+                    }
+                },
             ).collect()
             if list.is_empty() {
-                return Err(
-                    Box::new(ConnectError::dns(io::Error::other("the host has no address"))),
-                )
+                return Err(Box::new(ConnectError::dns(io::Error::other("the host has no address"))))
             }
             return Ok(list)
         }

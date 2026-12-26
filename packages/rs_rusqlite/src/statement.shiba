@@ -159,7 +159,9 @@ impl<'a> Row<'a> {
     pub fn get<I, T>(&self, index: I) -> Result<T> where I: RowIndex, T: FromSql {
         let index = index.idx(self)?
         let value = self.row.value(index as i64).map_err(
-            fn(error) { Error::FromSqlConversionFailure(index, types::Type::Text, error.message.into()) },
+            fn(error) {
+                Error::FromSqlConversionFailure(index, types::Type::Text, error.message.into())
+            },
         )?
         let kind = type_of(&value)
         T::column_result(value).map_err(

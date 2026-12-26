@@ -296,7 +296,8 @@ impl ClientBuilder {
         self
     }
     /// Ask `resolver` for the addresses of a host, but not of an IP address.
-    pub fn dns_resolver<R>(mut self, resolver: Arc<R>) -> ClientBuilder where R: Resolve + 'static {
+    pub fn dns_resolver<R>(mut self, resolver: Arc<R>) -> ClientBuilder where R: Resolve +
+        'static {
         self.resolver = Some(resolver)
         self
     }
