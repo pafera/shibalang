@@ -18,11 +18,10 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits) -> usize {
         return 0;
     }
     let holders = holders(file);
-    let mut bare = Bare(Vec::new());
-    bare.visit_file(file);
+    let bare = bare(file);
     let count = comments.len();
     for comment in comments {
-        let bare = bare.0.contains(&comment.start);
+        let bare = bare.contains(&comment.start);
         one(text, &comment, bare, &holders, edits);
     }
     count
@@ -30,6 +29,12 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits) -> usize {
 
 /// Where the attributes of fields without names and of `mod name;` start: shiba has no doc
 /// comments there.
+pub fn bare(file: &syn::File) -> Vec<usize> {
+    let mut bare = Bare(Vec::new());
+    bare.visit_file(file);
+    bare.0
+}
+
 struct Bare(Vec<usize>);
 
 impl<'ast> Visit<'ast> for Bare {

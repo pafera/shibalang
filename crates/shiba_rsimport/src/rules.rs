@@ -335,6 +335,7 @@ fn names(
         of: None,
         crates,
         holders: comments::holders(file),
+        bare: comments::bare(file),
         edits,
         out,
     }
@@ -362,6 +363,8 @@ struct Names<'a> {
     of: Option<String>,
     crates: &'a Crate,
     holders: Vec<Range<usize>>,
+    /// Where the attributes start that cannot be a doc comment.
+    bare: Vec<usize>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
@@ -548,7 +551,13 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     ..
                 }) = &pair.value
                 {
-                    let mark = if inner { "//!" } else { "///" };
+                    let mark = if self.bare.contains(&place.start) {
+                        "//"
+                    } else if inner {
+                        "//!"
+                    } else {
+                        "///"
+                    };
                     let start = self.text[..place.start].rfind('\n').map_or(0, |at| at + 1);
                     let before = &self.text[start..place.start];
                     let rest = &self.text[place.end..];
@@ -644,9 +653,6 @@ impl<'ast> Visit<'ast> for Names<'_> {
                 let place = range(attribute);
                 if self.text[place.clone()].starts_with("///") {
                     self.edits.replace(place.start..place.start + 3, "//");
-                    self.count("R3 attributes");
-                } else if self.text[place.clone()].starts_with("#[doc") {
-                    self.drop(place);
                     self.count("R3 attributes");
                 }
             }

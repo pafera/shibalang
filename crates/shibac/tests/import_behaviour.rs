@@ -373,6 +373,10 @@ fn a_comment_on_a_module_stays_a_comment() {
 pub mod b;
 /** The third. */
 pub mod c;
+#[doc = \"The fourth.\"]
+pub mod d;
+#[doc(hidden)]
+pub mod e;
 
 pub fn f() -> i64 {
     1
@@ -385,6 +389,8 @@ pub fn f() -> i64 {
         ("rs/src/a.rs", one),
         ("rs/src/b.rs", one),
         ("rs/src/c.rs", one),
+        ("rs/src/d.rs", one),
+        ("rs/src/e.rs", one),
     ]);
     let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
     assert_eq!(code, 0, "{all}");
@@ -392,10 +398,15 @@ pub fn f() -> i64 {
     let read = |name: &str| std::fs::read_to_string(dir.path().join("out").join(name));
     let new = read("src/lib.shiba").expect("read");
     assert!(
-        new.contains("// The second.") && new.contains("The third."),
+        ["// The second.", "The third.", "// The fourth."]
+            .iter()
+            .all(|text| new.contains(text)),
         "{new}"
     );
-    assert!(!new.contains("///") && !new.contains("mod "), "{new}");
+    assert!(
+        !new.contains("///") && !new.contains("mod ") && !new.contains("doc"),
+        "{new}"
+    );
     let port = read("PORT.md").expect("read");
     assert!(!port.contains("not formatted"), "{port}");
 }
