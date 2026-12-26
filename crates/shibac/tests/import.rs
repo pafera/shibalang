@@ -1361,10 +1361,9 @@ mod tests {
         line.contains("a 'b'[31m | c") && !line.contains("second"),
         "{line}"
     );
-    assert!(
-        !port.contains('\u{1b}') && !port.contains("tests::wrong"),
-        "{port}"
-    );
+    assert!(!port.contains('\u{1b}'), "{port}");
+    let both = "`tests::wrong` fails in both, in shiba with `assert_eq: left=2 right=3";
+    assert!(port.contains(both), "{port}");
 }
 
 /// Each run of the test finds what the one before left.
@@ -2030,4 +2029,77 @@ fn import_takes_a_read_only_configuration() {
     let (tests, _, all) = compare(&dir, &[], &env);
     assert_eq!(tests["compared"], 1, "{all}");
     assert_eq!(tests["both_fail"], 0, "{all}");
+}
+
+/// A test that needs the repository fails in both, which may hide a difference.
+#[test]
+fn import_names_the_tests_that_fail_in_both() {
+    let text = "#[test]\nfn head() {\n    \
+         let done = std::process::Command::new(\"git\").args([\"rev-parse\", \"HEAD\"])\
+         .output().unwrap();\n    \
+         assert!(done.status.success(), \"no repository\");\n    \
+         let big = 1 << 31;\n    assert!(big < 0);\n}\n";
+    let dir = library(text, &[]);
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
+            .args(args)
+            .current_dir(dir.path().join("rs"))
+            .status();
+        assert!(done.expect("run git").success());
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 0, 0, 1, 0], "{all}");
+    let one = &tests["both_failed"][0];
+    assert_eq!(one["rust"], "head", "{all}");
+    assert_eq!(
+        one["text"]
+            .as_str()
+            .map(|text| text.contains("no repository")),
+        Some(true),
+        "{all}"
+    );
+    assert!(port.contains("`app`: `head` fails in both"), "{port}");
+    let why = "has no `.git`, so those that need the repository fail for that reason";
+    assert!(port.contains(why), "{port}");
+    assert!(
+        tests["notes"][0].as_str().expect("note").contains(why),
+        "{all}"
+    );
+}
+
+/// Too much beside a link back to the project, and a path that git's variable cannot hold.
+#[cfg(unix)]
+#[test]
+fn import_says_what_it_cannot_copy_or_hide() {
+    let dir = library("#[test]\nfn one() {}\n", &[("x/a.txt", "")]);
+    let at = dir.path();
+    fs::create_dir(at.join("a:b")).expect("mkdir");
+    let run = |more: &[&str], out: &str| {
+        let args = ["import", "rs", out, "--no-fix", "--run-tests", "--json"];
+        let (code, json, all) = shibac(at, &[&args, more].concat());
+        assert_eq!(code, 0, "{all}");
+        (json["data"]["tests"].clone(), all)
+    };
+    let (tests, all) = run(&[], "a:b/out");
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    let note = tests["notes"][0].as_str().expect("note");
+    assert!(
+        note.contains("`GIT_CEILING_DIRECTORIES` takes no such path"),
+        "{all}"
+    );
+
+    std::os::unix::fs::symlink("../rs", at.join("x/back")).expect("link");
+    let big = fs::File::create(at.join("x/big")).expect("create");
+    // Takes no room on the disk.
+    big.set_len(2 << 30).expect("set_len");
+    let (tests, all) = run(&["--with", "x"], "out");
+    let why = tests["failed"].as_str().expect("why");
+    assert!(
+        why.contains("too much to copy outside the project"),
+        "{all}"
+    );
 }
