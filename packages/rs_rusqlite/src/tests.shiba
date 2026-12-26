@@ -170,7 +170,17 @@ fn an_error_has_its_source() {
     let error = Error::SqliteFailure(ffi::Error::new(1), Some("no such table: t".to_string()))
     assert_eq(
         std::error::Error::source(&error).unwrap().to_string(),
-        ffi::Error::new(1).to_string(),
+        "Error code 1: SQL error or missing database",
     )
+    let db = Connection::open_in_memory().unwrap()
+    db.execute_batch("CREATE TABLE t (a UNIQUE); INSERT INTO t VALUES (1)").unwrap()
+    let text = fn(sql: &str) {
+        let error = db.execute(sql, ()).unwrap_err()
+        std::error::Error::source(&error).unwrap().to_string()
+    }
+    assert_eq(text("INSERT INTO t VALUES (1)"), "Error code 2067: A UNIQUE constraint failed")
+    assert_eq(text("DELETE FROM none"), "Error code 1: SQL error or missing database")
+    assert_eq(ffi::Error::new(5).to_string(), "Error code 5: The database file is locked")
+    assert_eq(ffi::Error::new(99).to_string(), "Error code 99: Unknown error code")
     assert(std::error::Error::source(&Error::QueryReturnedNoRows).is_none())
 }
