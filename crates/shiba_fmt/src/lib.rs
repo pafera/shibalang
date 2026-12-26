@@ -1672,7 +1672,17 @@ impl<'a> Fmt<'a> {
     fn json_value(&mut self, expr: &Expr) -> Doc {
         match &expr.kind {
             ExprKind::Path(..) => text("null"),
-            ExprKind::MethodCall(inner, _, _, _) => self.expr(inner, 0),
+            // An object, an array or `null` there would be JSON's own.
+            ExprKind::MethodCall(inner, _, _, _) => {
+                let doc = self.expr(inner, 0);
+                let null = matches!(&inner.kind, ExprKind::Path(path, _)
+                    if matches!(path.segments.as_slice(), [one] if one.name.as_str() == "null"));
+                if null || doc.first_text().starts_with(['{', '[']) {
+                    concat([text("("), doc, text(")")])
+                } else {
+                    doc
+                }
+            }
             ExprKind::Call(callee, args) => {
                 let object = matches!(&callee.kind, ExprKind::Path(path, _)
                     if path.segments.last().is_some_and(|last| last.name.as_str() == "Object"));
