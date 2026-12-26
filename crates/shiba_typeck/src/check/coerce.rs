@@ -6,6 +6,7 @@ use super::{
     SelectionError, Shape, Span, Substs, TraitRef, Ty, TyKind, VarKind, Visitor, FN_REF_NOTE,
     OS_TEXT_NOTE, UNSAFE_FN_NOTE,
 };
+use crate::binding::Binding;
 
 impl Checker<'_, '_> {
     pub(super) fn record(&mut self, id: shiba_ast::NodeId, ty: Ty) {
@@ -827,10 +828,17 @@ impl Checker<'_, '_> {
         if !bindings.is_empty() {
             for reference in bounds {
                 let pkg = self.ctxt.pkg();
-                let bound: Vec<(Ty, DefId, Ty)> = bindings
+                let bound: Vec<Binding> = bindings
                     .iter()
                     .filter(|&&(assoc, _)| pkg.def(assoc).parent == Some(reference.trait_))
-                    .map(|&(assoc, value)| (concrete, assoc, value))
+                    .map(|&(assoc, value)| Binding {
+                        bound: TraitRef {
+                            self_ty: concrete,
+                            ..reference.clone()
+                        },
+                        assoc,
+                        value,
+                    })
                     .collect();
                 if bound.is_empty() {
                     continue;

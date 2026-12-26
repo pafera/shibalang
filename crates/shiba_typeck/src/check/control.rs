@@ -5,6 +5,7 @@ use super::{
     Fix, GenericArg, HirBlock, HirExpr, HirPat, HirType, InferCtxt, IntTy, Label, Mutability,
     Package, Res, Span, Substs, Symbol, TraitRef, Ty, TyKind, VarKind, MAX_GUARDED_ALTERNATIVES,
 };
+use crate::binding::Binding;
 
 impl Checker<'_, '_> {
     // ---- aggregates -------------------------------------------------------
@@ -1007,7 +1008,11 @@ impl Checker<'_, '_> {
                 data.kind == DefKind::AssocType && data.name.as_str() == "Item"
             });
         if let Some(assoc) = assoc {
-            let bindings = vec![(iterator.self_ty, assoc, item)];
+            let bindings = vec![Binding {
+                bound: iterator.clone(),
+                assoc,
+                value: item,
+            }];
             self.obligations.push((iterator, span, bindings, None));
         }
     }

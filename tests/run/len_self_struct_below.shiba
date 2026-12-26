@@ -1,0 +1,49 @@
+//! stdout:
+//! 5 5 3 2
+//! exit: 0
+// The struct is declared after the impls whose lengths ask for its own const.
+trait Tx {
+    type O
+    const K: usize
+    fn f() -> [u8; 3]
+}
+
+trait T2 {
+    type O
+}
+
+impl T2 for A {
+    type O = [u8; Self::N]
+}
+
+impl Tx for E {
+    type O = [u8; Self::K]
+    const K: usize = 9
+    fn f() -> [u8; Self::M] {
+        [0; 3]
+    }
+}
+
+impl A {
+    const N: usize = 5
+}
+
+impl E {
+    const K: usize = 2
+    const M: usize = 3
+}
+
+struct A
+
+type AO = <A as T2>::O
+
+type EO = <E as Tx>::O
+
+enum E {
+    One
+    Two
+}
+
+fn main() {
+    println("{} {} {} {}", size_of::<AO>(), A::N, E::f().len(), size_of::<EO>())
+}

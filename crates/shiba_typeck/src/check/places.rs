@@ -591,7 +591,11 @@ impl Checker<'_, '_> {
                 // A closure's error type may be known only at its end (`Ok::<_, E>(x)`).
                 let unknown =
                     open(self.infcx.resolve(target_err)) && !open(self.infcx.resolve(err));
+                // `it.collect::<Result<Vec<_>, _>>()?`: its impl decides the error.
+                let undecided = !open(self.infcx.resolve(target_err))
+                    && matches!(self.tcx().kind(self.infcx.resolve(err)), TyKind::Infer(_));
                 if unknown
+                    || undecided
                     || matches!(self.tcx().kind(err), TyKind::Projection { .. })
                         && err.has_infer(self.tcx())
                 {

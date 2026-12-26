@@ -1,0 +1,26 @@
+//! stdout:
+//! Ok([1, 2])
+//! Err(ParseIntError { kind: InvalidDigit })
+//! Ok([3, 4])
+//! [5, 6]
+//! exit: 0
+// The impl for `Result` leaves its bound `Vec<u8>: FromIterator<A>` to decide what is parsed.
+use std::num::{ParseIntError, TryFromIntError}
+
+fn parsed(s: &str) -> Result<Vec<u8>, ParseIntError> {
+    let v: Vec<u8> = s.split(' ').map(fn(x) { x.parse() }).collect::<Result<_, _>>()?
+    Ok(v)
+}
+
+fn small(list: [i64; 2]) -> Result<Vec<u8>, TryFromIntError> {
+    let v: Vec<u8> = list.into_iter().map(fn(x) { x.try_into() }).collect::<Result<_, _>>()?
+    Ok(v)
+}
+
+fn main() {
+    println("{:?}", parsed("1 2"))
+    println("{:?}", parsed("1 b"))
+    println("{:?}", small([3, 4]))
+    let v: Result<Vec<u8>, _> = "5 6".split(' ').map(fn(x) { x.parse() }).collect()
+    println("{:?}", v.unwrap())
+}

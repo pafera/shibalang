@@ -1,0 +1,40 @@
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+trait Sub: Tab<u8> {}
+
+struct F
+
+impl Tab<u8> for F {
+    type Key = u64
+    fn key(&self) -> u64 {
+        4096
+    }
+}
+
+impl Sub for F {}
+
+// `Key` is of `Sub`'s supertrait.
+fn mk() -> impl Sub<Key = &'static i64> {
+//~ E0744 20:12
+    F
+}
+
+impl Tab<u16> for F {
+    type Key = u8
+    fn key(&self) -> u8 {
+        1
+    }
+}
+
+// Another bound on `Tab` does not say it of `Tab<u8>`.
+fn two() -> impl Sub<Key = &'static i64> + Tab<u16> {
+//~ E0744 33:13
+    F
+}
+
+fn main() {
+    println("{}", *mk().key())
+}

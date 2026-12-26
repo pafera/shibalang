@@ -774,9 +774,9 @@ impl Checker<'_, '_> {
             if self.holds_fn_ptr(actual) {
                 let source = match (hint, target) {
                     (Some(hint), _) => Some(hint),
-                    (None, Some(target)) => {
-                        self.source_for_into(self.infcx.resolve(actual), target)
-                    }
+                    (None, Some(target)) => self
+                        .source_for_into(self.infcx.resolve(actual), target)
+                        .map(|(pattern, ..)| pattern),
                     _ => None,
                 };
                 if let Some(source) = source {

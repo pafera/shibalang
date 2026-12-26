@@ -6,6 +6,7 @@
 //! on it, and [`Solver`] decides trait obligations from the impl list.
 
 mod adt_where;
+mod binding;
 mod check;
 mod consts;
 mod derives;
@@ -29,6 +30,7 @@ mod solve;
 mod unused;
 mod variances;
 
+pub use binding::Binding;
 pub use check::{
     bindings_under, body_bindings, bound_substs, capture_path, closure_info_checked, complete_env,
     deep_env, elaborate, idiom_contract, late_bound, param_env, trait_where, typeck_body,

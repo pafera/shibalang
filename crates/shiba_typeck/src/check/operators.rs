@@ -731,8 +731,13 @@ impl Checker<'_, '_> {
         let Some(obligation) = self.obligation(name, left, &[right]) else {
             return false;
         };
-        let Ok(source) = self.solver().select(&obligation, &self.param_env) else {
-            return false;
+        let source = match self.solver().select(&obligation, &self.param_env) {
+            Ok(source) => source,
+            Err(SelectionError::Ambiguous) => match self.only_for_right(&obligation) {
+                Some(source) => source,
+                None => return false,
+            },
+            Err(_) => return false,
         };
         if !self.unify_impl_args(&source, &obligation) {
             return false;
@@ -740,6 +745,48 @@ impl Checker<'_, '_> {
         self.recheck_open(&source, &obligation, expr.span);
         self.operator_method(expr, name, method, left, Some(right));
         true
+    }
+
+    /// The one impl for an open left side whose own bounds can hold at the right side's type:
+    /// `Wrapping<_> += Wrapping<_>` is not `AddAssign<T> for Wrapping<T>` with `T: WrapInt`.
+    fn only_for_right(&self, obligation: &TraitRef) -> Option<ImplSource> {
+        let tcx = self.tcx();
+        let TyKind::Adt(adt, _) = tcx.kind(self.infcx.resolve(obligation.self_ty)) else {
+            return None;
+        };
+        let blanket = (self.ctxt.impls_of_trait(obligation.trait_).iter()).filter(|&&id| {
+            (self.ctxt.impl_trait_ref(id))
+                .is_some_and(|head| !matches!(tcx.kind(head.self_ty), TyKind::Adt(..)))
+        });
+        let mut fitting = (self.ctxt.impls_of_trait_for(obligation.trait_, adt).iter())
+            .chain(blanket)
+            .filter_map(|&id| {
+                let head = self.ctxt.impl_trait_ref(id)?;
+                self.solver().header_fits(id, head, obligation)?;
+                let mut met = vec![None; self.ctxt.generics_of(id).params.len()];
+                let sides = (head.substs.tys().chain([head.self_ty]))
+                    .zip(obligation.substs.tys().chain([obligation.self_ty]));
+                for (have, want) in sides {
+                    probe::match_ty(self.ctxt, have, self.infcx.resolve(want), &mut met);
+                }
+                // A parameter that only the bounds decide leaves the impl possible.
+                if met.iter().any(Option::is_none) {
+                    return Some(None);
+                }
+                let substs = self.solver().substs_of(id, &met);
+                let never = self.ctxt.predicates_of(id).iter().any(|bound| {
+                    matches!(
+                        self.solver()
+                            .select(&self.solver().substitute(bound, &substs), &self.param_env),
+                        Err(SelectionError::NotImplemented)
+                    )
+                });
+                (!never).then_some(Some(ImplSource::Impl(id, substs)))
+            });
+        match (fitting.next(), fitting.next()) {
+            (Some(only), None) => only,
+            _ => None,
+        }
     }
 
     /// Whether an operator on `ty` is looked up through its trait.

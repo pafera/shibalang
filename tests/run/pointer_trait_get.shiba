@@ -1,0 +1,45 @@
+//! stdout:
+//! 64
+//! 64
+//! 32
+//! 7
+//! 5
+//! exit: 0
+// Rust's `Box` and `Arc` have no `get` of their own, so a trait's `get` on them is meant.
+use std::sync::Arc
+
+trait Get {
+    fn get(&self) -> i64
+}
+
+trait Num {}
+
+impl Num for i32 {}
+
+impl<T> Get for Box<T> {
+    fn get(&self) -> i64 {
+        64
+    }
+}
+
+impl<T> Get for Arc<T> where T: Num {
+    fn get(&self) -> i64 {
+        32
+    }
+}
+
+struct Seven {}
+
+impl Get for Seven {
+    fn get(&self) -> i64 {
+        7
+    }
+}
+
+fn main() {
+    println("{}", Box::new(5u8).get())
+    println("{}", Box::new(5).get())
+    println("{}", Arc::new(5).get())
+    println("{}", Arc::new(Seven {}).get())
+    println("{}", Arc::new("five").get().len() + 1)
+}

@@ -1,0 +1,47 @@
+//! stdout:
+//! 3
+//! 255
+//! 12
+//! 255
+//! 303
+//! exit: 0
+// `+=` picks its impl by the right side while the type on the left is still open.
+use std::num::Wrapping
+use std::ops::AddAssign
+
+struct M { n: i64 }
+
+impl AddAssign<i64> for M {
+    fn add_assign(&mut self, rhs: i64) {
+        self.n += rhs
+    }
+}
+
+impl AddAssign<M> for M {
+    fn add_assign(&mut self, rhs: M) {
+        self.n += rhs.n * 100
+    }
+}
+
+fn main() {
+    let mut w = Wrapping(0)
+    w += Wrapping(1)
+    w += 2
+    println("{w}")
+    let mut d = Wrapping::default()
+    d += Wrapping(3u8)
+    d -= Wrapping(4)
+    println("{d}")
+    let mut x = Wrapping(250)
+    x += Wrapping(10u8)
+    x *= Wrapping(3)
+    println("{x}")
+    let mut y = Wrapping(1)
+    y += 5u8
+    y -= 7
+    println("{y}")
+    let mut m = M { n: 1 }
+    m += 2
+    m += M { n: 3 }
+    println("{}", m.n)
+}

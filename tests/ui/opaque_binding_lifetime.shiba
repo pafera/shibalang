@@ -1,0 +1,36 @@
+trait De<'de> {
+    type Out
+    fn go(&self) -> Self::Out
+}
+
+trait Sub<'x>: De<'x> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> De<'q> for Q<'q> {
+    type Out = &'q str
+    fn go(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'q> Sub<'q> for Q<'q> {}
+
+fn own<'m>(s: &'m str) -> impl De<'m, Out = &'static str> {
+    Q(s)
+//~ E0805 20:5
+}
+
+fn through<'m>(s: &'m str) -> impl Sub<'m, Out = &'static str> {
+    Q(s)
+//~ E0805 25:5
+}
+
+impl<'q> Q<'q> {
+    fn method<'x>(&self, t: &'x str) -> impl De<'q, Out = &'x str> {
+        Q(self.0)
+//~ E0805 31:9
+    }
+}
+
+fn main() {}

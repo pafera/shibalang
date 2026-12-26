@@ -1,0 +1,282 @@
+//! stdout:
+//! Some(3)
+//! 21
+//! Some(3)
+//! 21
+//! 3
+//! Some(3)
+//! (1, 2) Some((3, 4)) (Some((3, 4)), Some((3, 4)))
+//! Some(8) Some("m8")
+//! 2 b
+//! 6
+//! exit: 0
+// `where I: Sub<Item = T>` binds an associated type of a supertrait of `Sub`: it says what
+// `T` is, and what `Self::Item` is in the signatures of the impl.
+mod by_self {
+    struct Up<I> { iter: I }
+
+    impl<T, I> Iterator for Up<I> where I: Iterator<Item = T> {
+        type Item = T
+        fn next(&mut self) -> Option<T> {
+            self.iter.next()
+        }
+    }
+
+    impl<T, I> DoubleEndedIterator for Up<I> where I: DoubleEndedIterator<Item = T> {
+        fn next_back(&mut self) -> Option<Self::Item> {
+            self.iter.next_back()
+        }
+    }
+
+    pub fn main() {
+        let mut a = Up { iter: 1i32..4 }
+        println("{:?}", a.next_back())
+        println("{}", a.rfold(0, fn(a, b) { a * 10 + b }))
+    }
+}
+
+mod by_param {
+    struct Up<I> { iter: I }
+
+    impl<T, I> Iterator for Up<I> where I: Iterator<Item = T> {
+        type Item = T
+        fn next(&mut self) -> Option<T> {
+            self.iter.next()
+        }
+    }
+
+    impl<T, I> DoubleEndedIterator for Up<I> where I: DoubleEndedIterator<Item = T> {
+        fn next_back(&mut self) -> Option<T> {
+            self.iter.next_back()
+        }
+    }
+
+    pub fn main() {
+        let mut a = Up { iter: 1i32..4 }
+        println("{:?}", a.next_back())
+        println("{}", a.rfold(0, fn(a, b) { a * 10 + b }))
+    }
+}
+
+mod exact {
+    struct Up<I> { iter: I }
+
+    impl<T, I> Iterator for Up<I> where I: Iterator<Item = T> {
+        type Item = T
+        fn next(&mut self) -> Option<T> {
+            self.iter.next()
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.iter.size_hint()
+        }
+    }
+
+    impl<T, I> ExactSizeIterator for Up<I> where I: ExactSizeIterator<Item = T> {
+        fn len(&self) -> usize {
+            self.iter.len()
+        }
+    }
+
+    pub fn main() {
+        let a = Up { iter: vec![1u8, 2, 3].into_iter() }
+        println("{}", a.len())
+        println("{:?}", a.last())
+    }
+}
+
+mod own_trait {
+    trait It {
+        type Out
+        fn get(&self) -> Self::Out
+    }
+
+    trait Back: It {
+        fn back(&self) -> Option<Self::Out>
+        fn twice(&self) -> (Option<Self::Out>, Option<Self::Out>) {
+            (self.back(), self.back())
+        }
+    }
+
+    struct S
+
+    impl It for S {
+        type Out = (u8, i64)
+        fn get(&self) -> (u8, i64) {
+            (1, 2)
+        }
+    }
+
+    impl Back for S {
+        fn back(&self) -> Option<(u8, i64)> {
+            Some((3, 4))
+        }
+    }
+
+    struct W<I>(I)
+
+    impl<T, I> It for W<I> where I: It<Out = T> {
+        type Out = T
+        fn get(&self) -> T {
+            self.0.get()
+        }
+    }
+
+    impl<T, I> Back for W<I> where I: Back<Out = T> {
+        fn back(&self) -> Option<T> {
+            self.0.back()
+        }
+    }
+
+    pub fn main() {
+        let w = W(W(S))
+        println("{:?} {:?} {:?}", w.get(), w.back(), w.twice())
+    }
+}
+
+mod with_args {
+    trait Sup<A> {
+        type Out
+        fn sup(&self, a: A) -> Self::Out
+    }
+
+    trait Mid<A>: Sup<A> {
+        fn mid(&self, a: A) -> Option<Self::Out>
+    }
+
+    trait Sub<A>: Mid<A> {
+        fn sub(&self, a: A) -> Option<Self::Out> {
+            self.mid(a)
+        }
+    }
+
+    struct S
+
+    impl Sup<u8> for S {
+        type Out = i64
+        fn sup(&self, a: u8) -> i64 {
+            a as i64
+        }
+    }
+
+    impl Sup<u16> for S {
+        type Out = String
+        fn sup(&self, a: u16) -> String {
+            format("s{a}")
+        }
+    }
+
+    impl Mid<u8> for S {
+        fn mid(&self, a: u8) -> Option<i64> {
+            Some(a as i64 + 1)
+        }
+    }
+
+    impl Mid<u16> for S {
+        fn mid(&self, a: u16) -> Option<String> {
+            Some(format("m{a}"))
+        }
+    }
+
+    impl Sub<u8> for S {}
+
+    impl Sub<u16> for S {}
+
+    struct W<I>(I)
+
+    trait Go<A> {
+        fn go(&self, a: A) -> String
+    }
+
+    impl<T, I> Go<u8> for W<I> where I: Sub<u8, Out = T>, T: std::fmt::Debug {
+        fn go(&self, a: u8) -> String {
+            let x: Option<T> = self.0.sub(a)
+            format("{x:?}")
+        }
+    }
+
+    impl<T, I> Go<u16> for W<I> where I: Sub<u16, Out = T>, T: std::fmt::Debug {
+        fn go(&self, a: u16) -> String {
+            let x: Option<T> = self.0.sub(a)
+            format("{x:?}")
+        }
+    }
+
+    pub fn main() {
+        println("{} {}", W(S).go(7u8), W(S).go(8u16))
+    }
+}
+
+mod lifetimes {
+    use std::ops::Add
+
+    // The `'a` of the trait is the second lifetime of `add`, and what `last` binds.
+    trait Eqs<'a>: Add<&'a str, Output = usize> {}
+
+    trait Names<'a>: Iterator<Item = &'a str> {}
+
+    struct Count
+
+    impl<'a> Add<&'a str> for Count {
+        type Output = usize
+        fn add(self, other: &'a str) -> usize {
+            other.len()
+        }
+    }
+
+    impl<'a> Eqs<'a> for Count {}
+
+    impl<'a, I> Names<'a> for I where I: Iterator<Item = &'a str> {}
+
+    fn add<'x, 'b, T>(t: T, _x: &'x str, b: &'b str) -> usize where T: Eqs<'b> {
+        t + b
+    }
+
+    fn last<'x, 'a, T>(names: T, _x: &'x str) -> &'a str where T: Names<'a> {
+        names.last().unwrap()
+    }
+
+    pub fn main() {
+        let (a, b) = ("abc".to_string(), "bb".to_string())
+        println("{} {}", add(Count, &a, &b), last("a,b".split(','), &a))
+    }
+}
+
+// A bound of an associated type names the trait's own lifetime.
+mod generic_assoc {
+    trait H<'t> {
+        type In<'x>: Iterator<Item = &'t String>
+        fn g<'x>(&self, x: &'x u8) -> Self::In<'x>
+    }
+
+    struct F<'t>(&'t String)
+
+    impl<'t> H<'t> for F<'t> {
+        type In<'x> = std::vec::IntoIter<&'t String>
+        fn g<'x>(&self, x: &'x u8) -> std::vec::IntoIter<&'t String> {
+            vec![self.0].into_iter()
+        }
+    }
+
+    fn f<'q, T>(t: T, q: &'q String) -> usize where T: H<'q> {
+        let mut n = 0
+        for x in t.g(&3) {
+            n += x.len()
+        }
+        n + q.len()
+    }
+
+    pub fn main() {
+        let w = "abc".to_string()
+        println("{}", f(F(&w), &w))
+    }
+}
+
+fn main() {
+    by_self::main()
+    by_param::main()
+    exact::main()
+    own_trait::main()
+    with_args::main()
+    lifetimes::main()
+    generic_assoc::main()
+}

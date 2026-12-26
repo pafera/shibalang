@@ -3,7 +3,7 @@
 
 use rustc_hash::FxHashSet;
 use shiba_hir::DefId;
-use shiba_types::{GenericArg, Region, Substs, Ty, TyKind};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
 use super::project::rigid;
 use super::ty::{is_fn_trait, map, variances, vars_of, Site, Var};
@@ -102,9 +102,22 @@ impl Build<'_, '_> {
                     let hidden = self.renumber(a);
                     self.hidden.insert(index, hidden);
                     let bounds = self.opaque_bounds(def, index, &own);
-                    let bindings: Vec<(DefId, Ty)> =
-                        bounds.bindings.iter().map(|b| (b.1, b.2)).collect();
-                    self.satisfies(hidden, &bounds.traits, &bindings, true);
+                    // `impl Sub<Key = &'a u8>` binds an associated type of a supertrait.
+                    let supers: Vec<TraitRef> = (bounds.bindings.iter())
+                        .filter_map(|b| b.reference(self.ctxt))
+                        .filter(|sup| !bounds.traits.iter().any(|own| own.same_but_self(sup)))
+                        .collect();
+                    for bound in bounds.traits.iter().chain(&supers) {
+                        let bound = TraitRef {
+                            self_ty: hidden,
+                            ..bound.clone()
+                        };
+                        let bindings: Vec<(DefId, Ty)> = (bounds.bindings.iter())
+                            .filter(|b| self.binds(&b.of(hidden), &bound))
+                            .map(|b| (b.assoc, b.value))
+                            .collect();
+                        self.satisfies(hidden, std::slice::from_ref(&bound), &bindings, true);
+                    }
                     hidden
                 });
                 for region in vars_of(tcx, hidden) {

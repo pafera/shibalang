@@ -1729,17 +1729,19 @@ fn short_bindings(ctxt: &GlobalCtxt<'_>, func: &Operand) -> Vec<usize> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (param, assoc, value) in ctxt.bindings_of(*def) {
-        let value = substs.subst(tcx, value);
+    for binding in ctxt.bindings_of(*def) {
+        let param = binding.bound.self_ty;
+        let value = substs.subst(tcx, binding.value);
         if !names_static(tcx, value) {
             continue;
         }
-        let data = ctxt.pkg().def(assoc);
-        let Some(trait_) = data.parent else {
+        let data = ctxt.pkg().def(binding.assoc);
+        let Some(bound) = binding.reference(ctxt) else {
             continue;
         };
-        let of = vec![GenericArg::Ty(substs.subst(tcx, param))];
-        let projection = ctxt.projection(trait_, of, data.name);
+        let of = std::iter::once(param).chain(bound.substs.tys());
+        let of = of.map(|ty| GenericArg::Ty(substs.subst(tcx, ty))).collect();
+        let projection = ctxt.projection(bound.trait_, of, data.name);
         let infcx = shiba_typeck::InferCtxt::new(tcx);
         let closures = FxHashMap::default();
         let have = shiba_typeck::Solver::new(ctxt, &infcx, &closures).normalize(projection, &[]);
@@ -2426,10 +2428,10 @@ fn call_flow(
                         .is_some_and(|parent| {
                             ctxt.pkg().def(parent).kind == shiba_hir::DefKind::Trait
                         });
-                let tied = bindings.iter().any(|&(param, _, value)| {
-                    matches!(tcx.kind(param), TyKind::Param(index, _)
+                let tied = bindings.iter().any(|binding| {
+                    matches!(tcx.kind(binding.bound.self_ty), TyKind::Param(index, _)
                         if params.owned.contains(&index) || params.behind.contains(&index))
-                        && Mentions::of(tcx, value)
+                        && Mentions::of(tcx, binding.value)
                             .params()
                             .any(|p| trait_self || target.params().any(|own| own == p))
                 });

@@ -422,14 +422,13 @@ impl Build<'_, '_> {
             };
             self.prove(&bound, &Substs::empty(), 0);
         }
-        for (_, assoc, value) in bounds.bindings {
-            let data = self.ctxt.pkg().def(assoc);
-            let Some(trait_) = data.parent else { continue };
-            let args = (bounds.traits.iter())
-                .find(|bound| bound.trait_ == trait_)
-                .map_or(Vec::new(), |bound| bound.substs.tys().collect());
-            let own = std::iter::once(have).chain(args).map(GenericArg::Ty);
-            let item = (self.ctxt).projection(trait_, own.collect(), data.name);
+        for binding in bounds.bindings {
+            let (data, value) = (self.ctxt.pkg().def(binding.assoc), binding.value);
+            let Some(of) = binding.reference(self.ctxt) else {
+                continue;
+            };
+            let own = std::iter::once(GenericArg::Ty(have)).chain(of.substs.0);
+            let item = (self.ctxt).projection(of.trait_, own.collect(), data.name);
             let item = self.put(item, &Substs::empty());
             let item = self.normalize(item);
             // `Iterator<Item = impl Get<..>>` has one more in the value.
@@ -507,9 +506,12 @@ impl Build<'_, '_> {
     /// The associated types `def`'s bounds bind, at `substs`.
     pub(super) fn bound_items(&mut self, def: DefId, substs: &Substs) {
         let tcx = self.tcx();
-        for (param, assoc, value) in self.ctxt.bindings_of(def) {
-            let data = self.ctxt.pkg().def(assoc);
-            let Some(trait_) = data.parent else { continue };
+        for binding in self.ctxt.bindings_of(def) {
+            let (param, value) = (binding.bound.self_ty, binding.value);
+            let data = self.ctxt.pkg().def(binding.assoc);
+            let Some(bound) = binding.reference(self.ctxt) else {
+                continue;
+            };
             let self_ty = substs.subst(tcx, param);
             let value = match self.given {
                 Some(Given {
@@ -521,20 +523,12 @@ impl Build<'_, '_> {
             if !self.regions(self_ty) && !self.regions(value) {
                 continue;
             }
-            // The trait's other arguments are in the predicate.
             let mut args = vec![GenericArg::Ty(self_ty)];
-            if let Some(bound) = self
-                .ctxt
-                .predicates_of(def)
-                .iter()
-                .find(|bound| bound.trait_ == trait_ && bound.self_ty == param)
-            {
-                for ty in bound.substs.tys() {
-                    let ty = self.put(ty, substs);
-                    args.push(GenericArg::Ty(ty));
-                }
+            for ty in bound.substs.tys() {
+                let ty = self.put(ty, substs);
+                args.push(GenericArg::Ty(ty));
             }
-            let have = self.ctxt.projection(trait_, args, data.name);
+            let have = self.ctxt.projection(bound.trait_, args, data.name);
             let have = self.put(have, &Substs::empty());
             let have = self.normalize(have);
             let value = self.normalize(value);
@@ -776,6 +770,13 @@ impl Build<'_, '_> {
         })
     }
 
+    /// Whether `binding` is of `reference`, whose regions are erased.
+    pub(super) fn binds(&self, binding: &shiba_typeck::Binding, reference: &TraitRef) -> bool {
+        Solver::new(self.ctxt, &self.infcx, &self.kinds)
+            .with_bindings(&self.bindings)
+            .binds(binding, reference, &self.env_erased)
+    }
+
     /// The arguments of the trait `bound` that the `dyn` `self_ty` implements, for what
     /// the trait declares. What a supertrait clause elides is any lifetime.
     fn object_substs(&mut self, self_ty: Ty, bound: &TraitRef) -> Substs {
@@ -839,20 +840,21 @@ impl Build<'_, '_> {
         let (ctxt, tcx) = (self.ctxt, self.tcx());
         let refs = refs.into_iter().map(|own| TraitRef { self_ty, ..own });
         for bound in shiba_typeck::elaborate(ctxt, refs.collect()) {
-            for &(ty, assoc, value) in ctxt.own_bindings(bound.trait_) {
-                let data = ctxt.pkg().def(assoc);
+            for binding in ctxt.own_bindings(bound.trait_) {
+                let data = ctxt.pkg().def(binding.assoc);
                 if data.name != name || data.parent != Some(trait_) {
                     continue;
                 }
-                let substs = self.object_substs(self_ty, &bound);
-                let same = |want: &TraitRef| {
-                    (want.trait_, want.self_ty) == (trait_, ty)
-                        && (want.substs.tys().zip(args)).all(|(have, &want)| {
-                            erase(tcx, substs.subst(tcx, have)) == erase(tcx, want)
-                        })
+                let Some(want) = binding.reference(ctxt) else {
+                    continue;
                 };
-                if ctxt.predicates_of(bound.trait_).iter().any(same) {
-                    return Some(self.put(value, &substs));
+                let substs = self.object_substs(self_ty, &bound);
+                let same =
+                    |have: Ty, want: Ty| erase(tcx, substs.subst(tcx, have)) == erase(tcx, want);
+                if same(want.self_ty, self_ty)
+                    && (want.substs.tys().zip(args)).all(|(have, &want)| same(have, want))
+                {
+                    return Some(self.put(binding.value, &substs));
                 }
             }
         }

@@ -1,0 +1,64 @@
+// An impl for every type is one of the impls that fit, so nothing decides the open type.
+use std::fmt::Display
+
+trait Conv<T> {
+    fn conv(&self) -> T
+}
+
+struct A
+
+impl Conv<u8> for A {
+    fn conv(&self) -> u8 {
+        1
+    }
+}
+
+impl<X> Conv<String> for X {
+    fn conv(&self) -> String {
+        "blanket".to_string()
+    }
+}
+
+fn go<X, T>(x: X) where X: Conv<T>, T: Display {
+    println("{}", x.conv())
+}
+
+trait Named<T> {
+    fn named(&self) -> &str
+}
+
+struct It<T>(T)
+
+impl<T> Iterator for It<T> {
+    type Item = Vec<String>
+    fn next(&mut self) -> Option<Vec<String>> {
+        None
+    }
+}
+
+impl Named<Vec<u8>> for It<u8> {
+    fn named(&self) -> &str {
+        "u8"
+    }
+}
+
+impl<X> Named<X::Item> for X where X: Iterator {
+    fn named(&self) -> &str {
+        "item"
+    }
+}
+
+// `X::Item` may be a `Vec` too.
+fn name<X, T>(x: X) where X: Named<Vec<T>> {
+    println("{}", x.named())
+}
+
+fn main() {
+    go(A)
+//~ E0722 57:5
+    name(It(1))
+//~ E0722 59:5
+    let b: Box<u8> = Box::from("5".parse().unwrap())
+//~ E0722 61:22
+    println("{b}")
+}

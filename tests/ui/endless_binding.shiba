@@ -1,0 +1,17 @@
+// Each step of `Key` asks for a longer one: this ends all the same.
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+struct F
+
+impl<A> Tab<A> for F where F: Tab<Vec<A>> {
+//~ E0409 9:28
+    type Key = <F as Tab<Vec<A>>>::Key
+    fn key(&self) -> Self::Key {
+        panic("never")
+    }
+}
+
+fn main() {}

@@ -25,6 +25,7 @@ use shiba_types::{
     UintTy,
 };
 
+use crate::binding::Binding;
 use crate::exhaust;
 use crate::format::{parse_template, Piece, Spec};
 use crate::global::{AdtDef, FnSig, GlobalCtxt};
@@ -340,7 +341,7 @@ fn is_rest_pat(pat: &HirPat) -> bool {
 /// An obligation, the span it is reported at, the associated types a
 /// callee's where-clauses bind, substituted at the call, and the method
 /// whose own `where Self: …` it is (for the message).
-type Obligation = (TraitRef, Span, Vec<(Ty, DefId, Ty)>, Option<Symbol>);
+type Obligation = (TraitRef, Span, Vec<Binding>, Option<Symbol>);
 
 mod idiom;
 mod idiom_static;
@@ -372,7 +373,7 @@ struct Checker<'a, 'pkg> {
     /// The where-clauses of the owner, which selection may assume.
     param_env: Vec<TraitRef>,
     /// The associated types those where-clauses bind, by parameter.
-    bindings: Vec<(Ty, DefId, Ty)>,
+    bindings: Vec<Binding>,
     /// One frame per closure being checked: which locals were bound before
     /// it, and the outer locals it uses, in order.
     captures: Vec<(Vec<bool>, Vec<LocalId>)>,
@@ -937,7 +938,7 @@ pub fn deep_env(ctxt: &GlobalCtxt<'_>, mut env: Vec<TraitRef>) -> Vec<TraitRef> 
 /// The associated types `owner`'s body may assume bound: its where-clauses'
 /// and, for each `T: Trait` it assumes, what `Trait`'s supertraits bind on `T`
 /// and its `type Name: B<X = Y>` on `<T as Trait>::Name`.
-pub fn body_bindings(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<(Ty, DefId, Ty)> {
+pub fn body_bindings(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<Binding> {
     bindings_under(ctxt, &param_env(ctxt, owner), ctxt.bindings_of(owner))
 }
 
@@ -945,20 +946,34 @@ pub fn body_bindings(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<(Ty, DefId, Ty)
 pub fn bindings_under(
     ctxt: &GlobalCtxt<'_>,
     env: &[TraitRef],
-    mut out: Vec<(Ty, DefId, Ty)>,
-) -> Vec<(Ty, DefId, Ty)> {
+    mut out: Vec<Binding>,
+) -> Vec<Binding> {
     let tcx = ctxt.tcx();
     for bound in env {
-        let substs = trait_substs(ctxt, bound);
-        for &(ty, assoc, value) in ctxt.own_bindings(bound.trait_) {
-            // The regions of the value would be the trait's, not the body's.
-            if tcx.flags(value).intersects(TyFlags::RE_PARAM) {
-                continue;
+        let mut substs = bound_substs(ctxt, bound);
+        // The trait's lifetimes as the bound has them: `'b` for `trait H<'a>` in `T: H<'b>`.
+        let own = ctxt.generics_of(bound.trait_).lifetimes.len();
+        let known = |index| !matches!(substs.region(index), None | Some(Region::Erased));
+        let named = (0..own).all(known);
+        let missing = (0..own)
+            .filter(|&index| substs.region(index).is_none())
+            .count();
+        (substs.0).splice(0..0, vec![GenericArg::Region(Region::Erased); missing]);
+        let mut add = |binding: &Binding| {
+            // A lifetime that is not known here would be read as one of the body's. Those of
+            // the associated type itself, `type Item<'x>: ..`, come after the trait's.
+            if tcx.flags(binding.value).intersects(TyFlags::RE_PARAM)
+                && !(named && names_only_first(tcx, binding.value, own))
+            {
+                return;
             }
-            let binding = (substs.subst(tcx, ty), assoc, substs.subst(tcx, value));
+            let binding = binding.subst(tcx, &substs);
             if !out.contains(&binding) {
                 out.push(binding);
             }
+        };
+        for binding in ctxt.own_bindings(bound.trait_) {
+            add(binding);
         }
         if !matches!(tcx.kind(bound.self_ty), TyKind::Param(..)) {
             continue;
@@ -967,15 +982,26 @@ pub fn bindings_under(
             if ctxt.pkg().def(child).kind != DefKind::AssocType {
                 continue;
             }
-            for &(ty, assoc, value) in ctxt.own_bindings(child) {
-                let binding = (substs.subst(tcx, ty), assoc, substs.subst(tcx, value));
-                if !out.contains(&binding) {
-                    out.push(binding);
-                }
+            for binding in ctxt.own_bindings(child) {
+                add(binding);
             }
         }
     }
     out
+}
+
+/// Whether each lifetime parameter in `ty` is one of the first `count`.
+fn names_only_first(tcx: &TyCtxt, ty: Ty, count: usize) -> bool {
+    struct Beyond(usize, bool);
+    impl Folder for Beyond {
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            self.1 |= matches!(region, Region::Param(index) if index as usize >= self.0);
+            region
+        }
+    }
+    let mut beyond = Beyond(count, false);
+    beyond.fold_ty(tcx, ty);
+    !beyond.1
 }
 
 impl<'a, 'pkg> Checker<'a, 'pkg> {
@@ -1105,6 +1131,14 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         let mut settled = self.settle_waiting_calls();
         // A literal's default may decide what was waiting on it
         // (`let v: Vec<_> = (0..4).map(|i| i * 2).collect()`).
+        if self.solve_only_impls() {
+            self.solve_open_bounds();
+            self.solve_open_selves();
+            self.bind_associated_obligations();
+            self.solve_literal_bounds();
+        }
+        self.settle_open_tries();
+        self.solve_i32_literals();
         settled |= self.infcx.default_literals();
         settled |= self.settle_waiting_calls();
         if settled {
@@ -1246,8 +1280,8 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
                         self.check_sized_ty(arg, span);
                     }
                 }
-                for (_, _, value) in bounds.bindings {
-                    self.check_sized_ty(value, span);
+                for binding in bounds.bindings {
+                    self.check_sized_ty(binding.value, span);
                 }
             }
             TyKind::Dyn(refs, bindings, _) => {
@@ -1285,12 +1319,17 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         for (index, substs) in own.found {
             let var = self.infcx.var_at(VarKind::General, span);
             let bounds = self.ctxt.opaque_bounds(self.owner, index, &substs);
-            let bindings: Vec<(Ty, DefId, Ty)> = bounds
+            let bindings: Vec<Binding> = bounds
                 .bindings
                 .iter()
-                .map(|&(_, assoc, value)| (var, assoc, value))
+                .map(|binding| binding.of(var))
                 .collect();
-            for bound in bounds.traits {
+            // `impl Sub<Key = u8>` binds an associated type of `Sub`'s supertrait.
+            let supers = (bindings.iter())
+                .filter_map(|binding| binding.reference(self.ctxt))
+                .filter(|bound| !bounds.traits.iter().any(|own| own.same_but_self(bound)))
+                .collect::<Vec<_>>();
+            for bound in bounds.traits.into_iter().chain(supers) {
                 let reference = TraitRef {
                     self_ty: var,
                     ..bound
@@ -2276,8 +2315,8 @@ impl LateBound {
         for bound in ctxt.predicates_of(id) {
             early.fold_trait_ref(ctxt.tcx(), bound.clone());
         }
-        for (_, _, ty) in ctxt.bindings_of(id) {
-            early.fold_ty(ctxt.tcx(), ty);
+        for binding in ctxt.bindings_of(id) {
+            early.fold_ty(ctxt.tcx(), binding.value);
         }
         let own = ctxt.lifetimes_above(ctxt.pkg().scope_parent(id))..ctxt.lifetimes_above(Some(id));
         let outlives = ctxt.declared_outlives(id);

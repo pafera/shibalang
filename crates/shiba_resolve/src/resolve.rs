@@ -950,6 +950,7 @@ impl Shared<'_> {
             alias_heads: FxHashMap::default(),
             supertraits: FxHashMap::default(),
             trait_impls: Vec::new(),
+            plain_adts: FxHashSet::default(),
             lowered_impls: Cell::new(0),
             const_traits: RefCell::default(),
             via_alias: None,
@@ -1116,6 +1117,8 @@ struct Resolver<'a> {
     alias_heads: FxHashMap<DefId, ImplHead>,
     /// Each trait's supertraits, until its item is lowered.
     supertraits: FxHashMap<DefId, Vec<DefId>>,
+    /// The structs and enums without a type or const parameter.
+    plain_adts: FxHashSet<DefId>,
     /// The impls of traits, in the order they are lowered, from `lowered_impls` on.
     trait_impls: Vec<DefId>,
     lowered_impls: Cell<usize>,
@@ -1427,6 +1430,7 @@ impl<'a> Resolver<'a> {
             alias_heads: FxHashMap::default(),
             supertraits: FxHashMap::default(),
             trait_impls: Vec::new(),
+            plain_adts: FxHashSet::default(),
             lowered_impls: Cell::new(0),
             const_traits: RefCell::default(),
             via_alias: None,
@@ -2190,7 +2194,7 @@ impl Resolver<'_> {
             ImplHead::Def(id) => match self.package.item(id) {
                 Some(hir::ItemKind::Struct(item)) => item.generics.params.is_empty(),
                 Some(hir::ItemKind::Enum(item)) => item.generics.params.is_empty(),
-                _ => false,
+                _ => self.plain_adts.contains(&id),
             },
         };
         let Some(of) = decl(id) else {

@@ -1,0 +1,15 @@
+// The `Key` of `Tab<u8>` is no `'static` one, though that of `Tab<i32>` is.
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+fn longer<'a, T>(
+    t: &T,
+    _x: &'a i32,
+) -> &'static i32 where T: Tab<i32, Key = &'static i32> + Tab<u8, Key = &'a i32> {
+    <T as Tab<u8>>::key(t)
+//~ E0805 11:5
+}
+
+fn main() {}

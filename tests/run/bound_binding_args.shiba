@@ -1,0 +1,90 @@
+//! stdout:
+//! 1 4096
+//! 4097
+//! 4096
+//! 4098
+//! 4097
+//! 8
+//! exit: 0
+// `T: Tab<i32, Key = A> + Tab<String, Key = B>`: each binding is of its own arguments.
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+struct F
+
+static ONE: i32 = 1
+
+impl Tab<i32> for F {
+    type Key = &'static i32
+    fn key(&self) -> &'static i32 {
+        &ONE
+    }
+}
+
+impl Tab<String> for F {
+    type Key = u64
+    fn key(&self) -> u64 {
+        4096
+    }
+}
+
+trait Two: Tab<i32, Key = &'static i32> + Tab<String> {}
+
+impl Two for F {}
+
+fn from_super<T>(t: &T) -> i32 where T: ?Sized + Two {
+    let _other = <T as Tab<String>>::key(t)
+    *<T as Tab<i32>>::key(t)
+}
+
+fn both<T>(t: &T) -> u64 where T: Tab<i32, Key = &'static i32> + Tab<String, Key = u64> {
+    *<T as Tab<i32>>::key(t) as u64 + <T as Tab<String>>::key(t)
+}
+
+// The call finds `V` by the second bound.
+fn infer<T, U, V>(t: &T, _u: U) -> V where T: Tab<i32, Key = U> + Tab<String, Key = V> {
+    <T as Tab<String>>::key(t)
+}
+
+fn make() -> impl Tab<i32, Key = &'static i32> + Tab<String, Key = u64> {
+    F
+}
+
+trait Has {
+    type In: Tab<i32, Key = &'static i32> + Tab<String, Key = u64>
+    fn get(&self) -> Self::In
+}
+
+impl Has for u8 {
+    type In = F
+    fn get(&self) -> F {
+        F
+    }
+}
+
+fn through<X>(x: X) -> u64 where X: Has {
+    let i = x.get()
+    *<X::In as Tab<i32>>::key(&i) as u64 + <X::In as Tab<String>>::key(&i)
+}
+
+trait Sub: Tab<i32> {}
+
+impl Sub for F {}
+
+fn of_super<T>(t: &T) -> i32 where T: Sub<Key = &'static i32> {
+    *t.key() + 7
+}
+
+fn main() {
+    println("{} {}", from_super(&F), <F as Tab<String>>::key(&F))
+    println("{}", both(&F))
+    println("{}", infer(&F, &ONE))
+    let f = make()
+    let a: &'static i32 = <_ as Tab<i32>>::key(&f)
+    let b: u64 = <_ as Tab<String>>::key(&f)
+    println("{}", *a as u64 + b + 1)
+    println("{}", through(1u8))
+    println("{}", of_super(&F))
+}

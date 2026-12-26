@@ -253,8 +253,8 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         }
         self.assume_env(shiba_typeck::complete_env(ctxt, bounds));
         let mut bindings = ctxt.bindings_of(id);
-        for (ty, assoc, value) in ctxt.bindings_of(method) {
-            bindings.push((substs.subst(tcx, ty), assoc, substs.subst(tcx, value)));
+        for binding in ctxt.bindings_of(method) {
+            bindings.push(binding.subst(tcx, substs));
         }
         self.bindings = shiba_typeck::bindings_under(ctxt, &self.env, bindings);
         let params = (ctxt.declared_param_outlives(method).into_iter())
@@ -405,7 +405,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         };
         let types = Substs(substs.tys().map(GenericArg::Ty).collect());
         let mut bounds = ctxt.opaque_bounds(def, index, &Substs::empty());
-        for bound in &mut bounds.traits {
+        let of = |bound: &mut TraitRef| {
             let call = is_fn_trait(ctxt, bound.trait_);
             for arg in &mut bound.substs.0 {
                 *arg = match *arg {
@@ -413,9 +413,12 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
                     GenericArg::Region(r) => GenericArg::Region(region(r)),
                 };
             }
-        }
+        };
+        bounds.traits.iter_mut().for_each(of);
         for binding in &mut bounds.bindings {
-            binding.2 = types.subst(tcx, put(binding.2, false));
+            of(&mut binding.bound);
+            binding.bound.self_ty = types.subst(tcx, binding.bound.self_ty);
+            binding.value = types.subst(tcx, put(binding.value, false));
         }
         bounds
     }
