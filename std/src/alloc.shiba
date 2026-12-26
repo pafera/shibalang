@@ -238,54 +238,62 @@ pub unsafe fn dealloc_layout(pointer: *mut u8, layout: Layout) {
 
 /// How much heap the program uses, for tests that limit it. A program that
 /// names one of these counts every block from its start, exactly but slowly;
-/// any other pays nothing. A thread's count has what it allocated less what it
-/// freed, whichever thread allocated that. A local variable too large for the
-/// stack is on the heap and counts.
+/// any other pays nothing. A thread's count is what it allocated less what it
+/// freed, so it is below 0 in one that freed more of other threads' blocks. A
+/// local variable too large for the stack is on the heap and counts.
 pub mod heap {
     extern "c" {
-        fn shiba_rt_heap_bytes(peak: i32) -> usize
-        fn shiba_rt_heap_set_peak(bytes: usize)
-        fn shiba_rt_heap_thread_bytes(peak: i32) -> usize
-        fn shiba_rt_heap_set_thread_peak(bytes: usize)
+        fn shiba_rt_heap_bytes(peak: i32) -> isize
+        fn shiba_rt_heap_set_peak(bytes: isize)
+        fn shiba_rt_heap_watch_peak(on: i32)
+        fn shiba_rt_heap_thread_bytes(peak: i32) -> isize
+        fn shiba_rt_heap_set_thread_peak(bytes: isize)
     }
 
     /// The bytes allocated now.
-    pub fn live() -> usize {
+    pub fn live() -> isize {
         unsafe {
             shiba_rt_heap_bytes(0)
         }
     }
 
     /// The most bytes there were at once since the start or `set_peak`.
-    pub fn peak() -> usize {
+    pub fn peak() -> isize {
         unsafe {
             shiba_rt_heap_bytes(1)
         }
     }
 
     /// Start `peak` again from `bytes`: `set_peak(live())`.
-    pub fn set_peak(bytes: usize) {
+    pub fn set_peak(bytes: isize) {
         unsafe {
             shiba_rt_heap_set_peak(bytes)
         }
     }
 
+    /// Whether `peak` rises, as it does at first; while it does not, it stays as it is.
+    pub fn watch_peak(on: bool) {
+        unsafe {
+            shiba_rt_heap_watch_peak(on as i32)
+        }
+    }
+
     /// `live` of this thread.
-    pub fn thread_live() -> usize {
+    pub fn thread_live() -> isize {
         unsafe {
             shiba_rt_heap_thread_bytes(0)
         }
     }
 
     /// `peak` of this thread.
-    pub fn thread_peak() -> usize {
+    pub fn thread_peak() -> isize {
         unsafe {
             shiba_rt_heap_thread_bytes(1)
         }
     }
 
     /// `set_peak` of this thread.
-    pub fn set_thread_peak(bytes: usize) {
+    pub fn set_thread_peak(bytes: isize) {
         unsafe {
             shiba_rt_heap_set_thread_peak(bytes)
         }

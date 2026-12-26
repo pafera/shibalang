@@ -2,6 +2,8 @@
 //! true true
 //! true
 //! 6
+//! true
+//! 0 true
 //! exit: 0
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 // `std::alloc::heap` counts every thread for the process, and each one's own.
@@ -9,7 +11,7 @@ use std::alloc::heap
 use std::thread
 
 /// What `work` leaves allocated on this thread.
-fn left<F>(work: F) -> usize where F: FnOnce() {
+fn left<F>(work: F) -> isize where F: FnOnce() {
     let base = heap::thread_live()
     work()
     heap::thread_live() - base
@@ -41,10 +43,31 @@ fn main() {
 
     let mut workers = Vec::new()
     for i in 0..4 {
-        workers.push(thread::spawn(move fn() -> usize {
+        workers.push(thread::spawn(move fn() -> isize {
             left(mixed) + i
         }))
     }
-    let total: usize = workers.into_iter().map(|worker| worker.join().unwrap()).sum()
+    let total: isize = workers.into_iter().map(|worker| worker.join().unwrap()).sum()
     println("{total}")
+
+    // One that frees another's block goes below 0, and up again from there.
+    let block = vec![1u8; 100_000]
+    println("{}", thread::spawn(move fn() -> bool {
+        let base = heap::thread_live()
+        drop(block)
+        let low = heap::thread_live() - base
+        let more: Vec<u8> = Vec::with_capacity(65536)
+        let up = heap::thread_live() - base - low
+        drop(more)
+        low <= -100_000 && up == 65536
+    }).join().unwrap())
+
+    // The peak stands still while it is not watched.
+    heap::watch_peak(false)
+    heap::set_peak(0)
+    drop(vec![1u8; 100_000])
+    print("{} ", heap::peak())
+    heap::watch_peak(true)
+    drop(vec![1u8; 100_000])
+    println("{}", heap::peak() >= 100_000)
 }

@@ -1737,9 +1737,14 @@ void shiba_rt_free(void *ptr) {
 #ifdef _WIN32
   // Over-aligned blocks come from `_aligned_malloc`, which `free` cannot take;
   // the check costs one load while there are none.
-  if (__atomic_load_n(&shiba_win_aligned_live, __ATOMIC_RELAXED) != 0 &&
-      shiba_win_aligned_free(ptr)) {
-    return;
+  if (__atomic_load_n(&shiba_win_aligned_live, __ATOMIC_RELAXED) != 0) {
+    // Before the call: another thread may get the address at once.
+    if (shiba_rt_heap_removed != NULL) {
+      shiba_rt_heap_removed(ptr);
+    }
+    if (shiba_win_aligned_free(ptr)) {
+      return;
+    }
   }
 #endif
 #ifndef SHIBA_NO_SMALL

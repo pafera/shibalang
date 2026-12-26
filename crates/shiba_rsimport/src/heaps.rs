@@ -371,6 +371,10 @@ fn roles(made: &syn::ItemImpl, counters: &Counters) -> Option<Roles> {
         if run.state.forwards != 1 || (method != "dealloc" && result != Value::Block) {
             return None;
         }
+        // Another number than the live bytes, or one more peak.
+        if method == "dealloc" && !run.state.peak.is_empty() {
+            return None;
+        }
         let mut now = Sum::new();
         for (name, to) in &run.state.live {
             now = add(&sum(&[(name, 1)]), &change, 1);
@@ -392,11 +396,15 @@ fn roles(made: &syn::ItemImpl, counters: &Counters) -> Option<Roles> {
     let same = live.len() == 1 && peak.len() == 1 && gates.len() <= 1;
     let mut peak = peak.pop_first()?;
     (same && peak.len() <= 1 && seen.contains("alloc") && seen.contains("dealloc")).then_some(())?;
-    Some(Roles {
-        live: live.pop_first()?,
-        peak: peak.pop(),
-        flag: gates.pop_first().flatten(),
-    })
+    let live = live.pop_first()?;
+    let peak = peak.pop();
+    let flag = gates.pop_first().flatten();
+    // Both of the process or both of the thread, and a flag is the process's.
+    let atomic = counters.atomics.contains_key(&live);
+    let kinds = peak
+        .as_ref()
+        .is_none_or(|peak| *peak != live && counters.atomics.contains_key(peak) == atomic);
+    (kinds && (flag.is_none() || atomic)).then_some(Roles { live, peak, flag })
 }
 
 /// Whether the one call of `System` in `block` is of `method`, with the arguments it `given`.
@@ -441,7 +449,11 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
     };
     let line = global.static_token.span.start().line;
     match rewritten(text, file, global, made) {
-        Some((all, peak)) => {
+        Some(Changed {
+            all,
+            peak,
+            unsigned,
+        }) => {
             for (place, new) in all {
                 edits.replace(place, new);
             }
@@ -451,11 +463,19 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
             } else {
                 ""
             };
+            let below = if unsigned {
+                "; a thread that frees more than it allocated has a count below 0, which here \
+                 wraps around, whatever the allocator made of it"
+            } else {
+                ""
+            };
             out.differ.push((
                 line,
                 format!(
                     "the bytes come from `std::alloc::heap` in place of the `#[global_allocator]`: \
-                     a container takes other sizes than in Rust, up to twice what was asked{grown}"
+                     a container takes other sizes than in Rust, up to twice what was asked{grown}; \
+                     a local variable too large for the stack counts, and some code of `std` that \
+                     allocates nothing in Rust, such as `filter`, allocates a little{below}"
                 ),
             ));
         }
@@ -470,13 +490,29 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewrit
 
 type Changes = Vec<(Range<usize>, String)>;
 
-/// The edits, and whether there is a peak.
+struct Changed {
+    all: Changes,
+    /// Whether there is a peak.
+    peak: bool,
+    /// Whether a thread's count has no sign.
+    unsigned: bool,
+}
+
+/// Whether a `cfg` is anywhere in `tokens`.
+fn has_cfg(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(name) => name == "cfg" || name == "cfg_attr",
+        TokenTree::Group(group) => has_cfg(group.stream()),
+        _ => false,
+    })
+}
+
 fn rewritten(
     text: &str,
     file: &syn::File,
     global: &syn::ItemStatic,
     made: &syn::ItemImpl,
-) -> Option<(Changes, bool)> {
+) -> Option<Changed> {
     let ty = made.self_ty.to_token_stream().to_string();
     let mut counters = Counters::default();
     let mut places: BTreeMap<String, Range<usize>> = BTreeMap::new();
@@ -486,7 +522,11 @@ fn rewritten(
         text.ends_with("::new(0)") || text == "const{Cell::new(0)}"
     };
     let mut unit = None;
-    for item in &file.items {
+    if has_cfg(global.to_token_stream()) || has_cfg(made.to_token_stream()) {
+        return None;
+    }
+    // One with a `cfg` is no counter, so an allocator that uses it stays.
+    for item in (file.items.iter()).filter(|item| !has_cfg(item.to_token_stream())) {
         match item {
             Item::Struct(item) if item.ident == ty && item.fields.is_empty() => {
                 unit = Some(range(item));
@@ -521,6 +561,7 @@ fn rewritten(
                     let of = local.ty.to_token_stream().to_string().replace(' ', "");
                     let of = of.trim_start_matches("std::cell::");
                     let of = of.strip_prefix("Cell<").and_then(|of| of.strip_suffix('>'));
+                    let of = of.filter(|_| local.is_private());
                     if let Some(of) =
                         of.filter(|of| matches!(*of, "usize" | "isize" | "u64" | "i64"))
                     {
@@ -556,14 +597,13 @@ fn rewritten(
         }
     }
     let mut found = Reads {
-        text,
         roles: &roles,
         counters: &counters,
         gone: &gone,
         changes: Vec::new(),
         known: BTreeSet::new(),
-        peaks: BTreeSet::new(),
-        ends: BTreeSet::new(),
+        measured: false,
+        reset: false,
         wrong: false,
     };
     found.visit_file(file);
@@ -576,8 +616,7 @@ fn rewritten(
     if found.wrong || all != found.known {
         return None;
     }
-    // With a flag the peak stands still once it is off, so it must be read right there.
-    if roles.flag.is_some() && !found.peaks.is_subset(&found.ends) {
+    if other_globs(&file.items, &names, &gone) {
         return None;
     }
     let mut changes = found.changes;
@@ -585,7 +624,31 @@ fn rewritten(
         gone.into_iter()
             .map(|place| (whole_line(text, place), String::new())),
     );
-    Some((changes, roles.peak.is_some()))
+    let unsigned = |name: &String| (counters.cells.get(name)).is_some_and(|of| of.starts_with('u'));
+    Some(Changed {
+        all: changes,
+        peak: roles.peak.is_some(),
+        unsigned: unsigned(&roles.live),
+    })
+}
+
+/// Whether an item that names one of `names` has a `use other::*`, whose names go first.
+fn other_globs(items: &[Item], names: &BTreeSet<String>, gone: &[Range<usize>]) -> bool {
+    struct Globs(bool);
+    impl<'ast> Visit<'ast> for Globs {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            let tree = item.tree.to_token_stream().to_string().replace(' ', "");
+            self.0 |= tree.contains('*') && tree != "super::*";
+        }
+    }
+    (items.iter())
+        .filter(|item| !matches!(item, Item::Use(_)) && !gone.contains(&range(*item)))
+        .any(|item| {
+            let (mut globs, mut all) = (Globs(false), BTreeSet::new());
+            globs.visit_item(item);
+            mentions(item.to_token_stream(), names, &mut all);
+            globs.0 && !all.is_empty()
+        })
 }
 
 fn mentions(tokens: TokenStream, names: &BTreeSet<String>, all: &mut BTreeSet<usize>) {
@@ -602,16 +665,16 @@ fn mentions(tokens: TokenStream, names: &BTreeSet<String>, all: &mut BTreeSet<us
 
 /// The uses of the counters outside the allocator.
 struct Reads<'a> {
-    text: &'a str,
     roles: &'a Roles,
     counters: &'a Counters,
     gone: &'a [Range<usize>],
     changes: Changes,
     /// Where a mention that was understood is.
     known: BTreeSet<usize>,
-    /// Where the peak is read, and where it may be with a flag.
-    peaks: BTreeSet<usize>,
-    ends: BTreeSet<usize>,
+    /// Whether the flag was turned on earlier in the block, or in one around it.
+    measured: bool,
+    /// Whether the next change of the peak is one right before the flag is turned on.
+    reset: bool,
     wrong: bool,
 }
 
@@ -636,8 +699,12 @@ impl Reads<'_> {
                 let Expr::MethodCall(set) = body else {
                     return None;
                 };
-                let ours = set.method == "set" && name(&set.receiver) == Some(cell);
-                set.args.first().filter(|_| ours)?
+                let ours = set.method == "set" && name(&set.receiver).as_ref() == Some(&cell);
+                let to = set.args.first().filter(|_| ours)?;
+                // `m.set(m.get() / 2)` needs the cell.
+                let mut own = BTreeSet::new();
+                mentions(to.to_token_stream(), &BTreeSet::from([cell]), &mut own);
+                own.is_empty().then_some(to)?
             }
             _ => return None,
         };
@@ -668,8 +735,8 @@ impl Reads<'_> {
         read.then_some(counter)
     }
 
-    /// `FLAG.store(on, ..);`
-    fn switch(&self, stmt: Option<&Stmt>) -> Option<(bool, usize)> {
+    /// `FLAG.store(on, ..);`, without a `cfg`.
+    fn switch<'e>(&self, stmt: Option<&'e Stmt>) -> Option<(bool, &'e syn::ExprMethodCall)> {
         let Some(Stmt::Expr(Expr::MethodCall(call), Some(_))) = stmt else {
             return None;
         };
@@ -680,15 +747,16 @@ impl Reads<'_> {
             .filter(|_| ours)?
             .to_token_stream()
             .to_string();
-        let at = range(&call.receiver).start;
-        matches!(on.as_str(), "true" | "false").then_some((on == "true", at))
+        let known = matches!(on.as_str(), "true" | "false") && call.attrs.is_empty();
+        known.then_some((on == "true", call))
     }
 
     fn resets(&self, stmt: Option<&Stmt>) -> bool {
         let Some(Stmt::Expr(Expr::MethodCall(call), Some(_))) = stmt else {
             return false;
         };
-        (self.written(call)).is_some_and(|(counter, _)| Some(counter) == self.roles.peak)
+        call.attrs.is_empty()
+            && (self.written(call)).is_some_and(|(counter, _)| Some(counter) == self.roles.peak)
     }
 }
 
@@ -700,36 +768,41 @@ impl<'ast> Visit<'ast> for Reads<'_> {
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
+        let around = self.measured;
         for (index, stmt) in block.stmts.iter().enumerate() {
             let before = index.checked_sub(1).and_then(|at| block.stmts.get(at));
-            let Some((on, at)) = self.switch(Some(stmt)) else {
-                // A peak that is set while the flag is off would count from there.
-                if self.roles.flag.is_some() && self.resets(Some(stmt)) {
-                    let next = self.switch(block.stmts.get(index + 1));
-                    self.wrong |= !next.is_some_and(|(on, _)| on);
-                }
+            if let Some((on, call)) = self.switch(Some(stmt)) {
+                // Before that the peak has what it had in Rust only once it is set.
+                self.wrong |= on && !self.resets(before);
+                self.measured |= on;
+                self.known.insert(range(&call.receiver).start);
+                let new = format!("std::alloc::heap::watch_peak({on})");
+                self.changes.push((range(call), new));
                 continue;
-            };
-            if on {
-                self.wrong |= !self.resets(before);
-            } else if let Some(next) = block.stmts.get(index + 1) {
-                // `let p = PEAK.load(..)` and the like.
-                let place = range(next);
-                let mut reads = BTreeSet::new();
-                let peak: BTreeSet<_> = self.roles.peak.iter().cloned().collect();
-                mentions(next.to_token_stream(), &peak, &mut reads);
-                let alone = matches!(next, Stmt::Local(local) if (local.init.as_ref())
-                    .is_some_and(|init| matches!(&*init.expr, Expr::MethodCall(call) if self.read(call).is_some())));
-                if alone {
-                    self.ends
-                        .extend(reads.iter().filter(|at| place.contains(at)));
+            }
+            // A peak that is set while the flag is off would count from there.
+            if self.roles.flag.is_some() && self.resets(Some(stmt)) {
+                let next = self.switch(block.stmts.get(index + 1));
+                if next.is_some_and(|(on, _)| on) {
+                    self.reset = true;
                 }
             }
-            self.known.insert(at);
-            self.changes
-                .push((whole_line(self.text, range(stmt)), String::new()));
+            self.visit_stmt(stmt);
         }
-        visit::visit_block(self, block);
+        self.measured = around;
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        // It may run at another time than the block it is in.
+        let around = std::mem::replace(&mut self.measured, false);
+        visit::visit_item_fn(self, item);
+        self.measured = around;
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        let around = std::mem::replace(&mut self.measured, false);
+        visit::visit_expr_closure(self, closure);
+        self.measured = around;
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
@@ -745,13 +818,12 @@ impl<'ast> Visit<'ast> for Reads<'_> {
                     (true, true) => "thread_peak",
                 };
                 let new = match of {
-                    "usize" => format!("std::alloc::heap::{what}()"),
+                    "isize" => format!("std::alloc::heap::{what}()"),
                     _ => format!("(std::alloc::heap::{what}() as {of})"),
                 };
                 self.known.insert(at);
-                if peak {
-                    self.peaks.insert(at);
-                }
+                // One that no measurement came before is 0 in Rust.
+                self.wrong |= peak && self.roles.flag.is_some() && !self.measured;
                 self.changes.push((range(call), new));
                 return;
             }
@@ -766,10 +838,12 @@ impl<'ast> Visit<'ast> for Reads<'_> {
                 };
                 let (whole, to_place) = (range(call), range(to));
                 let (open, close) = match of {
-                    "usize" => ("(", ")"),
-                    _ => ("((", ") as usize)"),
+                    "isize" => ("(", ")"),
+                    _ => ("((", ") as isize)"),
                 };
                 self.known.insert(at);
+                let expected = std::mem::take(&mut self.reset);
+                self.wrong |= self.roles.flag.is_some() && !expected;
                 self.changes.push((
                     whole.start..to_place.start,
                     format!("std::alloc::heap::{what}{open}"),
@@ -919,25 +993,25 @@ fn show(work: fn()) {
             (
                 THREAD,
                 &[
-                    "let base = std::alloc::heap::thread_live()",
-                    "std::alloc::heap::set_thread_peak(base)",
-                    "(r, std::alloc::heap::thread_peak() - base)",
+                    "let base = (std::alloc::heap::thread_live() as usize)",
+                    "std::alloc::heap::set_thread_peak((base) as isize)",
+                    "(r, (std::alloc::heap::thread_peak() as usize) - base)",
                 ][..],
             ),
             (
                 FLAG,
                 &[
-                    "let base = std::alloc::heap::live()",
-                    "std::alloc::heap::set_peak(base)",
-                    "let peak = std::alloc::heap::peak()",
+                    "let base = (std::alloc::heap::live() as usize)",
+                    "std::alloc::heap::set_peak((base) as isize);\n    std::alloc::heap::watch_peak(true)",
+                    "std::alloc::heap::watch_peak(false);\n    let peak = (std::alloc::heap::peak() as usize)",
                 ],
             ),
             (
                 SIGNED,
                 &[
-                    "let before = (std::alloc::heap::live() as isize)",
-                    "std::alloc::heap::set_peak((before) as usize)",
-                    "(std::alloc::heap::live() as isize) - before, (std::alloc::heap::peak() as isize)",
+                    "let before = std::alloc::heap::live()",
+                    "std::alloc::heap::set_peak(before)",
+                    "std::alloc::heap::live() - before, std::alloc::heap::peak()",
                 ],
             ),
         ] {
@@ -1013,15 +1087,26 @@ fn show(work: fn()) {
                 "    static MAX",
                 "    static OWN: Cell<u8> = Cell::new(1);\n    static MAX",
             ),
-            // The peak goes on after the flag is off.
-            (
-                FLAG,
-                "    let peak = PEAK",
-                "    work();\n    let peak = PEAK",
-            ),
+            // The peak is read where no measurement came before.
+            (FLAG, "    ON.store(true, Ordering::Relaxed);\n", ""),
             (FLAG, "    PEAK.store(base, Ordering::Relaxed);\n", ""),
-            (FLAG, "    ON.store(false, Ordering::Relaxed);\n", ""),
+            (FLAG, "    ON.store(true", "    if base > 0 { return 0; }\n    ON.store(true"),
+            (FLAG, "    PEAK.store(base, Ordering::Relaxed);\n    ON.store(true, Ordering::Relaxed);\n", "    if base > 0 {\n        PEAK.store(base, Ordering::Relaxed);\n        ON.store(true, Ordering::Relaxed);\n    }\n"),
+            (FLAG, "    ON.store(true", "    #[cfg(windows)]\n    ON.store(true"),
+            (FLAG, "    work();\n", "    work();\n    PEAK.store(0, Ordering::Relaxed);\n"),
             (FLAG, "AtomicBool::new(false)", "AtomicBool::new(true)"),
+            // On some targets only.
+            (SIGNED, "#[global_allocator]", "#[cfg(windows)]\n#[global_allocator]"),
+            (SIGNED, "static LIVE", "#[cfg(windows)]\nstatic LIVE"),
+            (SIGNED, "        LIVE.fetch_sub", "        #[cfg(windows)]\n        LIVE.fetch_sub"),
+            // A peak of another kind, one that falls, and one that is the live bytes.
+            (THREAD, "    static MAX: Cell<usize> = const { Cell::new(0) };\n}", "}\nstatic MAX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);"),
+            (SIGNED, "        System.dealloc(p, l)", "        PEAK.fetch_max(LIVE.load(Relaxed), Relaxed);\n        System.dealloc(p, l)"),
+            (SIGNED, "PEAK.fetch_max(n, Relaxed)", "LIVE.fetch_max(n, Relaxed)"),
+            // Another module's names, and the cell in what it is set to.
+            (SIGNED, "fn show(", "mod user {\n    use crate::other::*;\n    fn f() -> isize { LIVE.load(Relaxed) }\n}\nfn show("),
+            (THREAD, "m.set(base)", "m.set(m.get() / 2)"),
+            (THREAD, "    static MAX", "    pub static MAX"),
         ] {
             assert!(from.contains(old), "{old}");
             let new = made(&from.replacen(old, new, 1));

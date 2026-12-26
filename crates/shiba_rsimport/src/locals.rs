@@ -25,6 +25,11 @@ pub struct Local {
 }
 
 impl Local {
+    pub fn is_private(&self) -> bool {
+        let mut tokens = self.whole.clone().into_iter();
+        !tokens.any(|token| token.to_string() == "pub")
+    }
+
     /// Whether it is a `Cell` of 0 at first.
     pub fn starts_at_zero(&self) -> bool {
         let init = self.init.to_token_stream().to_string().replace(' ', "");

@@ -25,7 +25,7 @@ impl Shape for Square {
 }
 
 /// What `work` leaves allocated, and the most it had.
-fn measure<F>(work: F) -> (usize, usize) where F: FnOnce() {
+fn measure<F>(work: F) -> (isize, isize) where F: FnOnce() {
     let base = heap::thread_live()
     heap::set_thread_peak(base)
     work()
