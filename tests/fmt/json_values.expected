@@ -1,0 +1,60 @@
+// A value that starts with `{`, `[` or `null` keeps its parentheses: without them it is
+// read as JSON.
+fn main() {
+    let v = vec![1, 2]
+    let null = 3
+    let a = json!({
+        "block": ({
+            let x = 1
+            x + 1
+        }),
+        "plain": v.len(),
+    })
+    let b = json!({"array": ([1, 2].len()), "index": ([1, 2][0]), "whole": ([1, 2])})
+    let c = json!([
+        ({
+            4
+        }),
+        (null),
+        null,
+        null + 1,
+    ])
+    let d = json!({
+        "list": v.iter().map(fn(x) { x + 1 }).collect::<Vec<_>>(),
+        "nested": json!({"k": [1]}),
+        "text": format("{}-{}", 1, v.len()),
+    })
+    let e = json!({
+        "if": if v.len() > 1 {
+            1
+        } else {
+            2
+        },
+        "match": match v.len() {
+            2 => "two"
+            _ => "many"
+        },
+        "made": ({
+            let made = json!(v.iter().map(fn(x) { x + 1 }).collect::<Vec<_>>())
+            made
+        }),
+    })
+    let f = json!({
+        // before
+        "a": ({
+            // in
+            let y = 2
+            y
+        }),  // after
+        "long": "a string that is long enough to push the whole line over the limit of the page",
+        "vec": vec![1, 2, 3],
+        "neg": -1,
+        "lines": "one
+two",
+    })
+    let g = json!(({
+        5
+    }))
+    let h = json!(([1, 2]))
+    println("{a} {b} {c} {d} {e} {f} {g} {h}")
+}
