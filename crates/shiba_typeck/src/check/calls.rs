@@ -1193,7 +1193,7 @@ impl Checker<'_, '_> {
                 index += 1;
             }
         }
-        if let Some(found) = self.boxed_get(&candidates, resolved, name.name, args.len()) {
+        if let Some(found) = self.boxed_get(&candidates, resolved, name, args.len()) {
             candidates = found;
         }
         if candidates.is_empty() {

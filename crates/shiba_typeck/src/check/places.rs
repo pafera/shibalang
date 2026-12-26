@@ -45,9 +45,10 @@ impl Checker<'_, '_> {
         &mut self,
         candidates: &[probe::Candidate],
         receiver: Ty,
-        name: Symbol,
+        name: &shiba_ast::Ident,
         count: usize,
     ) -> Option<Vec<probe::Candidate>> {
+        let (name, call) = (name.name, name.span);
         let [only] = candidates else {
             return None;
         };
@@ -82,10 +83,19 @@ impl Checker<'_, '_> {
                 .is_some_and(|sig| sig.inputs.len() == count + 1)
         };
         let pkg = self.ctxt.pkg();
+        // A trait of a block counts for the calls in that block.
+        let around = |trait_: DefId| {
+            let block = pkg.def(trait_).parent.map(|parent| pkg.def(parent));
+            block.filter(|block| block.is_block()).is_none_or(|block| {
+                let span = block.span;
+                span.file == call.file && span.lo <= call.lo && call.hi <= span.hi
+            })
+        };
         let named = |candidate: &probe::Candidate| {
             (candidate.trait_).is_none_or(|trait_| {
                 self.scope.contains(&trait_)
-                    || probe::module_of(pkg, trait_) == probe::module_of(pkg, self.owner)
+                    || around(trait_)
+                        && probe::module_of(pkg, trait_) == probe::module_of(pkg, self.owner)
             })
         };
         let (near, far): (Vec<_>, Vec<_>) = (solver.methods_of_traits(ty, name, &self.param_env))

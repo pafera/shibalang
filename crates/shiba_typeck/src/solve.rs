@@ -2476,7 +2476,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 continue;
             }
             let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
-            if !probe::match_ty(self.ctxt, reference.self_ty, probe, &mut bindings) {
+            if !probe::match_ty(self.ctxt, reference.self_ty, probe, &mut bindings)
+                || !self.literals_fit(reference.self_ty, probe)
+            {
                 continue;
             }
             let mut regions = vec![None; self.ctxt.generics_of(id).lifetimes.len()];

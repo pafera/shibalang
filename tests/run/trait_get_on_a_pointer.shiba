@@ -1,4 +1,7 @@
 //! stdout:
+//! 6 81
+//! 8 8
+//! Some(3) 91
 //! 5 80
 //! Some(1) 90
 //! 70 70 3
@@ -82,7 +85,54 @@ impl At for Arc<Vec<String>> {
     }
 }
 
+trait Same {
+    fn same(&self) -> i32
+}
+
+impl<T> Same for Vec<T> where T: PartialEq + Clone {
+    fn same(&self) -> i32 {
+        8
+    }
+}
+
+trait Given {
+    fn get(&self, at: usize) -> i32 {
+        91
+    }
+}
+
+impl Given for Arc<Vec<char>> {}
+
+struct Local
+
+impl Local {
+    fn get(&self) -> i32 {
+        6
+    }
+}
+
+fn other() -> i32 {
+    trait In {
+        fn get(&self) -> i32
+    }
+
+    impl In for Arc<Local> {
+        fn get(&self) -> i32 {
+            81
+        }
+    }
+
+    Arc::new(Local).get()
+}
+
+fn numbers_given() -> Arc<Vec<i32>> {
+    Arc::new(vec![3])
+}
+
 fn main() {
+    println("{} {}", Arc::new(Local).get(), other())
+    println("{} {}", vec![vec![vec![1]]].same(), vec![(1, Box::new(2))].same())
+    println("{:?} {}", numbers_given().get(0), Arc::new(vec!['c']).get(0))
     let own = Arc::new(Own)
     println("{} {}", own.get(), with_use(&own))
     let numbers = Arc::new(vec![1, 2])
