@@ -1,5 +1,7 @@
 //! `futures::stream`.
+use std::collections::VecDeque
 use std::iter_ext::FromIterator
+use std::sync::Mutex
 
 use pkg::sink::Sink
 
@@ -95,6 +97,18 @@ pub trait StreamExt: Stream {
         }
         so_far
     }
+    /// Run up to `count` of these futures side by side, and give what each gave, in order.
+    fn buffered<F, T>(self, count: usize) -> Buffered<Self, T> where Self: Sized +
+        Stream<Item = F> + AtHand, F: FnOnce() -> T + Send, T: Send {
+        assert(count > 0, "`buffered` needs room for one")
+        Buffered { stream: self, count, made: VecDeque::new(), sorted: true }
+    }
+    /// The same, each when it is done.
+    fn buffer_unordered<F, T>(self, count: usize) -> Buffered<Self, T> where Self: Sized +
+        Stream<Item = F> + AtHand, F: FnOnce() -> T + Send, T: Send {
+        assert(count > 0, "`buffer_unordered` needs room for one")
+        Buffered { stream: self, count, made: VecDeque::new(), sorted: false }
+    }
     /// How many there are.
     fn count(self) -> usize where Self: Sized {
         self.fold(0, fn(count: usize, _) { count + 1 })
@@ -175,6 +189,56 @@ impl<S, F, T> Stream for Map<S, F> where S: Stream, F: FnMut(S::Item) -> T {
     type Item = T
     fn wait_next(&mut self) -> Option<T> {
         self.stream.wait_next().map(fn(item) { (self.f)(item) })
+    }
+}
+
+/// A stream that never waits for its next item, so that a few can be taken at once.
+pub trait AtHand {}
+
+impl<I> AtHand for Iter<I> {}
+
+impl<S, F> AtHand for Map<S, F> where S: AtHand {}
+
+impl<S> AtHand for Enumerate<S> where S: AtHand {}
+
+/// See `buffered` and `buffer_unordered`.
+pub struct Buffered<S, T> {
+    stream: S
+    count: usize
+    made: VecDeque<T>
+    sorted: bool
+}
+
+impl<S, F, T> Stream for Buffered<S, T> where S: Stream<Item = F>, F: FnOnce() -> T + Send, T: Send {
+    type Item = T
+    fn wait_next(&mut self) -> Option<T> {
+        if self.made.is_empty() {
+            let mut round = Vec::new()
+            while round.len() < self.count {
+                let Some(future) = self.stream.wait_next() else {
+                    break
+                }
+                round.push(future)
+            }
+            if self.sorted {
+                self.made = rs_tokio::join_all(round).into_iter().collect()
+            } else {
+                let made = Mutex::new(VecDeque::new())
+                let _ = rs_tokio::join_all(
+                    round.into_iter().map(
+                        fn(future) {
+                            let made = &made
+                            move fn() {
+                                let gave = future()
+                                made.lock().push_back(gave)
+                            }
+                        },
+                    ),
+                )
+                self.made = made.into_inner()
+            }
+        }
+        self.made.pop_front()
     }
 }
 

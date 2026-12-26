@@ -24,6 +24,7 @@ use pkg::conn::Conn
 use pkg::conn::Connector
 use pkg::conn::Pool
 use pkg::conn::Target
+use pkg::dns::Resolve
 use pkg::error
 use pkg::error::ClientError
 use pkg::error::ClientKind
@@ -87,6 +88,8 @@ pub struct ClientBuilder {
     each: bool
     nodelay: bool
     known: HashMap<String, Vec<SocketAddr>>
+    keepalive: Option<Duration>
+    resolver: Option<Arc<dyn Resolve>>
     pool_timeout: Option<Duration>
     pool_max: usize
     error: Option<Error>
@@ -120,6 +123,8 @@ impl ClientBuilder {
             each: false,
             nodelay: true,
             known: HashMap::new(),
+            keepalive: None,
+            resolver: None,
             pool_timeout: Some(Duration::from_secs(90)),
             pool_max: usize::MAX,
             error: None,
@@ -148,6 +153,8 @@ impl ClientBuilder {
             timeout: self.connect_timeout,
             nodelay: self.nodelay,
             known: self.known,
+            keepalive: self.keepalive,
+            resolver: self.resolver,
             user_agent: self.headers.get(header::USER_AGENT).cloned(),
         }
         Ok(
@@ -272,6 +279,25 @@ impl ClientBuilder {
     }
     pub fn tcp_nodelay(mut self, enabled: bool) -> ClientBuilder {
         self.nodelay = enabled
+        self
+    }
+    /// How long a connection is silent before the system asks whether the other side is
+    /// still there. Not on Windows.
+    pub fn tcp_keepalive<D>(mut self, idle: D) -> ClientBuilder where D: Into<Option<Duration>> {
+        self.keepalive = idle.into()
+        self
+    }
+    /// Certificates are always checked: with `true`, `build` gives an error.
+    pub fn danger_accept_invalid_certs(mut self, accept: bool) -> ClientBuilder {
+        if accept && self.error.is_none() {
+            let why = "certificates are always checked here"
+            self.error = Some(error::builder(why))
+        }
+        self
+    }
+    /// Ask `resolver` for the addresses of a host, but not of an IP address.
+    pub fn dns_resolver<R>(mut self, resolver: Arc<R>) -> ClientBuilder where R: Resolve + 'static {
+        self.resolver = Some(resolver)
         self
     }
     /// There is one kind of TLS here.

@@ -22,6 +22,10 @@ use pkg::Method
 use pkg::Proxy
 use pkg::StatusCode
 use pkg::Url
+use pkg::dns::Addrs
+use pkg::dns::Name
+use pkg::dns::Resolve
+use pkg::dns::Resolving
 use pkg::header
 use pkg::redirect::Policy
 
@@ -740,4 +744,39 @@ fn urls_are_normalized() {
     assert_eq(url.as_str(), "http://h/?a=b+c&d=e%26f")
     url.query_pairs_mut().clear().append_pair("x", "y")
     assert_eq(url.query(), Some("x=y"))
+}
+
+struct Here(SocketAddr)
+
+impl Resolve for Here {
+    fn resolve(&self, name: Name) -> Resolving {
+        let address = self.0
+        Box::new(
+            move fn() {
+                if name.as_str() != "shop.test" {
+                    return Err(format("no address for {}", name.as_str()).into())
+                }
+                let found: Addrs = Box::new(vec![SocketAddr::new(address.ip(), 0)].into_iter())
+                Ok(found)
+            },
+        )
+    }
+}
+
+#[test]
+fn a_resolver_of_the_program_is_asked() {
+    let address = serve(
+        fn(_, _) { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi".to_vec() },
+    )
+    let client = Client::builder().no_proxy().dns_resolver(Arc::new(Here(address)))
+        .tcp_keepalive(Duration::from_secs(30)).danger_accept_invalid_certs(false).build().unwrap()
+    let port = address.port()
+    let got = client.get(&format("http://shop.test:{port}/")).send().unwrap()
+    assert_eq(got.text().unwrap(), "hi")
+    // An address is not looked up.
+    assert(client.get(&format("http://{address}/")).send().is_ok())
+    let why = client.get("http://other.test/").send().unwrap_err()
+    assert(why.is_connect())
+    assert(format("{why:?}").contains("no address for other.test"))
+    assert(Client::builder().danger_accept_invalid_certs(true).build().is_err())
 }

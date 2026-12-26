@@ -35,9 +35,9 @@ fn main() {
 
 - `FromSql::column_result` takes a `Value`, not a `ValueRef`, and `ToSql` has
   `to_sql_value`, which cannot fail.
-- `Error` has the variants a program is likely to match, and
-  `FromSqlConversionFailure` holds text in place of a boxed error.
-- `ToSql` leaves out `u64` and `usize`, as `rusqlite` does by default.
+- `Error` has the variants a program is likely to match.
+- `ToSql` covers `u64` and `usize`, as `rusqlite` does with `fallible_uint`, but a
+  number above `i64::MAX` panics.
 
 Left out: named parameters, the statement cache, savepoints, hooks, functions
 written in the program, backup and blobs read in parts.

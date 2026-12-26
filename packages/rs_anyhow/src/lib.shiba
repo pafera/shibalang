@@ -72,6 +72,18 @@ impl<E> From<E> for Error where E: StdError + Send + Sync + Static {
     }
 }
 
+impl From<Error> for Box<dyn StdError + Send + Sync> {
+    fn from(error: Error) -> Box<dyn StdError + Send + Sync> {
+        error.inner
+    }
+}
+
+impl From<Error> for Box<dyn StdError> {
+    fn from(error: Error) -> Box<dyn StdError> {
+        error.inner
+    }
+}
+
 impl Error {
     /// An error with `error` as its cause.
     pub fn new<E>(error: E) -> Error where E: StdError + Send + Sync + Static {
@@ -113,6 +125,20 @@ impl Error {
             error = layer.next.as_ref()
         }
         error.downcast_ref::<T>()
+    }
+    /// The error under the contexts, if it is a `T`; this error as it is, if not.
+    pub fn downcast<T>(self) -> Result<T, Error> where T: StdError + 'static {
+        if !self.is::<T>() {
+            return Err(self)
+        }
+        let mut error = self.inner
+        while error.is::<Layer>() {
+            error = error.downcast::<Layer>().unwrap().next
+        }
+        match error.downcast::<T>() {
+            Ok(found) => Ok(*found)
+            Err(inner) => Err(Error { inner })
+        }
     }
     /// Whether the error under the contexts is a `T`.
     pub fn is<T>(&self) -> bool where T: StdError + 'static {

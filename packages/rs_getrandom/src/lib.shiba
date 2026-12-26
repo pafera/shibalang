@@ -37,3 +37,8 @@ pub fn u32() -> Result<u32, Error> {
 pub fn u64() -> Result<u64, Error> {
     Ok(std::random::u64())
 }
+
+/// Fill `buffer`, as version 0.2 of the crate calls it.
+pub fn getrandom(buffer: &mut [u8]) -> Result<(), Error> {
+    fill(buffer)
+}

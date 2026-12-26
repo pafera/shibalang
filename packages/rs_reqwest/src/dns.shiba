@@ -1,0 +1,25 @@
+//! A name server of the program's own, as `reqwest::dns`.
+use std::net::SocketAddr
+
+use pkg::error::BoxError
+
+/// The addresses of a host. A port of 0 is that of the URL.
+pub type Addrs = Box<dyn Iterator<Item = SocketAddr> + Send>
+
+/// What gives them, called once.
+pub type Resolving = Box<dyn FnOnce() -> Result<Addrs, BoxError> + Send>
+
+/// Finds the addresses of a host for `ClientBuilder::dns_resolver`.
+pub trait Resolve: Send + Sync {
+    fn resolve(&self, name: Name) -> Resolving
+}
+
+/// A host's name.
+#[derive(Debug)]
+pub struct Name { pub(package) text: String }
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}

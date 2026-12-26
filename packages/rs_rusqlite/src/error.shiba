@@ -7,7 +7,7 @@ use types::Type
 pub type Result<T, E = Error> = std::result::Result<T, E>
 
 /// A failed call.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Error {
     /// SQLite's own error and its message.
     SqliteFailure(ffi::Error, Option<String>)
@@ -24,7 +24,7 @@ pub enum Error {
     /// `execute` ran a statement that gives rows.
     ExecuteReturnedResults
     /// Text a column holds is not UTF-8, or a value could not be converted.
-    FromSqlConversionFailure(usize, Type, String)
+    FromSqlConversionFailure(usize, Type, Box<dyn std::error::Error + Send + Sync>)
 }
 
 impl Error {
@@ -65,6 +65,29 @@ impl Display for Error {
             }
         }
         formatter.write_str(&text)
+    }
+}
+
+/// A failed conversion equals no other, as in Rust.
+impl PartialEq for Error {
+    fn eq(&self, other: &Error) -> bool {
+        match (self, other) {
+            (Error::SqliteFailure(a, b), Error::SqliteFailure(c, d)) => a == c && b == d
+            (Error::QueryReturnedNoRows, Error::QueryReturnedNoRows) => true
+            (Error::IntegralValueOutOfRange(a, b), Error::IntegralValueOutOfRange(c, d)) => {
+                a == c && b == d
+            }
+            (Error::InvalidColumnIndex(a), Error::InvalidColumnIndex(b)) => a == b
+            (Error::InvalidColumnName(a), Error::InvalidColumnName(b)) => a == b
+            (Error::InvalidColumnType(a, b, c), Error::InvalidColumnType(d, e, f)) => {
+                a == d && b == e && c == f
+            }
+            (Error::InvalidParameterCount(a, b), Error::InvalidParameterCount(c, d)) => {
+                a == c && b == d
+            }
+            (Error::ExecuteReturnedResults, Error::ExecuteReturnedResults) => true
+            _ => false
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 //! Tests.
 use std::collections::VecDeque
+use std::sync::atomic::AtomicUsize
 
 use rs_tokio::WaitTask
 
@@ -11,6 +12,7 @@ use pkg::TryStreamExt
 use pkg::future::BoxFuture
 use pkg::future::LocalBoxFuture
 use pkg::future::join_all
+use pkg::future::try_join_all
 use pkg::stream
 use pkg::stream::BoxStream
 use pkg::stream::Halves
@@ -136,4 +138,34 @@ fn halves() {
     let (mut tx, mut rx) = queue(&[1]).split()
     tx.send(2).unwrap()
     assert_eq(rx.next(), Some(Ok(1)))
+}
+
+#[test]
+fn buffered_runs_a_few_at_once() {
+    let running = AtomicUsize::new(0)
+    let most = AtomicUsize::new(0)
+    let work = fn(n: u64) {
+        let (running, most) = (&running, &most)
+        move fn() {
+            most.fetch_max(running.fetch_add(1) + 1)
+            rs_tokio::time::sleep(Duration::from_millis(20 * (4 - n)))
+            running.fetch_sub(1)
+            n
+        }
+    }
+    let sorted: Vec<u64> = stream::iter(0..4).map(work).buffered(2).collect()
+    assert_eq(sorted, vec![0, 1, 2, 3])
+    assert_eq(most.load(), 2)
+    let mut any: Vec<u64> = stream::iter(0..4).map(work).buffer_unordered(4).collect()
+    any.sort()
+    assert_eq(any, vec![0, 1, 2, 3])
+}
+
+#[test]
+fn try_join_all_gives_the_values_or_the_first_error() {
+    let work = fn(n: i32) {
+        move fn() { if n < 3 { Ok(n) } else { Err(format("{n} is too much")) } }
+    }
+    assert_eq(try_join_all((0..3).map(work)), Ok(vec![0, 1, 2]))
+    assert_eq(try_join_all((0..4).map(work)), Err("3 is too much".to_string()))
 }

@@ -655,3 +655,33 @@ pub fn join_all<I, F, T>(
     }
     places.into_iter().flatten().collect()
 }
+
+/// Run them all side by side and return what each gave, in order, or the first error, which
+/// stops the others: `futures::future::try_join_all`.
+pub fn try_join_all<I, F, T, E>(futures: I) -> Result<Vec<T>, E> where I: IntoIterator<Item = F>,
+    F: FnOnce() -> Result<T, E> + Send, T: Send, E: Send {
+    let futures: Vec<F> = futures.into_iter().collect()
+    let mut places: Vec<Option<Result<T, E>>> = futures.iter().map(fn(_) { None }).collect()
+    let failed = {
+        let mut branches: Vec<Branch<'_>> = Vec::new()
+        for (future, place) in futures.into_iter().zip(places.iter_mut()) {
+            branches.push(
+                Box::new(
+                    move fn() {
+                        let gave = future()
+                        let failed = gave.is_err()
+                        *place = Some(gave)
+                        failed
+                    },
+                ),
+            )
+        }
+        race::run(branches, true)
+    }
+    if let Some(at) = failed {
+        if let Some(Err(e)) = places.swap_remove(at) {
+            return Err(e)
+        }
+    }
+    places.into_iter().flatten().collect()
+}

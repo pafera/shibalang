@@ -9,6 +9,7 @@ use rs_http::header::IntoValue
 
 pub use pkg::body::Body
 use pkg::client as plain
+use pkg::dns::Resolve
 use pkg::error::Error
 use pkg::into_url::IntoUrl
 #[cfg(feature = "multipart")]
@@ -161,6 +162,15 @@ impl ClientBuilder {
     }
     pub fn tcp_nodelay(self, enabled: bool) -> ClientBuilder {
         ClientBuilder { inner: self.inner.tcp_nodelay(enabled) }
+    }
+    pub fn tcp_keepalive<D>(self, idle: D) -> ClientBuilder where D: Into<Option<Duration>> {
+        ClientBuilder { inner: self.inner.tcp_keepalive(idle) }
+    }
+    pub fn danger_accept_invalid_certs(self, accept: bool) -> ClientBuilder {
+        ClientBuilder { inner: self.inner.danger_accept_invalid_certs(accept) }
+    }
+    pub fn dns_resolver<R>(self, resolver: Arc<R>) -> ClientBuilder where R: Resolve + 'static {
+        ClientBuilder { inner: self.inner.dns_resolver(resolver) }
     }
     pub fn use_rustls_tls(self) -> ClientBuilder {
         self
