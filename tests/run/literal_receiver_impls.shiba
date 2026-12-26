@@ -1,0 +1,90 @@
+//! stdout:
+//! 5
+//! 6
+//! 1 2 3
+//! [1] (1, 2)
+//! exit: 0
+// A type with an open number in it is of no impl for strings, so the method is found further
+// on, through the `Arc`.
+use std::sync::Arc
+
+trait Ext {
+    fn one(&self) -> i32 {
+        70
+    }
+}
+
+impl Ext for Arc<Vec<String>> {}
+
+impl Ext for Vec<i64> {
+    fn one(&self) -> i32 {
+        5
+    }
+}
+
+trait Show {}
+
+impl Show for Vec<String> {}
+
+trait Two {
+    fn two(&self) -> i32
+}
+
+impl<T> Two for Arc<Vec<T>> where T: Show {
+    fn two(&self) -> i32 {
+        71
+    }
+}
+
+impl Two for Vec<Vec<i64>> {
+    fn two(&self) -> i32 {
+        6
+    }
+}
+
+// These bounds hold for any number.
+trait Same {
+    fn same(&self) -> i32
+}
+
+impl<T> Same for Vec<T> where T: PartialEq {
+    fn same(&self) -> i32 {
+        1
+    }
+}
+
+trait Copied {
+    fn copied(&self) -> i32
+}
+
+impl<T> Copied for Vec<T> where T: Clone {
+    fn copied(&self) -> i32 {
+        2
+    }
+}
+
+trait Number {}
+
+impl Number for String {}
+
+impl Number for i64 {}
+
+impl<T> Number for Vec<T> where T: Number {}
+
+trait Three {
+    fn three(&self) -> i32
+}
+
+impl<T> Three for Vec<T> where T: Number {
+    fn three(&self) -> i32 {
+        3
+    }
+}
+
+fn main() {
+    println("{}", Arc::new(vec![1, 2]).one())
+    println("{}", Arc::new(vec![vec![1], vec![2]]).two())
+    let deep = vec![vec![vec![1]]].same()
+    println("{deep} {} {}", vec![(1, Box::new(2))].copied(), vec![vec![vec![1]]].three())
+    println("{:?} {:?}", vec![Box::new(1)].clone(), (Box::new(1), 2).clone())
+}

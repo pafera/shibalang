@@ -1656,6 +1656,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self_ty: Ty,
         param_env: &[TraitRef],
     ) -> Option<Substs> {
+        if self.literal_clash(reference.self_ty, self_ty) {
+            return None;
+        }
         let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
         if !probe::match_ty(self.ctxt, reference.self_ty, self_ty, &mut bindings) {
             return None;
@@ -2575,7 +2578,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
-            if probe::heads_differ(self.tcx(), reference.self_ty, probe) {
+            if probe::heads_differ(self.tcx(), reference.self_ty, probe)
+                || self.literal_clash(reference.self_ty, probe)
+            {
                 continue;
             }
             let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
