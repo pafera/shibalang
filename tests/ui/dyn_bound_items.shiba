@@ -1,0 +1,203 @@
+// A `dyn` implements its trait only at the arguments it names, and only where the
+// types it binds meet the bounds of the trait: rustc's E0277 and E0271. A generic
+// function assumes both. tests/run/dyn_bound_items_ok.shiba has what is accepted.
+trait Table {
+    type Key: Copy
+}
+
+fn twice<T>(key: T::Key) -> (T::Key, T::Key) where T: Table + ?Sized {
+    (key, key)
+}
+
+fn copied(text: String) -> (String, String) {
+    twice::<dyn Table<Key = String>>(text)
+}
+
+fn any_key<K>(key: K) -> (K, K) {
+    twice::<dyn Table<Key = K>>(key)
+}
+
+// Through a supertrait, and through an impl for a type that holds the `dyn`.
+trait Sub: Table {}
+
+fn twice_sub<T>(key: T::Key) -> (T::Key, T::Key) where T: Sub + ?Sized {
+    (key, key)
+}
+
+fn copied_sub(text: String) -> (String, String) {
+    twice_sub::<dyn Sub<Key = String>>(text)
+}
+
+trait Copies {
+    type Out: Copy
+}
+
+impl<T> Copies for Box<T> where T: Table + ?Sized {
+    type Out = T::Key
+}
+
+fn copies<C>(out: C::Out) -> (C::Out, C::Out) where C: Copies {
+    (out, out)
+}
+
+fn copied_boxed(text: String) {
+    let two = copies::<Box<dyn Table<Key = String>>>(text)
+}
+
+// What a bound of the associated type binds, and what a supertrait binds it to.
+trait Rows {
+    type Iter: Iterator<Item = i32>
+}
+
+fn sum<T>(rows: T::Iter) -> i32 where T: Rows + ?Sized {
+    rows.fold(0, fn(all, one) { all + one })
+}
+
+fn texts(rows: std::vec::IntoIter<String>) -> i32 {
+    sum::<dyn Rows<Iter = std::vec::IntoIter<String>>>(rows)
+}
+
+trait Numbered: Table<Key = i32> {}
+
+fn number<T>(key: T::Key) -> i32 where T: Numbered + ?Sized {
+    key
+}
+
+fn not_a_number() -> i32 {
+    number::<dyn Numbered<Key = u8>>(1)
+}
+
+// The trait at other arguments.
+trait Put<A> {
+    fn put(&self, value: A) -> A
+}
+
+fn put<T>(to: &T, text: String) -> String where T: Put<String> + ?Sized {
+    to.put(text)
+}
+
+fn as_number(to: &dyn Put<u64>, text: String) -> String {
+    put::<dyn Put<u64>>(to, text)
+}
+
+trait Two: Put<i32> + Put<u8> {}
+
+fn neither(to: &dyn Two, text: String) -> String {
+    put::<dyn Two>(to, text)
+}
+
+// The `i32` method of a `dyn OfSelf` would be in the vtable of an `i32` once, not twice.
+trait OfSelf: Put<Self> + Put<i32> {}
+
+impl Put<i32> for i32 {
+    fn put(&self, value: i32) -> i32 {
+        value
+    }
+}
+
+impl OfSelf for i32 {}
+
+fn of_self(from: &i32) {
+    let object: &dyn OfSelf = from
+}
+
+// `Key` would name two types, and one binding would answer for both.
+trait Tab<A> {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+trait Tabs: Tab<i32> + Tab<String> {}
+
+struct Both
+
+impl Tab<i32> for Both {
+    type Key = Box<i32>
+    fn key(&self) -> Box<i32> {
+        Box::new(1)
+    }
+}
+
+impl Tab<String> for Both {
+    type Key = u64
+    fn key(&self) -> u64 {
+        4096
+    }
+}
+
+impl Tabs for Both {}
+
+fn two_types(from: &Both) {
+    let object: &dyn Tabs<Key = u64> = from
+}
+
+// Two that differ only in a lifetime are two types as well.
+trait Lend<'x> {
+    type Item
+    fn lend(&self, text: &'x str) -> Self::Item
+}
+
+trait Lends<'a, 'b>: Lend<'a> + Lend<'b> {}
+
+impl<'x> Lend<'x> for Both {
+    type Item = &'x str
+    fn lend(&self, text: &'x str) -> &'x str {
+        text
+    }
+}
+
+impl<'a, 'b> Lends<'a, 'b> for Both {}
+
+fn two_lifetimes<'b>(from: &Both) {
+    let object: &dyn Lends<'b, 'static, Item = &'static str> = from
+}
+
+// The types look alike, and hold different lifetimes.
+struct Left<'x>(&'x str)
+
+struct Right<'x>(&'x str)
+
+trait OfLeft<'x>: Tab<Left<'x>, Key = &'x str> {}
+
+trait OfRight<'x>: Tab<Right<'x>, Key = &'x str> {}
+
+trait Sides<'a, 'b>: OfLeft<'a> + OfRight<'b> {}
+
+fn alike<'b>(from: Box<dyn Sides<'static, 'b, Key = &'static str>>) {}
+
+fn make_alike<T>(from: T) where T: Sides<'static, 'static> + 'static {
+    alike(Box::new(from))
+}
+
+// Only one of the two is bound, and the binding is not the other's.
+trait Half: Tab<i32, Key = u64> + Tab<String> {}
+
+fn half<T>(from: T) where T: Half + 'static {
+    let object: Box<dyn Half<Key = u64>> = Box::new(from)
+}
+
+// Alike or not, a binding would not say which of the two it is.
+trait Grid: Tab<u8, Key = i32> + Tab<u16, Key = i32> {}
+
+fn grid(of: Box<dyn Grid<Key = i32>>) {}
+
+fn make_grid<T>(from: T) where T: Grid + 'static {
+    grid(Box::new(from))
+}
+
+fn main() {}
+//~ E0744 13:5
+//~ E0744 17:5
+//~ E0744 28:5
+//~ E0710 44:54
+//~ E0744 44:15
+//~ E0744 57:5
+//~ E0744 67:5
+//~ E0744 80:5
+//~ E0744 86:5
+//~ E0743 101:31
+//~ E0743 131:40
+//~ E0743 152:64
+//~ E0743 169:11
+//~ E0743 176:44
+//~ E0743 185:10

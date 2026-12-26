@@ -1,0 +1,45 @@
+//! stdout:
+//! 4 8
+//! 8 2 2 2
+//! 2 1
+//! 4 1
+//! exit: 0
+// A const holds a `dyn` whose trait names a type parameter of the impl: the `dyn` is that of the
+// type it is read at, also in a function whose own parameters are others.
+trait Show<T> { fn show(&self, v: T) -> String }
+
+struct S {}
+
+impl<T> Show<T> for S {
+    fn show(&self, v: T) -> String { format("{}", std::mem::size_of::<T>()) }
+}
+
+struct H<T> { v: T }
+
+impl<T> H<T> {
+    const D: (Option<T>, &'static dyn Show<T>) = (None, &S {})
+    const R: &'static dyn Show<T> = &S {}
+    const L: [&'static dyn Show<T>; 2] = [&S {}, &S {}]
+    const V: &'static [&'static dyn Show<T>] = &[&S {}]
+}
+
+fn two<A, B>(a: A, b: B) -> String {
+    let n = H::<B>::D
+    let first = H::<B>::L
+    format("{} {}", n.1.show(b), first.len())
+}
+
+fn both<A, B>(a: A, b: B, c: B) -> String {
+    format("{} {}", H::<B>::R.show(b), H::<A>::R.show(a))
+}
+
+fn third<A, B>(b: B) -> String {
+    H::<B>::V[0].show(b)
+}
+
+fn main() {
+    println("{} {}", H::<u32>::D.1.show(1), H::<u64>::R.show(1))
+    println("{} {}", two(1u8, 1u64), two("s", 1u16))
+    println("{}", both(1u8, 1u16, 2u16))
+    println("{} {}", third::<u8, u32>(1), H::<u8>::L[1].show(1))
+}

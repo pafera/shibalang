@@ -585,8 +585,6 @@ fn emit_package(
         ));
     }
     mark!("verify");
-    // Before the passes too, so they see plain calls.
-    strip_unwind(&module, &machine)?;
     // A fresh module's key is its IR and what shapes the rest.
     if let (Some(gate), None, None) = (&options.gate, &reuse, sparse) {
         use sha2::Digest;
@@ -790,7 +788,7 @@ fn emit_package(
                     module.print_to_string().to_string()
                 );
             }
-            let bytes = write_object(&module, &machine)?;
+            let bytes = write_object(&module, &machine, options)?;
             if let (Some(cache), Some(name)) = (&options.cache, &file) {
                 keep(cache, name, &bytes, 0);
             }
@@ -4675,7 +4673,7 @@ fn write_partition(
         run(module, OPTIMIZE)?;
     }
     mark("o3");
-    let bytes = write_object(module, &machine)?;
+    let bytes = write_object(module, &machine, options)?;
     mark("write");
     let file = shared.names[index].clone();
     if let (Some(cache), Some(name)) = (&options.cache, &file) {
@@ -4853,7 +4851,7 @@ fn write_piece(
         inline_leaves(&module, &machine)?;
         run(&module, OPTIMIZE)?;
     }
-    let bytes = write_object(&module, &machine)?;
+    let bytes = write_object(&module, &machine, options)?;
     if let (Some(cache), Some(name)) = (&options.cache, &file) {
         keep(cache, name, &bytes, index * EDIT_PIECES + piece);
     }
@@ -4865,8 +4863,14 @@ fn write_piece(
 }
 
 /// The object bytes of `module`.
-fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>, String> {
-    strip_unwind(module, machine)?;
+fn write_object(
+    module: &Module<'_>,
+    machine: &TargetMachine,
+    options: &Options,
+) -> Result<Vec<u8>, String> {
+    if let Some(unwinds) = options.static_library {
+        name_panic_flags(module, options, unwinds);
+    }
     match machine.write_to_memory_buffer(module, FileType::Object) {
         Ok(buffer) => Ok(buffer.as_slice().to_vec()),
         Err(error) => Err(format!(
@@ -4876,120 +4880,52 @@ fn write_object(module: &Module<'_>, machine: &TargetMachine) -> Result<Vec<u8>,
     }
 }
 
-/// Windows: no landing pads. The MSVC target has no Itanium unwinder
-/// (`_Unwind_Resume`, a GCC personality), so a panic there does not drop the
-/// LLVM frames' values: the runtime releases the held locks and jumps to the
-/// catch point (`thread.c`'s `forced_unwind`). Every `invoke` becomes a
-/// `call` and a branch to its normal block, the pads left unreachable are
-/// deleted, and no function keeps a personality. A no-op elsewhere, and on a
-/// module already stripped.
-fn strip_unwind(module: &Module<'_>, machine: &TargetMachine) -> Result<(), String> {
-    use inkwell::llvm_sys::core as llvm;
-    use inkwell::values::InstructionOpcode;
-    if !machine
-        .get_triple()
-        .as_str()
-        .to_string_lossy()
-        .contains("windows")
-    {
-        return Ok(());
+/// Refer to the runtime's panic flags in an object that defines a plain-named function, which
+/// foreign code may call. In a static library the flags are an archive member of their own
+/// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
+/// `llvm.compiler.used`: the symbols stay in the object, and a linker may drop the data.
+/// Apple's may load the runtime, whose own are weak zeros, first: there the object defines them,
+/// also weak, and the first definition counts.
+fn name_panic_flags(module: &Module<'_>, options: &Options, unwinds: bool) {
+    let exports = module.get_functions().any(|function| {
+        function.count_basic_blocks() > 0
+            && function.get_linkage() == Linkage::External
+            && !function.get_name().to_bytes().starts_with(b"_S")
+    });
+    if !exports {
+        return;
     }
-    let functions: Vec<FunctionValue<'_>> = module
-        .get_functions()
-        // SAFETY: reads whether the function has a personality.
-        .filter(|function| unsafe { llvm::LLVMHasPersonalityFn(function.as_value_ref()) } != 0)
-        .collect();
-    if functions.is_empty() {
-        return Ok(());
-    }
-    let cx = module.get_context();
-    let nounwind = cx.create_enum_attribute(
-        inkwell::attributes::Attribute::get_named_enum_kind_id("nounwind"),
-        0,
-    );
-    // SAFETY: each `invoke` is rebuilt as a `call` of the same callee, type,
-    // arguments, calling convention, attributes and location, placed before
-    // it; its uses move to the call, then it is erased. Only terminators are
-    // read after the block changed.
-    unsafe {
-        let builder =
-            llvm::LLVMCreateBuilderInContext(llvm::LLVMGetModuleContext(module.as_mut_ptr()));
-        for function in &functions {
-            for block in function.get_basic_blocks() {
-                let Some(term) = block.get_terminator() else {
-                    continue;
-                };
-                if term.get_opcode() != InstructionOpcode::Invoke {
-                    continue;
-                }
-                let invoke = term.as_value_ref();
-                let count = llvm::LLVMGetNumArgOperands(invoke);
-                let mut args: Vec<_> = (0..count)
-                    .map(|i| llvm::LLVMGetOperand(invoke, i))
-                    .collect();
-                llvm::LLVMPositionBuilderBefore(builder, invoke);
-                let call = llvm::LLVMBuildCall2(
-                    builder,
-                    llvm::LLVMGetCalledFunctionType(invoke),
-                    llvm::LLVMGetCalledValue(invoke),
-                    args.as_mut_ptr(),
-                    count,
-                    c"".as_ptr(),
-                );
-                llvm::LLVMSetInstructionCallConv(call, llvm::LLVMGetInstructionCallConv(invoke));
-                // Return (0), every parameter (1..), the function (!0).
-                let indexes = (0..=count).chain(std::iter::once(u32::MAX));
-                for index in indexes {
-                    let n = llvm::LLVMGetCallSiteAttributeCount(invoke, index);
-                    if n == 0 {
-                        continue;
-                    }
-                    let mut attrs = vec![std::ptr::null_mut(); n as usize];
-                    llvm::LLVMGetCallSiteAttributes(invoke, index, attrs.as_mut_ptr());
-                    for attr in attrs {
-                        llvm::LLVMAddCallSiteAttribute(call, index, attr);
-                    }
-                }
-                // Kind 0 is `dbg`: a call in a function with debug info needs it.
-                let location = llvm::LLVMGetMetadata(invoke, 0);
-                if !location.is_null() {
-                    llvm::LLVMSetMetadata(call, 0, location);
-                }
-                llvm::LLVMReplaceAllUsesWith(invoke, call);
-                llvm::LLVMBuildBr(builder, llvm::LLVMGetNormalDest(invoke));
-                llvm::LLVMInstructionEraseFromParent(invoke);
-            }
+    let context = module.get_context();
+    let word = context.i64_type();
+    if options.target.binary_format == target_lexicon::BinaryFormat::Macho {
+        for (name, value) in shiba_mono::PANIC_FLAGS.into_iter().zip([unwinds, true]) {
+            let flag =
+                (module.get_global(name)).unwrap_or_else(|| module.add_global(word, None, name));
+            flag.set_initializer(&word.const_int(u64::from(value), false));
+            flag.set_constant(true);
+            flag.set_linkage(Linkage::WeakAny);
         }
-        llvm::LLVMDisposeBuilder(builder);
+        return;
     }
-    module
-        .run_passes(
-            "unreachableblockelim",
-            machine,
-            inkwell::passes::PassBuilderOptions::create(),
-        )
-        .map_err(|error| {
-            format!(
-                "LLVM could not strip the landing pads: {}",
-                error.to_string()
-            )
-        })?;
-    for function in &functions {
-        // SAFETY: no landing pad is left to need the personality.
-        unsafe {
-            llvm::LLVMSetPersonalityFn(function.as_value_ref(), std::ptr::null_mut());
-        }
-        function.add_attribute(inkwell::attributes::AttributeLoc::Function, nounwind);
-    }
-    if let Some(personality) = module.get_function(crate::lower::PERSONALITY) {
-        // SAFETY: reads its first use; deletes only an unused declaration.
-        unsafe {
-            if llvm::LLVMGetFirstUse(personality.as_value_ref()).is_null() {
-                personality.delete();
-            }
-        }
-    }
-    Ok(())
+    let pointer = context.ptr_type(inkwell::AddressSpace::default());
+    let flags = shiba_mono::PANIC_FLAGS.map(|name| {
+        let flag = module.get_global(name).unwrap_or_else(|| {
+            let flag = module.add_global(word, None, name);
+            flag.set_constant(true);
+            flag
+        });
+        flag.as_pointer_value()
+    });
+    let names = pointer.const_array(&flags);
+    let data = module.add_global(names.get_type(), None, "panic_flags");
+    data.set_initializer(&names);
+    data.set_constant(true);
+    data.set_linkage(Linkage::Private);
+    let used = pointer.const_array(&[data.as_pointer_value()]);
+    let kept = module.add_global(used.get_type(), None, "llvm.compiler.used");
+    kept.set_initializer(&used);
+    kept.set_linkage(Linkage::Appending);
+    kept.set_section(Some("llvm.metadata"));
 }
 
 /// Give every mangled symbol this module defines internal linkage. The entry
@@ -5280,7 +5216,7 @@ pub(crate) fn line_object(options: &Options, bases: &[(String, u32)]) -> Result<
         global.set_constant(true);
         global.set_visibility(GlobalVisibility::Hidden);
     }
-    write_object(&module, &machine)
+    write_object(&module, &machine, options)
 }
 
 /// The target machine for `triple`.
@@ -5714,6 +5650,7 @@ attributes #0 = { nounwind }
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
+            static_library: None,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),
@@ -5760,6 +5697,7 @@ attributes #0 = { nounwind }
                 package: String::from("app"),
                 target: target_lexicon::Triple::host(),
                 is_program: true,
+                static_library: None,
                 optimize: false,
                 lto: false,
                 sources: shiba_span::SourceMap::default(),
@@ -5973,6 +5911,7 @@ define i64 @g(i64 %x) {\n  %y = call i64 @f1(i64 %x)\n  ret i64 %y\n}\n";
             package: String::from("t"),
             target: target_lexicon::Triple::host(),
             is_program: true,
+            static_library: None,
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),

@@ -1,0 +1,115 @@
+// The lifetimes in what a `dyn` binds meet the bounds of its trait too: rustc's
+// "lifetime may not live long enough". tests/run/dyn_bound_items_ok.shiba has a
+// `'static` one that does.
+use std::any::Any
+
+trait Lasting {
+    type Text: 'static
+}
+
+trait Sub: Lasting {}
+
+fn keep<T>(text: T::Text) -> Box<dyn Any> where T: Lasting + ?Sized {
+    Box::new(text)
+}
+
+fn keep_sub<T>(text: T::Text) where T: Sub + ?Sized {}
+
+fn short<'a>(text: &'a str) -> Box<dyn Any> {
+    keep::<dyn Lasting<Text = &'a str>>(text)
+}
+
+fn short_sub<'a>(text: &'a str) {
+    keep_sub::<dyn Sub<Text = &'a str>>(text)
+}
+
+fn long(text: &'static str) {
+    keep_sub::<dyn Sub<Text = &'static str>>(text)
+}
+
+trait Reads<'x> {
+    fn read(&self) -> &'x str
+}
+
+struct Page<'x>(&'x str)
+
+impl<'x> Reads<'x> for Page<'x> {
+    fn read(&self) -> &'x str {
+        self.0
+    }
+}
+
+trait Book<'x> {
+    type Page: Reads<'x>
+}
+
+fn put<'x, T>(page: T::Page, all: &mut Vec<&'x str>) where T: Book<'x> + ?Sized {
+    all.push(page.read())
+}
+
+fn other<'a, 'b>(all: &mut Vec<&'a str>, text: &'b str) {
+    put::<dyn Book<'a, Page = Page<'b>>>(Page(text), all)
+}
+
+fn same<'a>(all: &mut Vec<&'a str>, text: &'a str) {
+    put::<dyn Book<'a, Page = Page<'a>>>(Page(text), all)
+}
+
+// What a supertrait binds has the lifetime of the `dyn`.
+trait Lend<'x> {
+    type Item
+    fn lend(&self) -> Self::Item
+}
+
+trait Lends<'x>: Lend<'x, Item = &'x str> {}
+
+fn take<'x, T>(from: &T) -> T::Item where T: Lend<'x> + ?Sized {
+    from.lend()
+}
+
+fn longer<'a, 'b>(from: &(dyn Lends<'a> + 'a), text: &'b str) -> &'b str {
+    take(from)
+}
+
+fn as_long<'a>(from: &(dyn Lends<'a> + 'a)) -> &'a str {
+    take(from)
+}
+
+// Nor may what a trait binds be shorter in the `dyn`.
+trait Lines {
+    type Iter: Iterator<Item = &'static str>
+}
+
+fn first<T>(mut lines: T::Iter) -> &'static str where T: Lines + ?Sized {
+    lines.next().unwrap()
+}
+
+fn short_item<'a>(text: &'a str) -> &'static str {
+    first::<dyn Lines<Iter = std::vec::IntoIter<&'a str>>>(vec![text].into_iter())
+}
+
+trait Keyed {
+    type Key
+}
+
+trait Fixed: Keyed<Key = &'static str> {}
+
+fn key<T>(key: T::Key) -> &'static str where T: Fixed + ?Sized {
+    key
+}
+
+fn short_key<'a>(text: &'a str) -> &'static str {
+    key::<dyn Fixed<Key = &'a str>>(text)
+}
+
+fn long_key(text: &'static str) -> &'static str {
+    key::<dyn Fixed<Key = &'static str>>(text)
+}
+
+fn main() {}
+//~ E0805 19:5
+//~ E0805 23:5
+//~ E0805 51:5
+//~ E0805 71:5
+//~ E0805 88:5
+//~ E0805 102:5

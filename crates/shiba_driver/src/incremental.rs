@@ -273,6 +273,9 @@ impl GlobalKey<'_> {
         for path in files {
             field(&mut hasher, path.as_os_str().as_encoded_bytes());
         }
+        if options.static_library() {
+            field(&mut hasher, b"static library");
+        }
         finish(hasher)
     }
 }
@@ -300,6 +303,9 @@ pub fn shared_global(options: &Options, llvm: bool, mut files: Vec<PathBuf>) -> 
     files.sort();
     for path in files {
         field(&mut hasher, path.as_os_str().as_encoded_bytes());
+    }
+    if options.static_library() {
+        field(&mut hasher, b"static library");
     }
     finish(hasher)
 }

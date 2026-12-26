@@ -321,7 +321,21 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
         else {
             return;
         };
+        let known = |operand: &Operand| match operand {
+            Operand::Copy(place) if place.proj.is_empty() => bits
+                .get(place.local.index())
+                .and_then(|&bit| state.get(bit).copied().flatten()),
+            _ => None,
+        };
         state[bit] = match value {
+            // How a flag for what is left of an enum is set (`shiba_borrowck::drops`).
+            Rvalue::BinOp(BinOp::BitOr, a, b) if place.proj.is_empty() => {
+                match (known(a), known(b)) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                }
+            }
             Rvalue::Use(Operand::Const(Const {
                 kind: ConstKind::Bool(value),
                 ..
@@ -409,18 +423,13 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
     /// The landing pad of a call here, made on first use; `None` when a
     /// panic has nothing to do here. It drops each live entry (a panic in
     /// one of those drops aborts, in the runtime) and resumes the unwind; a
-    /// user `extern "c"` function's aborts instead. A pad tests only
+    /// user `extern "c"` function's then aborts instead. A pad tests only
     /// the flags not known here, and pads share the tail of their drops.
     fn landing_pad(&mut self) -> Option<inkwell::basic_block::BasicBlock<'ctx>> {
-        let plan = if self.barrier {
-            Vec::new()
-        } else {
-            let plan = self.cleanup_plan();
-            if plan.iter().all(|step| *step == 0) {
-                return None;
-            }
-            plan
-        };
+        let plan = self.cleanup_plan();
+        if !self.barrier && plan.iter().all(|step| *step == 0) {
+            return None;
+        }
         if let Some(pad) = self.pads.get(&plan) {
             return Some(*pad);
         }
@@ -435,13 +444,6 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
             .builder
             .build_landing_pad(caught, personality, &[], true, "lp")
             .ok()?;
-        if self.barrier {
-            let abort = self.declare(CANNOT_UNWIND, self.cx.void_type().fn_type(&[], false));
-            self.builder.build_call(abort, &[], "").ok()?;
-            self.builder.build_unreachable().ok()?;
-            self.builder.position_at_end(here);
-            return Some(pad);
-        }
         self.builder.build_store(exn, lp).ok()?;
         let chain = self.chain(&plan, 0, caught)?;
         self.builder.position_at_end(pad);
@@ -450,8 +452,8 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
         Some(pad)
     }
 
-    /// The block dropping what `plan[from..]` says, then resuming;
-    /// one per distinct rest of a plan.
+    /// The block dropping what `plan[from..]` says, then resuming, or aborting
+    /// in a user `extern "c"` function; one per distinct rest of a plan.
     fn chain(
         &mut self,
         plan: &[u8],
@@ -474,6 +476,12 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
         }
         if from == plan.len() {
             self.builder.position_at_end(block);
+            if self.barrier {
+                let abort = self.declare(CANNOT_UNWIND, self.cx.void_type().fn_type(&[], false));
+                self.builder.build_call(abort, &[], "").ok()?;
+                self.builder.build_unreachable().ok()?;
+                return Some(block);
+            }
             let exn = self.exn?;
             let lp = self.builder.build_load(caught, exn, "exn").ok()?;
             self.builder.build_resume(lp).ok()?;

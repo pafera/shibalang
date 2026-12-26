@@ -839,6 +839,11 @@ fn features(
 const MOST_BYTES: u64 = 32 << 20;
 const MOST_FILES: usize = 4000;
 
+/// `path` as the findings write it, on Windows too.
+fn slashed(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 /// Whether a file's name is one that private keys have.
 fn is_key(file: &Path) -> bool {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -1552,7 +1557,7 @@ impl<'a> Files<'a> {
                 line,
                 format!(
                     "{what} reads `{value}`, now `{}`: the import writes that name itself",
-                    place.display()
+                    slashed(&place)
                 ),
             ));
         }
@@ -1629,8 +1634,8 @@ impl<'a> Files<'a> {
             if size > MOST_BYTES || files.len() + pending.len() > MOST_FILES {
                 let text = format!(
                     "`{value}` is too much to copy: copy or link `{}` to `{}` if the program reads it there",
-                    path.display(),
-                    place(&path).unwrap_or_default().display()
+                    slashed(&path),
+                    slashed(&place(&path).unwrap_or_default())
                 );
                 let found = Finding::new(Kind::Check, rust, line, text);
                 self.findings.push(found);
@@ -1653,7 +1658,7 @@ impl<'a> Files<'a> {
                 if is_key(&file) {
                     let text = format!(
                         "`{}` may hold a private key: it was copied because `{value}` names it",
-                        file.display()
+                        slashed(&file)
                     );
                     let found = Finding::new(Kind::Check, rust, line, text);
                     self.findings.push(found);

@@ -599,6 +599,39 @@ impl Package {
         }
     }
 
+    /// The definition above `id` whose lifetimes and parameters are in scope in it. An
+    /// item in a body sees none of the function around it, as in Rust.
+    #[must_use]
+    pub fn scope_parent(&self, id: DefId) -> Option<DefId> {
+        let data = self.def(id);
+        let item = matches!(
+            data.kind,
+            DefKind::Mod
+                | DefKind::Fn
+                | DefKind::Struct
+                | DefKind::Enum
+                | DefKind::Trait
+                | DefKind::Impl
+                | DefKind::Const
+                | DefKind::Static
+                | DefKind::TypeAlias
+                | DefKind::ExternFn
+                | DefKind::ExternStatic
+        );
+        let body = |&above: &DefId| {
+            matches!(
+                self.def(above).kind,
+                DefKind::Fn
+                    | DefKind::AssocFn
+                    | DefKind::Closure
+                    | DefKind::Const
+                    | DefKind::AssocConst
+                    | DefKind::Static
+            )
+        };
+        data.parent.filter(|above| !(item && body(above)))
+    }
+
     /// Every definition whose parent is `id`, in declaration order.
     #[must_use]
     pub fn children(&self, id: DefId) -> &[DefId] {

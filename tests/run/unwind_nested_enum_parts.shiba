@@ -1,0 +1,339 @@
+//! panic: unwind
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! stdout:
+//! -- nested
+//! worked
+//! drop 2
+//! after
+//! drop 1
+//! false
+//! -- nested
+//! drop 2
+//! drop 1
+//! true
+//! -- nested
+//! worked
+//! drop 4
+//! after
+//! drop 3
+//! drop 5
+//! false
+//! -- nested
+//! drop 4
+//! drop 3
+//! drop 5
+//! true
+//! -- deeper
+//! worked
+//! got 2
+//! drop 2
+//! after
+//! drop 1
+//! drop 3
+//! drop 4
+//! false
+//! -- deeper
+//! drop 2
+//! drop 1
+//! drop 3
+//! drop 4
+//! true
+//! -- in turns
+//! drop 1
+//! drop 2
+//! true
+//! -- in turns
+//! worked
+//! got 1
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! worked
+//! got 1
+//! drop 1
+//! drop 2
+//! false
+//! -- in turns
+//! worked
+//! got 1
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! drop 2
+//! true
+//! -- in turns
+//! worked
+//! got 1
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! worked
+//! got 1
+//! drop 1
+//! drop 2
+//! false
+//! -- not taken
+//! worked
+//! drop 3
+//! drop 4
+//! drop 5
+//! got 2
+//! worked
+//! drop 2
+//! drop 1
+//! false
+//! -- not taken
+//! drop 3
+//! drop 4
+//! drop 5
+//! true
+//! -- in a drop
+//! end
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! -- in a drop
+//! got 1
+//! drop 1
+//! end
+//! drop 2
+//! drop 3
+//! true
+//! -- only one
+//! drop 1
+//! drop 2
+//! true
+//! -- only one
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! -- only one
+//! worked
+//! got 5
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! -- only one
+//! worked
+//! got 5
+//! worked
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! -- only one
+//! worked
+//! got 5
+//! worked
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! -- only one
+//! worked
+//! got 5
+//! worked
+//! drop 5
+//! drop 4
+//! drop 1
+//! drop 2
+//! false
+//! -- in a nested drop
+//! got 2
+//! drop 2
+//! end
+//! drop 1
+//! drop 3
+//! true
+//! -- replaced
+//! got 1
+//! drop 1
+//! drop 2
+//! drop 3
+//! drop 7
+//! drop 8
+//! true
+//! exit: 0
+// What a panic drops of an enum that a part has moved out of, as in Rust.
+use std::panic
+
+struct D(i32, bool)
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.0)
+        if self.1 {
+            panic("in drop")
+        }
+    }
+}
+
+struct S {
+    one: D
+    two: D
+}
+
+enum E {
+    A(D, D)
+    B(D, S)
+    Three(D, D, D)
+}
+
+enum Only {
+    One(D, D)
+}
+
+fn work(fails: bool) {
+    if fails {
+        panic("work")
+    }
+    println("worked")
+}
+
+fn made(second: bool) -> Result<i32, E> {
+    if second {
+        Err(E::B(D(3, false), S { one: D(4, false), two: D(5, false) }))
+    } else {
+        Err(E::A(D(1, false), D(2, false)))
+    }
+}
+
+// A part of an enum in another's payload moves out, then something panics.
+fn nested(second: bool, fails: bool) {
+    let r = made(second)
+    match r {
+        Err(E::A(_, q)) => {
+            work(fails)
+            drop(q)
+        }
+        Err(E::B(_, S { one, .. })) => {
+            work(fails)
+            drop(one)
+        }
+        _ => {}
+    }
+    println("after")
+}
+
+fn deeper(fails: bool) {
+    let r = Some((D(1, false), Ok::<E, i32>(E::A(D(2, false), D(3, false))), Some(D(4, false))))
+    if let Some((_, Ok(E::A(q, _)), _)) = r {
+        work(fails)
+        println("got {}", q.0)
+    }
+    println("after")
+}
+
+fn in_turns(at: i32) {
+    for i in 0..3 {
+        let r = made(i == 1)
+        if let Err(E::A(p, _)) = r {
+            work(i == at)
+            println("got {}", p.0)
+        }
+    }
+}
+
+fn not_taken(fails: bool) {
+    let mut r = made(true)
+    if let Err(E::A(p, _)) = r {
+        println("got {}", p.0)
+    } else {
+        work(fails)
+    }
+    r = made(false)
+    if let Err(E::A(_, p)) = r {
+        println("got {}", p.0)
+        work(fails)
+    }
+}
+
+// A destructor panics: the fields after it are dropped all the same.
+fn in_a_drop(take: bool) {
+    let v = E::Three(D(1, false), D(2, true), D(3, false))
+    if take {
+        if let E::Three(a, _, _) = v {
+            println("got {}", a.0)
+        }
+    } else if let E::A(a, _) = v {
+        println("got {}", a.0)
+    }
+    println("end")
+}
+
+fn in_a_nested_drop() {
+    let v = Some(E::Three(D(1, true), D(2, false), D(3, false)))
+    if let Some(E::Three(_, b, _)) = v {
+        println("got {}", b.0)
+    }
+    println("end")
+}
+
+fn replaced() {
+    let mut v = Some(E::Three(D(1, false), D(2, true), D(3, false)))
+    if let Some(E::Three(a, _, _)) = v {
+        println("got {}", a.0)
+    }
+    v = Some(E::A(D(7, false), D(8, false)))
+    println("not here {}", v.is_some())
+}
+
+// An enum with one variant, on its own and in another.
+fn only_one(at: i32) {
+    let v = Only::One(D(1, false), D(2, at == 3))
+    if at == 0 {
+        let Only::One(a, _) = v
+        work(true)
+        drop(a)
+    }
+    let v = Some(Only::One(D(4, at == 4), D(5, false)))
+    if let Some(Only::One(_, b)) = v {
+        work(at == 1)
+        println("got {}", b.0)
+        work(at == 2)
+    }
+}
+
+fn run<F>(name: &str, f: F) where F: FnOnce() {
+    println("-- {name}")
+    println("{}", panic::catch(f).is_err())
+}
+
+fn main() {
+    for second in [false, true] {
+        for fails in [false, true] {
+            run("nested", fn() { nested(second, fails) })
+        }
+    }
+    for fails in [false, true] {
+        run("deeper", fn() { deeper(fails) })
+    }
+    for at in 0..4 {
+        run("in turns", fn() { in_turns(at) })
+    }
+    for fails in [false, true] {
+        run("not taken", fn() { not_taken(fails) })
+    }
+    for take in [false, true] {
+        run("in a drop", fn() { in_a_drop(take) })
+    }
+    for at in 0..6 {
+        run("only one", fn() { only_one(at) })
+    }
+    run("in a nested drop", fn() { in_a_nested_drop() })
+    run("replaced", fn() { replaced() })
+}

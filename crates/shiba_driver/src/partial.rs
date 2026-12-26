@@ -1056,6 +1056,13 @@ impl Session {
         });
         let defs: Vec<DefId> = named.into_iter().collect::<Option<_>>()?;
         crate::mark("graph defs named");
+        // A function that became exported is in no unit yet.
+        let held: FxHashSet<DefId> = (graph.nodes.iter())
+            .filter_map(|node| Some(defs[node.def? as usize]))
+            .collect();
+        if self.roots(ctxt).iter().any(|root| !held.contains(root)) {
+            return None;
+        }
         let changed: FxHashSet<u32> = graph
             .nodes
             .iter()

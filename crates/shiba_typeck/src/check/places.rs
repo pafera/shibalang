@@ -35,8 +35,9 @@ impl Checker<'_, '_> {
     }
 
     /// A pointer's own `get`, which Rust's `Box` lacks and `Arc`/`Rc`
-    /// lack too, yields to a trait's `get` and to a method of the pointee's that takes `count`
-    /// arguments (`s.get("v")` on an `Arc<Settings>`). Rust has no inherent
+    /// lack too, yields to a trait's method for the pointer, then to a method of
+    /// the pointee's, that takes `count` arguments (`s.get("v")` on an
+    /// `Arc<Settings>`). A trait that the file does not name comes last. So does `Box::get_mut`. Rust has no inherent
     /// `Arc::get` taking a key, so its method resolution reaches the pointee's
     /// through the deref; shiba's `Arc::get(&self) -> &T` matches the outer
     /// type first and would otherwise shadow it.
@@ -44,13 +45,14 @@ impl Checker<'_, '_> {
         &mut self,
         candidates: &[probe::Candidate],
         receiver: Ty,
-        name: Symbol,
+        name: &shiba_ast::Ident,
         count: usize,
     ) -> Option<Vec<probe::Candidate>> {
+        let (name, call) = (name.name, name.span);
         let [only] = candidates else {
             return None;
         };
-        if name.as_str() != "get" || only.trait_.is_some() {
+        if !matches!(name.as_str(), "get" | "get_mut") || only.trait_.is_some() {
             return None;
         }
         let mut ty = receiver;
@@ -73,21 +75,39 @@ impl Checker<'_, '_> {
         if !pointer {
             return None;
         }
+        let inner = self.infcx.resolve(substs.ty(0)?);
+        let solver = self.solver();
         let fits = |candidate: &probe::Candidate| {
             self.ctxt
                 .fn_sig(candidate.def)
                 .is_some_and(|sig| sig.inputs.len() == count + 1)
         };
-        // A trait's method on the pointer itself comes before the pointee's.
-        let own = (self.solver()).trait_methods_of(ty, name, &self.param_env);
-        if !own.is_empty() && own.iter().all(fits) {
-            return Some(own);
-        }
-        let inner = self.infcx.resolve(substs.ty(0)?);
-        let found = self
-            .solver()
-            .method_candidates(inner, name, &self.param_env);
-        (!found.is_empty() && found.iter().all(fits)).then_some(found)
+        let pkg = self.ctxt.pkg();
+        // A trait of a block counts for the calls in that block.
+        let around = |trait_: DefId| {
+            let block = pkg.def(trait_).parent.map(|parent| pkg.def(parent));
+            block.filter(|block| block.is_block()).is_none_or(|block| {
+                let span = block.span;
+                span.file == call.file && span.lo <= call.lo && call.hi <= span.hi
+            })
+        };
+        let named = |candidate: &probe::Candidate| {
+            (candidate.trait_).is_none_or(|trait_| {
+                self.scope.contains(&trait_)
+                    || around(trait_)
+                        && probe::module_of(pkg, trait_) == probe::module_of(pkg, self.owner)
+            })
+        };
+        let (near, far): (Vec<_>, Vec<_>) = (solver.methods_of_traits(ty, name, &self.param_env))
+            .into_iter()
+            .partition(named);
+        [
+            near,
+            solver.method_candidates(inner, name, &self.param_env),
+            far,
+        ]
+        .into_iter()
+        .find(|found| !found.is_empty() && found.iter().all(fits))
     }
 
     /// The first of `ty` and what it derefs to (references, pointers, `Box`,

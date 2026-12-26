@@ -1,0 +1,151 @@
+//! stdout:
+//! 6 81
+//! 8 8
+//! Some(3) 91
+//! 5 80
+//! Some(1) 90
+//! 70 70 3
+//! 71 72 1
+//! Some(5) own
+// A trait's `get` for `Arc<T>` or `Box<T>` comes before `T`'s own, as in Rust.
+use std::collections::HashMap
+use std::rc::Rc
+use std::sync::Arc
+
+struct Db
+
+impl Db {
+    fn get(&self) -> i32 {
+        1
+    }
+}
+
+trait Ext {
+    fn get(&self) -> i32
+}
+
+impl Ext for Arc<Db> {
+    fn get(&self) -> i32 {
+        70
+    }
+}
+
+impl Ext for Rc<Db> {
+    fn get(&self) -> i32 {
+        71
+    }
+}
+
+impl Ext for Box<Db> {
+    fn get(&self) -> i32 {
+        72
+    }
+}
+
+struct Plain
+
+impl Ext for Plain {
+    fn get(&self) -> i32 {
+        3
+    }
+}
+
+mod far {
+    pub trait Get {
+        fn get(&self) -> i32
+    }
+
+    impl Get for std::sync::Arc<super::Own> {
+        fn get(&self) -> i32 {
+            80
+        }
+    }
+}
+
+pub struct Own
+
+impl Own {
+    fn get(&self) -> i32 {
+        5
+    }
+}
+
+fn with_use(own: &Arc<Own>) -> i32 {
+    use far::Get
+    own.get()
+}
+
+trait At {
+    fn get(&self, at: usize) -> i32
+}
+
+impl At for Arc<Vec<String>> {
+    fn get(&self, at: usize) -> i32 {
+        90
+    }
+}
+
+trait Same {
+    fn same(&self) -> i32
+}
+
+impl<T> Same for Vec<T> where T: PartialEq + Clone {
+    fn same(&self) -> i32 {
+        8
+    }
+}
+
+trait Given {
+    fn get(&self, at: usize) -> i32 {
+        91
+    }
+}
+
+impl Given for Arc<Vec<char>> {}
+
+struct Local
+
+impl Local {
+    fn get(&self) -> i32 {
+        6
+    }
+}
+
+fn other() -> i32 {
+    trait In {
+        fn get(&self) -> i32
+    }
+
+    impl In for Arc<Local> {
+        fn get(&self) -> i32 {
+            81
+        }
+    }
+
+    Arc::new(Local).get()
+}
+
+fn numbers_given() -> Arc<Vec<i32>> {
+    Arc::new(vec![3])
+}
+
+fn main() {
+    println("{} {}", Arc::new(Local).get(), other())
+    println("{} {}", vec![vec![vec![1]]].same(), vec![(1, Box::new(2))].same())
+    println("{:?} {}", numbers_given().get(0), Arc::new(vec!['c']).get(0))
+    let own = Arc::new(Own)
+    println("{} {}", own.get(), with_use(&own))
+    let numbers = Arc::new(vec![1, 2])
+    let texts = Arc::new(vec!["a".to_string()])
+    println("{:?} {}", numbers.get(0), texts.get(0))
+    let a = Arc::new(Db)
+    let by_ref = &a
+    println("{} {} {}", a.get(), by_ref.get(), Arc::new(Plain).get())
+    println("{} {} {}", Rc::new(Db).get(), Box::new(Db).get(), Db.get())
+    let mut map: Box<HashMap<&str, i32>> = Box::new(HashMap::new())
+    map.insert("k", 4)
+    if let Some(v) = map.get_mut("k") {
+        *v += 1
+    }
+    println("{:?} {}", map.get("k"), Box::new("own").get())
+}

@@ -1,0 +1,11 @@
+// A `&T` is no `*mut T` (E0308 in Rust); a `&mut T` is (tests/run/ref_to_const_pointer.shiba).
+fn write(to: *mut i32) {}
+
+fn main() {
+    let x = 1
+    let mut y = 2
+    let shared: *mut i32 = &x //~ E0710 7:28
+    write(&y) //~ E0710 8:11
+    let own: *mut i32 = &mut y
+    write(&mut y)
+}

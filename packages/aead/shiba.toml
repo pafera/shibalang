@@ -1,5 +1,5 @@
 [package]
 name = "aead"
-version = "0.1.0"
+version = "0.1.1"
 description = "AES-256-GCM and encrypted cookies"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md

@@ -593,14 +593,15 @@ impl Checker<'_, '_> {
     }
 
     /// The impl with type parameters the const `id` belongs to: they may
-    /// decide its value.
+    /// decide its value or be in its type.
     pub(super) fn generic_const_impl(&self, id: DefId) -> Option<DefId> {
-        let pkg = self.ctxt.pkg();
+        let (pkg, tcx) = (self.ctxt.pkg(), self.tcx());
+        let decides = |ty| crate::consts::is_scalar(tcx, ty) || crate::consts::is_open(tcx, ty);
         let data = pkg.def(id);
         let imp = data.parent.filter(|_| data.kind == DefKind::AssocConst)?;
         (pkg.def(imp).kind == DefKind::Impl
             && !self.ctxt.generics_of(imp).params.is_empty()
-            && (self.ctxt.type_of(id)).is_some_and(|ty| crate::consts::is_scalar(self.tcx(), ty)))
+            && self.ctxt.type_of(id).is_some_and(decides))
         .then_some(imp)
     }
 
@@ -615,9 +616,8 @@ impl Checker<'_, '_> {
         self.check_deprecated(id, expr.span);
         let tcx = self.tcx();
         let imp = self.generic_const_impl(id).expect("checked by the caller");
-        let generics = self.ctxt.generics_of(imp);
-        let (lifetimes, params) = (generics.lifetimes.len(), generics.params.len());
-        let mut substs = vec![GenericArg::Region(Region::Erased); lifetimes];
+        let params = self.ctxt.generics_of(imp).params.len();
+        let mut substs = self.const_regions(imp, Self::split_turbofish(args).0);
         substs.extend(
             (0..params).map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, expr.span))),
         );
@@ -637,13 +637,17 @@ impl Checker<'_, '_> {
             let written = self.lower(written);
             self.infcx.unify(substs.subst(tcx, self_ty), written);
         }
-        // The resolver may have named another impl's.
-        let named = matches!(&expr.kind, ExprKind::Res(Res::Def(named), _) if *named == id);
-        self.generic_consts.push((expr.id, named));
+        let declared = self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty());
+        let ty = substs.subst(tcx, declared);
+        if !crate::consts::is_open(tcx, declared) {
+            // The resolver may have named another impl's.
+            let named = matches!(&expr.kind, ExprKind::Res(Res::Def(named), _) if *named == id);
+            self.generic_consts.push((expr.id, named));
+        }
         self.results
             .trait_consts
             .insert(self.hir(expr.id), (id, substs));
-        self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty())
+        ty
     }
 
     /// Forget the types a const is read at when they do not decide its value:
@@ -688,9 +692,27 @@ impl Checker<'_, '_> {
         let imp = self.inherent_const_impl(id).expect("checked by the caller");
         let generics = self.ctxt.generics_of(imp).clone();
         let declared = self.ctxt.type_of(id).unwrap_or_else(|| self.error_ty());
-        let mut regions = Vec::new();
-        if let (Some(through), _) = Self::split_turbofish(args) {
+        let through = Self::split_turbofish(args).0;
+        if let Some(through) = through {
             self.unify_qualifier(id, &Substs::empty(), through);
+        }
+        let mut regions = self.const_regions(imp, through);
+        regions.extend(
+            (0..generics.params.len())
+                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span))),
+        );
+        let substs = Substs::new(regions);
+        let ty = substs.subst(self.tcx(), declared);
+        self.results
+            .trait_consts
+            .insert(self.hir(expr.id), (id, substs));
+        ty
+    }
+
+    /// The lifetimes that a const of `imp` is read at through the type `through`.
+    fn const_regions(&mut self, imp: DefId, through: Option<&HirType>) -> Vec<GenericArg> {
+        let mut regions = Vec::new();
+        if let Some(through) = through {
             // `H::<'b>::S` and `<H<'b>>::S` both write the self type, whose
             // lifetimes are the impl's -- but only when the head IS the impl's
             // type: `AS2::<'p>::S` through an alias writes the alias's own
@@ -707,11 +729,12 @@ impl Checker<'_, '_> {
         }
         // Unwritten lifetimes: inside the impl they are its own parameters, so
         // `Self::S` keeps the relation the const was declared with; anywhere
-        // else they are unnamed and inferred, as the trait path leaves them.
+        // else they are unnamed and inferred, as the trait path leaves them. An item in a
+        // method's body counts as inside: erased, a `fn(&'b str)` would be a `fn(&str)`.
         let inside = std::iter::successors(Some(self.owner), |&id| self.ctxt.pkg().def(id).parent)
             .any(|id| id == imp);
-        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().def(imp).parent);
-        while regions.len() < generics.lifetimes.len() {
+        let base = self.ctxt.lifetimes_above(self.ctxt.pkg().scope_parent(imp));
+        while regions.len() < self.ctxt.generics_of(imp).lifetimes.len() {
             let index = regions.len() as u32;
             regions.push(GenericArg::Region(if inside {
                 Region::Param(base + index)
@@ -719,16 +742,7 @@ impl Checker<'_, '_> {
                 Region::Erased
             }));
         }
-        regions.extend(
-            (0..generics.params.len())
-                .map(|_| GenericArg::Ty(self.infcx.var_at(VarKind::General, span))),
-        );
-        let substs = Substs::new(regions);
-        let ty = substs.subst(self.tcx(), declared);
-        self.results
-            .trait_consts
-            .insert(self.hir(expr.id), (id, substs));
-        ty
+        regions
     }
 
     /// Whether `adt` is what `imp` implements: `impl<'b> H<'b>` gives `H`.

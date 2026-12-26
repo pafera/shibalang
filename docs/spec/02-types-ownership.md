@@ -109,7 +109,7 @@ impl Area for Shape {
 }
 ```
 
-- Trait objects: `&dyn Area`, `Box<dyn Area>`, `Box<dyn Iterator<Item = u32>>`. A `dyn` binds the associated types its methods name. A provided method that is generic or takes `self` by value is not in the vtable.
+- Trait objects: `&dyn Area`, `Box<dyn Area>`, `Box<dyn Iterator<Item = u32>>`. A `dyn` binds the associated types its methods name. Where `trait Table` says `type Key: Copy`, `dyn Table<Key = String>` is not a `Table`. No impl gives a `dyn` a trait it has by itself (`E0119`). A trait with a supertrait that has an associated type at two arguments (`Index<usize> + Index<Range>`) cannot be a `dyn` (`E0743`). A provided method that is generic or takes `self` by value is not in the vtable.
 - Associated types, generic ones included, and constants are allowed.
   - A bound on one (`type Item: Display`) is checked at each impl (`E0744`), and holds for `T::Item` in a body bounded by `T: Trait`. A bound's bindings hold too (`Iterator<Item = u32>`).
   - A trait's const read through a type (`T::N`, `Self::N`, `A::N`) is the impl's value, or the trait's default when the impl leaves it out. Read through a type parameter or `Self`, it must be a number, `bool`, `char` or `&str` (else `E0710`).

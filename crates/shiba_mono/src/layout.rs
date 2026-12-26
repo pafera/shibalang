@@ -883,7 +883,8 @@ fn null_niche(ctxt: &GlobalCtxt<'_>, payloads: &[Vec<Ty>]) -> Option<u32> {
     };
     let niche = match ctxt.tcx().kind(*field) {
         TyKind::Ref(_, _, inner) => thin(inner),
-        TyKind::FnPtr(..) | TyKind::FnDef(..) => true,
+        // Not `FnDef`, which has no bytes.
+        TyKind::FnPtr(..) => true,
         // `Box<T>` is a struct holding a pointer; its `None` is that null.
         TyKind::Adt(def, substs) => {
             named(def, "Box")

@@ -383,10 +383,11 @@ impl Lowerer<'_, '_> {
                 },
                 _ => false,
             };
-            // A `dyn` type's `Self` is a parameter, and its constants concrete.
+            // `(Option<T>, i32)` of an impl's `T`: one value for every `T`, or no value.
             aggregate
-                && !ty.has_error(self.tcx())
-                && (!ty.has_params(self.tcx()) || self.holds_dyn(def))
+                && !ty.has_error(tcx)
+                && (!shiba_typeck::is_open(tcx, ty)
+                    || shiba_typeck::eval_const(self.ctxt, def).is_ok())
         })
     }
 
@@ -408,6 +409,16 @@ impl Lowerer<'_, '_> {
     /// A `const` array is reached through the address of its read-only copy.
     pub(super) fn const_data_place(&mut self, def: DefId, expr: &HirExpr) -> Place {
         let ty = self.ty_of(expr);
+        // Its layout differs by the type it is read at, so it has a copy for each.
+        let declared = self.ctxt.type_of(def);
+        if declared.is_some_and(|ty| shiba_typeck::is_open(self.tcx(), ty)) {
+            let key = HirId::new(self.hir_owner, expr.id);
+            let read = self.results.trait_consts.get(&key);
+            let value = read.map(|(def, at)| shiba_typeck::eval_const_at(self.ctxt, *def, at));
+            if let Some(Ok(value)) = value {
+                return self.promoted_place(ty, value);
+            }
+        }
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);
         let addr = Operand::Const(Const {

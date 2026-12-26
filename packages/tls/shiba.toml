@@ -1,6 +1,6 @@
 [package]
 name = "tls"
-version = "0.1.0"
+version = "0.1.1"
 description = "TLS client and server streams over OpenSSL 3"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 

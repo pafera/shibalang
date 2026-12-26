@@ -262,6 +262,11 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Whether the objects make a native static library.
+    pub(crate) fn static_library(&self) -> bool {
+        self.emit == Emit::Staticlib && self.target.architecture != Architecture::Wasm32
+    }
+
     /// Options for the package rooted at `root`.
     pub fn for_program(root: impl Into<PathBuf>) -> Options {
         Options {
@@ -1867,6 +1872,7 @@ impl Session {
             package: package.to_string(),
             target: self.options.target.clone(),
             is_program,
+            static_library: (self.options.static_library()).then(|| self.unwinds()),
             optimize,
             lto: self.uses_lto(optimize),
             sources: if sources {
@@ -3283,6 +3289,7 @@ impl Session {
             package: pkg.name.clone(),
             target: self.options.target.clone(),
             is_program,
+            static_library: (self.options.static_library()).then(|| self.unwinds()),
             // A dev `opt >= 2` takes release's inlining, one object.
             optimize: self.options.profile == Profile::Release || self.dev_opt() >= 2,
             speed: self.dev_opt() >= 1,

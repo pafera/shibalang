@@ -1,0 +1,115 @@
+//! panic: unwind
+//! stdout:
+//! dropped 1 2 3 4 5 6 7 8
+//! dropped 1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5
+//! caught true
+//! after 36 40
+//! big 4950
+//! caught true
+//! deep 200 of 200
+//! threads 1600 of 1600
+//! exit: 0
+//! wasm: skip a panic ends the program on wasm32-wasip1
+// What a frame keeps in registers over a call, integers and floats, is still right in the
+// drops that a panic in the call runs, and after the `catch`. Also for a frame larger than a
+// guard page, a deep recursion, and panics in many threads at once.
+use std::hint::black_box
+use std::panic
+use std::sync::Arc
+use std::sync::atomic::AtomicUsize
+use std::thread
+
+struct Ints([u64; 8])
+
+impl Drop for Ints {
+    fn drop(&mut self) {
+        let n = &self.0
+        println("dropped {} {} {} {} {} {} {} {}", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7])
+    }
+}
+
+struct Floats([f64; 8])
+
+impl Drop for Floats {
+    fn drop(&mut self) {
+        let n = &self.0
+        println("dropped {} {} {} {} {} {} {} {}", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7])
+    }
+}
+
+#[inline(never)]
+fn fails(yes: bool) {
+    if yes {
+        panic("stop")
+    }
+}
+
+#[inline(never)]
+fn holds(first: u64, half: f64) {
+    let (a, b, c, d) = (first, first + 1, first + 2, first + 3)
+    let (e, f, g, h) = (first + 4, first + 5, first + 6, first + 7)
+    let (i, j, k, l) = (half, half + 1.0, half + 2.0, half + 3.0)
+    let (m, n, o, p) = (half + 4.0, half + 5.0, half + 6.0, half + 7.0)
+    let _floats = Floats([i, j, k, l, m, n, o, p])
+    let _ints = Ints([a, b, c, d, e, f, g, h])
+    fails(black_box(true))
+}
+
+struct Sum<'a>(&'a [u64])
+
+impl Drop for Sum<'_> {
+    fn drop(&mut self) {
+        println("big {}", self.0.iter().sum::<u64>())
+    }
+}
+
+#[inline(never)]
+fn large() {
+    let mut numbers = [0u64; 30000]
+    for at in 0..100 {
+        numbers[at * 300] = at as u64
+    }
+    let _sum = Sum(black_box(&numbers[..]))
+    fails(black_box(true))
+}
+
+struct Counts(Arc<AtomicUsize>)
+
+impl Drop for Counts {
+    fn drop(&mut self) {
+        let _ = self.0.fetch_add(1)
+    }
+}
+
+#[inline(never)]
+fn deep(left: usize, count: &Arc<AtomicUsize>) -> usize {
+    let _counts = Counts(count.clone())
+    fails(black_box(left == 1))
+    deep(left - 1, count) + 1
+}
+
+fn main() {
+    panic::set_hook(Box::new(fn(_) {}))
+    let (x, y) = (black_box(36u64), black_box(40.0f64))
+    println("caught {}", panic::catch_unwind(fn() { holds(black_box(1), black_box(1.5)) }).is_err())
+    println("after {x} {y}")
+    println("caught {}", panic::catch_unwind(large).is_err())
+    let count = Arc::new(AtomicUsize::new(0))
+    let _ = panic::catch_unwind(fn() { deep(200, &count) })
+    println("deep {} of 200", count.load())
+    let count = Arc::new(AtomicUsize::new(0))
+    thread::scope(
+        fn(s) {
+            for _ in 0..8 {
+                let _ = s.spawn(
+                    fn() {
+                        for _ in 0..20 {
+                            let _ = panic::catch_unwind(fn() { deep(10, &count) })
+                        }
+                    },
+                )
+            }
+        },
+    )
+    println("threads {} of 1600", count.load())
+}

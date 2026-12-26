@@ -1,0 +1,139 @@
+//! stdout:
+//! 5
+//! 4 1
+//! 9 ab
+//! 3 7
+//! 11
+//! 2 3 7
+//! exit: 0
+
+// An item in a body has its own parameters only, whatever the function around it has.
+struct Wrap<T> {
+    value: T
+}
+
+trait Size {
+    fn size(&self) -> usize
+}
+
+fn plain<const N: usize>() -> usize {
+    fn three() -> usize {
+        3
+    }
+    three() + N
+}
+
+fn generic<T>(value: T) -> (usize, usize) where T: Size {
+    fn count<U>(all: &[U]) -> usize {
+        all.len()
+    }
+    fn one() -> usize {
+        count(&["x"])
+    }
+    (value.size() + count(&[1, 2]), one())
+}
+
+fn lifetimes<'a, 'b>(left: &'a str, right: &'b str) -> (usize, String) {
+    fn longer<'x>(one: &'x str, other: &'x str) -> &'x str {
+        if one.len() > other.len() { one } else { other }
+    }
+    let both = format("{left}{right}")
+    (longer("nine chars", "123456789").len() - 1, both)
+}
+
+impl Size for str {
+    fn size(&self) -> usize {
+        self.len()
+    }
+}
+
+impl<T> Size for Wrap<T> {
+    fn size(&self) -> usize {
+        struct Two<A, B> {
+            a: A
+            b: B
+        }
+        impl<A, B> Two<A, B> {
+            fn first(self) -> A {
+                self.a
+            }
+        }
+        enum Kind {
+            Small
+        }
+        const BASE: usize = 1
+        fn same<A>(a: A) -> A {
+            a
+        }
+        let small = match Kind::Small {
+            Kind::Small => 1
+        }
+        same(Two { a: BASE, b: "b" }.first()) * small + 1
+    }
+}
+
+fn closure<T>(value: T) -> usize where T: Size {
+    let f = fn() {
+        fn seven() -> usize {
+            7
+        }
+        seven()
+    }
+    f() + value.size() * 0
+}
+
+fn recursive<T>(value: T, depth: usize) -> usize {
+    fn down<U>(value: U, depth: usize) -> usize {
+        if depth == 0 { 10 } else { down(value, depth - 1) }
+    }
+    down(value, depth) + 1
+}
+
+// Two functions of one name, each with a const parameter of its own and used by pointer.
+fn first<T>(value: T) -> usize {
+    fn width<const N: usize>(all: [u8; N]) -> usize {
+        N
+    }
+    let by: fn([u8; 2]) -> usize = width
+    by([0, 0])
+}
+
+fn second<const N: usize>() -> usize {
+    trait Wide {
+        fn wide(&self) -> usize
+    }
+    impl<T> Wide for Option<T> {
+        fn wide(&self) -> usize {
+            3
+        }
+    }
+    fn width<const N: usize>(all: [u8; N]) -> usize {
+        let object: &dyn Wide = &Some(1)
+        object.wide() + N
+    }
+    width([])
+}
+
+struct Named<'n>(&'n str)
+
+impl<'n> Named<'n> {
+    const READ: fn(&'n str) -> usize = str::len
+
+    fn read(&self) -> usize {
+        fn seven<'x, 'y>(one: &'x str, other: &'y str) -> usize {
+            Named::READ(one) + Named::READ(other)
+        }
+        seven(self.0, "four")
+    }
+}
+
+fn main() {
+    println("{}", plain::<2>())
+    let (all, one) = generic(Wrap { value: "x" })
+    println("{all} {one}")
+    let (long, both) = lifetimes("a", "b")
+    println("{long} {both}")
+    println("{} {}", plain::<0>(), closure(Wrap { value: 1 }))
+    println("{}", recursive("r", 3))
+    println("{} {} {}", first("x"), second::<9>(), Named("abc").read())
+}

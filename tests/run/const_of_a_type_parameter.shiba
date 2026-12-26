@@ -1,0 +1,96 @@
+//! stdout:
+//! (6, 12, true) (6, 12, true)
+//! 12 12
+//! None (None, 6) (6, true)
+//! (Some("a"), 6) (Some(1), 6)
+//! mix true 42
+//! 77 77
+//! true
+//! (None, 6)
+//! (5, 3) 5
+//! ["a"] 0
+//! 12 12
+//! exit: 0
+// A const whose type names a type parameter of its impl has that type, and its value, at
+// each type it is read at.
+struct H<T> { v: T }
+
+#[derive(PartialEq, Debug)]
+enum E<T> { None, One(T), Many(i32, i32) }
+
+impl<T> H<T> {
+    const O: (Option<T>, i32) = (None, 6)
+    const N: Option<T> = None
+    const M: E<T> = E::Many(3, 4)
+    const NEXT: (Option<T>, i32) = Self::O
+    const DEEP: i32 = Self::O.1 + H::<T>::NEXT.1
+    const PAIR: [(Option<T>, i32); 2] = [H::<T>::O, Self::NEXT]
+    const MIX: (&'static str, Option<T>, fn(i32) -> i32) = ("mix", None, twice)
+
+    fn all(self) -> (i32, i32, bool) {
+        let read = fn() { Self::PAIR[1].1 }
+        let many = match Self::M {
+            E::Many(a, b) => a * b,
+            _ => 0
+        }
+        (read(), many, Self::N.is_none())
+    }
+}
+
+fn twice(n: i32) -> i32 {
+    n * 2
+}
+
+impl H<bool> {
+    const ONLY: (i32, bool) = (H::<bool>::O.1, true)
+}
+
+struct G<'b, T> { v: &'b T }
+
+impl<'b, T> G<'b, T> {
+    const O: (Option<T>, i32) = (None, 5)
+    const S: &'static [Option<T>] = &[None, None, None]
+    const V: Vec<T> = Vec::new()
+
+    fn read(&self) -> (i32, usize) {
+        let o = Self::O
+        (o.1, Self::S.len())
+    }
+}
+
+fn sum<T>(items: [(Option<T>, i32); 2]) -> i32 {
+    items[0].1 + items[1].1
+}
+
+struct Two<A, B> { a: A, b: B }
+
+impl<A, B> Two<A, B> {
+    const T: (Option<A>, i32, Option<B>) = (None, 77, None)
+}
+
+static KEEP: Option<i32> = H::<i32>::N
+const TOP: (Option<u64>, i32) = H::<u64>::O
+
+fn hold<T>(v: T) -> (Option<T>, i32) {
+    let mut held = H::<T>::O
+    held.0 = Some(v)
+    held
+}
+
+fn main() {
+    println("{:?} {:?}", H { v: 1u8 }.all(), H { v: "s".to_string() }.all())
+    println("{} {}", H::<String>::DEEP, H::<u8>::DEEP)
+    println("{:?} {:?} {:?}", KEEP, TOP, H::<bool>::ONLY)
+    println("{:?} {:?}", hold("a".to_string()), hold(1u8))
+    let mix = H::<[u64; 9]>::MIX
+    println("{} {} {}", mix.0, mix.1.is_none(), (mix.2)(21))
+    println("{} {}", Two::<u8, String>::T.1, Two::<String, u8>::T.1)
+    println("{}", H::<i32>::M == E::Many(3, 4))
+    let r: &'static (Option<i32>, i32) = &H::<i32>::O
+    println("{:?}", r)
+    println("{:?} {}", G { v: &"x".to_string() }.read(), G::<u8>::O.1)
+    let mut v = G::<String>::V
+    v.push("a".to_string())
+    println("{:?} {}", v, G::<String>::V.len())
+    println("{} {}", sum(H::<String>::PAIR), sum::<u8>(H::<u8>::PAIR))
+}

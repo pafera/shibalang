@@ -194,8 +194,9 @@ const MIN_FIXTURES: usize = 349;
 /// `panic_message_static_str` and `lock_into_inner_result` (no catch point) the 141st and 142nd.
 /// `let_else_extends`, `let_drop_order` and `panic_drops_ok` (no catch point) the 143rd-145th.
 /// `drop_replaced` (no catch point) the 146th, `net_poller_no_wait` the 147th.
+/// `unwind_nested_enum_parts` and `unwind_saved_registers` (no catch point) the 148th and 149th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 147;
+const MAX_WASM_SKIP: usize = 149;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak
@@ -413,13 +414,6 @@ fn run_with(fixture: &Path, lto: Option<&str>, wasm: bool, cache: Option<&Cache>
     let probe = cache.map(|cache| cache.probe(fixture, &text));
     let expect = header(&text);
     if cfg!(windows) && expect.windows_skip.is_some() {
-        return true;
-    }
-    if cfg!(windows)
-        && !wasm
-        && (expect.release || lto.is_some())
-        && expect.windows_llvm_skip.is_some()
-    {
         return true;
     }
     let dir = tempfile::tempdir().expect("tempdir");

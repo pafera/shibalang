@@ -863,7 +863,7 @@ fn may_keep(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
             .iter()
             .enumerate()
             .any(|(at, &ty)| at != index && names(ty))
-        || std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).any(|id| {
+        || std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)).any(|id| {
             ctxt.generics_of(id)
                 .type_outlives
                 .iter()
@@ -895,7 +895,7 @@ fn only_calls_input(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> 
     else {
         return false;
     };
-    std::iter::successors(Some(def), |&id| ctxt.pkg().def(id).parent).all(|id| {
+    std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)).all(|id| {
         ctxt.predicates_of(id).iter().all(|bound| {
             let mut stack: Vec<Ty> = vec![bound.self_ty];
             stack.extend(bound.substs.0.iter().filter_map(|arg| match arg {
@@ -3352,7 +3352,7 @@ fn closure_flow(
         }
         out
     };
-    for bound in std::iter::successors(Some(*def), |&id| ctxt.pkg().def(id).parent)
+    for bound in std::iter::successors(Some(*def), |&id| ctxt.pkg().scope_parent(id))
         .flat_map(|id| ctxt.predicates_of(id))
     {
         if !matches!(
@@ -3490,7 +3490,7 @@ fn linked(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
         }
         false
     };
-    std::iter::successors(Some(def), |&id| pkg.def(id).parent).any(|id| {
+    std::iter::successors(Some(def), |&id| pkg.scope_parent(id)).any(|id| {
         ctxt.predicates_of(id).iter().any(|bound| {
             // Comparing or printing a value moves none of it; a closure's
             // result is its own (`unwrap_or_else(fn() { x })`, as before).
@@ -5136,7 +5136,7 @@ fn lifetime_span(
     let pkg = ctxt.pkg();
     let mut current = Some(def);
     while let Some(id) = current {
-        let parent = pkg.def(id).parent;
+        let parent = pkg.scope_parent(id);
         let generics = match pkg.item(id) {
             Some(shiba_hir::ItemKind::Fn(sig)) => Some(&sig.generics),
             Some(shiba_hir::ItemKind::Impl(imp)) => Some(&imp.generics),

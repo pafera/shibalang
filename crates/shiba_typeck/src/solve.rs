@@ -262,7 +262,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                             .get((index - base) as usize)
                             .is_some_and(|param| self.ctxt.relaxes_sized(param.def_id));
                     }
-                    current = pkg.def(id).parent;
+                    current = pkg.scope_parent(id);
                 }
                 false
             }
@@ -1084,16 +1084,198 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             "Drop" => Some(Err(SelectionError::NotImplemented)),
             // `dyn Sub` implements `Sub` and every supertrait of it.
             _ => match kind {
-                TyKind::Dyn(bounds, ..)
-                    if crate::check::elaborate(self.ctxt, bounds.clone())
-                        .iter()
-                        .any(|bound| bound.trait_ == obligation.trait_) =>
-                {
-                    Some(Ok(ImplSource::Object(obligation.trait_)))
-                }
+                TyKind::Dyn(bounds, ..) => self.object(obligation, self_ty, bounds, param_env),
                 _ => None,
             },
         }
+    }
+
+    /// Whether `self_ty`, a `dyn` of `bounds`, implements the trait of `obligation`:
+    /// it names it at those arguments, and the types it binds are what the trait and
+    /// its supertraits say of them. A body assumes that of any `T: Trait`, and no impl
+    /// has been asked: `dyn Table<Key = String>` is a type also where `type Key: Copy`.
+    fn object(
+        &self,
+        obligation: &TraitRef,
+        self_ty: Ty,
+        bounds: Vec<TraitRef>,
+        param_env: &[TraitRef],
+    ) -> Option<Result<ImplSource, SelectionError>> {
+        let tcx = self.tcx();
+        let bounds = bounds
+            .into_iter()
+            .map(|bound| TraitRef { self_ty, ..bound });
+        let mut named = crate::check::elaborate(self.ctxt, bounds.collect());
+        named.retain(|bound| bound.trait_ == obligation.trait_);
+        if named.is_empty() {
+            return None;
+        }
+        let known = |ty: Ty| self.normalize(self.infcx.resolve(ty), param_env);
+        let at = |bound: &&TraitRef| {
+            (bound.substs.tys().zip(obligation.substs.tys()))
+                .all(|(have, want)| self.may_be(known(have), known(want)))
+        };
+        let Some(own) = named.iter().find(at) else {
+            return Some(Err(SelectionError::NotImplemented));
+        };
+        let pkg = self.ctxt.pkg();
+        let mut wanted = Vec::new();
+        let mut bound_to = Vec::new();
+        for bound in crate::check::elaborate(self.ctxt, vec![own.clone()]) {
+            let substs = crate::check::trait_substs(self.ctxt, &bound);
+            let mut read = |item: DefId, needed: bool| {
+                let predicates = self.ctxt.predicates_of(item);
+                if needed {
+                    wanted.extend(predicates.iter().map(|want| self.substitute(want, &substs)));
+                }
+                for binding in self.ctxt.own_bindings(item) {
+                    if let Some(want) = binding.reference(self.ctxt) {
+                        let want = self.substitute(&want, &substs);
+                        let value = substs.subst(tcx, binding.value);
+                        bound_to.push((want, pkg.def(binding.assoc).name, value));
+                    }
+                }
+            };
+            // Its supertraits are in this list too.
+            read(bound.trait_, false);
+            for &child in pkg.children(bound.trait_) {
+                if pkg.def(child).kind == DefKind::AssocType {
+                    read(child, true);
+                }
+            }
+        }
+        for want in wanted {
+            let want = TraitRef {
+                self_ty: known(want.self_ty),
+                ..want
+            };
+            // A type that the `dyn` does not bind is not known to anybody.
+            if matches!(tcx.kind(want.self_ty), TyKind::Projection { substs, .. }
+                if substs.ty(0) == Some(self_ty))
+            {
+                continue;
+            }
+            // The region check asks with its lifetimes erased, and proves each of them
+            // itself. Only what a type parameter may hold is decided here.
+            let want = if self.ctxt.is_lang(want.trait_, "Static") {
+                TraitRef {
+                    self_ty: Lasting.fold_ty(tcx, want.self_ty),
+                    ..want
+                }
+            } else {
+                want
+            };
+            match self.select(&self.known_args(&want, param_env), param_env) {
+                Ok(_) => {}
+                Err(SelectionError::Overflow) => return Some(Err(SelectionError::Overflow)),
+                Err(SelectionError::Ambiguous) if self.holds_at_default(&want, param_env) => {}
+                Err(_) => return Some(Err(SelectionError::NotImplemented)),
+            }
+        }
+        for (want, name, value) in bound_to {
+            let want = self.known_args(&want, param_env);
+            let found = self.assoc_type_of(&want, name.as_str(), param_env);
+            if found.is_some_and(|found| !self.may_be(known(found), known(value))) {
+                return Some(Err(SelectionError::NotImplemented));
+            }
+        }
+        Some(Ok(ImplSource::Object(obligation.trait_)))
+    }
+
+    /// The associated type `name` of a `dyn` that has the trait of `reference`, `None`
+    /// inside if nothing says it: what the `dyn` binds, as in `dyn Iterator<Item = u32>`,
+    /// or one of its traits. An impl says it for the trait at other arguments.
+    pub fn object_item(
+        &self,
+        reference: &TraitRef,
+        name: &str,
+        param_env: &[TraitRef],
+    ) -> Option<Option<Ty>> {
+        let self_ty = self.infcx.resolve(reference.self_ty);
+        let TyKind::Dyn(bounds, ..) = self.tcx().kind(self_ty) else {
+            return None;
+        };
+        let binding = dyn_binding(self.ctxt, self_ty, reference.trait_, name);
+        if binding.is_some() && reference.substs.tys().next().is_none() {
+            return Some(binding);
+        }
+        let bounds = bounds
+            .into_iter()
+            .map(|bound| TraitRef { self_ty, ..bound });
+        let env = crate::check::elaborate(self.ctxt, bounds.collect());
+        let known = |ty: Ty| self.normalize(self.infcx.resolve(ty), param_env);
+        let mut maybe = false;
+        for bound in env.iter().filter(|b| b.trait_ == reference.trait_) {
+            let pairs = || {
+                (bound.substs.tys().zip(reference.substs.tys()))
+                    .map(|(have, want)| (known(have), known(want)))
+            };
+            if pairs().all(|(have, want)| self.may_be(have, want)) {
+                return Some(binding.or_else(|| self.supertrait_binding(&env, reference, name)));
+            }
+            maybe |= pairs().all(|(have, want)| may_equal(self.tcx(), have, want));
+        }
+        // At a parameter it depends on the caller: the `dyn` may say it, or an impl.
+        maybe.then_some(None)
+    }
+
+    /// What one of the traits `env` of a `dyn` binds the associated type `name` of its
+    /// supertrait `reference` to: `trait Sub: Table<Key = i32>` says it of `dyn Sub`.
+    fn supertrait_binding(&self, env: &[TraitRef], reference: &TraitRef, name: &str) -> Option<Ty> {
+        let pkg = self.ctxt.pkg();
+        for bound in env {
+            for binding in self.ctxt.own_bindings(bound.trait_) {
+                let data = pkg.def(binding.assoc);
+                if data.name.as_str() != name || data.parent != Some(reference.trait_) {
+                    continue;
+                }
+                let Some(have) = binding.reference(self.ctxt) else {
+                    continue;
+                };
+                let substs = crate::check::trait_substs(self.ctxt, bound);
+                let have = self.substitute(&have, &substs);
+                let pairs = std::iter::once((have.self_ty, reference.self_ty))
+                    .chain(have.substs.tys().zip(reference.substs.tys()));
+                if (pairs.into_iter())
+                    .all(|(have, want)| self.may_be(have, self.infcx.resolve(want)))
+                {
+                    return Some(substs.subst(self.tcx(), binding.value));
+                }
+            }
+        }
+        None
+    }
+
+    /// `reference` with its associated types replaced by what they are.
+    fn known_args(&self, reference: &TraitRef, param_env: &[TraitRef]) -> TraitRef {
+        let known = |ty: Ty| self.normalize(self.infcx.resolve(ty), param_env);
+        TraitRef {
+            trait_: reference.trait_,
+            self_ty: known(reference.self_ty),
+            substs: Substs::new(
+                (reference.substs.0.iter())
+                    .map(|arg| match *arg {
+                        GenericArg::Ty(ty) => GenericArg::Ty(known(ty)),
+                        region @ GenericArg::Region(_) => region,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Whether `found` is `value` up to lifetimes, or may turn out to be.
+    fn may_be(&self, found: Ty, value: Ty) -> bool {
+        let tcx = self.tcx();
+        if found.has_error(tcx) || value.has_error(tcx) {
+            return true;
+        }
+        if found.has_infer(tcx) || value.has_infer(tcx) {
+            return found.has_params(tcx)
+                || value.has_params(tcx)
+                || probe::match_ty(self.ctxt, found, value, &mut []);
+        }
+        let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
+        erased(found) == erased(value)
     }
 
     /// Whether a value of `ty` may be copied bit for bit.
@@ -1442,16 +1624,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 return true;
             };
             let found = self.normalize(self.infcx.resolve(found), param_env);
-            if found.has_error(tcx) || value.has_error(tcx) {
-                return true;
-            }
-            if found.has_infer(tcx) || value.has_infer(tcx) {
-                return found.has_params(tcx)
-                    || value.has_params(tcx)
-                    || probe::match_ty(self.ctxt, found, value, &mut []);
-            }
-            let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
-            erased(found) == erased(value)
+            self.may_be(found, value)
         })
     }
 
@@ -1775,6 +1948,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         own: &[GenericArg],
         param_env: &[TraitRef],
     ) -> Option<Ty> {
+        // Its own proof asks for it.
+        if let Some(found) = self.object_item(reference, name, param_env) {
+            return found;
+        }
         match self.select(reference, param_env).ok()? {
             ImplSource::Impl(id, substs) => {
                 (self.ctxt).impl_assoc_value(id, Symbol::intern(name), &substs, own)
@@ -1791,13 +1968,6 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 self.binding(&reference, name, param_env)
                     .map(|ty| self.normalize(ty, param_env))
             }
-            // `dyn Iterator<Item = u32>`: what the `dyn` binds.
-            ImplSource::Object(_) => dyn_binding(
-                self.ctxt,
-                self.infcx.resolve(reference.self_ty),
-                reference.trait_,
-                name,
-            ),
             ImplSource::Deferred if name == "Output" => self.literal_output(reference),
             _ => None,
         }
@@ -2061,21 +2231,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         return self.solver.normalize(value, self.param_env);
                     }
                 }
-                let resolved =
+                let found =
                     (self.solver).assoc_type_at(&reference, name.as_str(), own, self.param_env);
                 // Each of the others would end there as well, after as long a search.
                 if self.solver.overflowed.get() {
                     self.solver.endless.set(true);
                 }
-                let Some(resolved) = resolved else {
-                    return ty;
-                };
                 // An impl that names its own associated type: leave the cycle
                 // to the definition check rather than recursing forever.
-                if resolved == ty {
-                    return ty;
+                match found {
+                    Some(found) if found != ty => self.solver.normalize(found, self.param_env),
+                    _ => ty,
                 }
-                self.solver.normalize(resolved, self.param_env)
             }
         }
         let found = Normalizer {
@@ -2345,14 +2512,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         !self.trait_methods(probe, name, env, None).is_empty()
     }
 
-    /// The methods `name` that a trait in scope gives `probe`.
-    pub(crate) fn trait_methods_of(
+    /// The methods named `name` that traits give `ty` itself.
+    pub(crate) fn methods_of_traits(
         &self,
-        probe: Ty,
+        ty: Ty,
         name: Symbol,
-        env: &[TraitRef],
+        param_env: &[TraitRef],
     ) -> Vec<probe::Candidate> {
-        self.trait_methods(probe, name, env, None)
+        self.trait_methods(ty, name, param_env, None)
     }
 
     fn trait_methods(
@@ -2715,8 +2882,17 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 }
 
+/// Makes each lifetime `'static`.
+struct Lasting;
+
+impl Folder for Lasting {
+    fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
+        Region::Static
+    }
+}
+
 /// What the `dyn` `ty` binds the associated type `name` of `trait_` to.
-pub fn dyn_binding(ctxt: &GlobalCtxt<'_>, ty: Ty, trait_: DefId, name: &str) -> Option<Ty> {
+fn dyn_binding(ctxt: &GlobalCtxt<'_>, ty: Ty, trait_: DefId, name: &str) -> Option<Ty> {
     let TyKind::Dyn(_, bindings, ..) = ctxt.tcx().kind(ty) else {
         return None;
     };
@@ -2727,6 +2903,42 @@ pub fn dyn_binding(ctxt: &GlobalCtxt<'_>, ty: Ty, trait_: DefId, name: &str) -> 
     })
 }
 
+/// Whether `one` and `other` may be one type for some value of the parameters in them.
+/// It says yes of two that differ only inside.
+#[must_use]
+pub fn may_equal(tcx: &TyCtxt<'_>, one: Ty, other: Ty) -> bool {
+    let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
+    if erased(one) == erased(other) {
+        return true;
+    }
+    let open = |ty: Ty| {
+        let flags = TyFlags::PARAM | TyFlags::PROJECTION | TyFlags::INFER;
+        tcx.flags(ty).intersects(flags)
+    };
+    if !open(one) && !open(other) {
+        return false;
+    }
+    let unknown = |kind: &TyKind| {
+        matches!(
+            kind,
+            TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Infer(..)
+        )
+    };
+    match (tcx.kind(one), tcx.kind(other)) {
+        (one, other) if unknown(&one) || unknown(&other) => true,
+        (TyKind::Adt(one, _), TyKind::Adt(other, _)) => one == other,
+        (one, other) => std::mem::discriminant(&one) == std::mem::discriminant(&other),
+    }
+}
+
+/// Whether two references name one trait at the same arguments, up to lifetimes:
+/// `Put<i32>` and `Put<String>` each have their methods.
+pub fn same_trait(ctxt: &GlobalCtxt<'_>, one: &TraitRef, other: &TraitRef) -> bool {
+    let erased = |ty: Ty| crate::impls::Erase.fold_ty(ctxt.tcx(), ty);
+    one.trait_ == other.trait_
+        && (one.substs.tys().zip(other.substs.tys())).all(|(a, b)| erased(a) == erased(b))
+}
+
 /// The methods a vtable for `reference` holds, in slot order: the trait's
 /// own in declaration order, then each supertrait's, each with the trait
 /// reference it belongs to. A method a vtable cannot hold (a provided one
@@ -2734,12 +2946,12 @@ pub fn dyn_binding(ctxt: &GlobalCtxt<'_>, ty: Ty, trait_: DefId, name: &str) -> 
 pub fn object_methods(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Vec<(TraitRef, DefId)> {
     let pkg = ctxt.pkg();
     let mut out = Vec::new();
-    let mut seen: Vec<DefId> = Vec::new();
+    let mut seen: Vec<TraitRef> = Vec::new();
     for bound in crate::check::elaborate(ctxt, vec![reference.clone()]) {
-        if seen.contains(&bound.trait_) {
+        if seen.iter().any(|one| same_trait(ctxt, one, &bound)) {
             continue;
         }
-        seen.push(bound.trait_);
+        seen.push(bound.clone());
         for &child in pkg.children(bound.trait_) {
             if pkg.def(child).kind == DefKind::AssocFn && crate::check::dispatchable(ctxt, child) {
                 out.push((bound.clone(), child));
@@ -3643,6 +3855,30 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
             );
             let diag = Diagnostic::error(codes::E0725, ctxt.pkg().def(id).span, message);
             sink.emit(diag);
+        }
+    }
+    // A `dyn` has its traits already, at the arguments it names; an impl at others would
+    // apply too where a parameter turns out to be the same (rustc's E0371).
+    for &id in impls.iter().filter(|&&id| scope.visits(id)) {
+        let Some(reference) = ctxt.impl_trait_ref(id) else {
+            continue;
+        };
+        let self_ty = reference.self_ty;
+        let TyKind::Dyn(bounds, ..) = ctxt.tcx().kind(self_ty) else {
+            continue;
+        };
+        let bounds = bounds
+            .into_iter()
+            .map(|bound| TraitRef { self_ty, ..bound });
+        let own = crate::check::elaborate(ctxt, bounds.collect());
+        if own.iter().any(|bound| bound.trait_ == reference.trait_) {
+            let message = format!(
+                "`{}` implements `{}` itself, so no impl can",
+                self_ty.display(ctxt.tcx()),
+                ctxt.tcx().def_name(reference.trait_)
+            );
+            let span = ctxt.pkg().def(id).span;
+            sink.emit(Diagnostic::error(codes::E0119, span, message));
         }
     }
     // rustc's orphan rule (E0117) fires on the impl itself, even

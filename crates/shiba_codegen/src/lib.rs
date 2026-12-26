@@ -49,6 +49,9 @@ pub struct Options {
     /// Whether this package is the program, whose `main` becomes the entry
     /// point.
     pub is_program: bool,
+    /// Set if the objects make a static library: whether a panic of the main thread unwinds.
+    /// Those that export name the runtime's panic flags, which its archive defines.
+    pub static_library: Option<bool>,
     /// Whether to optimize and inline: release, or a dev `opt >= 2`.
     pub optimize: bool,
     /// Cranelift's `opt_level = speed` without the release inlining,
@@ -81,6 +84,7 @@ impl Options {
             package: package.to_string(),
             target: Triple::host(),
             is_program: true,
+            static_library: None,
             optimize: false,
             speed: false,
             sources: SourceMap::new(),
@@ -281,6 +285,9 @@ pub fn line_object(options: &Options, bases: &[(String, u32)]) -> Result<Vec<u8>
 /// The object `m` built, or the diagnostic that says why there is none.
 fn finish(mut m: ModuleCtx<'_, '_>, sink: &mut ErrorSink) -> Option<Vec<u8>> {
     unwind::emit(&mut m);
+    if let Some(unwinds) = m.static_library {
+        unwind::name_panic_flags(&mut m, unwinds);
+    }
     if let Some(span) = m.too_large.take() {
         sink.emit(Diagnostic::error(codes::E1021, span, TOO_LARGE));
         return None;
@@ -757,6 +764,8 @@ const TOO_LARGE: &str = "this value is too big for the target architecture";
 
 /// Everything one package's object file is built through.
 pub(crate) struct ModuleCtx<'a, 'pkg> {
+    /// [`Options::static_library`].
+    static_library: Option<bool>,
     pub ctxt: &'a GlobalCtxt<'pkg>,
     pub package: String,
     pub module: ObjectModule,
@@ -842,6 +851,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         debug_assert_eq!(u64::from(ptr_ty.bytes()), ctxt.pointer_size());
         let call_conv = config.default_call_conv;
         ModuleCtx {
+            static_library: options.static_library,
             ctxt,
             package: options.package.clone(),
             module,

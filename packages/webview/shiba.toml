@@ -1,6 +1,6 @@
 [package]
 name = "webview"
-version = "0.1.0"
+version = "0.1.1"
 description = "a native window with the system web view in it, driven from plain C: AppKit and WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 

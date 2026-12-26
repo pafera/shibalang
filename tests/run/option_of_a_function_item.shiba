@@ -1,0 +1,64 @@
+//! stdout:
+//! 5
+//! run 3
+//! 7 7 8
+//! idle
+//! 7 7 8
+//! run 3
+//! 7 none 8
+//! idle
+//! 7 none 8
+//! 5 true
+// An `Option` of a named function, which has no bytes, keeps its tag.
+
+fn five() -> i32 {
+    5
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+enum Job<F> {
+    Run(F)
+    Idle
+}
+
+#[inline(never)]
+fn pending<F>(state: &mut (Option<F>, i32)) where F: FnOnce() -> i32 {
+    if let Some(f) = state.0.take() {
+        state.1 = f()
+    }
+}
+
+fn run<F>(call: F) -> i32 where F: FnOnce() -> i32 {
+    let mut state: (Option<F>, i32) = (Some(call), 0)
+    pending(&mut state)
+    state.1
+}
+
+#[inline(never)]
+fn show<F>(job: &Job<F>, around: &(i64, Option<F>, i64)) where F: Fn(i32, i32) -> i32 {
+    match job {
+        Job::Run(f) => println("run {}", f(1, 2))
+        Job::Idle => println("idle")
+    }
+    match &around.1 {
+        Some(f) => println("{} {} {}", around.0, f(3, 4), around.2)
+        None => println("{} none {}", around.0, around.2)
+    }
+}
+
+fn main() {
+    println("{}", run(five))
+    show(&Job::Run(add), &(7, Some(add), 8))
+    let mut later = Some(add)
+    show(&Job::Idle, &(7, later.take(), 8))
+    let mut last = Job::Run(add)
+    let none = (7, later, 8)
+    show(&last, &none)
+    last = Job::Idle
+    show(&last, &none)
+    let pointer: Option<fn() -> i32> = Some(five)
+    println("{} {}", pointer.unwrap()(), size_of::<Option<fn() -> i32>>() == size_of::<usize>())
+}

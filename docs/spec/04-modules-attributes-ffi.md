@@ -36,6 +36,7 @@ Closed set:
 #[track_caller]                   // the compiler's own; std's panic sites use it
 #[may_dangle]                     // the compiler's own; on std's `Drop` impls that only drop their contents; `(Item)`: and an item of the iterator
 #[stores_args]                    // on a method that keeps its arguments in `self`, by `unsafe` means, after the call
+#[no_drop]                        // the compiler's own; a std struct whose fields are never dropped (`ManuallyDrop`)
 #[not_prelude]                    // the compiler's own; a std trait whose methods need a `use` of it (`Borrow`)
 ```
 
@@ -214,7 +215,7 @@ Anything with a C ABI uses §8.1. Go works through `-buildmode=c-archive` and Zi
 pub extern "c" fn add(a: i32, b: i32) -> i32 { a + b }
 ```
 
-`shibac build --lib-type cdylib` writes a shared library and a C header, `<name>.h`. A `cdylib` or `staticlib` keeps every non-generic `#[unsafe_no_mangle]` function, called or not; an executable keeps only the ones it reaches. `--emit python` also writes a Python module based on `ctypes`, and `--emit rust` a `-sys` crate.
+`shibac build --lib-type cdylib` writes a shared library and a C header, `<name>.h`. A `cdylib` or `staticlib` keeps every non-generic `#[unsafe_no_mangle]` function, called or not; an executable keeps only the ones it reaches. `--emit python` also writes a Python module based on `ctypes`, and `--emit rust` a `-sys` crate. A C program that links a `staticlib` names it before the runtime, `libshiba_rt.a`: in the other order a panic may abort without its drops.
 
 Only `#[repr(c)]` types, primitives, raw pointers, and `extern "c" fn` pointers may cross an `export` boundary (`E0601`).
 

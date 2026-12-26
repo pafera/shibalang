@@ -82,6 +82,7 @@ fn emit_all(
                 t.parse().expect("a triple")
             }),
             is_program,
+            static_library: None,
             optimize: false,
             lto: false,
             sources: shiba_span::SourceMap::new(),
