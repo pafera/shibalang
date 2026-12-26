@@ -9,7 +9,7 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Stmt};
 
 use crate::edits::Edits;
-use crate::rules::{count, range, Rewritten};
+use crate::rules::{arguments, count, range, Rewritten};
 
 const RULE: &str = "R33 const blocks";
 
@@ -42,6 +42,19 @@ impl Blocks<'_> {
         self.depth -= 1;
     }
 
+    /// `if a { .. } b` on one line: shiba ends a statement with its line.
+    fn lines(&mut self, block: &syn::Block) {
+        for pair in block.stmts.windows(2) {
+            let ends = matches!(&pair[0], Stmt::Expr(_, None))
+                || matches!(&pair[0], Stmt::Macro(call) if call.semi_token.is_none());
+            let next = range(&pair[1]).start;
+            if ends && !self.text[range(&pair[0]).end..next].contains('\n') {
+                self.edits.after(next, "\n");
+                self.rust += 1;
+            }
+        }
+    }
+
     /// `<[_]>::to_vec` given as a value.
     fn value(&mut self, given: &Expr) {
         let Expr::Path(path) = given else {
@@ -61,15 +74,7 @@ impl Blocks<'_> {
 
 impl<'ast> Visit<'ast> for Blocks<'_> {
     fn visit_block(&mut self, block: &'ast syn::Block) {
-        for pair in block.stmts.windows(2) {
-            let ends = matches!(&pair[0], Stmt::Expr(_, None))
-                || matches!(&pair[0], Stmt::Macro(call) if call.semi_token.is_none());
-            let next = range(&pair[1]).start;
-            if ends && !self.text[range(&pair[0]).end..next].contains('\n') {
-                self.edits.after(next, "\n");
-                self.rust += 1;
-            }
-        }
+        self.lines(block);
         self.function(|this| visit::visit_block(this, block));
     }
 
@@ -235,6 +240,19 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
     /// The arguments of a macro are tokens; its literals are found there.
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         visit::visit_macro(self, call);
+        struct Lines<'a, 'b>(&'a mut Blocks<'b>);
+        impl<'ast> Visit<'ast> for Lines<'_, '_> {
+            fn visit_block(&mut self, block: &'ast syn::Block) {
+                self.0.lines(block);
+                visit::visit_block(self, block);
+            }
+            fn visit_macro(&mut self, call: &'ast syn::Macro) {
+                for argument in &arguments(call) {
+                    self.visit_expr(argument);
+                }
+            }
+        }
+        Lines(self).visit_macro(call);
         fn literals(tokens: proc_macro2::TokenStream, found: &mut Vec<syn::LitByteStr>) {
             for token in tokens {
                 match token {

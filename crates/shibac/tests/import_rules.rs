@@ -576,6 +576,61 @@ fn json_reads_and_writes_what_serde_did() {
     has(&findings(&data), "JSON objects keep insertion order");
 }
 
+/// What stands in a `json!` is formatted too, and prints what it did.
+#[test]
+fn json_values_of_every_form_are_formatted() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [dependencies]\nserde_json = \"1\"\n";
+    let main = r##"use serde_json::{json, Value};
+fn list(v: &[i32]) -> Value { json!({"a": v.iter().map(|x| x + 1).collect::<Vec<_>>()}) }
+fn whole(v: &[i32]) -> Value { json!(v.iter().map(|x| x + 1).collect::<Vec<_>>()) }
+fn nested(v: &[i32]) -> Value { json!({"a": json!({"b": [1, v.len()]}), "c": json!([v[0], null])}) }
+fn texts(v: &[i32]) -> Value { json!({"a": format!("{}-{:>4}", v.len(), v[0]), "b": vec![1, 2], "c": vec![json!(1), json!({"z": 2})]}) }
+fn choices(v: &[i32]) -> Value { json!({"a": if v.len() > 1 { 1 } else { 2 }, "b": match v.len() { 0 => "none", 1 | 2 => "few", _ => { "many" } }}) }
+fn block(v: &[i32]) -> Value { json!({"a": ({ let x = v.len(); x + 1 }), "b": ([1, 2].len()), "c": ([1, 2])}) }
+fn closures(v: &[i32]) -> Value { json!({"a": v.iter().map(|x| { if *x > 1 { return json!([x]); } json!({"x": x}) }).collect::<Vec<_>>()}) }
+fn strings() -> Value { json!({"a": "one
+two", "b": "one \
+    two", "c": r#"raw "q" text"#}) }
+fn comments() -> Value {
+    json!({
+        // first
+        "a": 1, // one
+        "b": [
+            1, // x
+            2,
+        ],
+        // last
+    })
+}
+fn long(v: &[i32]) -> Value { json!({"aaaaaaaaaaaaaaaa": v.iter().filter(|x| **x > 1).map(|x| x * 2).take(10).collect::<Vec<i32>>(), "bbbbbbbbbbbbbbbb": v.iter().copied().sum::<i32>(), "c": [v.len(), v.len()]}) }
+fn main() {
+    let v = [1, 2];
+    println!("{} {} {}", list(&v), whole(&v), nested(&v));
+    println!("{} {} {}", texts(&v), choices(&v), block(&v));
+    println!("{} {} {} {}", closures(&v), strings(), comments(), long(&v));
+}
+"##;
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", main)]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    let found = findings(&data);
+    assert!(
+        !found.iter().any(|one| one.contains("not formatted")),
+        "{found:#?}"
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{text}");
+    let wanted = concat!(
+        "{\"a\":[2,3]} [2,3] {\"a\":{\"b\":[1,2]},\"c\":[1,null]}\n",
+        "{\"a\":\"2-   1\",\"b\":[1,2],\"c\":[1,{\"z\":2}]} {\"a\":1,\"b\":\"few\"} ",
+        "{\"a\":3,\"b\":2,\"c\":[1,2]}\n",
+        "{\"a\":[{\"x\":1},[2]]} {\"a\":\"one\\ntwo\",\"b\":\"one two\",\"c\":\"raw \\\"q\\\" text\"} ",
+        "{\"a\":1,\"b\":[1,2]} {\"aaaaaaaaaaaaaaaa\":[4],\"bbbbbbbbbbbbbbbb\":3,\"c\":[2,2]}\n",
+    );
+    assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
+}
+
 /// R7 beside names it must not touch, and R9.
 #[test]
 fn paths_of_core_and_of_mapped_crates_move() {
