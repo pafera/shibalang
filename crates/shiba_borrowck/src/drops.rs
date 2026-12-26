@@ -244,6 +244,13 @@ fn no_drop(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> bool {
     (attrs.iter()).any(|attr| attr.name.name.as_str() == "no_drop")
 }
 
+fn is_enum(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let TyKind::Adt(def, _) = ctxt.tcx().kind(ty) else {
+        return false;
+    };
+    (ctxt.adt_def(def)).is_some_and(|adt| matches!(adt.kind, AdtKind::Enum))
+}
+
 /// Whether `adt` has a `Drop` impl.
 fn has_drop_impl(ctxt: &GlobalCtxt<'_>, adt: shiba_hir::DefId) -> bool {
     drop_impl(ctxt, adt).is_some()
@@ -931,10 +938,7 @@ impl Planner<'_, '_> {
                 local: place.local,
                 proj: place.proj[..len].to_vec(),
             };
-            let TyKind::Adt(def, _) = self.ctxt.tcx().kind(above.ty(self.body, self.ctxt)) else {
-                return false;
-            };
-            (self.ctxt.adt_def(def)).is_some_and(|adt| matches!(adt.kind, AdtKind::Enum))
+            is_enum(self.ctxt, above.ty(self.body, self.ctxt))
         })
     }
 
@@ -1667,12 +1671,35 @@ impl Rewriter<'_, '_> {
         let on = Const::bool(tcx.bool(), true);
         let set = Stmt::Assign(Place::new(flag), Rvalue::Use(Operand::Const(on)));
         self.blocks[self.cur].push(set, span);
+        // The table drops what is left under `flag` alone, so a part that may be partly
+        // moved is all there or in parts, never both: from here on in parts. An enum's
+        // actions see to its own flag, and an array has no parts in the table.
+        let path = self.dest_paths.get(&(index, position)).cloned();
+        if let Some(path) = &path {
+            let mut inner: Vec<usize> = (self.intact.iter())
+                .filter(|&(&slot, _)| {
+                    let place = &self.flag_places[slot];
+                    place.local == path.local
+                        && place.proj.len() > path.proj.len()
+                        && place.proj.starts_with(&path.proj)
+                        && {
+                            let ty = place.ty(self.body, self.ctxt);
+                            let array = matches!(self.ctxt.tcx().kind(ty), TyKind::Array(..));
+                            !array && !is_enum(self.ctxt, ty)
+                        }
+                })
+                .map(|(_, &whole)| whole)
+                .collect();
+            inner.sort_unstable();
+            for whole in inner {
+                self.clear(self.flags[whole].1, span);
+            }
+        }
         for action in actions {
             self.drop_action(action, span);
         }
         self.clear(flag, span);
         self.blocks[self.cur].push(stmt, span);
-        let path = self.dest_paths.get(&(index, position)).cloned();
         self.fills.push((flag, place, Fill { from, sets }, path));
     }
 
