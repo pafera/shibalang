@@ -1613,7 +1613,30 @@ fn import_gives_the_tests_what_cargo_gives_them() {
     ];
     let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
-    assert_eq!(counts(&json["data"]["tests"]), [3, 3, 0, 0, 0], "{all}");
+    let tests = &json["data"]["tests"];
+    // `shibac test` alone does not set them.
+    assert_eq!(counts(tests), [3, 0, 3, 0, 0], "{all}");
+    let mut needs: Vec<String> = (tests["differences"].as_array().expect("differences").iter())
+        .map(|one| {
+            assert_eq!(one["kind"], "needs variables", "{all}");
+            format!("{}: {}", one["rust"], one["variables"])
+        })
+        .collect();
+    needs.sort();
+    assert_eq!(
+        needs,
+        [
+            r#""built": ["OUT_DIR"]"#,
+            r#""configured": ["FILE_ABOVE","FROM_ABOVE"]"#,
+            r#""version": ["CARGO_PKG_NAME","CARGO_PKG_VERSION"]"#,
+        ]
+    );
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("`built` fails in `shibac test`"), "{port}");
+    assert!(
+        port.contains("it needs `OUT_DIR`, which cargo sets"),
+        "{port}"
+    );
     assert_eq!(before, contents(&dir.path().join("up")), "the source moved");
 }
 
@@ -1714,6 +1737,10 @@ fn import_ends_its_tests_on_a_signal() {
         }
         // SAFETY: signals the process this test started.
         unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        // Another one does not stop the clean-up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // SAFETY: as above; it was not waited for.
+        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
         let status = import.wait().expect("wait");
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
         assert_eq!(signal, Some(libc::SIGTERM), "{side}");
@@ -1728,4 +1755,65 @@ fn import_ends_its_tests_on_a_signal() {
         assert_eq!(kept(&tmp), Vec::<String>::new(), "{side}");
         assert!(dir.path().join("out/PORT.md").is_file(), "{side}");
     }
+}
+
+/// A runner of the project written as a string, and variables whose names start with `RUST`.
+#[cfg(unix)]
+#[test]
+fn import_keeps_the_projects_runner_and_variables() {
+    let said = std::process::Command::new("rustc").arg("-vV").output();
+    let said = String::from_utf8(said.expect("run rustc").stdout).expect("UTF-8");
+    let host = said.lines().find_map(|line| line.strip_prefix("host: "));
+    let host = host.expect("host");
+    let text = "#[test]\nfn both() {\n    \
+         assert_eq!(std::env::var(\"FROM_RUNNER\").unwrap(), \"1\");\n    \
+         assert_eq!(std::env::var(\"RUST_LOG_OF_APP\").unwrap(), \"debug\");\n}\n";
+    let (line, list) = ("\"env FROM_RUNNER=1\"", "[\"env\", \"FROM_RUNNER=1\"]");
+    // The last two are in cargo's own directory.
+    for (runner, file) in [
+        (line, "rs/.cargo/config.toml"),
+        (list, "rs/.cargo/config.toml"),
+        (line, "home/config.toml"),
+        (list, "home/config.toml"),
+    ] {
+        let config =
+            format!("[env]\nRUST_LOG_OF_APP = \"debug\"\n[target.{host}]\nrunner = {runner}\n");
+        let dir = library(text, &[(file, &config), ("home/x", "")]);
+        let home = dir.path().join("home");
+        let env = [("CARGO_HOME", home.to_str().expect("UTF-8"))];
+        let (tests, port, all) = compare(&dir, &[], &env);
+        assert_eq!(counts(&tests), [1, 0, 1, 0, 0], "{all}");
+        let differs = &tests["differences"][0];
+        assert_eq!(differs["kind"], "needs variables", "{all}");
+        let names = "it needs `FROM_RUNNER`, `RUST_LOG_OF_APP`, which cargo sets";
+        assert!(port.contains(names), "{port}");
+    }
+}
+
+/// Rust leaves out a test whose `required-features` are off; shiba runs it.
+#[test]
+fn import_names_the_failing_tests_that_only_shiba_runs() {
+    let dir = library(
+        "#[test]\nfn plain() {}\n",
+        &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [features]\nextra = []\n\
+                 [[test]]\nname = \"gated\"\nrequired-features = [\"extra\"]\n",
+            ),
+            (
+                "rs/tests/gated.rs",
+                "#[test]\nfn wrong() {\n    panic!(\"gated\");\n}\n\n#[test]\nfn right() {}\n",
+            ),
+        ],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 1, 0, 0, 0], "{all}");
+    assert_eq!(tests["only_shiba"], 2, "{all}");
+    let failed = tests["only_shiba_failed"].as_array().expect("failed");
+    assert_eq!(failed.len(), 1, "{all}");
+    assert_eq!(failed[0]["shiba"], "app::gated_tests::wrong", "{all}");
+    let line = "`app::gated_tests::wrong` fails, and Rust did not run it: `gated at ";
+    assert!(port.contains(line), "{port}");
 }
