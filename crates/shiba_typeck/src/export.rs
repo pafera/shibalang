@@ -1,6 +1,9 @@
 //! `#[export]` signatures may only use C-compatible types (E0601), and only
-//! `std` declares `shiba-intrinsic` functions (E0745).
+//! `std` declares `shiba-intrinsic` functions (E0745). Two items may not have one plain
+//! name (E0404).
 
+use rustc_hash::FxHashMap;
+use shiba_ast::Lit;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{DefId, DefKind, ExprKind, HirExpr, HirId};
@@ -27,7 +30,29 @@ pub(crate) fn check_def(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) 
             "only `std` may declare a `shiba-intrinsic` function",
         ));
     }
-    if data.kind != DefKind::Fn || !data.attrs.iter().any(|a| a.name.name.as_str() == "export") {
+    let marked = |name: &str| data.attrs.iter().any(|a| a.name.name.as_str() == name);
+    if (marked("export") || marked("unsafe_no_mangle")) && instantiated(ctxt, id) {
+        let what = if of_trait(ctxt, id) {
+            "a trait's own method"
+        } else {
+            "a generic function"
+        };
+        sink.emit(if marked("export") {
+            Diagnostic::error(
+                codes::E0601,
+                data.span,
+                format!("{what} cannot cross an `#[export]` boundary"),
+            )
+        } else {
+            Diagnostic::warning(
+                codes::W0012,
+                data.span,
+                format!("`#[unsafe_no_mangle]` has no effect on {what}"),
+            )
+        });
+        return;
+    }
+    if data.kind != DefKind::Fn || !marked("export") {
         return;
     }
     let Some(sig) = ctxt.fn_sig(id) else {
@@ -43,6 +68,101 @@ pub(crate) fn check_def(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) 
                     ty.display(ctxt.tcx())
                 ),
             ));
+        }
+    }
+}
+
+/// The name `def` is emitted under, if it has one of its own: a foreign item's, or the one
+/// `#[export]` or `#[unsafe_no_mangle]` gives. As in Rust, `extern "c"` alone gives none, and
+/// neither attribute names a function that is emitted once for each type.
+pub fn raw_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
+    let data = ctxt.pkg().def(def);
+    let mut plain =
+        matches!(data.kind, DefKind::ExternFn | DefKind::ExternStatic) || is_intrinsic(ctxt, def);
+    let mut name = None;
+    for attr in &data.attrs {
+        match attr.name.name.as_str() {
+            "unsafe_no_mangle" => plain = true,
+            "export" => {
+                plain = true;
+                name = name.or_else(|| {
+                    attr.args.iter().find_map(|arg| match &arg.value {
+                        Some(Lit::Str(text) | Lit::RawStr(text)) => Some(text.clone()),
+                        _ => None,
+                    })
+                });
+            }
+            _ => {}
+        }
+    }
+    if !plain {
+        return None;
+    }
+    if instantiated(ctxt, def) {
+        return None;
+    }
+    Some(name.unwrap_or_else(|| data.name.as_str().to_string()))
+}
+
+/// Whether `def` is a method that a trait declares, with a body or without: each type that
+/// implements the trait has its own.
+fn of_trait(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let data = ctxt.pkg().def(def);
+    let parent = data.parent.map(|parent| ctxt.pkg().def(parent).kind);
+    data.kind == DefKind::AssocFn && parent == Some(DefKind::Trait)
+}
+
+/// Whether `def` is a function emitted once for each type or constant it is used at.
+fn instantiated(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let data = ctxt.pkg().def(def);
+    let generic = |id| !ctxt.generics_of(id).params.is_empty();
+    match data.kind {
+        DefKind::Fn => generic(def),
+        DefKind::AssocFn => of_trait(ctxt, def) || generic(def) || data.parent.is_some_and(generic),
+        _ => false,
+    }
+}
+
+/// Every function and static of the package, its dependencies and `std` that has a plain name
+/// ([`raw_name`]), in id order. A foreign declaration defines nothing, so it is not one.
+pub fn plain_items(ctxt: &GlobalCtxt<'_>) -> Vec<(DefId, String)> {
+    let defs = ctxt.pkg().iter_defs().filter(|(_, data)| {
+        matches!(data.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Static)
+            && !data.attrs.is_empty()
+    });
+    defs.filter_map(|(id, _)| Some((id, raw_name(ctxt, id)?)))
+        .collect()
+}
+
+/// Report each item with the plain name of an earlier one: a link has one place for both, and
+/// would take either for the other. A program's `fn main` has the name `main` there. Any file
+/// may add one, so this sees the whole package.
+pub(crate) fn plain_names(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
+    let mut seen: FxHashMap<String, DefId> = FxHashMap::default();
+    for (id, name) in plain_items(ctxt) {
+        let main = || (ctxt.pkg().iter_defs()).find(|(id, _)| ctxt.pkg().is_program_main(*id));
+        let first = match seen.get(&name) {
+            None if name == "main" => main().map(|(main, _)| main).filter(|&main| main != id),
+            first => first.copied(),
+        };
+        if let Some(first) = first {
+            sink.emit(
+                Diagnostic::error(
+                    codes::E0404,
+                    ctxt.pkg().def(id).span,
+                    format!("two items have the plain name `{name}`"),
+                )
+                .with_span(
+                    ctxt.pkg().def(first).span,
+                    if ctxt.pkg().is_program_main(first) && name == "main" {
+                        "a program's `fn main` has it"
+                    } else {
+                        "first given here"
+                    },
+                ),
+            );
+        } else {
+            seen.insert(name, id);
         }
     }
 }

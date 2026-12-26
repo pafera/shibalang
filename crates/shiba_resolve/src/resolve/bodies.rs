@@ -229,7 +229,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                     ast::ItemKind::Fn(_) | ast::ItemKind::Const(_) | ast::ItemKind::Static(_)
                 );
                 if plain {
-                    if let Some(id) = self.r.alloc_item(self.owner, item) {
+                    if let Some(id) = self.r.alloc_item(self.owner, item, &stmt.attrs) {
                         self.local_items.insert(item.id, id);
                         let uses = self.r.block_uses.len();
                         self.r.block_consts.push((id, uses, self.owner));
@@ -329,7 +329,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 kind: ast::ItemKind::Use(_) | ast::ItemKind::Mod(_),
                 ..
             }) => return,
-            ast::StmtKind::Item(item) => match self.local_item(item) {
+            ast::StmtKind::Item(item) => match self.local_item(item, &stmt.attrs) {
                 Some(item) => hir::StmtKind::Item(item),
                 None => return,
             },
@@ -342,12 +342,16 @@ impl<'r, 'a> Lowering<'r, 'a> {
         });
     }
 
-    pub(super) fn local_item(&mut self, item: &ast::Item) -> Option<hir::Item> {
+    pub(super) fn local_item(
+        &mut self,
+        item: &ast::Item,
+        attrs: &[ast::Attr],
+    ) -> Option<hir::Item> {
         // Allocated by `block` ahead of the block's statements, when this
         // item's kind is one a block holds directly (not a hoisted module's).
         let id = match self.local_items.get(&item.id) {
             Some(&id) => id,
-            None => self.r.alloc_item(self.owner, item)?,
+            None => self.r.alloc_item(self.owner, item, attrs)?,
         };
         let name = self.r.package.def(id).name;
         if let Some(scope) = self.scopes.last_mut() {
