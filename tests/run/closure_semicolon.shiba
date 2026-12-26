@@ -8,6 +8,8 @@
 //! drop 4
 //! back
 //! back
+//! drop 6
+//! back
 //! 3 () [1, 7]
 //! exit: 0
 // A `;` after a closure's last expression drops the value, as in Rust: the
@@ -31,6 +33,11 @@ fn with<R>(v: &mut Vec<i32>, f: impl FnOnce(&mut Vec<i32>) -> R) -> R {
     f(v)
 }
 
+/// Not the one that ends the program.
+fn exit(n: i32) -> D {
+    D(n)
+}
+
 fn main() {
     let v = Some(3).unwrap_or_else(|| { std::process::exit(1); })
     call(|| { D(1); })
@@ -47,5 +54,6 @@ fn main() {
     let mut list = vec![1, 2]
     with(&mut list, fn(v) { v.last_mut().unwrap(); })
     with(&mut list, fn(v) { *v.last_mut().unwrap() = 7; })
+    call(|| { exit(6); })
     println("{v} {u:?} {list:?}")
 }

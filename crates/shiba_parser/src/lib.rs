@@ -3690,8 +3690,6 @@ fn is_quiet_call(text: &str) -> bool {
                 | "unreachable"
                 | "todo"
                 | "unimplemented"
-                | "exit"
-                | "abort"
         )
     )
 }

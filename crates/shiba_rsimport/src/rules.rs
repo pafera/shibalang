@@ -1785,13 +1785,6 @@ fn is_quiet(value: &Expr) -> bool {
         Expr::Binary(binary) => class(&binary.op) == Class::Assign,
         Expr::If(choice) => choice.else_branch.is_none(),
         Expr::Macro(call) => is_quiet_macro(&call.mac),
-        Expr::Call(call) => match &*call.func {
-            Expr::Path(path) => {
-                let name = last_name(&path.path);
-                name == "exit" || name == "abort"
-            }
-            _ => false,
-        },
         _ => false,
     }
 }
@@ -2532,6 +2525,8 @@ mod tests {
         check(&[
             ("v.map(|x| { g(x); });", "v.map(|x| { g(x); () });"),
             ("let r = { g(1); };", "let r = { g(1); () };"),
+            // A `()` after what never ends takes any type.
+            ("v.map(|x| { exit(1); });", "v.map(|x| { exit(1); () });"),
             (
                 "h(if a { g(1); } else { g(2); });",
                 "h(if a { g(1); () } else { g(2); () });",
@@ -2551,7 +2546,6 @@ mod tests {
             "v.map(|x| { n = x; });",
             "v.map(|x| { return x; });",
             "v.map(|x| { panic!(\"no\"); });",
-            "v.map(|x| { std::process::exit(1); });",
             "v.map(|x| { g(x) });",
             "v.map(|x| { let y = g(x); });",
             "if a { g(1); } else { g(2); }",
