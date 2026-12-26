@@ -5959,6 +5959,19 @@ fn no_panic() -> Result<(), String> {
 
 #[test]
 fn unit() -> () {}
+
+struct Two
+
+impl std::fmt::Debug for Two {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("outer\n\nCaused by:\n    inner")
+    }
+}
+
+#[test]
+fn two_lines() -> Result<(), Two> {
+    Err(Two)
+}
 "#,
     );
     let run = shibac(dir.path(), &["test"]);
@@ -5967,9 +5980,11 @@ fn unit() -> () {}
         "test app::good ... ok",
         "test app::unit ... ok",
         "app::bad: Error: \"no luck\"",
-        "test app::inner ... FAILED",
+        "app::inner: Error: ExitCode { code: 1 }",
+        "Error: outer",
+        "    inner",
         "app::no_panic: the test is marked `should_panic` but returned normally",
-        "2 passed; 3 failed",
+        "2 passed; 4 failed",
     ] {
         assert!(
             run.stdout.contains(line),

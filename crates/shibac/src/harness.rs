@@ -1422,9 +1422,11 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
             match mode {
                 Mode::Test => {
                     let call = call_of(test);
-                    // A `should_panic` test that returns at all fails.
-                    if test.returns && !test.should_panic {
-                        text.push_str(&format!("        std::test::finish({call}())\n"));
+                    if test.returns && test.should_panic {
+                        // Returning at all fails it.
+                        text.push_str(&format!("        let _ = {call}()\n"));
+                    } else if test.returns {
+                        text.push_str(&format!("        std::process::test_returned({call}())\n"));
                     } else {
                         text.push_str(&format!("        {call}()\n"));
                     }
@@ -1470,7 +1472,7 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
     }
     // A filter may match nothing, as in Rust. A number names one test.
     text.push_str("    if !__ran && __index.len() != 0 && __filter.len() == 0 {\n");
-    text.push_str("        std::test::missing(&__index)\n    }\n");
+    text.push_str("        std::process::no_such_test(&__index)\n    }\n");
     text.push_str("}\n");
     text
 }
@@ -1494,20 +1496,24 @@ fn panic_parts(stderr: &str) -> (String, String) {
         .unwrap_or("the test aborted");
     // The runtime's record is JSON: report its message, not the record as text.
     let record: Option<Value> = serde_json::from_str(line).ok();
-    match record.as_ref().and_then(|value| value.get("panic")) {
-        Some(panic) => {
-            let text = |key: &str| panic.get(key).and_then(Value::as_str).unwrap_or("");
-            let mut place = String::new();
-            if !text("file").is_empty() {
-                let line = panic.get("line").and_then(Value::as_u64).unwrap_or(0);
-                place.push_str(&format!(" at {}:{line}", text("file")));
-                match panic.get("col").and_then(Value::as_u64) {
-                    Some(col) if col > 0 => place.push_str(&format!(":{col}")),
-                    _ => {}
-                }
+    if let Some(panic) = record.as_ref().and_then(|value| value.get("panic")) {
+        let text = |key: &str| panic.get(key).and_then(Value::as_str).unwrap_or("");
+        let mut place = String::new();
+        if !text("file").is_empty() {
+            let line = panic.get("line").and_then(Value::as_u64).unwrap_or(0);
+            place.push_str(&format!(" at {}:{line}", text("file")));
+            match panic.get("col").and_then(Value::as_u64) {
+                Some(col) if col > 0 => place.push_str(&format!(":{col}")),
+                _ => {}
             }
-            (text("message").to_string(), place)
         }
+        return (text("message").to_string(), place);
+    }
+    // What a test returned may take several lines.
+    let lines: Vec<&str> = stderr.trim_end().lines().collect();
+    let from = (lines.iter()).rposition(|line| line.starts_with("Error: "));
+    match from.filter(|from| lines.len() - from <= 50) {
+        Some(from) => (lines[from..].join("\n"), String::new()),
         None => (line.to_string(), String::new()),
     }
 }

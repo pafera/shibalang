@@ -622,6 +622,8 @@ pub const LEAN_OMIT: &[&str] = &[
     "fn i64::shl",
     "fn i64::shr",
     "struct StrMarker",
+    "fn no_such_test",
+    "fn test_returned",
     "fn str::slice_from",
     "fn str::slice_range",
     "fn ascii_byte",
