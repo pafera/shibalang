@@ -1732,6 +1732,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let actual = self.infcx.shallow(actual);
         let clash = |x: Ty, y: Ty| self.literal_clash(x, y);
         match (tcx.kind(pattern), tcx.kind(actual)) {
+            (TyKind::Projection { .. }, _) if actual.has_infer(tcx) && !pattern.has_params(tcx) => {
+                let known = self.normalize(pattern, &[]);
+                known != pattern && clash(known, actual)
+            }
             // What these are is not known yet.
             (
                 TyKind::Param(..) | TyKind::Infer(_) | TyKind::Projection { .. } | TyKind::Error,
@@ -1758,6 +1762,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             }
             _ => false,
         }
+    }
+
+    /// [`Self::literal_clash`] with an impl's parameters known, for the associated types of
+    /// them in its header: `impl<T: H> M for W<T, <T as H>::O>`.
+    fn literal_clash_at(&self, pattern: Ty, substs: &Substs, actual: Ty, env: &[TraitRef]) -> bool {
+        let tcx = self.tcx();
+        tcx.flags(pattern).intersects(TyFlags::PROJECTION)
+            && self.literal_clash(self.normalize(substs.subst(tcx, pattern), env), actual)
     }
 
     /// rustc's implicit `T: Sized` on every type parameter, checked
@@ -2625,7 +2637,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     break;
                 }
             }
-            if !satisfied {
+            if !satisfied || self.literal_clash_at(reference.self_ty, &substs, probe, param_env) {
                 continue;
             }
             if !self.implicit_sized(id, &substs, param_env) {
@@ -2781,6 +2793,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 .iter()
                 .any(|p| !self.may_hold(&self.substitute(p, &substs), param_env))
                 || !self.implicit_sized(id, &substs, param_env)
+                || self.literal_clash_at(reference.self_ty, &substs, probe, param_env)
             {
                 continue;
             }

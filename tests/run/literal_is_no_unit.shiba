@@ -3,8 +3,10 @@
 //! 2
 //! 8
 //! 3
+//! 7 2
 //! exit: 0
 // The literal in `S<{integer}>` is no `()`, and the one behind a pointer no `String`.
+// Nor is it an associated type that is one.
 use std::ptr
 
 struct S<T>(T)
@@ -59,9 +61,44 @@ impl Three for Vec<()> {}
 
 impl Three for Vec<i32> {}
 
+trait Has {
+    type Out
+}
+
+impl Has for bool {
+    type Out = String
+}
+
+struct Pair<A, B>(A, B)
+
+impl M for Vec<<bool as Has>::Out> {
+    fn m(&self) -> i64 {
+        1
+    }
+}
+
+impl M for Vec<u8> {
+    fn m(&self) -> i64 {
+        7
+    }
+}
+
+impl<T> M for Pair<T, <T as Has>::Out> where T: Has {
+    fn m(&self) -> i64 {
+        1
+    }
+}
+
+impl M for Pair<bool, u8> {
+    fn m(&self) -> i64 {
+        2
+    }
+}
+
 fn main() {
     println("{}", S(1).m())
     println("{}", ptr::from_ref(&5).m())
     println("{}", Some(1.5).m())
     println("{}", vec![1].three())
+    println("{} {}", vec![1].m(), Pair(true, 1).m())
 }
