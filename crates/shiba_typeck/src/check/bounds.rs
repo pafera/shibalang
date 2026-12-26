@@ -895,7 +895,12 @@ impl Checker<'_, '_> {
     pub(super) fn solve_only_impls(&mut self) -> bool {
         let tcx = self.tcx();
         let mut any = false;
-        for index in 0..self.obligations.len() {
+        // The bounds of a chosen impl come after, up to a limit: they may have no end.
+        let limit = self.obligations.len() + 64;
+        let mut next = 0;
+        while next < self.obligations.len().min(limit) {
+            let index = next;
+            next += 1;
             let obligation = self.normalize_trait(&self.obligations[index].0.clone());
             let span = self.obligations[index].1;
             let TyKind::Adt(adt, _) = tcx.kind(obligation.self_ty) else {
@@ -917,9 +922,9 @@ impl Checker<'_, '_> {
                 .filter_map(|&id| {
                     let head = self.ctxt.impl_trait_ref(id)?;
                     let params = self.solver().header_fits(id, head, &obligation)?;
-                    Some((head, params))
+                    Some((id, head, params))
                 });
-            let (Some((head, params)), None) = (fitting.next(), fitting.next()) else {
+            let (Some((id, head, params)), None) = (fitting.next(), fitting.next()) else {
                 continue;
             };
             let open = |ty: Ty| tcx.flags(ty).intersects(TyFlags::PROJECTION);
@@ -937,11 +942,19 @@ impl Checker<'_, '_> {
             let substs = Substs::new(args);
             let have = std::iter::once(head.self_ty).chain(head.substs.tys());
             let want = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+            let mut found = false;
             for (have, want) in have.zip(want) {
                 let have = substs.subst(tcx, have);
-                any |= self.infcx.resolve(want) != self.infcx.resolve(have)
+                found |= self.infcx.resolve(want) != self.infcx.resolve(have)
                     && self.infcx.unify(want, have);
             }
+            // `Result<Vec<u8>, _>: FromIterator<Result<A, E>>` leaves its impl's
+            // `Vec<u8>: FromIterator<A>` to decide `A`.
+            let mut parts = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+            if found && parts.any(|ty| general(self.infcx.resolve(ty))) {
+                self.register_predicates(id, &substs, span);
+            }
+            any |= found;
         }
         any
     }
