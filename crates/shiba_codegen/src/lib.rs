@@ -1044,6 +1044,40 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         }
     }
 
+    /// A pointer to the function `id`, when other objects can define or see `symbol`:
+    /// ELF allows no address relative to the code for it in a shared library, and the
+    /// address the loader fills in is the one the rest of the program has.
+    pub(crate) fn func_ptr_id(&mut self, symbol: &str, id: FuncId) -> Option<DataId> {
+        let elf = self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Elf;
+        if !elf || linkage(symbol) != Linkage::Export || self.broken.is_some() {
+            return None;
+        }
+        let pointer = format!("{symbol}::{{address}}");
+        if let Some(&id) = self.data.get(&pointer) {
+            return Some(id);
+        }
+        let mut desc = DataDescription::new();
+        desc.set_align(8);
+        desc.define(vec![0; 8].into_boxed_slice());
+        let func = self.module.declare_func_in_data(id, &mut desc);
+        desc.write_function_addr(0, func);
+        let cell = (self.module).declare_data(&pointer, Linkage::Local, false, false);
+        let made = match cell {
+            Ok(id) => self.module.define_data(id, &desc).map(|()| id),
+            Err(error) => Err(error),
+        };
+        match made {
+            Ok(id) => {
+                self.data.insert(pointer, id);
+                Some(id)
+            }
+            Err(error) => {
+                self.fail(format!("cannot take the address of `{symbol}`: {error}"));
+                None
+            }
+        }
+    }
+
     fn dummy_data(&self) -> DataId {
         DataId::from_u32(u32::MAX)
     }
