@@ -403,7 +403,80 @@ struct PathOf<'a> {
     found: bool,
 }
 
+impl PathOf<'_> {
+    /// Whether `pat` gives the name to something else.
+    fn hidden_by(&self, pat: &Pat) -> bool {
+        struct Binds<'a>(&'a syn::Ident, bool);
+        impl<'ast> Visit<'ast> for Binds<'_> {
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                self.1 |= pat.ident == *self.0;
+                visit::visit_pat_ident(self, pat);
+            }
+        }
+        let mut binds = Binds(self.name, false);
+        binds.visit_pat(pat);
+        binds.1
+    }
+
+    fn hidden_in(&self, test: &Expr) -> bool {
+        match test {
+            Expr::Let(test) => self.hidden_by(&test.pat),
+            Expr::Binary(both) => self.hidden_in(&both.left) || self.hidden_in(&both.right),
+            _ => false,
+        }
+    }
+
+    fn statements(&mut self, stmts: &[syn::Stmt]) {
+        for stmt in stmts {
+            self.visit_stmt(stmt);
+            if matches!(stmt, syn::Stmt::Local(local) if self.hidden_by(&local.pat)) {
+                return;
+            }
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for PathOf<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.statements(&block.stmts);
+    }
+
+    fn visit_item(&mut self, _: &'ast syn::Item) {}
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        if !closure.inputs.iter().any(|pat| self.hidden_by(pat)) {
+            visit::visit_expr_closure(self, closure);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !self.hidden_by(&arm.pat) {
+            visit::visit_arm(self, arm);
+        }
+    }
+
+    fn visit_expr_if(&mut self, choice: &'ast syn::ExprIf) {
+        if !self.hidden_in(&choice.cond) {
+            return visit::visit_expr_if(self, choice);
+        }
+        if let Some((_, other)) = &choice.else_branch {
+            self.visit_expr(other);
+        }
+    }
+
+    fn visit_expr_while(&mut self, each: &'ast syn::ExprWhile) {
+        if !self.hidden_in(&each.cond) {
+            visit::visit_expr_while(self, each);
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
+        self.visit_expr(&each.expr);
+        if !self.hidden_by(&each.pat) {
+            self.visit_block(&each.body);
+        }
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let own = matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(self.name));
         self.found |= own && of_paths(&call.method.to_string());
@@ -718,9 +791,7 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
                     name: &name.ident,
                     found: false,
                 };
-                for later in &block.stmts[at + 1..] {
-                    path.visit_stmt(later);
-                }
+                path.statements(&block.stmts[at + 1..]);
                 if path.found {
                     let end = range(value).end;
                     self.edits.after(end, ".map(std::path::Path::new)");

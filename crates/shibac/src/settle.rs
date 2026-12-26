@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use shiba_rsimport::{words as words_of, Finding, Imported, CERTAIN, UNSURE};
+use shiba_rsimport::{code_only, words as words_of, Finding, Imported, CERTAIN, UNSURE};
 
 use crate::port::{Checked, Places};
 use crate::report::Report;
@@ -20,9 +20,9 @@ pub enum Reached {
     Other,
 }
 
-type Lines = BTreeMap<usize, Vec<(String, Reached)>>;
+type Lines = BTreeMap<usize, BTreeMap<usize, (String, Reached)>>;
 
-/// By shiba file and line, the names there that some `async` function has.
+/// By shiba file, line and column, the calls there of a name that some `async` function has.
 pub type Calls = HashMap<PathBuf, Lines>;
 
 /// A name as it is in Rust: a reserved word was given a `_`.
@@ -68,6 +68,12 @@ pub fn calls(
         if !all.contains(plain(name)) {
             continue;
         }
+        let from = whole.rfind(name).unwrap_or(0);
+        // Else a variable or a function given as a value.
+        let rest = &report.sources.text(span.file)[span.hi as usize..];
+        if !is_call(&whole[from + name.len()..]) && !is_call(rest) {
+            continue;
+        }
         let Some(at) = file(span.file) else {
             continue;
         };
@@ -82,19 +88,37 @@ pub fn calls(
             }
             _ => Reached::Other,
         };
-        // The line of the name: a path may be over several.
-        let rows = whole
-            .rfind(name)
-            .map_or(0, |at| whole[..at].matches('\n').count());
-        let line = report.sources.lookup(*span).line as usize + rows;
+        // The place of the name: a path may be over several lines.
+        let start = report.sources.lookup(*span);
+        let before = &whole[..from];
+        let line = start.line as usize + before.matches('\n').count();
+        let column = match before.rsplit_once('\n') {
+            Some((_, before)) => before.chars().count() + 1,
+            None => start.col as usize + before.chars().count(),
+        };
         let found = into.entry(at).or_default().entry(line).or_default();
-        found.push((plain(name).to_string(), reached));
+        let known = found
+            .entry(column)
+            .or_insert_with(|| (plain(name).to_string(), reached));
+        // Another program's may be another function.
+        if known.1 != reached {
+            known.1 = match reached {
+                Reached::Waits => reached,
+                _ if known.1 == Reached::Waits => known.1,
+                _ => Reached::Other,
+            };
+        }
     }
 }
 
-/// The names of `wanted` that `line` calls, each time.
-fn called(line: &str, wanted: &BTreeSet<&str>) -> Vec<String> {
-    let line = line.split("//").next().unwrap_or(line);
+/// Whether `rest`, which follows a name, makes it a call.
+fn is_call(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with('(') || rest.starts_with("::<")
+}
+
+/// The columns and names of `wanted` that `line`, without its comments, calls.
+fn called(line: &str, wanted: &BTreeSet<&str>) -> Vec<(usize, String)> {
     let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mut found = Vec::new();
     let mut start = None;
@@ -107,9 +131,9 @@ fn called(line: &str, wanted: &BTreeSet<&str>) -> Vec<String> {
             continue;
         };
         let (name, rest) = (&line[from..at], &line[at..]);
-        let is_call = rest.starts_with('(') || rest.starts_with("::<");
-        if is_call && wanted.contains(plain(name)) && !line[..from].ends_with("fn ") {
-            found.push(plain(name).to_string());
+        let before = line[..from].trim_end_matches("r#");
+        if is_call(rest) && wanted.contains(plain(name)) && !before.ends_with("fn ") {
+            found.push((before.chars().count() + 1, plain(name).to_string()));
         }
     }
     found
@@ -154,7 +178,7 @@ fn answer(
     found: &Finding,
 ) -> Option<bool> {
     let within = found.within.as_ref()?;
-    let mut words = words_of(&within.code);
+    let mut words = words_of(&code_only(&within.code));
     words.remove("await");
     let wanted: BTreeSet<&str> = (words.iter())
         .map(|word| plain(word))
@@ -167,15 +191,20 @@ fn answer(
         let mut answers: Vec<(String, Reached)> = Vec::new();
         for (line, text) in lines {
             let mut there = known.get(&line).cloned().unwrap_or_default();
-            for name in called(text, &wanted) {
-                let at = there.iter().position(|(one, _)| *one == name)?;
-                answers.push(there.remove(at));
+            for (column, name) in called(text, &wanted) {
+                answers.push(there.remove(&column).filter(|(one, _)| *one == name)?);
+            }
+            // Of a macro, say.
+            if (there.values()).any(|(name, _)| wanted.contains(name.as_str())) {
+                return None;
             }
         }
         (!answers.is_empty()).then_some(answers)
     };
     let (function, first) = places.function(source, found)?;
-    let numbered = || (first + 1..).zip(function);
+    let code = code_only(&function.join("\n"));
+    let function: Vec<String> = code.split('\n').map(str::to_string).collect();
+    let numbered = || (first + 1..).zip(&function);
     // Wherever the line is.
     if all(&mut numbered()).is_some_and(|all| no_early(&all, &within.awaited)) {
         return Some(false);
@@ -218,7 +247,9 @@ mod tests {
         assert_eq!(last("len"), "len");
         let wanted = BTreeSet::from(["get", "match"]);
         let line = "fn get() { a.get(1) + b.get + x.r#match::<T>(2) } // get(3)";
-        assert_eq!(called(line, &wanted), ["get", "match"]);
+        let line = shiba_rsimport::code_only(line);
+        let found = [(14, "get"), (33, "match")].map(|(at, name)| (at, name.to_string()));
+        assert_eq!(called(&line, &wanted), found);
         let calls = [("get", Reached::Waits), ("get", Reached::Std)];
         let calls = calls.map(|(name, reached)| (name.to_string(), reached));
         let get = "get".to_string();

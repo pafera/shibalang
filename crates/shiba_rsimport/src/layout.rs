@@ -68,7 +68,8 @@ pub fn build(
         findings: &mut findings,
         // No two packages of one build may have a name.
         names: (project.packages.iter().flat_map(|package| &package.deps))
-            .filter_map(|dep| Some(dep.shiba.as_ref()?.name.clone()))
+            .filter_map(|dep| dep.shiba.as_ref())
+            .flat_map(|shiba| std::iter::once(&shiba.name).chain(&shiba.uses).cloned())
             .collect(),
         dirs: project
             .packages
@@ -127,6 +128,7 @@ pub fn build(
             summary.unmapped = unmapped(&package.deps);
         }
         let mut crates = files.names(plan, package, &options.bundled);
+        crates.given = given(package, &project.packages);
         crates.asyncs.clone_from(&items.asyncs);
         crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
@@ -223,6 +225,7 @@ pub fn words(line: &str) -> BTreeSet<String> {
 /// The names of the calls that `text`, of Rust, waits for: `f` of `f::<T>(x).await`.
 #[must_use]
 pub fn awaited(text: &str) -> Vec<String> {
+    let text = &crate::comments::code_only(text);
     // The start of the pair that ends `text`.
     let opening = |text: &str, open: char, close: char| {
         let mut depth = 0;
@@ -231,6 +234,7 @@ pub fn awaited(text: &str) -> Vec<String> {
             (depth == 0).then_some(at)
         })
     };
+    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
     let name = |before: &str| {
         let before = before.trim_end();
         if !before.ends_with(')') {
@@ -240,11 +244,11 @@ pub fn awaited(text: &str) -> Vec<String> {
         if head.ends_with('>') {
             head = head[..opening(head, '<', '>')?].strip_suffix("::")?;
         }
-        let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
         let name = &head[head.trim_end_matches(is_name).len()..];
         (!name.is_empty()).then(|| name.to_string())
     };
     (text.match_indices(".await"))
+        .filter(|(at, word)| !text[at + word.len()..].starts_with(is_name))
         .filter_map(|(at, _)| name(&text[..at]))
         .collect()
 }
@@ -377,10 +381,7 @@ fn items(
                 continue;
             };
             let lib = packages.iter().find(|package| package.dir == *path);
-            let name = match lib.and_then(|package| package.lib.as_ref()) {
-                Some(lib) if !dep.renamed => lib.name.clone(),
-                _ => dep.key.replace('-', "_"),
-            };
+            let name = lib.map_or(dep.key.replace('-', "_"), |lib| called(dep, lib));
             links.push((name, *root));
         }
         for from in own.values() {
@@ -391,6 +392,40 @@ fn items(
     }
     items.choose();
     (items, roots)
+}
+
+/// What the code calls the project's crate: the key when it renames, else the library's name.
+fn called(dep: &Dep, target: &CargoPackage) -> String {
+    match &target.lib {
+        Some(lib) if !dep.renamed => lib.name.clone(),
+        _ => dep.key.replace('-', "_"),
+    }
+}
+
+/// What the shiba packages that were there before need.
+fn uses(packages: &[CargoPackage]) -> BTreeSet<&str> {
+    (packages.iter().flat_map(|package| &package.deps))
+        .filter_map(|dep| dep.shiba.as_ref())
+        .flat_map(|shiba| shiba.uses.iter().map(String::as_str))
+        .collect()
+}
+
+/// Another name for the crate `name` if one of `uses` has that: a build mounts both.
+fn free(name: &str, uses: &BTreeSet<&str>) -> Option<String> {
+    let key = mount(name);
+    (uses.contains(key.as_str())).then(|| format!("{key}_lib"))
+}
+
+/// The project's crates that `package` calls by another name here.
+fn given(package: &CargoPackage, packages: &[CargoPackage]) -> BTreeMap<String, String> {
+    let uses = uses(packages);
+    let own = package.deps.iter().filter_map(|dep| {
+        let path = dep.path.as_ref()?;
+        let target = packages.iter().find(|package| package.dir == *path)?;
+        let name = called(dep, target);
+        Some((name.clone(), free(&name, &uses)?))
+    });
+    own.collect()
 }
 
 /// A shiba package name: lower case, `_` for anything else.
@@ -755,6 +790,7 @@ impl Layout<'_> {
                 self.plans[at].deps.push(dep);
             }
         }
+        let uses = uses(packages);
         for (at, to, dep) in found {
             let package = &packages[self.plans[at].cargo];
             let target = &packages[self.plans[to].cargo];
@@ -775,12 +811,9 @@ impl Layout<'_> {
                 }
                 edges[at].insert(to);
             }
-            // The name the code uses: the key when it renames, else the library's.
-            let name = match &target.lib {
-                Some(lib) if !dep.renamed => lib.name.clone(),
-                _ => dep.key.replace('-', "_"),
-            };
+            let name = called(dep, target);
             self.reserved(&place, &name);
+            let name = free(&name, &uses).unwrap_or(name);
             let (known, lost): (Vec<String>, Vec<String>) = dep
                 .features
                 .iter()
@@ -1786,6 +1819,9 @@ mod tests {
     fn calls_that_are_awaited() {
         let text = "f(a(1), b()).await?.len() + x.g::<Vec<u8>>(c)\n    .await + d.await";
         assert_eq!(awaited(text), ["f", "g"]);
+        let text = "// f(1).await\n/* f(2).await */ f(\"f(3).await\", ')').awaited()";
+        assert!(awaited(text).is_empty());
+        assert_eq!(awaited("f(\"(\") // )\n.await"), ["f"]);
     }
 
     #[test]

@@ -82,6 +82,8 @@ pub struct Shiba {
     /// What the Rust code calls it.
     pub library: String,
     pub features: BTreeSet<String>,
+    /// The packages it needs, and what those need.
+    pub uses: BTreeSet<String>,
 }
 
 impl Dep {
@@ -305,12 +307,40 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
     let library = (old.as_ref())
         .and_then(|old| old.get("lib")?.get("name")?.as_str())
         .unwrap_or(key);
+    let mut uses = BTreeSet::new();
+    needs(&source.join(&dir), &parsed, &mut BTreeSet::new(), &mut uses);
     Some(Ok(Shiba {
         dir,
+        uses,
         name: parsed.package.name,
         library: library.replace('-', "_"),
         features: parsed.features.into_iter().collect(),
     }))
+}
+
+/// Add the names of the packages that the one in `dir` needs.
+fn needs(
+    dir: &Path,
+    package: &shiba_pkg::Manifest,
+    seen: &mut BTreeSet<PathBuf>,
+    names: &mut BTreeSet<String>,
+) {
+    for dep in &package.dependencies {
+        names.insert(dep.package.as_ref().unwrap_or(&dep.name).clone());
+        let shiba_pkg::DepSpec::Path { path, .. } = &dep.spec else {
+            continue;
+        };
+        let Ok(dir) = dir.join(path).canonicalize() else {
+            continue;
+        };
+        if seen.insert(dir.clone()) {
+            let text = std::fs::read_to_string(dir.join(MANIFEST)).unwrap_or_default();
+            let id = shiba_span::SourceMap::new().add_file(MANIFEST, text.clone());
+            if let (Some(package), _) = shiba_pkg::Manifest::parse(&text, id) {
+                needs(&dir, &package, seen, names);
+            }
+        }
+    }
 }
 
 /// The package directory at `text` from `base`, if it may be read.

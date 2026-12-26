@@ -18,22 +18,48 @@ pub fn rewrite(text: &str, file: &syn::File, edits: &mut Edits) -> usize {
         return 0;
     }
     let holders = holders(file);
+    let mut bare = Bare(Vec::new());
+    bare.visit_file(file);
     let count = comments.len();
     for comment in comments {
-        one(text, &comment, &holders, edits);
+        let bare = bare.0.contains(&comment.start);
+        one(text, &comment, bare, &holders, edits);
     }
     count
 }
 
-fn one(text: &str, comment: &Range<usize>, holders: &[Range<usize>], edits: &mut Edits) {
+/// Where the attributes of the fields without names start: shiba has no doc comments there.
+struct Bare(Vec<usize>);
+
+impl<'ast> Visit<'ast> for Bare {
+    fn visit_fields_unnamed(&mut self, fields: &'ast syn::FieldsUnnamed) {
+        let attributes = fields.unnamed.iter().flat_map(|field| &field.attrs);
+        self.0
+            .extend(attributes.map(|attribute| range(attribute).start));
+        visit::visit_fields_unnamed(self, fields);
+    }
+}
+
+fn one(
+    text: &str,
+    comment: &Range<usize>,
+    bare: bool,
+    holders: &[Range<usize>],
+    edits: &mut Edits,
+) {
     let line = text[..comment.start].rfind('\n').map_or(0, |at| at + 1);
     let end = text[comment.end..]
         .find('\n')
         .map_or(text.len(), |at| comment.end + at);
     let before = &text[line..comment.start];
     let after = &text[comment.end..end];
-    let source = &text[comment.clone()];
+    let mut source = text[comment.clone()].to_string();
+    if bare {
+        source.remove(2);
+    }
+    let source = &source[..];
     let doc = match source.as_bytes() {
+        _ if bare => "//",
         [_, _, b'*', b'*' | b'/', ..] => "//",
         [_, _, b'*', ..] => "///",
         [_, _, b'!', ..] => "//!",
@@ -185,8 +211,31 @@ impl<'ast> Visit<'ast> for Starts {
 
 /// The comments of a text that is valid Rust.
 fn comments(text: &str) -> Vec<Range<usize>> {
+    scan(text).0
+}
+
+/// `text`, of Rust or shiba, with a space for each character of a comment or a literal.
+#[must_use]
+pub fn code_only(text: &str) -> String {
+    let (mut hidden, literals) = scan(text);
+    hidden.extend(literals);
+    hidden.sort_by_key(|range| range.start);
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for range in hidden {
+        out.push_str(&text[done..range.start]);
+        let blank = |ch| if ch == '\n' { ch } else { ' ' };
+        out.extend(text[range.clone()].chars().map(blank));
+        done = range.end;
+    }
+    out + &text[done..]
+}
+
+/// The comments, and the literals of characters and strings.
+fn scan(text: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
+    let mut literals = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         match bytes[at] {
@@ -214,8 +263,19 @@ fn comments(text: &str) -> Vec<Range<usize>> {
                 }
                 found.push(start..at);
             }
-            b'"' => at = string_end(bytes, at + 1),
-            b'\'' => at = char_end(text, at),
+            b'"' => {
+                let start = at;
+                at = string_end(bytes, at + 1).min(bytes.len());
+                literals.push(start..at);
+            }
+            b'\'' => {
+                let start = at;
+                at = char_end(text, at);
+                // Else a lifetime.
+                if at > start + 1 && bytes[at - 1] == b'\'' {
+                    literals.push(start..at);
+                }
+            }
             byte if byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80 => {
                 let start = at;
                 while bytes
@@ -232,13 +292,14 @@ fn comments(text: &str) -> Vec<Range<usize>> {
                         at = text[body..]
                             .find(&close)
                             .map_or(bytes.len(), |len| body + len + close.len());
+                        literals.push(start..at);
                     }
                 }
             }
             _ => at += 1,
         }
     }
-    found
+    (found, literals)
 }
 
 fn string_end(bytes: &[u8], mut at: usize) -> usize {

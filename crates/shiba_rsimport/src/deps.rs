@@ -585,8 +585,11 @@ impl Rule<'_> {
         }
     }
 
-    /// What the outside crate `head` is called here, if not that.
+    /// What the crate `head` is called here, if not that.
     fn renamed(&self, head: &str) -> Option<String> {
+        if let Some(new) = self.crates.given.get(head) {
+            return Some(new.clone());
+        }
         self.crates.package(head)?;
         self.crates.renamed.get(head).cloned()
     }

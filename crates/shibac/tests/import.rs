@@ -889,6 +889,52 @@ fn import_depends_on_a_shiba_package_that_is_there() {
     assert!(all.starts_with("1 3\n"), "{all}");
 }
 
+/// A member gives way to a package that the used one needs.
+#[test]
+fn import_sees_the_names_a_used_package_needs() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"util\"]\n",
+        ),
+        (
+            "rs/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             util = { path = \"../util\" }\nfar = { path = \"../../x/far\" }\n",
+        ),
+        (
+            "rs/app/src/main.rs",
+            "fn main() {\n    println!(\"{} {}\", util::one(), far::two());\n}\n",
+        ),
+        (
+            "rs/util/Cargo.toml",
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/util/src/lib.rs", "pub fn one() -> i64 { 1 }\n"),
+        (
+            "x/far/shiba.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2026\"\n[dependencies]\n\
+             util = { path = \"../util\" }\n",
+        ),
+        (
+            "x/far/src/lib.shiba",
+            "pub fn two() -> i64 {\n    util::two()\n}\n",
+        ),
+        (
+            "x/util/shiba.toml",
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("x/util/src/lib.shiba", "pub fn two() -> i64 {\n    2\n}\n"),
+    ]);
+    let args = ["import", "rs", "out", "--with", "x", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("1 2\n"), "{all}");
+}
+
 /// The script of a package that was there before is not run unasked.
 #[test]
 fn import_runs_no_script_of_a_package_it_uses() {

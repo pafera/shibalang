@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use cargo::Unmapped;
+pub use comments::code_only;
 pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
 pub use layout::{awaited, words};

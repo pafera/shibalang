@@ -1243,11 +1243,10 @@ fn work(imported: &Imported, checked: &[Checked]) -> Section {
     }
     Section {
         title: "Order of work",
-        intro:
-            "Files with errors and how many, what the others use first. `shibac check --no-tests \
+        intro: "Files with errors and how many, what the others use first. `shibac check \
                 --error-limit 0 --only src/<file>` shows one file's; those of a package's \
                 second program show once the first has none."
-                .to_string(),
+            .to_string(),
         lines,
         limit: 2560,
         ordered: true,
@@ -1289,7 +1288,7 @@ fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
     }
     Section {
         title: "Causes",
-        intro: "Errors by cause. `shibac explain E0715` explains a code; `shibac check --no-tests \
+        intro: "Errors by cause. `shibac explain E0715` explains a code; `shibac check \
                 --error-limit 0 | grep E0715` shows the rest of them."
             .to_string(),
         lines,

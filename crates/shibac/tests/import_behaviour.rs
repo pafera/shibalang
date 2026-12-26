@@ -311,6 +311,101 @@ impl Store {
     assert!(guessed(&json).is_empty(), "{json:#}");
 }
 
+/// A call that runs early is reported, whatever else its line or function says.
+#[test]
+fn an_early_call_stays_reported() {
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let main = "pub mod store;
+use store::Store;
+
+fn comment(s: &Store) {
+    // was: s.save(1).await;
+    s.save(1);
+}
+
+async fn text(s: &Store) {
+    let _ = (s.get(\"http://x\").await, s.save(2));
+}
+
+fn name(s: &Store, save: i64) {
+    let _ = (save, s.save(3));
+}
+
+pub async fn all(s: &Store) {
+    comment(s);
+    text(s).await;
+    name(s, 1);
+    s.save(4).await;
+}
+";
+    let store = "pub struct Store;
+
+impl Store {
+    pub async fn get(&self, _of: &str) -> i64 {
+        1
+    }
+    pub async fn save(&self, at: i64) {
+        println!(\"save {at}\");
+    }
+}
+";
+    let dir = tree(&[
+        ("rs/Cargo.toml", app),
+        ("rs/src/lib.rs", main),
+        ("rs/src/store.rs", store),
+    ]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{json:#}");
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    for line in [6, 10, 14] {
+        assert!(port.contains(&format!("(Rust {line})")), "{line}: {port}");
+    }
+    assert!(!port.contains("(Rust 21)"), "{port}");
+}
+
+/// A name that a closure or another `let` has too is not taken for the path.
+#[test]
+fn a_prefix_of_text_stays_text() {
+    let main = "use std::path::Path;
+
+fn shown(s: &str) -> String {
+    let r = s.strip_prefix(\"/a\").unwrap_or(s);
+    let r = Path::new(r);
+    r.display().to_string()
+}
+
+fn count(s: &str, all: &[&Path]) -> usize {
+    let r = s.strip_prefix(\"/a\").unwrap_or(s);
+    all.iter().filter(|r| r.file_name().is_some()).count() + r.len()
+}
+
+fn below(p: &Path) -> String {
+    let r = p.strip_prefix(\"/a\").unwrap_or(p);
+    r.display().to_string()
+}
+
+struct Two(
+    /** The first. */ i64,
+    #[doc = \"The second.\"] i64,
+);
+
+fn main() {
+    let two = Two(1, 2);
+    println!(\"{} {}\", shown(\"/a/b\"), count(\"/a/b\", &[Path::new(\"x\")]));
+    println!(\"{} {}\", below(Path::new(\"/a/b\")), two.0 + two.1);
+}
+";
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let dir = tree(&[("rs/Cargo.toml", app), ("rs/src/main.rs", main)]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{json:#}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("/b 3\nb 3\n"), "{all}");
+}
+
 /// An error that only test code has is found, and said to be there.
 #[test]
 fn test_code_is_checked_too() {
