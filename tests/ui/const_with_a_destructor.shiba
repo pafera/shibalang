@@ -1,0 +1,19 @@
+// `&K` borrows a new value, which its destructor ends with the statement.
+struct D { n: i32 }
+
+impl Drop for D {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+    }
+}
+
+const K: D = D { n: 1 }
+
+fn keep() -> &'static D {
+    &K
+//~ E0805 13:5
+}
+
+fn main() {
+    println("{}", keep().n)
+}

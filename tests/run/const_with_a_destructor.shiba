@@ -1,0 +1,79 @@
+//! stdout:
+//! 7
+//! let _
+//! drop 1
+//! stmt
+//! drop 1
+//! method
+//! 1
+//! drop 1
+//! borrow
+//! 1
+//! drop 1
+//! let borrow
+//! in 1
+//! drop 1
+//! field
+//! 1
+//! drop 1
+//! tuple field
+//! 5
+//! drop 2
+//! index
+//! 4
+//! drop 3
+//! drop 4
+//! move
+//! have 1
+//! drop 1
+//! generic
+//! 6
+//! drop 6
+//! match
+//! n 1
+//! drop 1
+//! end
+//! exit: 0
+// A const with a destructor is a new value at each use, dropped as any temporary (as rustc).
+struct D { n: i32 }
+impl Drop for D { fn drop(&mut self) { println("drop {}", self.n) } }
+impl D { fn show(&self) -> i32 { self.n } }
+const K: D = D { n: 1 }
+const P: (D, i32) = (D { n: 2 }, 5)
+const A: [D; 2] = [D { n: 3 }, D { n: 4 }]
+struct H<T> { v: T }
+impl<T> H<T> { const O: (Option<T>, D) = (None, D { n: 6 }) }
+fn take(d: &D) -> i32 { d.n }
+const NONE: (Option<D>, i32) = (None, 7)
+
+// Nothing in it to drop: `'static`.
+fn kept() -> &'static (Option<D>, i32) {
+    &NONE
+}
+
+fn main() {
+    println("{}", kept().1)
+    println("let _")
+    let _ = K
+    println("stmt")
+    K;
+    println("method")
+    println("{}", K.show())
+    println("borrow")
+    println("{}", take(&K))
+    println("let borrow")
+    { let r = &K; println("in {}", r.n) }
+    println("field")
+    println("{}", K.n)
+    println("tuple field")
+    println("{}", P.1)
+    println("index")
+    println("{}", A[1].n)
+    println("move")
+    { let k = K; println("have {}", k.n) }
+    println("generic")
+    println("{}", H::<u8>::O.1.show())
+    println("match")
+    match K { D { n } => println("n {}", n) }
+    println("end")
+}

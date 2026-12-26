@@ -147,11 +147,12 @@ impl Lowerer<'_, '_> {
             ExprKind::Res(Res::Def(def), _)
                 if !self.mutable_place && self.const_data(self.picked_const(*def, expr)) =>
             {
-                let place = self.const_data_place(self.picked_const(*def, expr), expr);
-                // A value with interior mutability is a fresh copy at
-                // each use, as Rust's `const`, never the read-only object.
+                let def = self.picked_const(*def, expr);
+                let place = self.const_data_place(def, expr);
+                // A value with interior mutability or a destructor is a fresh copy
+                // at each use, as Rust's `const`, never the read-only object.
                 let ty = self.ty_of(expr);
-                if shiba_typeck::frozen(self.ctxt, ty) {
+                if shiba_typeck::frozen(self.ctxt, ty) && !self.const_drops(def, ty) {
                     return Some(place);
                 }
                 let local = self.root_temp(expr, ty);
@@ -389,6 +390,38 @@ impl Lowerer<'_, '_> {
                 && (!shiba_typeck::is_open(tcx, ty)
                     || shiba_typeck::eval_const(self.ctxt, def).is_ok())
         })
+    }
+
+    /// Whether dropping the constant `def`, read at `ty`, runs a `Drop` impl. `None` does not,
+    /// so `&NONE` of an `Option<String>` is `'static`, as in Rust.
+    fn const_drops(&self, def: DefId, ty: Ty) -> bool {
+        fn walk(lowerer: &Lowerer<'_, '_>, ty: Ty, value: &ConstValue) -> bool {
+            if !lowerer.has_destructor(ty) {
+                return false;
+            }
+            let ctxt = lowerer.ctxt;
+            match (ctxt.tcx().kind(ty), value) {
+                (TyKind::Adt(id, substs), ConstValue::Adt(variant, items)) => {
+                    let own = (ctxt.lang_item("Drop"))
+                        .is_some_and(|drop| !ctxt.impls_of_trait_for(drop, id).is_empty());
+                    let variant =
+                        (ctxt.adt_def(id)).and_then(|adt| adt.variants.get(*variant as usize));
+                    own || variant.is_none_or(|variant| {
+                        (variant.fields.iter().zip(items))
+                            .any(|(field, item)| walk(lowerer, ctxt.field_ty(field, &substs), item))
+                    })
+                }
+                (TyKind::Tuple(tys), ConstValue::Adt(_, items)) => {
+                    (tys.iter().zip(items)).any(|(&ty, item)| walk(lowerer, ty, item))
+                }
+                (TyKind::Array(item, _), ConstValue::Array(items)) => {
+                    items.iter().any(|one| walk(lowerer, item, one))
+                }
+                (TyKind::Array(item, _), ConstValue::Repeat(one, _)) => walk(lowerer, item, one),
+                _ => true,
+            }
+        }
+        shiba_typeck::eval_const(self.ctxt, def).is_ok_and(|value| walk(self, ty, &value))
     }
 
     /// Whether the constant `def` holds a `&dyn Trait`.
