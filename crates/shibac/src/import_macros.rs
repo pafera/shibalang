@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use shiba_rsimport::{Asked, BuildScript, MacroCrate, Written};
+use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
 /// Starts the file of a derive that panicked.
@@ -190,7 +190,7 @@ fn resolved(source: &Path, at: &Path, lock: Option<&str>) -> Result<(), String> 
 
 /// What the package's build script writes: it is built elsewhere, and runs in a copy of
 /// the package's directory, since it may write there.
-pub fn build(given: &BuildScript<'_>) -> Result<BTreeMap<String, String>, String> {
+pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     let whole = |path: &Path| {
         let path = given.source.join(path);
@@ -263,8 +263,9 @@ pub fn build(given: &BuildScript<'_>) -> Result<BTreeMap<String, String>, String
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
     let name = format!("shibac_build_script{}", std::env::consts::EXE_SUFFIX);
     let mut command = Command::new(at.join("target/debug").join(name));
-    let (copy, _) = crate::import_tests::copied(given.source, &[], &[], &at.join("copy"))?;
-    let copy = copy.join(given.dir);
+    let (root, git) = crate::import_tests::copied(given.source, true, &[], &[], &at.join("copy"))?;
+    // Without a `/` at its end.
+    let copy: PathBuf = root.join(given.dir).components().collect();
     command.current_dir(&copy).env("OUT_DIR", &out);
     variables(&mut command, given, &copy)?;
     let done = command.output().map_err(|why| why.to_string())?;
@@ -275,7 +276,42 @@ pub fn build(given: &BuildScript<'_>) -> Result<BTreeMap<String, String>, String
     }
     let mut files = BTreeMap::new();
     texts(&out, "", &mut files)?;
-    Ok(files)
+    let real = whole(Path::new(""))?;
+    let canonical = |path: &Path| fs::canonicalize(path).map_err(|why| show(path, why));
+    // The whole one first, as it may end in the other.
+    let (roots, gone) = (
+        [canonical(&root)?, root],
+        [canonical(at)?, at.to_path_buf()],
+    );
+    let mut built = Built {
+        git,
+        ..Built::default()
+    };
+    for (name, mut text) in files {
+        for root in &roots {
+            for (copy, real) in spelled(root).into_iter().zip(spelled(&real)) {
+                text = text.replace(&copy, &real);
+            }
+        }
+        if (gone.iter().flat_map(|at| spelled(at))).any(|at| text.contains(&at)) {
+            built.gone.insert(name.clone());
+        }
+        built.files.insert(name, text);
+    }
+    Ok(built)
+}
+
+/// `path` as it is, and as in a string of Rust, which is longer or the same.
+fn spelled(path: &Path) -> [String; 3] {
+    let path = path.to_string_lossy();
+    // What `canonicalize` gives on Windows.
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let debug = format!("{path:?}");
+    [
+        path.escape_default().to_string(),
+        debug[1..debug.len() - 1].to_string(),
+        path.to_string(),
+    ]
 }
 
 /// What cargo tells a build script.

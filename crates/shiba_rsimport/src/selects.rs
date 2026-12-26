@@ -2,6 +2,7 @@
 //! is pinned across it as a task of `tokio::task_scope`. What this writes has `async`
 //! blocks and `.await` for R26 to go on from.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -12,8 +13,9 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Token};
 
 use crate::behaviour::bare;
+use crate::bound::{self, Bound, Whose};
 use crate::edits::Edits;
-use crate::names::{self, Crate};
+use crate::names::Crate;
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R27 select";
@@ -100,14 +102,20 @@ pub fn rewrite(
     if !crate::futures::stands(crates) {
         return;
     }
-    Selects::new(text, file, crates, edits, out).visit_file(file);
+    let mut selects = Selects::new(text, file, crates, edits, out);
+    selects.visit_file(file);
+    let unsure = selects.unsure.take();
+    out.differ
+        .extend(unsure.into_iter().map(|(at, _, text)| (at, text)));
 }
 
 pub struct Selects<'a> {
     text: &'a str,
     crates: &'a Crate,
-    /// The names that `use` brings in from `tokio`, and what they are there.
-    imported: std::collections::BTreeMap<String, String>,
+    /// What the names of the file are.
+    bound: Bound<'a>,
+    /// The names that were left since the file has two of them: line, name and what to say.
+    pub unsure: RefCell<BTreeSet<(usize, String, String)>>,
     /// The futures of this function that are tasks of a scope.
     kept: BTreeSet<String>,
     edits: &'a mut Edits,
@@ -229,17 +237,11 @@ impl<'a> Selects<'a> {
         edits: &'a mut Edits,
         out: &'a mut Rewritten,
     ) -> Selects<'a> {
-        let tokio =
-            |path: &[String]| path.first().and_then(|head| crates.package(head)) == Some("tokio");
-        let imported = (names::uses(file).iter())
-            .flat_map(|item| &item.leaves)
-            .filter(|leaf| tokio(&leaf.path))
-            .filter_map(|leaf| Some((leaf.local().to_string(), leaf.path.last()?.clone())))
-            .collect();
         Selects {
             text,
             crates,
-            imported,
+            bound: Bound::new(file, crates),
+            unsure: RefCell::default(),
             kept: BTreeSet::new(),
             edits,
             out,
@@ -250,30 +252,45 @@ impl<'a> Selects<'a> {
 impl Selects<'_> {
     /// Whether `call` is tokio's macro of that name.
     pub fn is(&self, call: &syn::Macro, name: &str) -> bool {
-        let parts: Vec<String> = (call.path.segments.iter())
-            .map(|part| part.ident.to_string())
-            .collect();
-        match parts.as_slice() {
-            [only] => self.imported.get(only).is_some_and(|there| there == name),
-            [head, last] => last == name && self.crates.package(head) == Some("tokio"),
-            _ => false,
-        }
+        call.path.segments.len() < 3 && self.known(&call.path, name, bound::MACRO)
     }
 
-    /// Whether `path` is that name of tokio's.
+    /// Whether `path` is that function or type of tokio's.
     pub fn names(&self, path: &syn::Path, name: &str) -> bool {
+        self.known(path, name, bound::VALUE | bound::TYPE)
+    }
+
+    /// Only where nothing else in the file has the name; else it is left, and told.
+    fn known(&self, path: &syn::Path, name: &str, space: u8) -> bool {
         let parts: Vec<String> = (path.segments.iter())
             .map(|part| part.ident.to_string())
             .collect();
-        match parts.as_slice() {
-            [only] => self.imported.get(only).is_some_and(|there| there == name),
-            [head, .., last] => {
-                let known =
-                    self.imported.contains_key(head) || self.crates.package(head) == Some("tokio");
-                last == name && known
-            }
-            [] => false,
+        let at = path.span();
+        let whose = |local: &str, space| self.bound.whose(local, space, at.byte_range().start);
+        let whose = match parts.as_slice() {
+            [only] => match whose(only, space) {
+                Whose::Tokio(there) if there != name => Whose::Other,
+                Whose::Unsure if only != name => Whose::Other,
+                whose => whose,
+            },
+            [head, .., last] if last == name => match whose(head, bound::TYPE) {
+                Whose::Other if self.crates.package(head) != Some("tokio") => Whose::Other,
+                Whose::Other if self.bound.is_other(head, bound::TYPE) => Whose::Unsure,
+                Whose::Other => Whose::Tokio(name),
+                whose => whose,
+            },
+            _ => Whose::Other,
+        };
+        if whose == Whose::Unsure {
+            let first = &parts[0];
+            let text = format!(
+                "the file has more than one `{first}`, so this one was not taken for tokio's: \
+                 if it is, write its whole path"
+            );
+            let one = (at.start().line, name.to_string(), text);
+            self.unsure.borrow_mut().insert(one);
         }
+        matches!(whose, Whose::Tokio(_))
     }
 
     /// The branches of a `select!` that this rule can write.

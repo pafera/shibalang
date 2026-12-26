@@ -2,6 +2,7 @@
 //! that the caller allows to run, is replaced by that code.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -32,11 +33,30 @@ pub struct BuildScript<'a> {
     pub features: BTreeSet<String>,
 }
 
-/// Runs a build script: the text of each file it writes, by its path in `OUT_DIR`.
-pub type Builder = fn(&BuildScript<'_>) -> Result<BTreeMap<String, String>, String>;
+/// What a build script wrote.
+#[derive(Debug, Default)]
+pub struct Built {
+    /// The text of each file, by its path in `OUT_DIR`.
+    pub files: BTreeMap<String, String>,
+    /// Those that name the directory it ran in, or `OUT_DIR`, which are gone.
+    pub gone: BTreeSet<String>,
+    /// Whether the project's `.git` was not there.
+    pub git: bool,
+}
+
+/// Runs a build script.
+pub type Builder = fn(&BuildScript<'_>) -> Result<Built, String>;
 
 /// How deep includes in includes go.
 const DEPTH: usize = 16;
+/// How many includes one file has pasted, and how many bytes.
+const MOST: (usize, usize) = (1000, 8 << 20);
+const AGAIN: &str = "what this includes is a file that this is in";
+const TOO_MUCH: &str = "too much code is included here, or too deep; include less, or write it as \
+                        modules";
+
+/// Where a file was pasted, and the file.
+type Pasted = (Range<usize>, PathBuf);
 
 pub fn run(
     source: &Path,
@@ -46,7 +66,7 @@ pub fn run(
     findings: &mut Vec<Finding>,
 ) {
     for package in packages {
-        let mut made: Option<Result<BTreeMap<String, String>, String>> = None;
+        let mut made: Option<Result<Built, String>> = None;
         for file in files_of(source, &package.dir) {
             if package.script.as_ref() == Some(&file) {
                 continue;
@@ -68,8 +88,11 @@ pub fn run(
             let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
             let mut told = BTreeSet::new();
             let mut changed = false;
+            // Where each file was pasted.
+            let mut open = vec![(0..usize::MAX, paths::known(&file).unwrap_or(file.clone()))];
+            let (mut count, mut bytes) = (0, 0);
             // What is pasted may include more, and itself.
-            for _ in 0..DEPTH {
+            for round in 0..=DEPTH {
                 let Ok(parsed) = tree::parse(&text, syn::parse_file) else {
                     break;
                 };
@@ -80,6 +103,7 @@ pub fn run(
                 };
                 includes.visit_file(&parsed);
                 let mut spans: Spans = Vec::new();
+                let mut named = Vec::new();
                 for include in includes.all {
                     let line = lines[include.line - 1];
                     let mut tell = |kind, text: String| {
@@ -87,15 +111,18 @@ pub fn run(
                             findings.push(Finding::new(kind, &file, line, text));
                         }
                     };
-                    let (code, from) = match &include.from {
+                    let (code, from, name) = match &include.from {
                         From::Project(path) => {
                             let known = paths::known(&dir.join(path));
-                            let known = known.filter(|path| paths::inside(source, path));
-                            let Some(Ok(code)) = known.map(|path| tree::read(source, &path)) else {
+                            let Some(known) = known.filter(|path| paths::inside(source, path))
+                            else {
+                                continue;
+                            };
+                            let Ok(code) = tree::read(source, &known) else {
                                 continue;
                             };
                             let above = path.rsplit_once('/').map_or("", |(above, _)| above);
-                            (code, Some(above))
+                            (code, Some(above), known)
                         }
                         From::Script(name) => {
                             let Some(script) = &package.script else {
@@ -124,18 +151,32 @@ pub fn run(
                                     features: on(package),
                                 })
                             });
-                            let made = made.as_ref().map(|made| made.get(name));
-                            match made {
-                                Ok(Some(code)) => {
+                            let script_name = script.display();
+                            match made.as_ref().map(|made| (made, made.files.get(name))) {
+                                Ok((made, Some(_))) if made.gone.contains(name) => {
+                                    tell(
+                                        Kind::NotConverted,
+                                        format!(
+                                            "`{script_name}` writes in `{name}` the path of a directory that \
+ was there for the import only, as `OUT_DIR` is"
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                Ok((made, Some(code))) => {
+                                    let git = if made.git { "`.git`, " } else { "" };
                                     tell(
                                         Kind::Check,
                                         format!(
-                                            "this is what `{}` wrote during the import: when its \
-                                             input changes, write this anew",
-                                            script.display()
+                                            "this is what `{script_name}` wrote during the import, \
+                                             in a copy of the project without {git}`target`, \
+                                             `node_modules` and what is outside the project: if it \
+                                             reads those, or its input changes, write this anew"
                                         ),
                                     );
-                                    (code.clone(), None)
+                                    // No path of the project starts so.
+                                    let name = Path::new("OUT_DIR:").join(name);
+                                    (code.clone(), None, name)
                                 }
                                 other => {
                                     let why = match other {
@@ -151,9 +192,26 @@ pub fn run(
                             }
                         }
                     };
+                    let at = include.place.start;
+                    if open
+                        .iter()
+                        .any(|(held, file)| held.contains(&at) && *file == name)
+                    {
+                        tell(Kind::NotConverted, AGAIN.to_string());
+                        continue;
+                    }
+                    let (more, longer) = (count + 1, bytes + code.len());
+                    if round == DEPTH || more > MOST.0 || longer > MOST.1 {
+                        tell(Kind::NotConverted, TOO_MUCH.to_string());
+                        continue;
+                    }
+                    (count, bytes) = (more, longer);
                     let on_disk = from.map(|from| source.join(&dir).join(from));
                     match include.fit(&code, from.zip(on_disk.as_deref())) {
-                        Ok(code) => spans.push((include.place, code)),
+                        Ok(code) => {
+                            named.push((include.place.clone(), code.len(), name));
+                            spans.push((include.place, code));
+                        }
                         Err(why) => tell(Kind::NotConverted, why.to_string()),
                     }
                 }
@@ -164,6 +222,7 @@ pub fn run(
                 let Some(new) = edits.apply(&text).filter(|_| !spans.is_empty()) else {
                     break;
                 };
+                open = pasted(open, named);
                 lines = moved(&text, &lines, &spans);
                 text = new;
                 changed = true;
@@ -178,6 +237,25 @@ pub fn run(
             }
         }
     }
+}
+
+/// `open` after each of `new` is in its place, with a length and a file, and those too.
+fn pasted(open: Vec<Pasted>, new: Vec<(Range<usize>, usize, PathBuf)>) -> Vec<Pasted> {
+    let after = |at: usize| {
+        let before = new.iter().filter(|(place, ..)| place.end <= at);
+        let (gone, come) = before.fold((0, 0), |(gone, come), (place, length, _)| {
+            (gone + place.len(), come + length)
+        });
+        (at - gone).saturating_add(come)
+    };
+    let moved = open
+        .into_iter()
+        .map(|(held, file)| (after(held.start)..after(held.end), file));
+    let own = new.iter().map(|(place, length, file)| {
+        let start = after(place.start);
+        (start..start + length, file.clone())
+    });
+    moved.chain(own).collect()
 }
 
 /// The features that `default` turns on in the package itself.
@@ -210,12 +288,14 @@ enum Shape {
 }
 
 struct Include {
-    place: std::ops::Range<usize>,
+    place: Range<usize>,
     line: usize,
     from: From,
     shape: Shape,
     /// The attributes of an item.
     attributes: String,
+    /// Whether a `cfg_attr` among them has a `cfg`.
+    maybe: bool,
     /// Whether it is in a `mod name { .. }`.
     inner: bool,
 }
@@ -224,6 +304,10 @@ const NO_CODE: &str = "what this includes is no code that can stand here";
 const FAR: &str =
     "what this includes names a file beside itself, which cannot be found from here: \
                    write its path from here";
+const BELOW: &str = "what this includes has a module whose own modules are in files, which are \
+                     looked for in another directory from here: declare that module here, with its \
+                     path";
+const MAYBE: &str = "a `cfg_attr` may leave out what this includes: write it as a `cfg`";
 
 impl Include {
     /// `code` as it can stand here. `from` is the directory it was in, as this file names it
@@ -236,7 +320,11 @@ impl Include {
                 if !file.attrs.is_empty() || file.shebang.is_some() {
                     return Err(NO_CODE);
                 }
+                if self.maybe {
+                    return Err(MAYBE);
+                }
                 let mut edits = Edits::default();
+                let mut modules = Vec::new();
                 for item in &file.items {
                     if !self.attributes.is_empty() {
                         let start = range(item).start;
@@ -245,7 +333,7 @@ impl Include {
                     if let syn::Item::Mod(module) = item {
                         if module.content.is_none() {
                             let from = from.filter(|_| !self.inner).ok_or(FAR)?;
-                            module_file(module, from, &mut edits)?;
+                            modules.extend(module_file(module, from, &mut edits)?);
                         }
                     }
                 }
@@ -255,6 +343,10 @@ impl Include {
                     return Err(FAR);
                 }
                 moved_names(code, from, &mut edits)?;
+                // Last: another text that is parsed ends the places in this one.
+                if modules.iter().any(|file| has_below(file)) {
+                    return Err(BELOW);
+                }
                 let code = edits.apply(code).ok_or(NO_CODE)?;
                 Ok(format!("{}\n", code.trim_end()))
             }
@@ -280,12 +372,13 @@ fn below(from: &str, path: &str) -> String {
     }
 }
 
-/// `mod name;` has its file where the code that is pasted was.
+/// `mod name;` has its file where the code that is pasted was. Gives a file whose own modules
+/// may be elsewhere.
 fn module_file(
     module: &syn::ItemMod,
     (from, on_disk): (&str, &Path),
     edits: &mut Edits,
-) -> Result<(), &'static str> {
+) -> Result<Option<PathBuf>, &'static str> {
     if tree::conditional_path(&module.attrs) {
         return Err(FAR);
     }
@@ -294,7 +387,7 @@ fn module_file(
             let path = tree::path_attribute(std::slice::from_ref(attribute)).ok_or(FAR)?;
             let new = format!("#[path = {:?}]", below(from, &path));
             edits.replace(range(attribute), new);
-            return Ok(());
+            return Ok(None);
         }
     }
     let name = module.ident.to_string();
@@ -305,7 +398,26 @@ fn module_file(
         .ok_or(FAR)?;
     let new = format!("#[path = {:?}]\n", below(from, file));
     edits.before(range(module).start, new);
-    Ok(())
+    // `gen/x/mod.rs` has its modules beside it.
+    Ok((*file == files[0]).then(|| on_disk.join(file)))
+}
+
+/// Whether `file` has modules in files that a `#[path]` to it would lead away from:
+/// those of `gen/x.rs` would be looked for in `gen`, not `gen/x`.
+fn has_below(file: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return true;
+    };
+    let Ok(file) = tree::parse(&text, syn::parse_file) else {
+        return true;
+    };
+    let mut deep = Deep(false);
+    deep.visit_file(&file);
+    deep.0
+        || file.items.iter().any(|item| {
+            matches!(item, syn::Item::Mod(module) if module.content.is_none()
+                && tree::path_attribute(&module.attrs).is_none())
+        })
 }
 
 /// Whether a `mod name;` is in a module or a function.
@@ -366,6 +478,15 @@ fn line_numbers(tokens: TokenStream, edits: &mut Edits) {
     }
 }
 
+/// Whether `cfg(..)` follows the condition.
+fn has_cfg(tokens: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    tokens.windows(2).any(|two| {
+        matches!(two, [TokenTree::Punct(mark), TokenTree::Ident(word)]
+            if mark.as_char() == ',' && word == "cfg")
+    })
+}
+
 struct Includes<'a> {
     text: &'a str,
     /// How many `mod name { .. }` are around.
@@ -374,12 +495,7 @@ struct Includes<'a> {
 }
 
 impl Includes<'_> {
-    fn add(
-        &mut self,
-        call: &syn::Macro,
-        place: std::ops::Range<usize>,
-        item: Option<&[syn::Attribute]>,
-    ) {
+    fn add(&mut self, call: &syn::Macro, place: Range<usize>, item: Option<&[syn::Attribute]>) {
         let shape = if call.path.is_ident("include") {
             if item.is_some() {
                 Shape::Items
@@ -400,6 +516,10 @@ impl Includes<'_> {
                 None => return,
             },
         };
+        let maybe = item.unwrap_or_default().iter().any(|one| {
+            one.path().is_ident("cfg_attr")
+                && matches!(&one.meta, syn::Meta::List(list) if has_cfg(list.tokens.clone()))
+        });
         let attributes = item.unwrap_or_default().iter();
         let attributes: Vec<&str> = attributes.map(|one| &self.text[range(one)]).collect();
         self.all.push(Include {
@@ -408,6 +528,7 @@ impl Includes<'_> {
             from,
             shape,
             attributes: attributes.join("\n"),
+            maybe,
             inner: self.inner > 0,
         });
     }

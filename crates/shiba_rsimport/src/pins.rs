@@ -2,8 +2,6 @@
 //! `select!` that borrows it, a timer is the time at which it ends, and a parameter that a
 //! loop borrows is boxed, for `selects.rs` to go on from.
 
-use std::collections::BTreeSet;
-
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::spanned::Spanned;
@@ -38,25 +36,24 @@ pub fn rewrite(
         kept.visit_file(file);
         kept.1
     };
-    let mut own = Own(BTreeSet::new());
-    own.visit_file(file);
     let mut pins = Pins {
         text,
         selects,
-        own: own.0,
         params: Vec::new(),
         timers,
         edits,
         out,
     };
     pins.visit_file(file);
+    // `selects.rs` tells of a `select!`.
+    let unsure = pins.selects.unsure.take().into_iter();
+    let unsure = unsure.filter(|(_, name, _)| name != "select");
+    (pins.out.differ).extend(unsure.map(|(at, _, text)| (at, text)));
 }
 
 struct Pins<'a, 'b> {
     text: &'a str,
     selects: Selects<'b>,
-    /// The functions of the file.
-    own: BTreeSet<String>,
     /// The parameters of the function whose own block is next.
     params: Vec<String>,
     /// Whether the file keeps a `Pin<Box<Sleep>>`.
@@ -89,15 +86,6 @@ impl<'ast> Visit<'ast> for Timers<'_, '_> {
     fn visit_type(&mut self, ty: &'ast Type) {
         self.1 |= is_timer(ty, self.0);
         visit::visit_type(self, ty);
-    }
-}
-
-/// The functions that the file defines.
-struct Own(BTreeSet<String>);
-impl<'ast> Visit<'ast> for Own {
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.0.insert(item.sig.ident.to_string());
-        visit::visit_item_fn(self, item);
     }
 }
 
@@ -155,10 +143,6 @@ impl Pins<'_, '_> {
             return None;
         };
         let path = &callee.path;
-        let own = path.get_ident().map(ToString::to_string);
-        if own.is_some_and(|name| self.own.contains(&name)) {
-            return None;
-        }
         let given = &self.text[range(call.args.first().filter(|_| call.args.len() == 1)?)];
         if self.selects.names(path, "sleep") {
             Some(format!("tokio::time::after({given})"))

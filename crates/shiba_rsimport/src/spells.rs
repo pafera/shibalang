@@ -35,6 +35,7 @@ pub fn rewrite(
                 n => format!("async_{n}"),
             })
             .find(|name| !taken.contains(name));
+        texts(file.to_token_stream(), &mut raw);
         for place in raw {
             edits.replace(place, name.clone().unwrap_or_default());
             count(&mut out.counts, RULE, 1);
@@ -96,6 +97,48 @@ fn raws(tokens: TokenStream, found: &mut Vec<std::ops::Range<usize>>) -> bool {
             || matches!(&token, TokenTree::Ident(word) if word == "fn" || word == "mod");
     }
     true
+}
+
+/// The places of `async` in the `{async}` of format strings.
+fn texts(tokens: TokenStream, found: &mut Vec<std::ops::Range<usize>>) {
+    const AT: [(&str, usize); 8] = [
+        ("format", 0),
+        ("print", 0),
+        ("println", 0),
+        ("eprint", 0),
+        ("eprintln", 0),
+        ("panic", 0),
+        ("write", 1),
+        ("writeln", 1),
+    ];
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        let TokenTree::Group(group) = token else {
+            continue;
+        };
+        texts(group.stream(), found);
+        let [.., TokenTree::Ident(name), TokenTree::Punct(mark)] = &tokens[..at] else {
+            continue;
+        };
+        let Some((_, comma)) = AT.iter().find(|(known, _)| name == known) else {
+            continue;
+        };
+        let given: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut parts =
+            given.split(|token| matches!(token, TokenTree::Punct(mark) if mark.as_char() == ','));
+        if let (true, Some([TokenTree::Literal(text), ..])) =
+            (mark.as_char() == '!', parts.nth(*comma))
+        {
+            let start = text.span().byte_range().start;
+            let text = text.to_string();
+            for (at, _) in text.match_indices("{async") {
+                let braces = text[..at].chars().rev().take_while(|c| *c == '{').count();
+                if braces % 2 == 0 && text[at + 6..].starts_with(['}', ':']) {
+                    found.push(start + at + 1..start + at + 6);
+                }
+            }
+        }
+    }
 }
 
 struct Spells<'a> {

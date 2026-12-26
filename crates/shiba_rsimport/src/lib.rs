@@ -6,6 +6,7 @@ mod anyhow;
 mod axum;
 mod behaviour;
 mod blocks;
+mod bound;
 mod bounds;
 mod builds;
 mod calls;
@@ -59,7 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
-pub use builds::{BuildScript, Builder};
+pub use builds::{BuildScript, Builder, Built};
 pub use cargo::Unmapped;
 pub use comments::code_only;
 pub use deps::{table, Changed, Entry};

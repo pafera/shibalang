@@ -1,7 +1,7 @@
 //! A program with `tokio`, `tokio-util` and `tokio-stream` prints after import what it
 //! printed in Rust: `main.txt` is the output of the Rust program with those crates.
 
-use crate::import::{import, shibac, tree};
+use crate::import::{findings, has, import, shibac, tree};
 
 const MANIFEST: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
                         [dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\n\
@@ -69,6 +69,41 @@ fn futures_that_are_given_pinned_or_change_things() {
     assert_eq!(code, 0, "{all}");
     let wanted = include_str!("import_fixtures/waits/main.txt");
     assert!(all.starts_with(wanted), "{all}");
+}
+
+/// R27: a name that the file has twice is not taken for tokio's, and `PORT.md` says so.
+#[test]
+fn a_sleep_that_hides_that_of_tokio_is_itself() {
+    let clock = "    pub async fn sleep(d: std::time::Duration) {\n        println!(\"own sleep\");\n        \
+                 tokio::time::sleep(d).await;\n        println!(\"own done\");\n    }\n";
+    let nap = "let nap = sleep(Duration::from_millis(5));\n    tokio::pin!(nap);\n    loop {\n        \
+               tokio::select! {\n            _ = &mut nap => { println!(\"nap\"); break; }\n            \
+               _ = tokio::time::sleep(Duration::from_secs(9)) => println!(\"late\"),\n        }\n    }";
+    let used =
+        "use tokio::time::sleep;\nasync fn other() { sleep(Duration::from_millis(1)).await; }\n";
+    for code in [
+        format!("{used}async fn run() {{\n    use crate::clock::sleep;\n    {nap}\n}}\n"),
+        format!("{used}async fn run() {{\n    use crate::clock::*;\n    {nap}\n}}\n"),
+        format!(
+            "{used}async fn run() {{\n    let sleep = |d: Duration| clock::sleep(d);\n    {nap}\n}}\n"
+        ),
+        format!(
+            "{used}mod inner {{\n    use std::time::Duration;\n    use crate::clock::sleep;\n    \
+             pub async fn run() {{\n    {nap}\n}}\n}}\nuse inner::run;\n"
+        ),
+    ] {
+        let source = format!(
+            "use std::time::Duration;\nmod clock {{\n{clock}}}\n{code}#[tokio::main]\nasync fn main() {{\n    \
+             other().await;\n    run().await;\n}}\n"
+        );
+        let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", &source)]);
+        let (data, files) = import(&dir);
+        let text = &files["src/main.shiba"];
+        has(&findings(&data), "the file has more than one `sleep`");
+        let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        assert_eq!(code, 0, "{all}\n{text}");
+        assert!(all.starts_with("own sleep\nown done\nnap\n"), "{all}\n{text}");
+    }
 }
 
 /// A closure that gives a `sleep` sleeps when called, and its `.await` goes.

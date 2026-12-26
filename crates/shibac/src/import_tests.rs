@@ -108,7 +108,7 @@ pub fn run(
                     (!dir.starts_with(source)).then_some(dir)
                 };
                 let outside: Vec<PathBuf> = imported.packages.iter().filter_map(near).collect();
-                let (copy, git) = copied(source, with, &outside, &at.join("src"))?;
+                let (copy, git) = copied(source, false, with, &outside, &at.join("src"))?;
                 let (mut above, mut bad) = (Vec::new(), Vec::new());
                 for dir in [&at, dest.parent().unwrap_or(dest)] {
                     let fits = std::env::join_paths([dir]).is_ok();
@@ -1352,9 +1352,11 @@ const CONFIG: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
 /// Copy the project below `to`, and the crates `outside` it that it uses, beside links to
 /// the rest of what `with` names, so that relative paths still lead there. Returns the
-/// project's copy, and whether git would find a repository from the original.
+/// project's copy, and whether git would find a repository from the original. With `small`,
+/// a project that is too big is not copied.
 pub fn copied(
     source: &Path,
+    small: bool,
     with: &[PathBuf],
     outside: &[PathBuf],
     to: &Path,
@@ -1403,6 +1405,7 @@ pub fn copied(
     let mut linked = whole.clone();
     let mut room = Room {
         own: parent(to),
+        small,
         link: None,
         git: source.ancestors().any(|dir| dir.join(".git").exists()),
         files: 0,
@@ -1551,11 +1554,15 @@ fn rooted(text: &str, dir: &Path) -> Option<String> {
 
 /// The most that is copied from outside the project by links, and beside them: files and bytes.
 const MOST: (usize, u64) = (100_000, 1 << 30);
+/// The same with the project itself, for a build script.
+const MOST_OWN: (usize, u64) = (200_000, 4 << 30);
 
 /// What was copied from there.
 struct Room {
     /// The temporary directory, which is not copied.
     own: PathBuf,
+    /// Whether the project's own files count too.
+    small: bool,
     /// The link that was followed to here.
     link: Option<PathBuf>,
     /// Whether a `.git` was left out.
@@ -1568,7 +1575,15 @@ impl Room {
     fn take(&mut self, file: &Path) -> Result<(), String> {
         self.files += 1;
         self.bytes += fs::metadata(file).map_or(0, |about| about.len());
-        if self.files > MOST.0 || self.bytes > MOST.1 {
+        let most = if self.small { MOST_OWN } else { MOST };
+        if self.files > most.0 || self.bytes > most.1 {
+            if self.small && self.link.is_none() {
+                return Err(format!(
+                    "the project is too big to copy: more than {} files or {} MiB",
+                    most.0,
+                    most.1 >> 20
+                ));
+            }
             let link = self.link.as_deref().unwrap_or(file);
             return Err(format!(
                 "there is too much to copy outside the project, at `{}`",
@@ -1612,7 +1627,7 @@ fn duplicate(
                 duplicate(&path, &new, whole, room)?;
             }
         } else if kind.is_file() {
-            if room.link.is_some() {
+            if room.small || room.link.is_some() {
                 room.take(&path)?;
             }
             fs::copy(&path, &new).map_err(|why| show(&path, why))?;

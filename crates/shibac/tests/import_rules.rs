@@ -2213,6 +2213,120 @@ fn main() {
     );
 }
 
+/// R48: a file's modules are beside it in Rust, and not where a `#[path]` would look.
+#[test]
+fn an_included_module_with_modules_of_its_own_is_left() {
+    let dir = tree(&[
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"gen/more.in\");\nfn main() { x::y::f(); }\n",
+        ),
+        ("rs/src/gen/more.in", "mod x;\n"),
+        ("rs/src/gen/x.rs", "pub mod y;\n"),
+        ("rs/src/gen/x/y.rs", "pub fn f() { println!(\"right\"); }\n"),
+        ("rs/src/gen/y.rs", "pub fn f() { println!(\"wrong\"); }\n"),
+    ]);
+    let (data, files) = import(&dir);
+    has(
+        &findings(&data),
+        "main.rs:1 what this includes has a module whose own modules",
+    );
+    assert!(!files["src/main.shiba"].contains("mod x"));
+}
+
+/// R48: files that include themselves, or each other very often, end.
+#[test]
+fn includes_without_end_are_left() {
+    let mut wide = vec![
+        MANIFEST,
+        (
+            "rs/src/main.rs",
+            "include!(\"0.in\");\ninclude!(\"wide0.in\");\nfn main() {}\n",
+        ),
+        (
+            "rs/src/0.in",
+            "include!(\"0.in\");\ninclude!(\"0.in\");\nfn zero() {}\n",
+        ),
+    ];
+    let names: Vec<(String, String)> = (0..14)
+        .map(|n| {
+            let next = format!("include!(\"wide{}.in\");\n", n + 1);
+            (format!("rs/src/wide{n}.in"), next.repeat(2))
+        })
+        .collect();
+    wide.extend(
+        names
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str())),
+    );
+    wide.push(("rs/src/wide14.in", "struct Many;\n"));
+    let dir = tree(&wide);
+    let (code, _, all) = shibac(dir.path(), &["import", "--no-check", "rs", "out"]);
+    assert_eq!(code, 0, "{all}");
+    let read = |name: &str| std::fs::read_to_string(dir.path().join("out").join(name)).expect(name);
+    let (text, port) = (read("src/main.shiba"), read("PORT.md"));
+    assert_eq!(text.matches("fn zero").count(), 1);
+    assert!(text.lines().count() < 3000, "{}", text.lines().count());
+    assert!(port.contains("is a file that this is in"), "{port}");
+    assert!(port.contains("too much code is included here"), "{port}");
+}
+
+/// R48: a build script runs in a copy; what it writes names the project itself, or is left.
+#[test]
+fn a_build_script_in_a_copy_names_the_project() {
+    let script = r#"use std::{env, fs, path::Path};
+fn main() {
+    let out = env::var("OUT_DIR").unwrap();
+    let own = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let real = fs::canonicalize(&own).unwrap();
+    let text = format!("pub const A: &str = {:?};\npub const B: &str = {:?};\n", own + "/assets", real);
+    fs::write(Path::new(&out).join("paths.rs"), text).unwrap();
+    fs::write(Path::new(&out).join("gone.rs"), format!("pub const C: &str = {out:?};\n")).unwrap();
+}
+"#;
+    let dir = tree(&[
+        MANIFEST,
+        ("rs/.git/HEAD", "ref: refs/heads/main\n"),
+        ("rs/build.rs", script),
+        (
+            "rs/src/main.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/paths.rs\"));\n\
+             include!(concat!(env!(\"OUT_DIR\"), \"/gone.rs\"));\nfn main() { println!(\"{A} {B}\"); }\n",
+        ),
+    ]);
+    let port = |out: &str| {
+        let (code, _, all) = shibac(
+            dir.path(),
+            &["import", "--no-check", "--run-macros", "rs", out],
+        );
+        assert_eq!(code, 0, "{all}");
+        let read =
+            |name: &str| std::fs::read_to_string(dir.path().join(out).join(name)).expect(name);
+        (read("src/main.shiba"), read("PORT.md"))
+    };
+    let (text, said) = port("out");
+    let real = dir.path().join("rs").canonicalize().expect("rs");
+    let real = real.to_string_lossy().replace(r"\\?\", "");
+    assert!(
+        text.contains(&format!("{:?}", format!("{real}/assets"))),
+        "{text}"
+    );
+    assert!(text.contains(&format!("{real:?}")), "{text}");
+    assert!(!text.contains("shibac-build-"), "{text}");
+    assert!(
+        said.contains("writes in `gone.rs` the path of a directory"),
+        "{said}"
+    );
+    assert!(said.contains("without `.git`, `target`"), "{said}");
+
+    // Too big to copy; the file takes no room.
+    let big = std::fs::File::create(dir.path().join("rs/big.bin")).expect("big.bin");
+    big.set_len((4 << 30) + 1).expect("set_len");
+    let (_, said) = port("big");
+    assert!(said.contains("the project is too big to copy"), "{said}");
+}
+
 /// R48: code outside the project is not pasted, and the report says what would.
 #[test]
 fn an_include_outside_the_project_is_named() {
@@ -2245,6 +2359,7 @@ fn main() {
     let r#async = 2;
     println!("{} {}", async_, r#async);
     println!("{async_}");
+    println!("{async} {{async}} {async:>3} {}", "{async}");
 }
 "#,
     );
