@@ -1476,6 +1476,13 @@ impl Display for Displayed<'_> {
     }
 }
 
+// Quoted, as the path itself is.
+impl Debug for Displayed<'_> {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&std::fmt::debug_text(self.text))
+    }
+}
+
 impl Display for Path<'_> {
     fn fmt(&self, formatter: &mut Formatter) {
         formatter.pad(self.text)
@@ -1630,6 +1637,24 @@ impl AsPath for &&PathBuf {
     }
 }
 
+impl AsPath for &&Path<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl AsPath for Component<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl AsPath for &Component<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
 impl AsPath for OsStr<'_> {
     fn as_path(&self) -> Path {
         // A path is text, so a name that is not UTF-8 has none to lend.
@@ -1770,6 +1795,10 @@ impl PathBuf {
     /// The path as the name the operating system takes, bytes intact.
     pub fn as_os_str(&self) -> OsStr {
         OsStr::from_bytes(AsPath::path_bytes(self))
+    }
+    /// The path again, as `Path::to_path_buf`.
+    pub fn to_path_buf(&self) -> PathBuf {
+        self.clone()
     }
     /// The path's bytes as an owned name.
     pub fn into_os_string(self) -> OsString {

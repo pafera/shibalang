@@ -1497,6 +1497,56 @@ pub fn stderr_fd() -> i32 {
     2
 }
 
+/// Whether a descriptor is a terminal. A program that has none asks
+/// `stdin_is_terminal` and its like.
+pub trait IsTerminal {
+    fn is_terminal(&self) -> bool
+}
+
+impl<T> IsTerminal for T where T: AsFd {
+    fn is_terminal(&self) -> bool {
+        unsafe {
+            shiba_rt_isatty(self.raw_fd())
+        } == 1
+    }
+}
+
+impl AsFd for Stdin {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for StdinLock {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for Stdout {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for StdoutLock {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for Stderr {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl AsFd for StderrLock {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
 /// Write `text` to `fd`, ignoring failure: a closed pipe (`EPIPE`), a full
 /// disk or a short write is invisible here, which is what `print`/`println`
 /// do (SPEC: `SIGPIPE` is ignored, so they carry on). To see the failure use
@@ -1651,13 +1701,13 @@ pub fn pipe() -> Result<(PipeReader, PipeWriter), Error> {
 }
 
 // ---- redirecting a descriptor --------------------------------------------------
-/// A type that owns an open file descriptor.
+/// A type that has an open file descriptor. `std::os::fd::AsRawFd` gives it as Rust names it.
 ///
 /// Declared here rather than importing `std::fs` so a program that never touches
 /// the file system does not load it: `io` is loaded by nearly every program, and
 /// `fs` pulls in `process` and `thread` with it.
 pub trait AsFd {
-    /// The descriptor this owns, which it closes when dropped.
+    /// The descriptor, which stays this value's.
     fn raw_fd(&self) -> i32
 }
 

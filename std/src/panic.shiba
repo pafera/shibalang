@@ -395,6 +395,8 @@ pub struct PanicHookInfo<'a> {
     code: &'a str
     message: &'a str
     location: PanicLocation<'a>
+    /// What `payload` gives, made when it is first asked for.
+    payload: OnceLock<Panic>
 }
 
 /// Rust's older name for `PanicHookInfo`.
@@ -404,6 +406,10 @@ impl<'a> PanicHookInfo<'a> {
     /// The panic's message: Rust's `payload_as_str`.
     pub fn payload_as_str(&self) -> Option<&str> {
         Some(self.message)
+    }
+    /// The panic as a value: `payload().downcast_ref::<&str>()` is its message.
+    pub fn payload(&self) -> &Panic {
+        self.payload.get_or_init(fn() { Panic::new(self.code, self.message) })
     }
     /// The panic's message.
     pub fn message(&self) -> &str {
@@ -565,6 +571,7 @@ extern "c" fn shiba_std_panic_hook(
         code: raw_text(code, code_len),
         message: raw_text(message, message_len),
         location: PanicLocation { file: raw_text(file, file_len), line, col },
+        payload: OnceLock::new(),
     }
     // Counted in `RUNNING` before the block is read, so `swap_hook` cannot
     // free it under the call; while a swap holds the lock, wait for it.

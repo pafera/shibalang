@@ -9,7 +9,11 @@ use std::io::Read
 use std::io::Seek
 use std::io::SeekFrom
 use std::io::Write
+use std::mem
 use std::ops::Drop
+use std::os::fd::FromRawFd
+use std::os::fd::IntoRawFd
+use std::os::fd::OwnedFd
 use std::path::AsPath
 use std::path::Path
 use std::path::PathBuf
@@ -580,6 +584,34 @@ impl Drop for File {
 impl io::AsFd for File {
     fn raw_fd(&self) -> i32 {
         self.fd
+    }
+}
+
+impl FromRawFd for File {
+    unsafe fn from_raw_fd(fd: i32) -> File {
+        File { fd }
+    }
+}
+
+impl IntoRawFd for File {
+    fn into_raw_fd(self) -> i32 {
+        let fd = self.fd
+        mem::forget(self)
+        fd
+    }
+}
+
+impl From<OwnedFd> for File {
+    fn from(fd: OwnedFd) -> File {
+        File { fd: fd.into_raw_fd() }
+    }
+}
+
+impl From<File> for OwnedFd {
+    fn from(file: File) -> OwnedFd {
+        unsafe {
+            OwnedFd::from_raw_fd(file.into_raw_fd())
+        }
     }
 }
 
@@ -1368,6 +1400,22 @@ impl Metadata {
     /// `modified` in whole seconds since the epoch, as `st_mtime` gives it.
     pub fn mtime(&self) -> i64 {
         self.modified_seconds
+    }
+    /// `accessed` in whole seconds since the epoch, as `st_atime` gives it.
+    pub fn atime(&self) -> i64 {
+        self.accessed_seconds
+    }
+    /// The nanoseconds of `changed` after `ctime`.
+    pub fn ctime_nsec(&self) -> i64 {
+        self.changed_nanos as i64
+    }
+    /// The nanoseconds of `modified` after `mtime`.
+    pub fn mtime_nsec(&self) -> i64 {
+        self.modified_nanos as i64
+    }
+    /// The nanoseconds of `accessed` after `atime`.
+    pub fn atime_nsec(&self) -> i64 {
+        self.accessed_nanos as i64
     }
     /// When the path was created, where the platform records that.
     pub fn created(&self) -> Option<SystemTime> {

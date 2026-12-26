@@ -1,0 +1,36 @@
+// `std::os::unix::ffi`, as Rust spells it. The methods are inherent on `OsStr`
+// and `OsString` too, so importing a trait is harmless.
+use std::ffi::OsStr
+use std::ffi::OsString
+
+/// `OsStr::from_bytes` and `as_bytes`.
+#[not_prelude]
+pub trait OsStrExt<'a> {
+    fn from_bytes(bytes: &'a [u8]) -> Self
+    fn as_bytes(&self) -> &'a [u8]
+}
+
+impl<'a> OsStrExt<'a> for OsStr<'a> {
+    fn from_bytes(bytes: &'a [u8]) -> OsStr<'a> {
+        OsStr::from_bytes(bytes)
+    }
+    fn as_bytes(&self) -> &'a [u8] {
+        OsStr::as_bytes(self)
+    }
+}
+
+/// `OsString::from_vec` and `into_vec`.
+#[not_prelude]
+pub trait OsStringExt {
+    fn from_vec(bytes: Vec<u8>) -> Self
+    fn into_vec(self) -> Vec<u8>
+}
+
+impl OsStringExt for OsString {
+    fn from_vec(bytes: Vec<u8>) -> OsString {
+        OsString::from_vec(bytes)
+    }
+    fn into_vec(self) -> Vec<u8> {
+        OsString::into_vec(self)
+    }
+}

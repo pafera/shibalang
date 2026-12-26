@@ -5,6 +5,7 @@ use std::cmp::Ordering
 use std::cmp::PartialEq
 use std::cmp::PartialOrd
 use std::collections::TryReserveError
+use std::convert::AsBytes
 use std::convert::AsRef
 use std::fmt::Debug
 use std::fmt::Formatter
@@ -104,10 +105,10 @@ impl CStr {
 pub struct CString { bytes: Vec<u8> }
 
 impl CString {
-    /// Copy `text` and add a NUL terminator; `InvalidInput` when `text`
+    /// Copy `text`, a string or bytes, and add a NUL terminator; `InvalidInput` when `text`
     /// holds a NUL.
-    pub fn new(text: &str) -> Result<CString, io::Error> {
-        CString::from_bytes(text.as_bytes())
+    pub fn new<T>(text: T) -> Result<CString, io::Error> where T: AsBytes {
+        CString::from_bytes(text.byte_slice())
     }
     /// Copy `bytes`, which need not be UTF-8, and add a NUL terminator;
     /// `InvalidInput` when `bytes` holds a NUL.
@@ -509,6 +510,18 @@ impl OsString {
     pub fn display(&self) -> OsDisplay {
         OsDisplay { bytes: &self.bytes }
     }
+    /// How many bytes the name has.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    /// Whether the name has no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+    /// The name again, as `OsStr::to_os_string`.
+    pub fn to_os_string(&self) -> OsString {
+        self.clone()
+    }
     /// A borrowed view of the name.
     pub fn as_os_str(&self) -> OsStr {
         OsStr::from_bytes(self.bytes.as_slice())
@@ -541,6 +554,13 @@ impl OsString {
     /// A name that owns the bytes of `bytes`.
     pub fn from_vec(bytes: Vec<u8>) -> OsString {
         OsString { bytes }
+    }
+}
+
+impl str {
+    /// The text as an owned name: what `Path::file_name` gives is text here.
+    pub fn to_os_string(&self) -> OsString {
+        OsString::from_bytes(self.as_bytes())
     }
 }
 

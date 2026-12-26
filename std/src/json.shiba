@@ -46,9 +46,11 @@ use std::panic
 use std::panic::AssertUnwindSafe
 use std::path::Path
 use std::path::PathBuf
+use std::rc::Rc
 use std::result::Result
 use std::str::FromStr
 use std::string::String
+use std::sync::Arc
 use std::thread::LocalKey
 use std::vec::Vec
 
@@ -354,6 +356,14 @@ impl Object {
         Object {
             keys: Vec::new(),
             values: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+    /// An empty object with room for `count` members.
+    pub fn with_capacity(count: usize) -> Object {
+        Object {
+            keys: Vec::with_capacity(count),
+            values: Vec::with_capacity(count),
             slots: Vec::new(),
         }
     }
@@ -847,6 +857,20 @@ pub struct JsonError {
     message: String
     line: usize
     column: usize
+    category: Category
+}
+
+/// What kind of error a `JsonError` is, as `serde_json`'s `Category`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Category {
+    /// The reader or writer failed.
+    Io
+    /// The text is not JSON.
+    Syntax
+    /// The JSON does not fit the type.
+    Data
+    /// The text ends too early.
+    Eof
 }
 
 impl JsonError {
@@ -856,7 +880,33 @@ impl JsonError {
             message: message.to_string(),
             line: 0,
             column: 0,
+            category: Category::Data,
         }
+    }
+    fn io(error: std::io::Error) -> JsonError {
+        let mut out = JsonError::custom(error)
+        out.category = Category::Io
+        out
+    }
+    /// What kind of error it is.
+    pub fn classify(&self) -> Category {
+        self.category
+    }
+    /// Whether the reader or writer failed.
+    pub fn is_io(&self) -> bool {
+        self.category == Category::Io
+    }
+    /// Whether the text is not JSON.
+    pub fn is_syntax(&self) -> bool {
+        self.category == Category::Syntax
+    }
+    /// Whether the JSON does not fit the type.
+    pub fn is_data(&self) -> bool {
+        self.category == Category::Data
+    }
+    /// Whether the text ends too early.
+    pub fn is_eof(&self) -> bool {
+        self.category == Category::Eof
     }
     /// What was wrong.
     pub fn message(&self) -> &str {
@@ -2452,6 +2502,7 @@ impl JsonError {
             message: String::from(message),
             line: 0,
             column: 0,
+            category: Category::Data,
         }
     }
     /// `inner` named by the field it came from; a nested field path joins, as
@@ -2482,6 +2533,7 @@ impl JsonError {
             message: merged,
             line: inner.line,
             column: inner.column,
+            category: inner.category,
         }
     }
 }
@@ -4518,6 +4570,118 @@ impl<T> Deserialize for Box<T> where T: Deserialize {
     }
 }
 
+impl<V> Serialize for Map<PathBuf, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(key.to_string_lossy(), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for Map<PathBuf, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Map<PathBuf, V>, JsonError> {
+        let mut out: Map<PathBuf, V> = Map::new()
+        if !read_members(
+            input,
+            fn(key: String, value: V) { out.insert(PathBuf::from(key), value) },
+        )? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
+    fn from_json(value: &Value) -> Result<Map<PathBuf, V>, JsonError> {
+        let read: Map<String, V> = Deserialize::from_json(value)?
+        Ok(
+            read.into_iter().map(
+                fn(item) {
+                    let (key, value) = item
+                    (PathBuf::from(key), value)
+                },
+            ).collect(),
+        )
+    }
+}
+
+impl<V> Serialize for BTreeMap<PathBuf, V> where V: Serialize {
+    fn to_json(&self) -> Value {
+        let mut members = Object::new()
+        for (key, value) in self.iter() {
+            members.insert(key.to_string_lossy(), value.to_json())
+        }
+        Value::Object(members)
+    }
+}
+
+impl<V> Deserialize for BTreeMap<PathBuf, V> where V: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<BTreeMap<PathBuf, V>, JsonError> {
+        let mut out: BTreeMap<PathBuf, V> = BTreeMap::new()
+        if !read_members(
+            input,
+            fn(key: String, value: V) { out.insert(PathBuf::from(key), value) },
+        )? {
+            return read_leaf(input)
+        }
+        Ok(out)
+    }
+    fn from_json(value: &Value) -> Result<BTreeMap<PathBuf, V>, JsonError> {
+        let read: BTreeMap<String, V> = Deserialize::from_json(value)?
+        Ok(
+            read.into_iter().map(
+                fn(item) {
+                    let (key, value) = item
+                    (PathBuf::from(key), value)
+                },
+            ).collect(),
+        )
+    }
+}
+
+impl<T> Serialize for Arc<T> where T: ?Sized + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
+/// As serde with its feature `rc`: each value read is a new one, shared with none.
+impl<T> Deserialize for Arc<T> where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Arc<T>, JsonError> {
+        Ok(Arc::new(input.read()?))
+    }
+    fn __json_missing() -> Option<Arc<T>> {
+        T::__json_missing().map(fn(value) { Arc::new(value) })
+    }
+    fn from_json(value: &Value) -> Result<Arc<T>, JsonError> {
+        Ok(Arc::new(Deserialize::from_json(value)?))
+    }
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        T::__json_keys()
+    }
+}
+
+impl<T> Serialize for Rc<T> where T: ?Sized + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
+/// As serde with its feature `rc`: each value read is a new one, shared with none.
+impl<T> Deserialize for Rc<T> where T: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Rc<T>, JsonError> {
+        Ok(Rc::new(input.read()?))
+    }
+    fn __json_missing() -> Option<Rc<T>> {
+        T::__json_missing().map(fn(value) { Rc::new(value) })
+    }
+    fn from_json(value: &Value) -> Result<Rc<T>, JsonError> {
+        Ok(Rc::new(Deserialize::from_json(value)?))
+    }
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        T::__json_keys()
+    }
+}
+
 /// Element `at` of `items`; an error is told to be there.
 fn item<T>(items: &[Value], at: usize) -> Result<T, JsonError> where T: Deserialize {
     Deserialize::from_json(&items[at]).map_err(fn(e) { JsonError::at(&format("[{at}]"), e) })
@@ -5174,6 +5338,11 @@ impl<'a> Parser<'a> {
             message: String::from(message),
             line,
             column: end - start,
+            category: if message.starts_with("EOF") {
+                Category::Eof
+            } else {
+                Category::Syntax
+            },
         }
     }
     /// An error at the bytes consumed so far.
@@ -6138,7 +6307,7 @@ impl<'a, T> Iterator for StreamDeserializer<'a, T> where T: Deserialize {
 pub fn from_reader<R, T>(reader: R) -> Result<T, JsonError> where R: Read, T: Deserialize {
     let mut reader = reader
     let mut bytes = Vec::new()
-    reader.read_to_end(&mut bytes).map_err(JsonError::custom)?
+    reader.read_to_end(&mut bytes).map_err(JsonError::io)?
     from_slice(&bytes)
 }
 
@@ -6146,14 +6315,14 @@ pub fn from_reader<R, T>(reader: R) -> Result<T, JsonError> where R: Read, T: De
 pub fn to_writer<W, T>(writer: W, value: &T) -> Result<(), JsonError> where W: Write,
     T: ?Sized + Serialize {
     let mut writer = writer
-    writer.write_all(to_string(value).as_bytes()).map_err(JsonError::custom)
+    writer.write_all(to_string(value).as_bytes()).map_err(JsonError::io)
 }
 
 /// Write `value` to `writer` as JSON on several lines.
 pub fn to_writer_pretty<W, T>(writer: W, value: &T) -> Result<(), JsonError> where W: Write,
     T: ?Sized + Serialize {
     let mut writer = writer
-    writer.write_all(to_string_pretty(value).as_bytes()).map_err(JsonError::custom)
+    writer.write_all(to_string_pretty(value).as_bytes()).map_err(JsonError::io)
 }
 
 /// `#[json(with = "std::json::via_i64")]`: an integer field read through `as_i64`.

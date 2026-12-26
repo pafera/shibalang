@@ -8727,3 +8727,120 @@ fn a_process_lock_is_read_by_many_and_held_by_one() {
     let _one = LOCK.read()
     let _two = LOCK.read()
 }
+
+#[cfg(unix)]
+#[test]
+fn a_descriptor_changes_owner() {
+    use std::io::{IsTerminal, Read}
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd}
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("file")
+    std::fs::write(&path, "hello").unwrap()
+    let file = std::fs::File::open(&path).unwrap()
+    assert_eq(file.as_raw_fd(), file.fd())
+    assert(!file.is_terminal())
+    let fd = file.into_raw_fd()
+    let owned = unsafe {
+        OwnedFd::from_raw_fd(fd)
+    }
+    assert_eq(owned.as_raw_fd(), fd)
+    let mut file = std::fs::File::from(owned)
+    let mut text = String::new()
+    assert_eq(file.read_to_string(&mut text).unwrap(), 5)
+    assert_eq(text, "hello")
+    let owned: OwnedFd = file.into()
+    drop(owned)
+    // Closed exactly once: a new file takes the lowest free descriptor.
+    assert_eq(std::fs::File::open(&path).unwrap().fd(), fd)
+}
+
+#[cfg(unix)]
+#[test]
+fn names_have_the_methods_of_rust() {
+    use std::ffi::{CString, OsStr, OsString}
+    let name: OsString = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
+        b"a\xff",
+    ).to_os_string()
+    assert_eq(name.len(), 2)
+    assert(!name.is_empty())
+    assert(OsString::new().is_empty())
+    assert_eq(name.to_os_string(), name)
+    assert_eq("ab".to_os_string(), OsString::from("ab"))
+    assert_eq(CString::new(name.as_bytes()).unwrap().as_bytes(), b"a\xff")
+    assert_eq(CString::new("ab").unwrap().as_bytes(), b"ab")
+    assert(CString::new(b"a\0").is_err())
+}
+
+#[test]
+fn components_and_borrowed_paths_join() {
+    let mut whole = PathBuf::new()
+    for part in Path::new("/a/b c").components() {
+        whole.push(part)
+    }
+    assert_eq(whole, PathBuf::from("/a/b c"))
+    assert_eq(whole.to_path_buf(), whole)
+    assert_eq(format("{:?} {}", whole.display(), whole.display()), "\"/a/b c\" /a/b c")
+    let ends = [Path::new("x"), Path::new("b c")]
+    assert(ends.iter().any(fn(end) { whole.ends_with(end) }))
+}
+
+#[test]
+fn metadata_tells_nanoseconds() {
+    let dir = std::fs::TempDir::new().unwrap()
+    let known = std::fs::metadata(dir.path()).unwrap()
+    let since = known.modified().duration_since(std::time::UNIX_EPOCH).unwrap()
+    assert_eq(known.mtime(), since.as_secs() as i64)
+    assert_eq(known.mtime_nsec(), since.subsec_nanos() as i64)
+    let since = known.accessed().duration_since(std::time::UNIX_EPOCH).unwrap()
+    assert_eq(known.atime(), since.as_secs() as i64)
+    assert_eq(known.atime_nsec(), since.subsec_nanos() as i64)
+    assert(known.ctime_nsec() < 1_000_000_000)
+}
+
+#[test]
+fn json_errors_are_classified() {
+    use std::json::Category
+    let kind = fn(text: &str) { std::json::from_str::<Vec<i32>>(text).unwrap_err().classify() }
+    assert_eq(kind("[1,"), Category::Eof)
+    assert_eq(kind(""), Category::Eof)
+    assert_eq(kind("[1,x]"), Category::Syntax)
+    assert_eq(kind("[1] 2"), Category::Syntax)
+    assert_eq(kind("[\"x\"]"), Category::Data)
+    assert(std::json::from_str::<std::json::Value>("\"ab").unwrap_err().is_eof())
+}
+
+#[test]
+fn json_maps_have_paths_for_keys_and_shared_values() {
+    use std::rc::Rc
+    use std::sync::Arc
+    let text = "{\"/a\":[1],\"b\":[]}"
+    let map: Map<PathBuf, Arc<Vec<i32>>> = std::json::from_str(text).unwrap()
+    assert_eq(map.get(&PathBuf::from("/a")).unwrap().len(), 1)
+    let tree: BTreeMap<PathBuf, Rc<Vec<i32>>> = std::json::from_value(
+        &std::json::from_str(text).unwrap(),
+    ).unwrap()
+    assert_eq(std::json::to_string(&tree), text)
+    assert_eq(std::json::Object::with_capacity(9).len(), 0)
+}
+
+#[test]
+fn a_hook_is_given_the_payload() {
+    use std::panic
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new())
+    let old = panic::take_hook()
+    panic::set_hook(
+        Box::new(
+            fn(info: &panic::PanicHookInfo) {
+                let text: &str = if let Some(text) = info.payload().downcast_ref::<&'static str>() {
+                    text
+                } else {
+                    "none"
+                }
+                SEEN.lock().push(text.to_string())
+            },
+        ),
+    )
+    let _ = panic::catch_unwind(fn() { std::panic::panic("boo") })
+    panic::set_hook(old)
+    assert(SEEN.lock().iter().any(fn(text) { text == "boo" }))
+}

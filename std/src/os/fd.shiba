@@ -1,0 +1,78 @@
+// `std::os::fd`, as Rust spells it: descriptors as plain numbers.
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::io::AsFd
+use std::mem
+
+extern "c" {
+    /// Close the file descriptor `fd`.
+    fn shiba_rt_close(fd: i32)
+}
+
+/// The number of an open file.
+pub type RawFd = i32
+
+/// A value that has a descriptor and keeps it.
+#[not_prelude]
+pub trait AsRawFd {
+    /// The descriptor, which stays this value's.
+    fn as_raw_fd(&self) -> i32
+}
+
+impl<T> AsRawFd for T where T: AsFd {
+    fn as_raw_fd(&self) -> i32 {
+        self.raw_fd()
+    }
+}
+
+/// A value that can be made of a descriptor.
+#[not_prelude]
+pub trait FromRawFd {
+    /// The value that owns `fd` from now on: `fd` must be open, of the right
+    /// kind and owned by nothing else.
+    unsafe fn from_raw_fd(fd: i32) -> Self
+}
+
+/// A value that can give its descriptor away.
+#[not_prelude]
+pub trait IntoRawFd {
+    /// The descriptor, which the caller must close.
+    fn into_raw_fd(self) -> i32
+}
+
+/// A descriptor that is closed when it is dropped.
+pub struct OwnedFd { fd: i32 }
+
+impl Drop for OwnedFd {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_close(self.fd)
+        }
+    }
+}
+
+impl Debug for OwnedFd {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&std::fmt::format("OwnedFd {{ fd: {} }}", self.fd))
+    }
+}
+
+impl AsFd for OwnedFd {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
+impl FromRawFd for OwnedFd {
+    unsafe fn from_raw_fd(fd: i32) -> OwnedFd {
+        OwnedFd { fd }
+    }
+}
+
+impl IntoRawFd for OwnedFd {
+    fn into_raw_fd(self) -> i32 {
+        let fd = self.fd
+        mem::forget(self)
+        fd
+    }
+}
