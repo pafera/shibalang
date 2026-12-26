@@ -3,9 +3,8 @@
 use std::hash::{Hash, Hasher};
 
 use rustc_hash::FxHasher;
-use shiba_ast::Lit;
 use shiba_hir::DefId;
-use shiba_typeck::GlobalCtxt;
+use shiba_typeck::{raw_name, GlobalCtxt};
 use shiba_types::{Substs, Ty};
 
 /// The symbol `def` instantiated at `substs` is emitted under: `_S`, the
@@ -73,32 +72,6 @@ pub fn vtable(package: &str, key: &str) -> String {
         Some(path) => format!("_S{package}::{path}::{{vtable}}::{}", hash_text(key)),
         None => generated(package, "vtable", key),
     }
-}
-
-/// The name an exported or `extern "c"` function is emitted under, if it has
-/// one of its own; a foreign static has too.
-pub fn raw_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
-    let data = ctxt.pkg().def(def);
-    for attr in &data.attrs {
-        if attr.name.name.as_str() != "export" {
-            continue;
-        }
-        for arg in &attr.args {
-            if let Some(Lit::Str(text) | Lit::RawStr(text)) = &arg.value {
-                return Some(text.clone());
-            }
-        }
-    }
-    if data
-        .attrs
-        .iter()
-        .any(|attr| attr.name.name.as_str() == "unsafe_no_mangle")
-        || data.kind == shiba_hir::DefKind::ExternStatic
-        || ctxt.fn_sig(def).is_some_and(|sig| sig.abi.is_some())
-    {
-        return Some(data.name.as_str().to_string());
-    }
-    None
 }
 
 /// What the runtime reads to know how a panic unwinds (`thread.c`); its own are weak zeros.

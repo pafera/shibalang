@@ -1779,7 +1779,9 @@ fn wrap(code: &str) -> (String, String) {
             }
         }
     }
-    (hoisted, body.unwrap_or_else(|| code.to_string()))
+    // Without a `main` the body has all the items: beside it they would be there twice, and a
+    // plain name may be given once.
+    body.map_or_else(|| (String::new(), code.to_string()), |body| (hoisted, body))
 }
 
 #[cfg(test)]

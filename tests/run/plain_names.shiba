@@ -1,0 +1,78 @@
+//! stdout:
+//! 1 2
+//! 1 8
+//! 1 4
+//! 5 6
+//! 101 102 1 2
+// `extern "c"` alone gives no plain name, and a generic function has none, so these are apart.
+mod a {
+    pub extern "c" fn same() -> i32 {
+        1
+    }
+}
+
+mod b {
+    pub extern "c" fn same() -> i32 {
+        2
+    }
+}
+
+#[unsafe_no_mangle]
+fn size<T>(_x: T) -> usize {
+    std::mem::size_of::<T>()
+}
+
+struct Pair<T>(T)
+
+impl<T> Pair<T> {
+    #[unsafe_no_mangle]
+    fn wide(&self) -> usize {
+        std::mem::size_of::<T>()
+    }
+}
+
+trait Size {
+    // Each type has its own, so neither of these has a plain name.
+    #[unsafe_no_mangle]
+    fn whole(&self) -> usize {
+        self.base() + 100
+    }
+
+    #[unsafe_no_mangle]
+    fn base(&self) -> usize
+}
+
+struct A
+
+struct B
+
+impl Size for A {
+    fn base(&self) -> usize {
+        1
+    }
+}
+
+impl Size for B {
+    #[unsafe_no_mangle]
+    fn base(&self) -> usize {
+        2
+    }
+}
+
+#[export(name = "plain_names_five")]
+extern "c" fn five() -> i32 {
+    5
+}
+
+extern "c" {
+    fn plain_names_five() -> i32
+}
+
+fn main() {
+    let calls: [fn() -> i32; 2] = [a::same, b::same]
+    println("{} {}", calls[0](), calls[1]())
+    println("{} {}", size(1u8), size(1u64))
+    println("{} {}", Pair(1u8).wide(), Pair(1u32).wide())
+    println("{} {}", unsafe { plain_names_five() }, five() + 1)
+    println("{} {} {} {}", A.whole(), B.whole(), A.base(), B.base())
+}

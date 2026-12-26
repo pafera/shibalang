@@ -658,6 +658,9 @@ impl Detached {
             crate::export::check_def(&ctxt, id, &mut sink);
             crate::solve::sync_static(&ctxt, id, &mut sink);
         }
+        if locals.iter().any(|&id| !pkg.def(id).attrs.is_empty()) {
+            crate::export::plain_names(&ctxt, &mut sink);
+        }
         sink.is_empty().then_some(ctxt)
     }
 }
@@ -926,8 +929,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
         self.adts = copied(&std.adts, keep);
     }
 
-    /// Every check of [`Self::build`], on what `scope` visits; `derives`
-    /// and `sync_statics` ask about impls any file may add, so see all.
+    /// Every check of [`Self::build`], on what `scope` visits; `derives`,
+    /// `plain_names` and `sync_statics` ask about what any file may add, so see all.
     fn check(&mut self, scope: Scope<'_>, sink: &mut ErrorSink) {
         crate::sized::check(self, scope, sink);
         crate::sized::sized_args(self, scope, sink);
@@ -941,6 +944,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         crate::impls::check(self, scope, sink);
         crate::derives::check(self, sink);
         crate::export::check(self, scope, sink);
+        crate::export::plain_names(self, sink);
         crate::solve::coherence(self, scope, sink);
         crate::solve::sync_statics(self, sink);
         crate::discr::check(self, scope, sink);
