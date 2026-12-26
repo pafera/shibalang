@@ -301,6 +301,26 @@ fn check(fixture: &Path) {
     }
 }
 
+/// A bound without an end once kept the check busy for ever: with a limit of its own, the test
+/// says so before the runner stops it.
+#[test]
+fn a_bound_without_an_end_is_reported_soon() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui");
+        check(&dir.join("supertrait_binding_doubled.shiba"));
+        let _ = done.send(());
+    });
+    // It takes well under a second alone.
+    match wait.recv_timeout(std::time::Duration::from_mins(1)) {
+        Ok(()) => {}
+        Err(why) => panic!("supertrait_binding_doubled.shiba: {why}"),
+    }
+}
+
 /// A diagnostic's code and its idiom, if any: an inserted `From` impl fixes
 /// its `try_from_impl` though the site stays a `W0008`.
 fn kind(diag: &shiba_diag::Diagnostic) -> String {

@@ -1,0 +1,38 @@
+// What each bound gives `Out` has `Out` in it, twice: the check has to end, and soon.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Twice: Give<Out = (<Self as Give>::Out, <Self as Give>::Out)> {}
+
+trait Make {
+    fn make(&self) -> impl Twice
+}
+
+fn opaque() -> impl Twice {
+//~ E0744 13:16
+    5i64
+}
+
+fn supertrait<T>(t: T) where T: Twice {
+    let x = t.give()
+//~ E0723 19:13
+}
+
+fn bare<T>(t: T) where T: Give<Out = (<T as Give>::Out, <T as Give>::Out)> {
+    let x = t.give()
+//~ E0723 24:13
+}
+
+fn grown<T>(t: T) where T: Give<Out = Vec<<T as Give>::Out>> {
+    let x = t.give()
+//~ E0723 29:13
+}
+
+fn method<T>(t: T) where T: Make {
+    let x = t.make().give()
+//~ E0723 34:13
+}
+
+fn main() {}

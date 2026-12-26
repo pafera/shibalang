@@ -540,7 +540,10 @@ impl Build<'_, '_> {
         let holds = (self.edges[asked..].iter()).all(|demand| self.known.contains(demand));
         self.edges.truncate(asked);
         self.spans.truncate(asked);
-        self.gaps.truncate(gaps);
+        // One without an end is not looked for again.
+        if !self.endless {
+            self.gaps.truncate(gaps);
+        }
         self.missed = missed;
         self.proved.clear();
         self.known = known;

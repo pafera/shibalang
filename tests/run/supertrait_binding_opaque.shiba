@@ -1,0 +1,131 @@
+//! stdout:
+//! abc
+//! a7
+//! 1 A-B
+//! hi
+//! 6 0 5
+//! exit: 0
+// `impl Sub` has the associated types that the supertrait clauses of `Sub` bind.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Text<'x, 'y>: Give<Out = &'y str> {}
+
+struct Q<'q>(&'q str)
+
+impl<'q> Give for Q<'q> {
+    type Out = &'q str
+    fn give(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'x, 'q> Text<'x, 'q> for Q<'q> {}
+
+fn text<'a, 'b>(s: &'a str, _t: &'b str) -> impl Text<'b, 'a> {
+    Q(s)
+}
+
+fn first<'a>(s: &'a str) -> &'a str {
+    let t = "t".to_string()
+    let g = text(s, "u")
+    println("{}{}", &s[..1], t.len() + 6)
+    g.give()
+}
+
+trait Words<'a>: Iterator<Item = &'a str> {}
+
+impl<'a, I> Words<'a> for I where I: Iterator<Item = &'a str> {}
+
+fn words<'a>(s: &'a str) -> impl Words<'a> {
+    s.split(' ')
+}
+
+// The impl has its lifetime from the trait alone.
+trait Echo<'d> {
+    type Out
+    fn echo(&self, s: &'d str) -> Self::Out
+}
+
+trait EchoText<'e>: Echo<'e, Out = &'e str> {}
+
+struct Unit
+
+impl<'x> Echo<'x> for Unit {
+    type Out = &'x str
+    fn echo(&self, s: &'x str) -> &'x str {
+        s
+    }
+}
+
+impl<'e> EchoText<'e> for Unit {}
+
+fn echo<'a>() -> impl EchoText<'a> {
+    Unit
+}
+
+// What is bound may name the type itself, or another type of it.
+trait Num: std::ops::Add<Output = Self> {}
+
+impl Num for i64 {}
+
+fn num() -> impl Num + std::fmt::Display {
+    3i64
+}
+
+trait Ends: Iterator<Item = Option<Self>> + Sized {}
+
+struct Empty
+
+impl Iterator for Empty {
+    type Item = Option<Empty>
+    fn next(&mut self) -> Option<Option<Empty>> {
+        None
+    }
+}
+
+impl Ends for Empty {}
+
+fn ends() -> impl Ends {
+    Empty
+}
+
+trait Kind {
+    type Of
+}
+
+trait Five {
+    type Y
+    fn five(&self) -> u8
+}
+
+trait Same: Five<Y = <Self as Kind>::Of> + Kind {}
+
+impl Kind for Unit {
+    type Of = u8
+}
+
+impl Five for Unit {
+    type Y = u8
+    fn five(&self) -> u8 {
+        5
+    }
+}
+
+impl Same for Unit {}
+
+fn same() -> impl Same {
+    Unit
+}
+
+fn main() {
+    println("{}", text("abc", "d").give())
+    first("abc")
+    let s = "a b".to_string()
+    let upper = words(&s).map(fn(w) { w.to_uppercase() }).collect::<Vec<String>>()
+    println("{} {}", words(&s).next().unwrap().len(), upper.join("-"))
+    println("{}", echo().echo("hi"))
+    println("{} {} {}", num() + num(), ends().count(), same().five())
+}

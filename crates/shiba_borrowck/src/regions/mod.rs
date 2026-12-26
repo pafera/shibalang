@@ -25,7 +25,7 @@ use shiba_hir::DefId;
 use shiba_sir::Body;
 use shiba_span::Span;
 use shiba_typeck::{GlobalCtxt, ImplSource, InferCtxt};
-use shiba_types::{Region, RegionVar, Substs, TraitRef, Ty, TyKind};
+use shiba_types::{Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -50,7 +50,7 @@ pub(crate) struct Solved {
     pub drop_holds: Vec<Option<BitSet>>,
     pub errors: Vec<(Span, String)>,
     /// Spans the checker could not relate, reported as E0805.
-    pub gaps: Vec<Span>,
+    pub gaps: Vec<Gap>,
 }
 
 /// A trait, its self type, type arguments and region arguments.
@@ -89,6 +89,14 @@ pub(super) struct Build<'a, 'pkg> {
     span: Span,
     loans: FxHashMap<Location, u32>,
     depth: u32,
+    /// How many types the outermost `normalize` running has looked at.
+    steps: Option<u32>,
+    /// One of them had no end: no other is looked at.
+    endless: bool,
+    /// The associated types that `normalize` is replacing, each met in the last.
+    expanding: Vec<Ty>,
+    /// The trait and name of the one that set `endless`.
+    no_end: Option<(DefId, shiba_ast::Symbol)>,
     named: u32,
     opaque: Option<DefId>,
     /// The one type, with its regions, behind each `impl Trait` the body
@@ -103,7 +111,7 @@ pub(super) struct Build<'a, 'pkg> {
     missed: bool,
     /// In the check of an impl, what it gives for the trait's item at hand.
     given: Option<Given>,
-    gaps: Vec<Span>,
+    gaps: Vec<Gap>,
     /// The fn whose declared lifetimes `describe` names, and whose
     /// arguments name an elided one.
     owner: Option<DefId>,
@@ -142,35 +150,55 @@ struct Given {
     elided: Option<Region>,
 }
 
+/// Where the checker could not relate a body's lifetimes.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Gap {
+    span: Span,
+    /// The trait and name of an associated type that is bound to a type with itself in it.
+    no_end: Option<(DefId, shiba_ast::Symbol)>,
+}
+
 /// One report per body, at each maximal span the checker could not
 /// relate. A gap nests: an unrelatable call's arguments are unrelatable too,
 /// so only the outermost span of each fault is reported.
-pub(crate) fn gap_diagnostics(gaps: Vec<Span>) -> Vec<shiba_diag::Diagnostic> {
-    let mut spans: Vec<Span> = Vec::new();
+pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_diag::Diagnostic> {
+    let mut found: Vec<Gap> = Vec::new();
     for gap in gaps {
-        if !spans.contains(&gap) {
-            spans.push(gap);
+        // One report of a type without an end is enough: nothing after it is looked at.
+        let same = |other: &&mut Gap| {
+            other.span == gap.span || (gap.no_end.is_some() && other.no_end == gap.no_end)
+        };
+        match found.iter_mut().find(same) {
+            Some(other) => other.no_end = other.no_end.or(gap.no_end),
+            None => found.push(gap),
         }
     }
-    let maximal: Vec<Span> = spans
-        .iter()
-        .copied()
-        .filter(|gap| {
-            !spans.iter().any(|other| {
-                other != gap
-                    && other.file == gap.file
-                    && other.lo <= gap.lo
-                    && gap.hi <= other.hi
-                    && (other.lo < gap.lo || gap.hi < other.hi)
-            })
+    let maximal = found.iter().filter(|Gap { span, .. }| {
+        !found.iter().any(|Gap { span: other, .. }| {
+            other != span
+                && other.file == span.file
+                && other.lo <= span.lo
+                && span.hi <= other.hi
+                && (other.lo < span.lo || span.hi < other.hi)
         })
-        .collect();
+    });
     maximal
-        .into_iter()
-        .map(|span| {
+        .map(|gap| {
+            if let Some((trait_, name)) = gap.no_end {
+                let trait_ = tcx.def_name(trait_);
+                return shiba_diag::Diagnostic::error(
+                    shiba_diag::codes::E0723,
+                    gap.span,
+                    format!("the bound `{trait_}<{name} = ..>` has no end: the type in it contains `{name}` again"),
+                )
+                .with_extra(
+                    "note",
+                    format!("replacing `{trait_}::{name}` by what the bound says never stops"),
+                );
+            }
             shiba_diag::Diagnostic::error(
                 shiba_diag::codes::E0805,
-                span,
+                gap.span,
                 "the compiler cannot relate these lifetimes; write their types",
             )
             .with_extra(
@@ -249,7 +277,10 @@ pub(super) fn free_parts(tcx: &shiba_types::TyCtxt<'_>, ty: Ty) -> Vec<Ty> {
 impl Build<'_, '_> {
     /// A span the checker could not relate, reported as E0805.
     fn gap(&mut self) {
-        self.gaps.push(self.span);
+        self.gaps.push(Gap {
+            span: self.span,
+            no_end: None,
+        });
     }
 
     /// The type the checker had to make an error, unless it
