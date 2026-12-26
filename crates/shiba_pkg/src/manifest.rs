@@ -657,7 +657,7 @@ impl Manifest {
 }
 
 /// The top-level modules of `std`, which no dependency may be named.
-pub(crate) const STD_MODULES: [&str; 82] = [
+pub(crate) const STD_MODULES: [&str; 83] = [
     "alloc",
     "any",
     "any_tests",
@@ -715,6 +715,7 @@ pub(crate) const STD_MODULES: [&str; 82] = [
     "prelude",
     "prim",
     "process",
+    "process_lock",
     "ptr",
     "python",
     "random",
