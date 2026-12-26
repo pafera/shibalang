@@ -11,6 +11,7 @@ use crate::context::{self, Context};
 use crate::daemon;
 use crate::harness;
 use crate::import;
+use crate::import_tests;
 use crate::lsp;
 use crate::report::{Rendered, Report};
 use crate::targets;
@@ -551,6 +552,16 @@ pub enum TargetCommand {
 /// command line clap rejects still gets a JSON envelope.
 #[must_use]
 pub fn start() -> u8 {
+    // Not a command: only cargo calls this.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|first| first == import_tests::RUNNER)
+    {
+        if let (Some(dir), Some(program)) = (args.next(), args.next()) {
+            return import_tests::runner(Path::new(&dir), &program);
+        }
+    }
     match Cli::try_parse() {
         Ok(mut cli) => {
             // `lsp` merges the env itself: an initializationOptions dir sits between.

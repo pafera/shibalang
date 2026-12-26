@@ -197,6 +197,8 @@ A file whose module name ends in `_tests` (`src/foo_tests.shiba`, or `src/foo_te
 
 Each test runs in a process of its own, beside the others. A `static` is not shared between them, so two tests that use the same port, file or database take turns with a `std::process_lock::ProcessLock`, a lock on a file: `static DB: ProcessLock = ProcessLock::new("app::DB")` and `let _turn = DB.lock()` in each.
 
+A process that a test leaves running in its process group is ended soon after the test. Of what a test prints, the first and the last megabyte are kept. A test is named by its package or program and its module path, so `x` in a module `app` of the package `app` is `app::app::x`.
+
 `shibac test --json` emits two records per test, one when it starts (`"status": "running"`) and one with the result:
 
 ```json

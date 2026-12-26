@@ -2,7 +2,7 @@
 //! generate an entry point, and run each in its own process.
 //!
 //! The generated `main` runs only the test whose index is its argument and
-//! prints `-i` after it passes; the driver runs each test in its own process,
+//! prints a mark after it passes; the driver runs each test in its own process,
 //! so a panic (which aborts) fails that test alone.
 
 use std::collections::BTreeMap;
@@ -401,8 +401,8 @@ fn discover(
         marked_fns(&parsed.items, attribute, "", &mut marked);
         for (item, inner) in marked {
             let call = call_path(&file.module, &inner);
-            let prefix = format!("{label}::");
-            let name = if call.starts_with(&prefix) {
+            // `std` is in its own paths; another package's module may have its name.
+            let name = if self_named {
                 call.clone()
             } else {
                 format!("{label}::{call}")
@@ -666,6 +666,12 @@ fn build(
 /// milliseconds.
 type OutcomeSlot = Mutex<Option<((Outcome, String), f64)>>;
 
+/// Starts what a test's process prints once the test is done, before its index. Nothing
+/// else prints this.
+const DONE: &str = "\u{1}shiba-test-done-";
+/// The same in source.
+const SOURCE_DONE: &str = "\\u{1}shiba-test-done-";
+
 /// How one test's process ended.
 enum Outcome {
     Passed,
@@ -767,6 +773,7 @@ impl<'a> Runner<'a> {
         spawn_output(
             command(binary, index, self.child, self.mark.as_ref()),
             self.limit,
+            Ran::Test,
         )
     }
 }
@@ -775,7 +782,7 @@ impl<'a> Runner<'a> {
 #[cfg(unix)]
 mod groups {
     use std::process::{Child, Command};
-    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
     use std::sync::Once;
 
     static SLOTS: [AtomicI32; 256] = [const { AtomicI32::new(0) }; 256];
@@ -784,13 +791,35 @@ mod groups {
     static SPAWNING: AtomicI32 = AtomicI32::new(0);
     /// The signal to die of.
     static DYING: AtomicI32 = AtomicI32::new(0);
+    /// Whether the process ends itself after a first signal.
+    static HELD: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn on_signal(sig: libc::c_int) {
-        DYING.store(sig, SeqCst);
+        let again = DYING.swap(sig, SeqCst) != 0;
+        if HELD.load(SeqCst) && !again {
+            return;
+        }
         // Else the last spawn to end does it.
         if SPAWNING.load(SeqCst) == 0 {
             die(sig);
         }
+    }
+
+    pub fn hold() {
+        INSTALL.call_once(install);
+        HELD.store(true, SeqCst);
+    }
+
+    pub fn release() {
+        HELD.store(false, SeqCst);
+        let sig = DYING.load(SeqCst);
+        if sig != 0 {
+            die(sig);
+        }
+    }
+
+    pub fn dying() -> bool {
+        DYING.load(SeqCst) != 0
     }
 
     /// Kills every test, then this process. Async-signal-safe.
@@ -813,7 +842,7 @@ mod groups {
     fn spawned() {
         let last = SPAWNING.fetch_sub(1, SeqCst) == 1;
         let sig = DYING.load(SeqCst);
-        if last && sig != 0 {
+        if last && sig != 0 && !HELD.load(SeqCst) {
             die(sig);
         }
     }
@@ -821,23 +850,25 @@ mod groups {
     /// A test's slot until the guard drops; INT/TERM/HUP kill it first.
     pub struct Guard(Option<usize>);
 
+    fn install() {
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: a zeroed sigaction is valid; `on_signal` only calls
+            // async-signal-safe functions. An inherited SIG_IGN (`nohup`) stays.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
+                    && old.sa_sigaction == libc::SIG_IGN
+                {
+                    continue;
+                }
+                libc::signal(sig, on_signal as *const () as libc::sighandler_t);
+            }
+        }
+    }
+
     /// Starts `command`, which makes its own group.
     pub fn spawn(command: &mut Command) -> std::io::Result<(Child, Guard)> {
-        INSTALL.call_once(|| {
-            for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-                // SAFETY: a zeroed sigaction is valid; `on_signal` only calls
-                // async-signal-safe functions. An inherited SIG_IGN (`nohup`) stays.
-                unsafe {
-                    let mut old: libc::sigaction = std::mem::zeroed();
-                    if libc::sigaction(sig, std::ptr::null(), &raw mut old) == 0
-                        && old.sa_sigaction == libc::SIG_IGN
-                    {
-                        continue;
-                    }
-                    libc::signal(sig, on_signal as *const () as libc::sighandler_t);
-                }
-            }
-        });
+        INSTALL.call_once(install);
         SPAWNING.fetch_add(1, SeqCst);
         if DYING.load(SeqCst) != 0 {
             spawned();
@@ -863,14 +894,60 @@ mod groups {
     }
 }
 
-/// How long a killed test's output is waited for.
-const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the output of a killed test, or of what a test left running, is waited for.
+pub const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// `Command::output` with a time limit: past it the test's process group is
+/// How much is kept of the start and of the end of what a test prints.
+const KEEP: usize = 1 << 20;
+
+/// The output of a process: whole, or its start and its end.
+#[derive(Default)]
+pub struct Kept {
+    whole: bool,
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    left_out: usize,
+}
+
+impl Kept {
+    pub fn push(&mut self, bytes: &[u8]) {
+        let room = if self.whole {
+            bytes.len()
+        } else {
+            KEEP.saturating_sub(self.head.len()).min(bytes.len())
+        };
+        self.head.extend_from_slice(&bytes[..room]);
+        self.tail.extend(&bytes[room..]);
+        let over = self.tail.len().saturating_sub(KEEP);
+        self.tail.drain(..over);
+        self.left_out += over;
+    }
+
+    pub fn take(&mut self) -> Vec<u8> {
+        let mut all = std::mem::take(&mut self.head);
+        if self.left_out > 0 {
+            all.extend(format!("\n[{} bytes left out]\n", self.left_out).into_bytes());
+        }
+        all.extend(std::mem::take(&mut self.tail));
+        all
+    }
+}
+
+/// What `spawn_output` runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// A test: its output is kept in part, and nothing of its group outlives it.
+    Test,
+    /// A tool with children of its own, which it stops on SIGTERM.
+    Tool,
+}
+
+/// `Command::output` with a time limit: past it the process group is
 /// killed, and what it printed is returned with `true`.
 pub fn spawn_output(
     mut command: Command,
     limit: Option<std::time::Duration>,
+    ran: Ran,
 ) -> std::io::Result<(Output, bool)> {
     use std::io::Read;
     use std::process::Stdio;
@@ -895,15 +972,31 @@ pub fn spawn_output(
             .take()
             .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
     ] {
-        let (send, receive) = std::sync::mpsc::channel();
+        let kept = Arc::new(Mutex::new(Kept {
+            whole: ran == Ran::Tool,
+            ..Kept::default()
+        }));
+        // Hung up at the end of the pipe.
+        let (send, ended) = std::sync::mpsc::channel::<()>();
         if let Some(mut pipe) = pipe {
+            let kept = kept.clone();
             std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                let _ = send.send(bytes);
+                let _send = send;
+                let mut chunk = vec![0; 64 * 1024];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) => return,
+                        Ok(count) => kept
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(&chunk[..count]),
+                        Err(why) if why.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => return,
+                    }
+                }
             });
         }
-        readers.push(receive);
+        readers.push((kept, ended));
     }
     let started = std::time::Instant::now();
     let mut timed_out = false;
@@ -911,38 +1004,90 @@ pub fn spawn_output(
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if limit.is_some_and(|limit| started.elapsed() >= limit) {
-            timed_out = true;
-            #[cfg(unix)]
-            // SAFETY: signals the group `process_group(0)` made.
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-            }
-            let _ = child.kill();
-            break child.wait()?;
+        timed_out = limit.is_some_and(|limit| started.elapsed() >= limit);
+        if timed_out || interrupted() {
+            break stop(&mut child, ran)?;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    // Reaped: the pid may be reused, so it must not stay in the table.
+    let end = std::time::Instant::now() + KILL_GRACE;
+    let mut open = false;
+    for (_, ended) in &readers {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        open |= ended.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+    }
+    // What still runs keeps the group's number from being reused.
     #[cfg(unix)]
-    drop(group);
-    let end = timed_out.then(|| std::time::Instant::now() + KILL_GRACE);
-    let read = |receive: &std::sync::mpsc::Receiver<Vec<u8>>| match end {
-        None => receive.recv().unwrap_or_default(),
-        Some(end) => receive
-            .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or_default(),
+    {
+        if open || ran == Ran::Test {
+            // SAFETY: signals the group `process_group(0)` made.
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+        }
+        drop(group);
+    }
+    #[cfg(not(unix))]
+    let _ = open;
+    if interrupted() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    let take = |at: usize| {
+        let (kept, _) = &readers[at];
+        kept.lock().unwrap_or_else(PoisonError::into_inner).take()
     };
-    let stdout = read(&readers[0]);
-    let stderr = read(&readers[1]);
     Ok((
         Output {
             status,
-            stdout,
-            stderr,
+            stdout: take(0),
+            stderr: take(1),
         },
         timed_out,
     ))
+}
+
+/// Ends `child` and its group. A tool may end what it started itself first.
+fn stop(child: &mut std::process::Child, ran: Ran) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        let group = -(child.id() as libc::pid_t);
+        if ran == Ran::Tool {
+            // SAFETY: signals the group `process_group(0)` made.
+            unsafe { libc::kill(group, libc::SIGTERM) };
+            let end = std::time::Instant::now() + 2 * KILL_GRACE;
+            while std::time::Instant::now() < end {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        // SAFETY: as above; `child` was not waited for yet.
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = ran;
+    let _ = child.kill();
+    child.wait()
+}
+
+/// From here to [`outlive_signals_end`], INT, TERM and HUP end what runs, and this process
+/// only then.
+pub fn outlive_signals() {
+    #[cfg(unix)]
+    groups::hold();
+}
+
+/// Dies of the signal that came since [`outlive_signals`], if one did.
+pub fn outlive_signals_end() {
+    #[cfg(unix)]
+    groups::release();
+}
+
+/// Whether such a signal came.
+pub fn interrupted() -> bool {
+    #[cfg(unix)]
+    return groups::dying();
+    #[cfg(not(unix))]
+    false
 }
 
 /// Run test `index` in its own process: how it ended, and what it printed
@@ -964,11 +1109,11 @@ fn run_one(
         }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let marker = format!("-{index}");
-    let printed: String = stdout
-        .split_inclusive('\n')
-        .filter(|line| line.trim_end_matches('\n') != marker)
-        .collect();
+    let mark = format!("{DONE}{index}\n");
+    let printed = match stdout.rfind(&mark) {
+        Some(at) => format!("{}{}", &stdout[..at], &stdout[at + mark.len()..]),
+        None => stdout.to_string(),
+    };
     if timed_out {
         return (Outcome::Failed(timeout_message(runner.limit)), printed);
     }
@@ -993,7 +1138,8 @@ fn outcome_of(
     expected: Option<&str>,
     aborted: bool,
 ) -> Outcome {
-    let finished = stdout.lines().any(|line| line == format!("-{index}"));
+    // The test may have printed no newline before it.
+    let finished = stdout.contains(&format!("{DONE}{index}\n"));
     let death = death(&output.status);
     // SIGABRT, which on Windows is the exit code 3 a panic ends with
     // (docs/windows.md): there is no signal there.
@@ -1042,10 +1188,8 @@ fn run_bench(runner: &mut Runner, binary: &PathBuf, index: usize) -> Outcome {
         return Outcome::Failed(timeout_message(runner.limit));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines() {
-        let Some(rest) = line.strip_prefix(&format!("-{index} ")) else {
-            continue;
-        };
+    if let Some((_, rest)) = stdout.rsplit_once(&format!("{DONE}{index} ")) {
+        let rest = rest.lines().next().unwrap_or_default();
         let mut parts = rest.split_whitespace();
         let ns = parts.next().and_then(|text| text.parse::<f64>().ok());
         let deviation = parts.next().and_then(|text| text.parse::<f64>().ok());
@@ -1433,13 +1577,14 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
                     } else {
                         text.push_str(&format!("        {call}()\n"));
                     }
-                    text.push_str(&format!("        println(\"-{index}\")\n"));
+                    // A test may run itself again by its name, and pass on what that prints.
+                    text.push_str(&format!("        if __index == \"{index}\" {{\n            println(\"{SOURCE_DONE}{index}\")\n        }}\n"));
                 }
                 Mode::Bench => {
                     text.push_str("        let mut __bench = std::test::Bencher::new()\n");
                     text.push_str(&format!("        {}(&mut __bench)\n", call_of(test)));
                     text.push_str(&format!(
-                        "        println(\"-{index} {{:.6}} {{:.6}}\", __bench.ns_per_iter(), __bench.deviation())\n"
+                        "        println(\"{SOURCE_DONE}{index} {{:.6}} {{:.6}}\", __bench.ns_per_iter(), __bench.deviation())\n"
                     ));
                 }
             }
@@ -1807,6 +1952,36 @@ mod tests {
     /// functions of `GROUP` branches each, so no single body holds every
     /// test. Every test is still called **directly**, which is what
     /// `--changed`'s reach analysis reads.
+    #[test]
+    fn long_output_keeps_its_start_and_its_end() {
+        let mut kept = Kept::default();
+        kept.push(b"start");
+        for _ in 0..400 {
+            kept.push(&[b'.'; 10_000]);
+        }
+        kept.push(b"end");
+        let all = kept.take();
+        assert!(all.len() < 2 * KEEP + 100, "{}", all.len());
+        assert!(all.starts_with(b"start") && all.ends_with(b"end"));
+        let text = String::from_utf8(all).expect("UTF-8");
+        assert!(text.contains(&format!("[{} bytes left out]", 4_000_008 - 2 * KEEP)));
+    }
+
+    /// Past its limit a tool gets SIGTERM, so that it can end what it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_is_asked_to_end() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "trap 'echo asked; exit' TERM; while :; do sleep 0.05; done",
+        ]);
+        let limit = Some(std::time::Duration::from_secs(2));
+        let (output, late) = spawn_output(command, limit, Ran::Tool).expect("run sh");
+        assert!(late);
+        assert_eq!(output.stdout, b"asked\n");
+    }
+
     #[test]
     fn the_entry_point_splits_its_tests_across_groups() {
         let count = GROUP * 3 + 5;

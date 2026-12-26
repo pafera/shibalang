@@ -1449,3 +1449,254 @@ fn import_finds_each_test_where_it_went() {
         .expect("run pgrep");
     assert!(left.stdout.is_empty(), "a child still runs");
 }
+
+/// `rs` with this library, and more files.
+fn library(text: &str, more: &[(&str, &str)]) -> TempDir {
+    tree(&[&[APP, ("rs/src/lib.rs", text)], more].concat())
+}
+
+/// The kind of each difference by its Rust name.
+fn differences(tests: &Value) -> Vec<(&str, &str)> {
+    let all = tests["differences"].as_array().expect("differences").iter();
+    all.map(|one| {
+        let text = |key: &str| one[key].as_str().expect("text");
+        (text("rust"), text("kind"))
+    })
+    .collect()
+}
+
+#[test]
+fn import_tells_apart_tests_with_like_names() {
+    let dir = library(
+        "mod app;\nmod r#match;\n\n#[test]\nfn x() {\n    let big = 1 << 31;\n    \
+         assert!(big < 0);\n}\n",
+        &[
+            ("rs/src/app.rs", "#[test]\nfn x() {}\n"),
+            (
+                "rs/src/match.rs",
+                "#[test]\nfn r#type() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n\
+                 #[test]\nfn type_() {}\n",
+            ),
+        ],
+    );
+    let (tests, _, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [4, 2, 2, 0, 0], "{all}");
+    let mut found = differences(&tests);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [("r#match::r#type", "fails"), ("x", "fails")],
+        "{all}"
+    );
+}
+
+/// `cargo test` in the root would run the tests of `default-members`.
+#[test]
+fn import_runs_the_tests_of_a_root_beside_its_default_members() {
+    let test =
+        "#[test]\nfn here() {\n    assert!(std::path::Path::new(\"NAME.txt\").exists());\n}\n";
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [workspace]\nmembers = [\"m\"]\ndefault-members = [\"m\"]\n",
+        ),
+        ("rs/src/lib.rs", &test.replace("NAME", "./app")),
+        ("rs/app.txt", ""),
+        (
+            "rs/m/Cargo.toml",
+            "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/m/src/lib.rs", &test.replace("NAME", "./m")),
+        ("rs/m/m.txt", ""),
+    ]);
+    let (tests, _, all) = compare(&dir, &[], &[]);
+    assert_eq!(tests["compared"], 2, "{all}");
+    assert_eq!(tests["both_fail"], 0, "{all}");
+    assert_eq!(tests["only_rust_fails"], 0, "{all}");
+}
+
+/// The second run finds what the first left, so it may not take back a pass.
+#[test]
+fn import_keeps_a_difference_that_a_second_run_would_hide() {
+    let dir = library(
+        "#[test]\nfn once() {\n    std::fs::create_dir(\"made\").unwrap();\n    \
+         let big = 1 << 31;\n    assert!(big < 0, \"differs\");\n}\n",
+        &[],
+    );
+    let (tests, port, all) = compare(&dir, &[], &[]);
+    assert_eq!(counts(&tests), [1, 0, 1, 0, 0], "{all}");
+    assert!(port.contains("`differs at "), "{port}");
+}
+
+/// Cargo's variables, those of a configuration above the project, and `OUT_DIR`; a build
+/// script of an outside crate writes into a copy.
+#[test]
+fn import_gives_the_tests_what_cargo_gives_them() {
+    let dir = tree(&[
+        (
+            "up/rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"1.2.3\"\nedition = \"2021\"\n\
+             [dependencies]\nfar = { path = \"../x/far\" }\n",
+        ),
+        (
+            "up/rs/build.rs",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             std::fs::write(out + \"/made.txt\", \"made\").unwrap();\n}\n",
+        ),
+        (
+            "up/rs/src/lib.rs",
+            "pub use far::one;\n\n#[test]\nfn version() {\n    \
+             assert_eq!(std::env::var(\"CARGO_PKG_VERSION\").unwrap(), \"1.2.3\");\n    \
+             assert_eq!(std::env::var(\"CARGO_PKG_NAME\").unwrap(), \"app\");\n}\n\n\
+             #[test]\nfn configured() {\n    \
+             assert_eq!(std::env::var(\"FROM_ABOVE\").unwrap(), \"yes\");\n    \
+             let file = std::env::var(\"FILE_ABOVE\").unwrap();\n    \
+             assert_eq!(std::fs::read_to_string(file).unwrap(), \"above\");\n}\n\n\
+             #[test]\nfn built() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             let text = std::fs::read_to_string(format!(\"{out}/made.txt\")).unwrap();\n    \
+             assert_eq!(text, \"made\");\n}\n",
+        ),
+        (
+            ".cargo/config.toml",
+            "[env]\nFROM_ABOVE = \"yes\"\nFILE_ABOVE = { value = \"above.txt\", relative = true }\n",
+        ),
+        ("above.txt", "above"),
+        (
+            "up/x/far/Cargo.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "up/x/far/build.rs",
+            "fn main() {\n    std::fs::write(\"written.txt\", \"x\").unwrap();\n}\n",
+        ),
+        ("up/x/far/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+    ]);
+    let before = contents(&dir.path().join("up"));
+    let args = [
+        "import",
+        "up/rs",
+        "out",
+        "--with",
+        "up/x",
+        "--run-tests",
+        "--json",
+    ];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(counts(&json["data"]["tests"]), [3, 3, 0, 0, 0], "{all}");
+    assert_eq!(before, contents(&dir.path().join("up")), "the source moved");
+}
+
+/// A test that leaves a process, one that leaves a read-only directory, one that prints a
+/// lot, and a test program without libtest.
+#[cfg(unix)]
+#[test]
+fn import_clears_up_after_the_tests() {
+    let nap = format!("97.{}", std::process::id());
+    let text = "#[test]\nfn leaves() {\n    \
+         std::process::Command::new(\"sleep\").arg(\"NAP\").spawn().unwrap();\n}\n\n\
+         #[test]\nfn locks() {\n    use std::os::unix::fs::PermissionsExt;\n    \
+         std::fs::create_dir(\"locked\").unwrap();\n    \
+         std::fs::write(\"locked/file\", \"x\").unwrap();\n    \
+         std::fs::set_permissions(\"locked\", std::fs::Permissions::from_mode(0o500)).unwrap();\n}\n\n\
+         #[test]\nfn talks() {\n    print!(\"no newline\");\n}\n";
+    let dir = library(
+        &text.replace("NAP", &nap),
+        &[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [[test]]\nname = \"own\"\nharness = false\n",
+            ),
+            (
+                "rs/tests/own.rs",
+                "fn main() {\n    std::fs::write(\"ran.txt\", \"x\").unwrap();\n}\n",
+            ),
+            ("tmp/x", ""),
+        ],
+    );
+    let tmp = dir.path().join("tmp");
+    let start = std::time::Instant::now();
+    let env = [("TMPDIR", tmp.to_str().expect("UTF-8"))];
+    let (tests, port, all) = compare(&dir, &[], &env);
+    assert!(start.elapsed().as_secs() < 80, "it waited for the child");
+    assert_eq!(counts(&tests), [3, 3, 0, 0, 0], "{all}");
+    let own = "`tests/own.rs` has a harness of its own";
+    assert!(port.contains(own), "{port}");
+    assert!(tests["notes"].to_string().contains(own), "{all}");
+    assert_eq!(running(&nap), "");
+    assert_eq!(kept(&tmp), Vec::<String>::new());
+    // The one in the new project is the user's.
+    let locked = dir.path().join("out/locked");
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    fs::set_permissions(locked, open).expect("chmod");
+}
+
+/// The processes whose command line has `text`.
+#[cfg(unix)]
+fn running(text: &str) -> String {
+    let found = std::process::Command::new("pgrep")
+        .args(["-fl", text])
+        .output()
+        .expect("run pgrep");
+    String::from_utf8_lossy(&found.stdout).into_owned()
+}
+
+/// What `--run-tests` left in the directory for temporary files.
+#[cfg(unix)]
+fn kept(tmp: &Path) -> Vec<String> {
+    let names = fs::read_dir(tmp).expect("read_dir");
+    let names = names.map(|entry| entry.expect("entry").file_name());
+    let names = names.map(|name| name.to_string_lossy().into_owned());
+    names
+        .filter(|name| name.starts_with("shibac-tests-"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn import_ends_its_tests_on_a_signal() {
+    // In Rust and in shiba.
+    for (side, sign) in [("rust", "<"), ("shiba", ">")] {
+        let nap = format!("98.{}{}", std::process::id(), side.len());
+        let text = format!(
+            "#[test]\nfn hangs() {{\n    let big = 1 << 31;\n    if big {sign} 0 {{\n        \
+             std::process::Command::new(\"sleep\").arg(\"{nap}\").status().unwrap();\n    }}\n}}\n"
+        );
+        let dir = library(&text, &[("tmp/x", "")]);
+        let tmp = dir.path().join("tmp");
+        let mut import = crate::shibac_cmd()
+            .current_dir(dir.path())
+            .args(["import", "rs", "out", "--no-fix", "--run-tests"])
+            .env("TMPDIR", &tmp)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let start = std::time::Instant::now();
+        while running(&format!("sleep {nap}")).is_empty() {
+            assert!(start.elapsed().as_secs() < 300, "{side}: it never ran");
+            assert!(
+                import.try_wait().expect("wait").is_none(),
+                "{side}: it ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // SAFETY: signals the process this test started.
+        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        let status = import.wait().expect("wait");
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        assert_eq!(signal, Some(libc::SIGTERM), "{side}");
+        let start = std::time::Instant::now();
+        while !running(&format!("sleep {nap}")).is_empty() {
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "{side}: the test still runs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(kept(&tmp), Vec::<String>::new(), "{side}");
+        assert!(dir.path().join("out/PORT.md").is_file(), "{side}");
+    }
+}

@@ -5063,6 +5063,67 @@ fn a_hung_test_times_out_and_the_rest_still_report() {
     }
 }
 
+/// The mark of a test that is done is found after text without a newline, and no text of a
+/// test is taken for it.
+#[test]
+fn a_test_may_print_anything() {
+    let dir = package(concat!(
+        "mod app;\n",
+        "#[test]\n",
+        "fn half_a_line() {\n",
+        "    print(\"abc\")\n",
+        "}\n",
+        "#[test]\n",
+        "fn leaves_early() {\n",
+        "    println(\"-0\\n-1\\n-2\\n-3\")\n",
+        "    std::process::exit(0)\n",
+        "}\n",
+        "#[test]\n",
+        "fn x() {\n",
+        "    panic(\"root\")\n",
+        "}\n",
+    ));
+    fs::write(dir.path().join("src/app.shiba"), "#[test]\nfn x() {}\n").expect("write");
+    for fork in ["1", "0"] {
+        let env = [("SHIBA_TEST_FORK", fork)];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        let out = &run.stdout;
+        for wanted in [
+            "half_a_line ... ok\n---- app::half_a_line stdout ----\nabc",
+            "the test exited before it finished",
+            // A module with the package's name.
+            "test app::x ... FAILED",
+            "test app::app::x ... ok",
+            "2 passed; 2 failed",
+        ] {
+            assert!(out.contains(wanted), "fork {fork}: no `{wanted}` in {out}");
+        }
+        assert!(!out.contains('\u{1}'), "fork {fork}: {out}");
+    }
+}
+
+/// A process that a test leaves running neither holds the run up nor outlives it.
+#[cfg(unix)]
+#[test]
+fn a_child_that_a_test_leaves_is_ended() {
+    for fork in ["1", "0"] {
+        let nap = format!("96.{}{fork}", std::process::id());
+        let dir = package(&format!(
+            "#[test]\nfn leaves() {{\n    let mut sleeper = std::process::Command::new(\"sleep\")\n    \
+             sleeper.arg(\"{nap}\")\n    sleeper.spawn().unwrap()\n    println(\"said\")\n}}\n"
+        ));
+        let env = [("SHIBA_TEST_FORK", fork), ("SHIBA_TEST_TIMEOUT_SECS", "60")];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        assert_eq!(run.code, 0, "fork {fork}: {}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("said"), "fork {fork}: {}", run.stdout);
+        let start = std::time::Instant::now();
+        while !pids_with(&format!("sleep {nap}")).is_empty() {
+            assert!(start.elapsed().as_secs() < 10, "fork {fork}: it still runs");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_test_that_closes_its_streams_still_times_out() {

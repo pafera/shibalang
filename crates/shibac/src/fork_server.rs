@@ -16,6 +16,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::context::ChildEnv;
+use crate::harness::{Kept, KILL_GRACE};
 
 /// One running server: one test at a time.
 pub struct Server {
@@ -75,47 +76,43 @@ impl Server {
         )?;
         drop((out_w, err_w));
         let mut pipes = [Some(out), Some(err)];
-        let mut read = [Vec::new(), Vec::new()];
-        let deadline = limit.map(|l| Instant::now() + l);
-        let mut timed_out = drain(&mut pipes, &mut read, deadline)?;
+        let mut kept = [Kept::default(), Kept::default()];
         let mut reply = Vec::new();
-        // The test may close its pipes and hang: the deadline covers the reply.
-        let socket = self.socket.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        while !timed_out && reply.last() != Some(&b'\n') {
-            if !readable(socket, deadline) {
-                timed_out = true;
-                break;
-            }
-            let mut byte = [0u8];
-            if socket.read(&mut byte)? == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            reply.push(byte[0]);
-        }
-        if timed_out {
+        let end = limit.map(|l| Instant::now() + l);
+        let done = drain(&mut pipes, &mut kept, Some((socket, &mut reply)), end)?;
+        let status = if done {
+            let status: i32 = std::str::from_utf8(&reply)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            // What the test left running may keep the pipes open. The server ends it
+            // at the next test or at EOF.
+            drain(
+                &mut pipes,
+                &mut kept,
+                None,
+                Some(Instant::now() + KILL_GRACE),
+            )?;
+            status
+        } else {
             drop(self.socket.take());
             // A holdout that left the group keeps its pipe: stop waiting.
-            let _ = drain(&mut pipes, &mut read, Some(Instant::now() + KILL_GRACE));
+            let _ = drain(
+                &mut pipes,
+                &mut kept,
+                None,
+                Some(Instant::now() + KILL_GRACE),
+            );
             let _ = self.process.wait();
-            let [stdout, stderr] = read;
-            let output = Output {
-                status: ExitStatus::from_raw(libc::SIGKILL),
-                stdout,
-                stderr,
-            };
-            return Ok((output, true));
-        }
-        let [stdout, stderr] = read;
-        let status: i32 = std::str::from_utf8(&reply)
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .ok_or(io::ErrorKind::InvalidData)?;
+            libc::SIGKILL
+        };
+        let [mut stdout, mut stderr] = kept;
         let output = Output {
             status: ExitStatus::from_raw(status),
-            stdout,
-            stderr,
+            stdout: stdout.take(),
+            stderr: stderr.take(),
         };
-        Ok((output, false))
+        Ok((output, !done))
     }
 }
 
@@ -198,34 +195,46 @@ fn millis_left(deadline: Instant) -> i32 {
     left.as_millis().saturating_add(1).min(i32::MAX as u128) as i32
 }
 
-/// How long the output of a killed test is waited for.
-const KILL_GRACE: Duration = Duration::from_secs(2);
-
-/// Read both pipes to EOF at once, as `Command::output` does; true when
-/// `deadline` came first.
+/// Read both pipes at once until the server's `reply` is whole, or else until both end.
+/// False when `deadline` came first.
 fn drain(
     pipes: &mut [Option<PipeReader>; 2],
-    read: &mut [Vec<u8>; 2],
+    kept: &mut [Kept; 2],
+    mut reply: Option<(&mut UnixStream, &mut Vec<u8>)>,
     deadline: Option<Instant>,
 ) -> io::Result<bool> {
+    /// The place of the socket.
+    const REPLY: usize = 2;
     let mut chunk = vec![0u8; 64 * 1024];
-    while pipes.iter().any(Option::is_some) {
-        let mut polled: Vec<(usize, libc::pollfd)> = pipes
-            .iter()
-            .enumerate()
-            .filter_map(|(at, pipe)| {
-                let pipe = pipe.as_ref()?;
-                Some((
+    loop {
+        let done = match &reply {
+            // The test may close its pipes and hang.
+            Some((_, text)) => text.last() == Some(&b'\n'),
+            None => pipes.iter().all(Option::is_none),
+        };
+        if done {
+            return Ok(true);
+        }
+        let open = (pipes.iter().enumerate())
+            .filter_map(|(at, pipe)| Some((at, pipe.as_ref()?.as_raw_fd())))
+            .chain(
+                reply
+                    .as_ref()
+                    .map(|(socket, _)| (REPLY, socket.as_raw_fd())),
+            );
+        let (places, mut fds): (Vec<usize>, Vec<libc::pollfd>) = open
+            .map(|(at, fd)| {
+                let events = libc::POLLIN;
+                (
                     at,
                     libc::pollfd {
-                        fd: pipe.as_raw_fd(),
-                        events: libc::POLLIN,
+                        fd,
+                        events,
                         revents: 0,
                     },
-                ))
+                )
             })
-            .collect();
-        let mut fds: Vec<libc::pollfd> = polled.iter().map(|(_, fd)| *fd).collect();
+            .unzip();
         let wait = deadline.map_or(-1, millis_left);
         // SAFETY: `fds` is a live array of `fds.len()` pollfds.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) };
@@ -237,24 +246,24 @@ fn drain(
             return Err(why);
         }
         if ready == 0 && deadline.is_some() {
-            return Ok(true);
+            return Ok(false);
         }
-        for ((at, _), fd) in polled.iter_mut().zip(&fds) {
-            if fd.revents == 0 {
-                continue;
-            }
-            let Some(pipe) = pipes[*at].as_mut() else {
-                continue;
+        for (at, _) in places.iter().zip(&fds).filter(|(_, fd)| fd.revents != 0) {
+            let got = match (pipes.get_mut(*at), &mut reply) {
+                (Some(Some(pipe)), _) => pipe.read(&mut chunk),
+                (None, Some((socket, _))) => socket.read(&mut chunk),
+                _ => continue,
             };
-            match pipe.read(&mut chunk) {
-                Ok(0) => pipes[*at] = None,
-                Ok(n) => read[*at].extend_from_slice(&chunk[..n]),
-                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
-                Err(why) => return Err(why),
+            match (got, &mut reply) {
+                (Err(why), _) if why.kind() == io::ErrorKind::Interrupted => {}
+                (Err(why), _) => return Err(why),
+                (Ok(0), Some(_)) if *at == REPLY => return Err(io::ErrorKind::UnexpectedEof.into()),
+                (Ok(0), _) => pipes[*at] = None,
+                (Ok(n), Some((_, text))) if *at == REPLY => text.extend_from_slice(&chunk[..n]),
+                (Ok(n), _) => kept[*at].push(&chunk[..n]),
             }
         }
     }
-    Ok(false)
 }
 
 #[cfg(test)]

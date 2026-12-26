@@ -8,13 +8,12 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use shiba_rsimport::{Imported, Package, Source};
 
-use crate::harness::spawn_output;
+use crate::harness::{interrupted, outlive_signals, outlive_signals_end, spawn_output, Ran};
 use crate::port::{code, dir_name, slashed, Checked};
 
 /// The limit of a test, unless `SHIBA_TEST_TIMEOUT_SECS` gives one.
@@ -23,6 +22,8 @@ const TEST: Duration = Duration::from_mins(2);
 const WHOLE: Duration = Duration::from_hours(1);
 /// How long tests are run again, alone.
 const AGAIN: Duration = Duration::from_mins(10);
+/// The first argument of `shibac` as cargo's runner.
+pub const RUNNER: &str = "__cargo-runner";
 
 /// What the comparison found.
 pub struct Results {
@@ -46,10 +47,9 @@ struct Program {
     exe: PathBuf,
     /// Its crate root, relative to the project.
     root: PathBuf,
-    /// Where its tests run.
+    /// Where cargo runs it, and with what variables.
     dir: PathBuf,
-    cargo: String,
-    libraries: Vec<PathBuf>,
+    env: BTreeMap<String, String>,
 }
 
 /// One Rust test and its shiba one.
@@ -61,6 +61,8 @@ struct Case<'a> {
     ran: Outcome,
     /// `None`: there is no such test.
     new: Option<Outcome>,
+    /// Another test has its name.
+    clash: bool,
     /// Which side failed beside other tests, and not alone.
     alone: Option<&'static str>,
 }
@@ -74,26 +76,42 @@ pub fn run(
     checked: &[Checked],
     std: Option<&Path>,
 ) -> Results {
+    // A signal ends what runs first, then this.
+    outlive_signals();
     let mut notes = Vec::new();
-    let compared = tempfile::Builder::new()
-        .prefix("shibac-tests-")
-        .tempdir()
-        .and_then(|dir| Ok((dir.path().canonicalize()?, dir)))
-        .map_err(|why| why.to_string())
-        .and_then(|(at, _dir)| {
-            let run = Run {
-                source,
-                dest,
-                imported,
-                std,
-                limit: crate::watchdog::hard_limit()
-                    .filter(|_| std::env::var_os("SHIBA_TEST_TIMEOUT_SECS").is_some())
-                    .unwrap_or(TEST),
-                copy: copied(source, with, &at.join("src"))?,
-                at,
-            };
-            Ok(run.compare(checked, &mut notes))
-        });
+    let made = tempfile::Builder::new().prefix("shibac-tests-").tempdir();
+    let compared = made.map_err(|why| why.to_string()).and_then(|made| {
+        let run = made
+            .path()
+            .canonicalize()
+            .map_err(|why| why.to_string())
+            .and_then(|at| {
+                let near = |package: &Package| {
+                    let dir = source.join(&package.rust).canonicalize().ok()?;
+                    (!dir.starts_with(source)).then_some(dir)
+                };
+                let outside: Vec<PathBuf> = imported.packages.iter().filter_map(near).collect();
+                let run = Run {
+                    source,
+                    dest,
+                    imported,
+                    std,
+                    limit: crate::watchdog::hard_limit()
+                        .filter(|_| std::env::var_os("SHIBA_TEST_TIMEOUT_SECS").is_some())
+                        .unwrap_or(TEST),
+                    copy: copied(source, with, &outside, &at.join("src"))?,
+                    at,
+                };
+                Ok(run.compare(checked, &mut notes))
+            });
+        let left = made.keep();
+        if let Err(why) = remove(&left) {
+            let what = format!("`{}` is left behind: {why}", left.display());
+            return run.map(|results| results.with(&what));
+        }
+        run
+    });
+    outlive_signals_end();
     match compared {
         Ok(results) => results,
         Err(why) => {
@@ -105,6 +123,61 @@ pub fn run(
             }
         }
     }
+}
+
+impl Results {
+    fn with(mut self, note: &str) -> Results {
+        self.lines.push(format!("- {note}."));
+        if let Some(notes) = self.data["notes"].as_array_mut() {
+            notes.push(note.into());
+        }
+        self
+    }
+}
+
+/// Cargo starts this for each test program instead of it: the program and how it would run
+/// go to a file in `dir`. Returns the exit code.
+pub fn runner(dir: &Path, program: &std::ffi::OsStr) -> u8 {
+    let env: serde_json::Map<String, Value> = std::env::vars_os()
+        .filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?.into()))
+        })
+        .collect();
+    let said = json!({
+        "exe": Path::new(program),
+        "dir": std::env::current_dir().unwrap_or_default(),
+        "env": env,
+    });
+    let file = dir.join(format!("{}.json", std::process::id()));
+    u8::from(fs::write(file, said.to_string()).is_err())
+}
+
+/// Remove `dir`, with the directories in it that a test made read-only.
+fn remove(dir: &Path) -> std::io::Result<()> {
+    if fs::remove_dir_all(dir).is_ok() {
+        return Ok(());
+    }
+    let mut queue = vec![dir.to_path_buf()];
+    while let Some(at) = queue.pop() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&at, fs::Permissions::from_mode(0o700));
+        }
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                queue.push(entry.path());
+            }
+            #[cfg(windows)]
+            if let Ok(about) = entry.metadata() {
+                let mut mode = about.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                mode.set_readonly(false);
+                let _ = fs::set_permissions(entry.path(), mode);
+            }
+        }
+    }
+    fs::remove_dir_all(dir)
 }
 
 struct Run<'a> {
@@ -150,7 +223,15 @@ impl Run<'_> {
                 continue;
             }
             match self.build(package) {
-                Ok(some) => programs.extend(some),
+                Ok((some, own)) => {
+                    programs.extend(some);
+                    notes.extend(own.iter().map(|root| {
+                        format!(
+                            "`{}` has a harness of its own (`harness = false`): it was not run",
+                            code(&plain(&slashed(root)), 200)
+                        )
+                    }));
+                }
                 Err(why) => notes.push(format!(
                     "The Rust tests of `{}` were not run: {}",
                     package.cargo,
@@ -188,6 +269,7 @@ impl Run<'_> {
                         Outcome::Passed
                     },
                     new: None,
+                    clash: false,
                     alone: None,
                 })),
                 Err(why) => notes.push(format!(
@@ -207,10 +289,10 @@ impl Run<'_> {
 
         let mut extra = 0;
         for (at, package) in packages.iter().enumerate() {
-            if !cases.iter().any(|case| case.package == at) {
+            let Some(program) = cases.iter().find(|case| case.package == at) else {
                 continue;
-            }
-            let found = match self.shiba(at, None) {
+            };
+            let found = match self.shiba(at, program.program, None) {
                 Ok(found) => found,
                 Err(why) => {
                     let before = cases.len();
@@ -224,19 +306,18 @@ impl Run<'_> {
                     continue;
                 }
             };
-            let bare: HashMap<String, &String> =
-                found.keys().map(|name| (bare(name), name)).collect();
-            let mut known = BTreeSet::new();
-            for case in cases.iter_mut().filter(|case| case.package == at) {
-                let name = (found.get_key_value(&case.shiba).map(|(name, _)| name))
-                    .or_else(|| bare.get(&self::bare(&case.shiba)).copied());
-                if let Some(name) = name {
-                    known.insert(name);
-                    case.new = Some(found[name].clone());
-                    case.shiba.clone_from(name);
-                }
+            let left = matched(&mut cases, at, &found);
+            let twice = cases.extract_if(.., |case| case.package == at && case.clash);
+            let twice: Vec<String> = twice.map(|case| code(&plain(&case.rust), 200)).collect();
+            if !twice.is_empty() {
+                notes.push(format!(
+                    "In `{}` these have the same name as another test, so they were not \
+                     compared: `{}`",
+                    package.name,
+                    twice.join("`, `")
+                ));
             }
-            extra += found.len() - known.len();
+            extra += left;
         }
         let late = self.again(&mut cases);
         if late > 0 {
@@ -252,30 +333,30 @@ impl Run<'_> {
         self.results(&cases, extra, notes)
     }
 
-    /// Run each test that failed on one side once more, alone. Returns how many there was
-    /// no time for.
+    /// Run each test that failed on one side once more there, alone. Where it passed it is
+    /// not run again: it may not find things as it did. Returns how many there was no time for.
     fn again(&self, cases: &mut [Case<'_>]) -> usize {
         let started = Instant::now();
         let mut late = 0;
         for case in cases {
             let failed = |outcome: &Outcome| matches!(outcome, Outcome::Failed(_));
             let before = (failed(&case.ran), case.new.as_ref().is_some_and(failed));
-            if case.ran == Outcome::Ignored || before == (false, false) {
+            if before == (false, false) {
                 continue;
             }
             if started.elapsed() > AGAIN {
                 late += 1;
                 continue;
             }
-            case.ran = self.rust(case);
-            let runs = case
-                .new
-                .as_ref()
-                .is_some_and(|new| *new != Outcome::Ignored);
+            // A second failure may only be of what the first left, so the first one counts.
+            if before.0 && self.rust(case) == Outcome::Passed {
+                case.ran = Outcome::Passed;
+            }
             // Nothing to learn where both fail.
-            if runs && !(failed(&case.ran) && before.1) {
-                if let Ok(found) = self.shiba(case.package, Some(&case.shiba)) {
-                    case.new = found.get(&case.shiba).cloned().or(case.new.take());
+            if before.1 && case.ran == Outcome::Passed {
+                let found = self.shiba(case.package, case.program, Some(&case.shiba));
+                if found.is_ok_and(|found| found.all.get(&case.shiba) == Some(&Outcome::Passed)) {
+                    case.new = Some(Outcome::Passed);
                 }
             }
             if case.ran == Outcome::Passed && case.new == Some(Outcome::Passed) {
@@ -289,27 +370,36 @@ impl Run<'_> {
         late
     }
 
-    /// Cargo's test programs of `package`.
-    fn build(&self, package: &Package) -> Result<Vec<Program>, String> {
-        let dir = self.copy.join(&package.rust);
+    /// Cargo's id of the package in `dir`.
+    fn id(&self, dir: &Path) -> Result<String, String> {
         let mut cargo = Command::new("cargo");
         cargo
-            .args(["test", "--no-run", "--tests", "--no-fail-fast"])
-            .arg("--message-format=json-render-diagnostics")
-            .current_dir(&dir)
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .current_dir(dir);
+        let said: Value = serde_json::from_str(&self.cargo(cargo)?).unwrap_or_default();
+        let mut all = said["packages"].as_array().into_iter().flatten();
+        let own = all
+            .find(|one| {
+                one["manifest_path"].as_str().map(Path::new) == Some(&dir.join("Cargo.toml"))
+            })
+            .ok_or("cargo does not know the package")?;
+        let text = |key: &str| own[key].as_str().unwrap_or_default().to_string();
+        // Before 1.77 an id was no argument.
+        Ok(Some(text("id"))
+            .filter(|id| !id.contains(' '))
+            .unwrap_or_else(|| format!("{}@{}", text("name"), text("version"))))
+    }
+
+    /// What `cargo` prints.
+    fn cargo(&self, mut cargo: Command) -> Result<String, String> {
+        cargo
             .env("CARGO_TARGET_DIR", self.at.join("target"))
             .env("CARGO_TERM_COLOR", "never");
-        let mut above = package.rust.ancestors();
-        if above.any(|dir| self.source.join(dir).join("Cargo.lock").is_file()) {
-            cargo.arg("--locked");
-        }
-        if let Some(features) = &package.defaults {
-            cargo.args(["--no-default-features", "--features", &features.join(",")]);
-        }
-        let (output, late) = spawn_output(cargo, Some(WHOLE)).map_err(|why| match why.kind() {
-            ErrorKind::NotFound => "`cargo` is not installed".to_string(),
-            _ => format!("`cargo`: {why}"),
-        })?;
+        let (output, late) =
+            spawn_output(cargo, Some(WHOLE), Ran::Tool).map_err(|why| match why.kind() {
+                ErrorKind::NotFound => "`cargo` is not installed".to_string(),
+                _ => format!("`cargo`: {why}"),
+            })?;
         if late {
             return Err(format!("cargo did not end in {} s", WHOLE.as_secs()));
         }
@@ -325,68 +415,95 @@ impl Run<'_> {
             }
             return Err(why);
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut libraries = vec![
-            self.at.join("target/debug/deps"),
-            self.at.join("target/debug"),
-        ];
-        let mut programs = Vec::new();
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Cargo's test programs of `package`, and the crate roots with a harness of their own.
+    fn build(&self, package: &Package) -> Result<(Vec<Program>, Vec<PathBuf>), String> {
+        let dir = self.copy.join(&package.rust);
+        let manifest = dir.join("Cargo.toml");
+        let id = self.id(&dir)?;
+        let mut host = Command::new("rustc");
+        host.arg("-vV").current_dir(&dir);
+        let host =
+            spawn_output(host, Some(WHOLE), Ran::Tool).map_err(|why| format!("`rustc`: {why}"))?;
+        let host = String::from_utf8_lossy(&host.0.stdout).into_owned();
+        let host = host.lines().find_map(|line| line.strip_prefix("host: "));
+        let host = host.ok_or("`rustc` does not say its host")?;
+        let ways = tempfile::tempdir_in(&self.at).map_err(|why| why.to_string())?;
+        let own = std::env::current_exe().map_err(|why| why.to_string())?;
+        let runner =
+            [&own, Path::new(RUNNER), ways.path()].map(|part| part.to_string_lossy().into());
+        let runner = toml::Value::Array(runner.map(toml::Value::String).into());
+
+        let mut cargo = Command::new("cargo");
+        cargo
+            .args(["test", "--tests", "--no-fail-fast", "-p", &id])
+            .arg("--message-format=json-render-diagnostics")
+            // The second is for a `build.target`.
+            .args(["--config", &format!("target.{host}.runner={runner}")])
+            .args(["--config", &format!("target.'cfg(all())'.runner={runner}")])
+            .current_dir(&dir);
+        let mut above = package.rust.ancestors();
+        if above.any(|dir| self.source.join(dir).join("Cargo.lock").is_file()) {
+            cargo.arg("--locked");
+        }
+        if let Some(features) = &package.defaults {
+            cargo.args(["--no-default-features", "--features", &features.join(",")]);
+        }
+        let text = self.cargo(cargo)?;
+
+        let mut started: HashMap<PathBuf, Value> = HashMap::new();
+        for file in fs::read_dir(ways.path()).into_iter().flatten().flatten() {
+            let said = fs::read_to_string(file.path()).unwrap_or_default();
+            let said: Value = serde_json::from_str(&said).unwrap_or_default();
+            if let Some(exe) = said["exe"].as_str() {
+                started.insert(exe.into(), said);
+            }
+        }
+        let table = fs::read_to_string(&manifest).unwrap_or_default();
+        let table: toml::Table = table.parse().unwrap_or_default();
+        let (mut programs, mut own) = (Vec::new(), Vec::new());
         for line in text.lines() {
             let Ok(message) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            for path in message["linked_paths"].as_array().into_iter().flatten() {
-                let path = path.as_str().unwrap_or_default();
-                let path = path.split_once('=').map_or(path, |(_, path)| path);
-                // Cargo passes on only its own output.
-                libraries.extend(Some(PathBuf::from(path)).filter(|at| at.starts_with(&self.at)));
-            }
-            if message["profile"]["test"] != true {
+            let of = message["manifest_path"].as_str().map(Path::new);
+            if message["profile"]["test"] != true || of != Some(&manifest) {
                 continue;
             }
-            let path = message["target"]["src_path"].as_str().map(Path::new);
+            let target = &message["target"];
+            let path = target["src_path"].as_str().map(Path::new);
             let root = path.and_then(|path| path.strip_prefix(&self.copy).ok());
-            if let (Some(exe), Some(root)) = (message["executable"].as_str(), root) {
-                programs.push(Program {
-                    exe: exe.into(),
-                    root: root.to_path_buf(),
-                    dir: dir.clone(),
-                    cargo: package.cargo.clone(),
-                    libraries: Vec::new(),
-                });
+            let (Some(exe), Some(root)) = (message["executable"].as_str(), root) else {
+                continue;
+            };
+            if own_harness(&table, target) {
+                own.push(root.to_path_buf());
+                continue;
             }
+            let said = started.get(Path::new(exe));
+            let said = said.ok_or("cargo did not start its test programs")?;
+            let env = said["env"].as_object().into_iter().flatten();
+            programs.push(Program {
+                exe: exe.into(),
+                root: root.to_path_buf(),
+                dir: said["dir"].as_str().map_or(dir.clone(), PathBuf::from),
+                env: env
+                    .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+                    .collect(),
+            });
         }
-        for program in &mut programs {
-            program.libraries.clone_from(&libraries);
-        }
-        Ok(programs)
+        Ok((programs, own))
     }
 
-    /// `program` in the environment that cargo would give it.
+    /// `program` as cargo would start it.
     fn command(&self, program: &Program) -> Command {
         let mut command = Command::new(&program.exe);
         command
             .current_dir(&program.dir)
-            .env("CARGO", "cargo")
-            .env("CARGO_MANIFEST_DIR", &program.dir)
-            .env("CARGO_PKG_NAME", &program.cargo);
-        let name = match std::env::consts::OS {
-            "macos" => "DYLD_FALLBACK_LIBRARY_PATH",
-            "windows" => "PATH",
-            _ => "LD_LIBRARY_PATH",
-        };
-        let old = std::env::var_os(name).unwrap_or_default();
-        let mut paths = program.libraries.clone();
-        paths.extend(std::env::split_paths(&old).filter(|path| path != Path::new("")));
-        if cfg!(target_os = "macos") && old.is_empty() {
-            // What an unset variable stands for.
-            paths.extend(["/usr/local/lib", "/usr/lib"].map(PathBuf::from));
-        }
-        if let Ok(all) = std::env::join_paths(paths) {
-            command.env(name, all);
-        }
-        static SET: OnceLock<Vec<(String, String)>> = OnceLock::new();
-        command.envs(SET.get_or_init(|| configured(&self.copy)).iter().cloned());
+            .env_clear()
+            .envs(&program.env);
         command
     }
 
@@ -395,8 +512,8 @@ impl Run<'_> {
         let names = |more: &[&str]| {
             let mut command = self.command(program);
             command.args(["--list", "--format", "terse"]).args(more);
-            let (output, late) =
-                spawn_output(command, Some(self.limit)).map_err(|why| why.to_string())?;
+            let (output, late) = spawn_output(command, Some(self.limit), Ran::Test)
+                .map_err(|why| why.to_string())?;
             if late || !output.status.success() {
                 return Err("it has a harness of its own, or fails at its start".to_string());
             }
@@ -419,21 +536,30 @@ impl Run<'_> {
     fn rust(&self, case: &Case<'_>) -> Outcome {
         let mut command = self.command(case.program);
         command.args(["--exact", &case.rust]);
-        match spawn_output(command, Some(self.limit)) {
+        match spawn_output(command, Some(self.limit), Ran::Test) {
             Ok((output, false)) if output.status.success() => Outcome::Passed,
             Ok((_, late)) => Outcome::Failed(if late { "timed out" } else { "" }.to_string()),
             Err(why) => Outcome::Failed(why.to_string()),
         }
     }
 
-    /// What `shibac test` says of the package's tests, or of the one named `only`.
-    fn shiba(&self, at: usize, only: Option<&str>) -> Result<BTreeMap<String, Outcome>, String> {
+    /// What `shibac test` says of the package's tests, or of the one named `only`. They
+    /// get the variables that `program` gets from cargo.
+    fn shiba(&self, at: usize, program: &Program, only: Option<&str>) -> Result<Found, String> {
         let own = std::env::current_exe().map_err(|why| why.to_string())?;
+        let dir = self.dest.join(&self.imported.packages[at].dir);
         let mut command = Command::new(own);
         command
             .args(["test", "--json", "--offline", "--no-daemon", "--target-dir"])
             .arg(self.at.join("shiba").join(at.to_string()))
-            .current_dir(self.dest.join(&self.imported.packages[at].dir))
+            .current_dir(&dir)
+            .envs(
+                program
+                    .env
+                    .iter()
+                    .filter(|(name, value)| passed_on(name, value)),
+            )
+            .env("CARGO_MANIFEST_DIR", &dir)
             .env("SHIBA_TEST_TIMEOUT_SECS", self.limit.as_secs().to_string());
         if let Some(std) = self.std {
             command.arg("--std-path").arg(std);
@@ -441,7 +567,8 @@ impl Run<'_> {
         if let Some(name) = only {
             command.args(["--exact", "--", name]);
         }
-        let (output, late) = spawn_output(command, Some(WHOLE)).map_err(|why| why.to_string())?;
+        let (output, late) =
+            spawn_output(command, Some(WHOLE), Ran::Tool).map_err(|why| why.to_string())?;
         if late {
             return Err(format!("it did not end in {} s", WHOLE.as_secs()));
         }
@@ -456,7 +583,7 @@ impl Run<'_> {
                 code(&plain(why.as_str().unwrap_or("no reason given")), 300)
             ));
         };
-        let mut found = BTreeMap::new();
+        let mut found = Found::default();
         for event in events {
             let name = event["name"].as_str().unwrap_or_default();
             let outcome = match event["status"].as_str() {
@@ -468,8 +595,8 @@ impl Run<'_> {
                 _ => continue,
             };
             // The Rust side runs no doc tests.
-            if !name.starts_with("doc ") {
-                found.insert(name.to_string(), outcome);
+            if !name.starts_with("doc ") && found.all.insert(name.to_string(), outcome).is_some() {
+                found.twice.insert(name.to_string());
             }
         }
         Ok(found)
@@ -597,26 +724,109 @@ impl Run<'_> {
                 path.len() <= modules.len()
                     && path.iter().zip(modules).all(|(a, b)| bare(a) == bare(b))
             })
-            .max_by_key(|source| depth(source));
+            .max_by_key(|source| {
+                let same = source.path[skip.min(source.path.len())..]
+                    .iter()
+                    .zip(modules);
+                (
+                    depth(source),
+                    same.filter(|(a, b)| plainer(a) == plainer(b)).count(),
+                )
+            });
         let Some(source) = best else {
             return (None, None);
         };
         let text = fs::read_to_string(self.dest.join(&source.out)).unwrap_or_default();
-        let mut lines = text.lines().enumerate();
-        let mut find = |word: &str, name: &str| {
-            lines.find_map(|(at, line)| {
+        let lines: Vec<&str> = text.lines().collect();
+        let find = |from: usize, word: &str, name: &str| {
+            let called = |line: &str| {
                 let (_, rest) = line.split_once(word)?;
                 let end = rest.find(|ch: char| !(ch.is_alphanumeric() || "_#".contains(ch)));
-                (bare(&rest[..end.unwrap_or(rest.len())]) == bare(name)).then_some(at + 1)
-            })
+                Some(rest[..end.unwrap_or(rest.len())].to_string())
+            };
+            let first = |like: fn(&str) -> String| {
+                let mut lines = lines.iter().enumerate().skip(from);
+                lines.find(|(_, line)| called(line).is_some_and(|own| like(&own) == like(name)))
+            };
+            first(plainer).or_else(|| first(bare)).map(|(at, _)| at + 1)
         };
         // A module put into its parent is a `mod` there.
-        let from = if source.inlined { 0 } else { depth(source) };
-        for module in &modules[from..] {
-            find("mod ", module);
-        }
-        (Some(slashed(&source.out)), find("fn ", name))
+        let inner = if source.inlined { 0 } else { depth(source) };
+        let from = modules[inner..]
+            .iter()
+            .fold(0, |from, module| find(from, "mod ", module).unwrap_or(from));
+        (Some(slashed(&source.out)), find(from, "fn ", name))
     }
+}
+
+/// The results of `shibac test` by name, and the names that several tests have.
+#[derive(Default)]
+struct Found {
+    all: BTreeMap<String, Outcome>,
+    twice: BTreeSet<String>,
+}
+
+/// Give each case of the package `at` its test in `found`: by its name, else without `r#`,
+/// else without the `_` that a reserved word was given. Returns how many tests are left.
+fn matched(cases: &mut [Case<'_>], at: usize, found: &Found) -> usize {
+    let mut left: BTreeSet<&String> = found.all.keys().collect();
+    let mut cases: Vec<&mut Case<'_>> =
+        cases.iter_mut().filter(|case| case.package == at).collect();
+    for like in [str::to_string, plainer, bare] {
+        let mut names: HashMap<String, Vec<&String>> = HashMap::new();
+        for name in &left {
+            names.entry(like(name)).or_default().push(name);
+        }
+        let mut wanted: HashMap<String, usize> = HashMap::new();
+        for case in &cases {
+            *wanted.entry(like(&case.shiba)).or_default() += 1;
+        }
+        cases.retain_mut(|case| {
+            let key = like(&case.shiba);
+            let Some(names) = names.get(&key) else {
+                return true;
+            };
+            left.remove(names[0]);
+            case.clash = names.len() > 1 || wanted[&key] > 1 || found.twice.contains(names[0]);
+            case.new = Some(found.all[names[0]].clone());
+            case.shiba.clone_from(names[0]);
+            false
+        });
+    }
+    left.len()
+}
+
+/// Whether the manifest gives the target of a message of cargo a harness of its own.
+fn own_harness(manifest: &toml::Table, target: &Value) -> bool {
+    let off =
+        |table: &toml::Value| table.get("harness").and_then(toml::Value::as_bool) == Some(false);
+    let name = target["name"].as_str().unwrap_or_default();
+    let kind = target["kind"][0].as_str().unwrap_or_default();
+    match manifest.get(kind) {
+        Some(toml::Value::Array(all)) => all
+            .iter()
+            .any(|one| one.get("name").and_then(toml::Value::as_str) == Some(name) && off(one)),
+        _ if !["bin", "test", "example", "bench"].contains(&kind) => {
+            manifest.get("lib").is_some_and(off)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a variable that a Rust test gets is one for its shiba test too: one that cargo or
+/// its configuration sets, but not where Rust's programs and libraries are.
+fn passed_on(name: &str, value: &str) -> bool {
+    let not = [
+        "CARGO_BIN_EXE_",
+        "CARGO_MANIFEST_",
+        "CARGO_TARGET_",
+        "RUST",
+        "DYLD_",
+        "LD_",
+    ];
+    name != "PATH"
+        && !not.iter().any(|start| name.starts_with(start))
+        && std::env::var(name).as_deref() != Ok(value)
 }
 
 /// `work` on each of `cases`, on every core.
@@ -675,17 +885,20 @@ fn shiba_name(package: &Package, root: &Path, name: &str) -> String {
         None => (package.name.clone(), None),
     };
     let call = module.map_or_else(|| name.to_string(), |module| format!("{module}::{name}"));
-    if call.starts_with(&format!("{label}::")) {
-        call
-    } else {
-        format!("{label}::{call}")
-    }
+    format!("{label}::{call}")
 }
 
-/// `path` without what tells a reserved word from a name.
-fn bare(path: &str) -> String {
+/// `path` without `r#`.
+fn plainer(path: &str) -> String {
     let parts = path.split("::");
-    let parts = parts.map(|part| part.trim_start_matches("r#").trim_end_matches('_'));
+    let parts = parts.map(|part| part.strip_prefix("r#").unwrap_or(part));
+    parts.collect::<Vec<_>>().join("::")
+}
+
+/// The same, and without the `_` at the end of a name.
+fn bare(path: &str) -> String {
+    let path = plainer(path);
+    let parts = path.split("::").map(|part| part.trim_end_matches('_'));
     parts.collect::<Vec<_>>().join("::")
 }
 
@@ -716,59 +929,131 @@ fn first_line(message: &str) -> String {
     }
 }
 
-/// Copy the project below `to`, beside links to what `with` names, so that its relative
-/// paths still lead there. Returns the copy's directory.
-fn copied(source: &Path, with: &[PathBuf], to: &Path) -> Result<PathBuf, String> {
+const TOOLCHAIN: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+const CONFIG: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
+
+/// Copy the project below `to`, and the crates `outside` it that it uses, beside links to
+/// the rest of what `with` names, so that relative paths still lead there. Returns the
+/// project's copy.
+fn copied(
+    source: &Path,
+    with: &[PathBuf],
+    outside: &[PathBuf],
+    to: &Path,
+) -> Result<PathBuf, String> {
+    let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    // Cargo and rustup also look above the project. Cargo reads its own directory anyway.
+    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
+    let home = home.or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    let above: Vec<PathBuf> = (source.ancestors().skip(1))
+        .flat_map(|dir| {
+            let configs = CONFIG.iter().filter(|_| Some(dir.join(".cargo")) != home);
+            let all = TOOLCHAIN.iter().chain(configs);
+            all.map(|name| dir.join(name)).collect::<Vec<_>>()
+        })
+        .filter(|file| file.is_file())
+        .collect();
+    let parent = |file: &Path| file.parent().unwrap_or(file).to_path_buf();
     let mut base = source.parent().unwrap_or(source);
-    while let Some(above) =
-        (base.parent()).filter(|_| !with.iter().all(|dir| dir.starts_with(base)))
+    while !(with.iter().all(|dir| dir.starts_with(base))
+        && above.iter().all(|file| parent(file).starts_with(base)))
     {
+        let Some(above) = base.parent() else { break };
         base = above;
     }
-    let at = |path: &Path| to.join(path.strip_prefix(base).unwrap_or(path));
-    let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
-    let copy = at(source);
-    fs::create_dir_all(&copy).map_err(|why| show(&copy, why))?;
-    duplicate(source, &copy, &(source, &copy))?;
+    let at = |path: &Path| {
+        let parts = path.strip_prefix(base).unwrap_or(path).components();
+        // Never the path itself, as `join` would give for a whole one.
+        let parts = parts.filter(|part| matches!(part, Component::Normal(_)));
+        parts.fold(to.to_path_buf(), |dir, part| dir.join(part))
+    };
+    let mut whole = vec![(source.to_path_buf(), at(source))];
+    for dir in outside {
+        whole.push((dir.clone(), at(dir)));
+    }
+    // One in another is copied with that.
+    let copies = whole.clone();
+    let within = |dir: &Path| {
+        copies
+            .iter()
+            .any(|(own, _)| dir != own && dir.starts_with(own))
+    };
+    whole.retain(|(dir, _)| !within(dir));
+    for (from, to) in &whole {
+        fs::create_dir_all(to).map_err(|why| show(to, why))?;
+        duplicate(from, to, &whole)?;
+    }
+    for file in &above {
+        let new = at(file);
+        fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
+        let text = fs::read_to_string(file).map_err(|why| show(file, why))?;
+        let dir = file.ancestors().nth(2).unwrap_or(file);
+        let config = parent(file).ends_with(".cargo");
+        let text = config
+            .then_some(&text)
+            .and_then(|text| rooted(text, dir))
+            .unwrap_or(text);
+        fs::write(&new, text).map_err(|why| show(&new, why))?;
+    }
     let mut links = with.to_vec();
     while let Some(dir) = links.pop() {
-        if dir == source || dir.starts_with(source) || at(&dir).is_symlink() {
-            continue;
-        }
-        if source.starts_with(&dir) {
-            let entries = fs::read_dir(&dir).map_err(|why| show(&dir, why))?;
-            links.extend(entries.flatten().map(|entry| entry.path()));
-            continue;
-        }
         let new = at(&dir);
-        if let Some(above) = new.parent() {
-            fs::create_dir_all(above).map_err(|why| show(above, why))?;
+        if whole.iter().any(|(own, _)| dir.starts_with(own)) || new.is_symlink() {
+            continue;
         }
+        let holds = |inner: &Path| inner.starts_with(&dir);
+        if whole.iter().any(|(own, _)| holds(own)) || above.iter().any(|file| holds(file)) {
+            // A file of `above` is written already.
+            if dir.is_dir() {
+                let entries = fs::read_dir(&dir).map_err(|why| show(&dir, why))?;
+                links.extend(entries.flatten().map(|entry| entry.path()));
+            }
+            continue;
+        }
+        fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
         link(&dir, &new).map_err(|why| show(&dir, why))?;
     }
-    // Cargo and rustup also look above the project.
-    for name in [
-        "rust-toolchain",
-        "rust-toolchain.toml",
-        ".cargo/config.toml",
-    ] {
-        let mut above = source.ancestors().skip(1);
-        let home = std::env::home_dir();
-        let found = above.find(|dir| Some(*dir) != home.as_deref() && dir.join(name).is_file());
-        let new = to.join(name);
-        if let Some(dir) = found.filter(|_| !new.exists()) {
-            if let Some(above) = new.parent() {
-                fs::create_dir_all(above).map_err(|why| show(above, why))?;
-            }
-            fs::copy(dir.join(name), &new).map_err(|why| show(&new, why))?;
-        }
-    }
-    Ok(copy)
+    Ok(at(source))
 }
 
-/// Copy what is in `from` to `to`, but no build output. `whole` is the project and its copy.
-fn duplicate(from: &Path, to: &Path, whole: &(&Path, &Path)) -> Result<(), String> {
+/// A cargo configuration whose relative paths start at `dir`, to be read elsewhere.
+fn rooted(text: &str, dir: &Path) -> Option<String> {
+    let mut table: toml::Table = text.parse().ok()?;
+    let whole = |path: &mut toml::Value| {
+        if let toml::Value::String(path) = path {
+            *path = dir.join(&*path).to_string_lossy().into_owned();
+        }
+    };
+    if let Some(toml::Value::Table(all)) = table.get_mut("env") {
+        for (_, one) in all.iter_mut() {
+            if one.get("relative").and_then(toml::Value::as_bool) == Some(true) {
+                if let toml::Value::Table(one) = one {
+                    one.remove("relative");
+                    one.get_mut("value").into_iter().for_each(whole);
+                }
+            }
+        }
+    }
+    if let Some(toml::Value::Table(all)) = table.get_mut("source") {
+        for (_, one) in all.iter_mut() {
+            for key in ["directory", "local-registry"] {
+                one.get_mut(key).into_iter().for_each(whole);
+            }
+        }
+    }
+    if let Some(toml::Value::Array(all)) = table.get_mut("paths") {
+        all.iter_mut().for_each(whole);
+    }
+    Some(table.to_string())
+}
+
+/// Copy what is in `from` to `to`, but no build output. `whole` is each directory that is
+/// copied, with its copy.
+fn duplicate(from: &Path, to: &Path, whole: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    if interrupted() {
+        return Err("it was stopped".to_string());
+    }
     for entry in fs::read_dir(from).map_err(|why| show(from, why))? {
         let entry = entry.map_err(|why| show(from, why))?;
         let (path, name) = (entry.path(), entry.file_name());
@@ -786,12 +1071,11 @@ fn duplicate(from: &Path, to: &Path, whole: &(&Path, &Path)) -> Result<(), Strin
         } else if kind.is_file() {
             fs::copy(&path, &new).map_err(|why| show(&path, why))?;
         } else if let Ok(real) = path.canonicalize() {
-            // A link into the project leads into the copy: a test may write there.
-            let real = match real.strip_prefix(whole.0) {
-                Ok(inside) => whole.1.join(inside),
-                Err(_) => real,
-            };
+            // A link into what is copied leads into the copy: a test may write there.
+            let copy =
+                |(from, to): &(PathBuf, PathBuf)| Some(to.join(real.strip_prefix(from).ok()?));
             if kind.is_symlink() {
+                let real = whole.iter().find_map(copy).unwrap_or(real);
                 link(&real, &new).map_err(|why| show(&path, why))?;
             }
         }
@@ -811,26 +1095,4 @@ fn link(to: &Path, at: &Path) -> std::io::Result<()> {
     } else {
         std::os::windows::fs::symlink_file(to, at)
     }
-}
-
-/// The variables that `[env]` of the project's cargo configuration sets.
-fn configured(copy: &Path) -> Vec<(String, String)> {
-    let text = fs::read_to_string(copy.join(".cargo/config.toml")).unwrap_or_default();
-    let table: toml::Table = text.parse().unwrap_or_default();
-    let all = table.get("env").and_then(toml::Value::as_table);
-    let mut set = Vec::new();
-    for (name, value) in all.into_iter().flatten() {
-        let is = |key: &str| value.get(key).and_then(toml::Value::as_bool) == Some(true);
-        let text = value.as_str().or_else(|| value.get("value")?.as_str());
-        let Some(text) = text.filter(|_| is("force") || std::env::var_os(name).is_none()) else {
-            continue;
-        };
-        let text = if is("relative") {
-            copy.join(text).to_string_lossy().into_owned()
-        } else {
-            text.to_string()
-        };
-        set.push((name.clone(), text));
-    }
-    set
 }

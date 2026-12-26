@@ -1420,7 +1420,8 @@ pub const RUN_TESTS: &str = "`shibac import --run-tests` also runs the tests in 
 fn compared(ran: &Results) -> Section {
     Section {
         title: "Tests in Rust and in shiba",
-        intro: "What the Rust tests do is right. A test that failed was run again alone."
+        intro: "What the Rust tests do is right. A test that failed was run again alone \
+                there."
             .to_string(),
         lines: ran.lines.clone(),
         limit: 3072,
