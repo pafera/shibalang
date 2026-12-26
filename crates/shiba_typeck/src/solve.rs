@@ -1700,7 +1700,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// The arguments of `def`, with an unconstrained parameter as `Error`.
-    fn substs_of(&self, def: DefId, bindings: &[Option<Ty>]) -> Substs {
+    pub(crate) fn substs_of(&self, def: DefId, bindings: &[Option<Ty>]) -> Substs {
         self.substs_with(def, bindings, &[])
     }
 
@@ -1735,7 +1735,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// `predicate` with the impl's arguments put in place of its parameters.
-    fn substitute(&self, predicate: &TraitRef, substs: &Substs) -> TraitRef {
+    pub(crate) fn substitute(&self, predicate: &TraitRef, substs: &Substs) -> TraitRef {
         let tcx = self.tcx();
         let args = predicate
             .substs
