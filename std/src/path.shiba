@@ -1534,6 +1534,30 @@ impl From<Path<'_>> for PathBuf {
     }
 }
 
+impl From<&Path<'_>> for PathBuf {
+    fn from(path: &Path<'_>) -> PathBuf {
+        path.to_path_buf()
+    }
+}
+
+impl From<&PathBuf> for PathBuf {
+    fn from(path: &PathBuf) -> PathBuf {
+        path.clone()
+    }
+}
+
+impl From<OsStr<'_>> for PathBuf {
+    fn from(name: OsStr<'_>) -> PathBuf {
+        PathBuf::from_os(name.to_os_string())
+    }
+}
+
+impl From<&OsString> for PathBuf {
+    fn from(name: &OsString) -> PathBuf {
+        PathBuf::from_os(name.clone())
+    }
+}
+
 impl From<OsString> for PathBuf {
     fn from(name: OsString) -> PathBuf {
         PathBuf::from_os(name)
@@ -1637,6 +1661,18 @@ impl AsPath for OsStr<'_> {
     }
     fn path_bytes(&self) -> &[u8] {
         self.as_bytes()
+    }
+}
+
+impl AsPath for Component<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
+    }
+}
+
+impl AsPath for &Component<'_> {
+    fn as_path(&self) -> Path {
+        Path::new(self.as_str())
     }
 }
 

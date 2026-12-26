@@ -1,0 +1,53 @@
+//! stdout:
+//! "a/../b/c" "a/../b/c" "e"
+//! "e" "f"
+//! "a/b/c" "a/b/c"
+//! "x/a/../b/c" "r/."
+//! ["q/r", "q", ""] [1, 2]
+//! exit: 0
+//! windows: skip the separators differ there
+use std::ffi::{OsStr, OsString}
+use std::iter::FusedIterator
+use std::path::{Component, Path, PathBuf}
+
+struct Up<'a> { at: Option<Path<'a>> }
+
+impl<'a> Iterator for Up<'a> {
+    type Item = Path<'a>
+    fn next(&mut self) -> Option<Path<'a>> {
+        let at = self.at?
+        self.at = at.parent()
+        Some(at)
+    }
+}
+
+impl<'a> FusedIterator for Up<'a> {}
+
+fn owned<P>(path: P) -> PathBuf where P: Into<PathBuf> {
+    path.into()
+}
+
+fn all<I>(items: I) -> Vec<I::Item> where I: FusedIterator {
+    items.collect()
+}
+
+fn main() {
+    let path = PathBuf::from("a/../b/c")
+    let view = path.as_path()
+    let name = OsString::from("e")
+    println("{:?} {:?} {:?}", owned(&path), owned(&view), owned(&name))
+    println("{:?} {:?}", owned(name), PathBuf::from(OsStr::new("f")))
+    let kept: Vec<Component> = path.components().filter(
+        fn(part) { *part != Component::ParentDir },
+    ).collect()
+    let from_refs: PathBuf = kept.iter().collect()
+    let from_values: PathBuf = kept.into_iter().collect()
+    println("{from_refs:?} {from_values:?}")
+    let mut out = PathBuf::from("x")
+    for part in view.components() {
+        out.push(part)
+    }
+    println("{out:?} {:?}", Path::new("r").join(Component::CurDir))
+    let up = Up { at: Some(Path::new("q/r")) }
+    println("{:?} {:?}", all(up), all([1, 2].iter().fuse()))
+}
