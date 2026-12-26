@@ -1,6 +1,6 @@
 [package]
 name = "pdf"
-version = "0.1.0"
+version = "0.1.1"
 description = "PDF reading and text extraction matching the Rust lopdf and pdf-extract crates"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 
