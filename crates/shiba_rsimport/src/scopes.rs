@@ -108,6 +108,8 @@ struct Kept {
     fields: BTreeMap<String, Type>,
     params: BTreeSet<String>,
     alias: Option<Type>,
+    /// The first type parameter.
+    first: Option<String>,
 }
 
 struct Import {
@@ -316,6 +318,7 @@ fn put_type(all: &mut BTreeMap<String, Kept>, name: String, mut new: Kept) {
             _ => Some(syn::parse_quote!(_)),
         };
         new.params.extend(old.params);
+        new.first = new.first.filter(|first| old.first.as_ref() == Some(first));
         for (name, ty) in old.fields {
             put_field(&mut new.fields, name, ty);
         }
@@ -480,6 +483,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
             }
             syn::Item::Type(item) => {
                 kept.alias = Some((*item.ty).clone());
+                kept.first = (item.generics.type_params().next()).map(|first| plain(&first.ident));
                 kept.params = params(&item.generics);
                 &item.ident
             }
@@ -885,6 +889,56 @@ impl Calls {
         }
     }
 
+    /// `T` of an `Option<T>` or a `Result<T, _>`, and whether it is behind a reference.
+    fn inside<'t>(
+        &self,
+        ty: &'t Type,
+        depth: usize,
+        find: &dyn Fn(&[String]) -> Full,
+    ) -> Option<(&'t Type, bool)> {
+        let of = match ty {
+            Type::Reference(of) => return Some((self.inside(&of.elem, depth, find)?.0, true)),
+            Type::Path(of) if of.qself.is_none() => &of.path,
+            _ => return None,
+        };
+        let names = parts(of);
+        let std = |path: &[String]| {
+            (path.last()).is_some_and(|last| last == "Option" || last == "Result")
+        };
+        let known = match find(&names) {
+            Full::Outside(path) => std(&path),
+            Full::Missing => names.len() == 1 && std(&names),
+            Full::Item(key) => self.holds_first(&key, depth),
+            _ => false,
+        };
+        let of = first_type(of.segments.last()?).filter(|_| known)?;
+        Some((of, matches!(of, Type::Reference(_))))
+    }
+
+    /// Whether the alias `key` is an `Option` or a `Result` of its first parameter.
+    fn holds_first(&self, key: &Key, depth: usize) -> bool {
+        let kept = (self.modules.get(&key.0)).and_then(|module| module.types.get(&key.1));
+        let Some(Kept {
+            alias: Some(ty),
+            params,
+            first: Some(first),
+            ..
+        }) = kept.filter(|_| depth < 32)
+        else {
+            return false;
+        };
+        let find = |path: &[String]| {
+            if is_param(path, params) {
+                return Full::Unknown;
+            }
+            self.full(&key.0, path, Want::Type, depth + 1)
+        };
+        match self.inside(ty, depth + 1, &find) {
+            Some((Type::Path(of), false)) => of.path.is_ident(first),
+            _ => false,
+        }
+    }
+
     fn ty(
         &self,
         ty: &Type,
@@ -1062,20 +1116,6 @@ fn first_type(part: &syn::PathSegment) -> Option<&Type> {
         syn::GenericArgument::Type(ty) => Some(ty),
         _ => None,
     })
-}
-
-/// `T` of an `Option<T>` or a `Result<T, _>`, and whether it is behind a reference.
-pub fn inside(ty: &Type) -> Option<(&Type, bool)> {
-    match ty {
-        Type::Reference(of) => Some((inside(&of.elem)?.0, true)),
-        Type::Path(of) => {
-            let last = of.path.segments.last()?;
-            let of =
-                first_type(last).filter(|_| last.ident == "Option" || last.ident == "Result")?;
-            Some((of, matches!(of, Type::Reference(_))))
-        }
-        _ => None,
-    }
 }
 
 /// The place in the code from which names are looked up.
@@ -1271,6 +1311,24 @@ impl<'a> Here<'a> {
         }
     }
 
+    /// What the `Option` or `Result` `ty`, written here, holds.
+    pub fn inside(&self, ty: &Type) -> Option<(Ty, bool)> {
+        let find = |path: &[String]| self.full(path, Want::Type);
+        let (ty, refers) = self.calls.inside(ty, 0, &find)?;
+        Some((self.held(ty), refers))
+    }
+
+    /// As `inside`, for a type that `function` gives.
+    fn inside_output<'t>(&self, function: &Function, ty: &'t Type) -> Option<(&'t Type, bool)> {
+        self.calls.steps.set(0);
+        self.calls.inside(ty, 0, &|path| {
+            if is_param(path, &function.params) {
+                return Full::Unknown;
+            }
+            self.calls.full(&function.at, path, Want::Type, 0)
+        })
+    }
+
     /// The type a function of the project gives.
     pub fn output(&self, function: &Function, ty: &Type) -> Ty {
         self.calls.steps.set(0);
@@ -1357,12 +1415,18 @@ impl<'a> Here<'a> {
                     return None;
                 };
                 let (ty, params) = self.calls.field(&key, &plain(name))?;
-                let (ty, behind) = inside(ty)?;
+                self.calls.steps.set(0);
+                let (ty, behind) = self.calls.inside(ty, 0, &|path| {
+                    if is_param(path, params) {
+                        return Full::Unknown;
+                    }
+                    self.calls.full(&key.0, path, Want::Type, 0)
+                })?;
                 (self.of_field(&key, ty, params), behind)
             }
             _ => {
                 let (function, whole) = self.result(expr, false, locals)?;
-                let (ty, behind) = inside(&whole)?;
+                let (ty, behind) = self.inside_output(&function, &whole)?;
                 (self.output(&function, ty), behind)
             }
         };
@@ -1472,18 +1536,11 @@ impl<'a> Here<'a> {
             }
         };
         let (function, whole) = self.result(unwrapped, false, locals)?;
-        let Type::Path(path) = &whole else {
-            return None;
+        let ty = match &whole {
+            Type::Path(_) => self.inside_output(&function, &whole)?.0.clone(),
+            _ => return None,
         };
-        let last = path.path.segments.last()?;
-        let syn::PathArguments::AngleBracketed(given) = &last.arguments else {
-            return None;
-        };
-        let known = last.ident == "Result" || last.ident == "Option";
-        match given.args.first() {
-            Some(syn::GenericArgument::Type(ty)) if known => Some((function, ty.clone())),
-            _ => None,
-        }
+        Some((function, ty))
     }
 
     /// The names that `pattern` gives to parts of the tuple `expr`, with the type of each and

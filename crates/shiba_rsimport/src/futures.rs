@@ -1241,7 +1241,7 @@ impl Futures<'_> {
     fn bind_as(&mut self, name: &syn::PatIdent, kind: Kind, ty: &Type) {
         let found = self.here.held(ty);
         self.bind(name, kind, found);
-        let inside = scopes::inside(ty).map(|(ty, refers)| (self.here.held(ty), refers));
+        let inside = self.here.inside(ty);
         let bound = self.scopes.last_mut();
         if let Some(bound) = bound.and_then(|scope| scope.get_mut(&name.ident.to_string())) {
             bound.refers = matches!(ty, Type::Reference(_));
@@ -4191,6 +4191,48 @@ mod tests {
         let super_star = "async fn start() {}\nmod tests {\n    use super::*;\n    async fn go() {\n        start().await;\n    }\n}\nmod other {\n    fn start() {}\n}\n";
         let out = new(super_star);
         assert!(out.contains("        start();"), "{out}");
+    }
+
+    /// `Result` may be the project's alias, whose `Ok` need not hold its parameter.
+    #[test]
+    fn an_alias_named_result_is_followed() {
+        let types = "pub struct Db;\nimpl Db {\n    pub async fn save(&self) {}\n}\n\
+                     pub struct Page<T>(T);\nimpl<T> Page<T> {\n    pub fn save(&self) -> JoinHandle<()> {\n        x()\n    }\n}\n";
+        for (alias, waits) in [
+            (
+                "type Result<T> = std::result::Result<Page<T>, String>;",
+                true,
+            ),
+            (
+                "type Option<T> = std::option::Option<Page<T>>;\ntype Result<T> = Option<T>;",
+                true,
+            ),
+            ("type Result<E, T> = std::result::Result<T, E>;", true),
+            (
+                "type Result<T, E = String> = std::result::Result<T, E>;",
+                false,
+            ),
+            (
+                "type Other<T> = std::result::Result<T, String>;\ntype Result<T> = Other<T>;",
+                false,
+            ),
+            ("", false),
+        ] {
+            for (body, wait) in [
+                (
+                    "if let Ok(p) = load() {\n        p.save().await;\n    }",
+                    "p.save()",
+                ),
+                ("let p = load()?;\n    p.save().await;", "p.save()"),
+            ] {
+                let out = new(&format!(
+                    "{types}{alias}\nfn load() -> Result<Db> {{\n    y()\n}}\nasync fn main() {{\n    {body}\n}}\n"
+                ));
+                let main = &out[out.find("fn main").expect("main")..];
+                let plain = main.contains(&format!("{wait};"));
+                assert_eq!(plain, !waits, "{alias}\n{out}");
+            }
+        }
     }
 
     #[test]
