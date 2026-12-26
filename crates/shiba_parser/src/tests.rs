@@ -114,6 +114,20 @@ fn import_item() {
 }
 
 #[test]
+fn a_foreign_item_gives_its_pub_to_the_block() {
+    let rust = "#[cfg(windows)]\nunsafe extern \"c\" {\n    pub(crate) fn a();\n    pub static B: i32\n}\n";
+    let (file, sink) = parse(rust);
+    assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+    let item = &file.items[0];
+    let ItemKind::Extern(block) = &item.kind else {
+        panic!("expected a block");
+    };
+    // The widest, so that nothing loses what it had.
+    assert_eq!((item.vis, block.items.len()), (Vis::Public, 2));
+    assert_eq!(block.items[0].vis, Vis::Private);
+}
+
+#[test]
 fn an_import_language_and_option_are_checked() {
     assert_eq!(codes_of("import java \"x\" as j\n"), vec!["E0412"]);
     assert_eq!(
