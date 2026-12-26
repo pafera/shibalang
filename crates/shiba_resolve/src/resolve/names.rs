@@ -679,6 +679,16 @@ impl Resolver<'_> {
         traits
     }
 
+    /// The supertraits of `trait_`, also while a later file still has to lower it.
+    pub(super) fn supers_of(&self, trait_: DefId) -> Vec<DefId> {
+        match self.package.item(trait_) {
+            Some(hir::ItemKind::Trait(decl)) => {
+                (decl.supertraits.iter().map(|reference| reference.trait_)).collect()
+            }
+            _ => (self.supertraits.get(&trait_).cloned()).unwrap_or_default(),
+        }
+    }
+
     /// The traits among `pending` and their supertraits with a `kind` item
     /// `name`, added to `traits`.
     pub(super) fn traits_through_supers(
@@ -694,13 +704,7 @@ impl Resolver<'_> {
                 continue;
             }
             seen.push(trait_);
-            match self.package.item(trait_) {
-                Some(hir::ItemKind::Trait(decl)) => {
-                    pending.extend(decl.supertraits.iter().map(|reference| reference.trait_));
-                }
-                // Not lowered yet.
-                _ => pending.extend(self.supertraits.get(&trait_).into_iter().flatten()),
-            }
+            pending.extend(self.supers_of(trait_));
             let item = self.child(trait_, name);
             if !traits.contains(&trait_)
                 && item.is_some_and(|item| self.package.def(item).kind == kind)
@@ -777,8 +781,8 @@ impl Resolver<'_> {
                 if !found.contains(&own) {
                     found.push(own);
                 }
-            } else if let Some(hir::ItemKind::Trait(decl)) = self.package.item(current) {
-                pending.extend(decl.supertraits.iter().map(|r| r.trait_));
+            } else {
+                pending.extend(self.supers_of(current));
             }
         }
         found
@@ -789,12 +793,9 @@ impl Resolver<'_> {
         if depth > 8 {
             return None;
         }
-        let Some(hir::ItemKind::Trait(decl)) = self.package.item(id) else {
-            return None;
-        };
-        decl.supertraits.iter().find_map(|reference| {
-            self.child(reference.trait_, name)
-                .or_else(|| self.supertrait_item(reference.trait_, name, depth + 1))
+        self.supers_of(id).into_iter().find_map(|trait_| {
+            self.child(trait_, name)
+                .or_else(|| self.supertrait_item(trait_, name, depth + 1))
         })
     }
 

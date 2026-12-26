@@ -1,0 +1,72 @@
+//! stdout:
+//! 4 4 4 4
+//! 4 5
+//! exit: 0
+// What a trait has through its supertraits is known in the modules before it too.
+mod aa {
+    use pkg::mm::Mid
+    use pkg::mm::S
+
+    pub fn go<T>(t: T) -> u64 where T: Mid<Out = u64> {
+        t.out()
+    }
+
+    pub fn dy(t: &dyn Mid<Out = u64>) -> u64 {
+        t.out()
+    }
+
+    pub fn im(t: &impl Mid<Out = u64>) -> u64 {
+        t.out()
+    }
+
+    pub fn re() -> impl Mid<Out = u64> {
+        S {}
+    }
+
+    pub struct W<T> { t: T }
+
+    impl<T> W<T> where T: Mid {
+        pub fn new(t: T) -> W<T> {
+            W { t: t }
+        }
+        pub fn first(&self) -> T::Out {
+            self.t.out()
+        }
+    }
+
+    pub trait Low: Mid<Out = u64> {
+        fn low(&self) -> Self::Out {
+            self.out() + 1
+        }
+    }
+
+    impl Low for S {}
+}
+
+mod mm {
+    pub trait Base {
+        type Out
+        fn out(&self) -> Self::Out
+    }
+
+    pub trait Mid: Base {}
+
+    pub struct S {}
+
+    impl Base for S {
+        type Out = u64
+        fn out(&self) -> u64 {
+            4
+        }
+    }
+
+    impl Mid for S {}
+}
+
+use aa::Low
+use mm::S
+
+fn main() {
+    println("{} {} {} {}", aa::go(S {}), aa::dy(&S {}), aa::im(&S {}), aa::go(aa::re()))
+    println("{} {}", aa::W::new(S {}).first(), S {}.low())
+}

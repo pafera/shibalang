@@ -449,9 +449,7 @@ impl Resolver<'_> {
                     if found.is_some() {
                         break;
                     }
-                    if let Some(hir::ItemKind::Trait(decl)) = self.package.item(current) {
-                        pending.extend(decl.supertraits.iter().map(|r| r.trait_));
-                    }
+                    pending.extend(self.supers_of(current));
                 }
                 let message = match found.map(|child| self.package.def(child).kind) {
                     Some(DefKind::AssocFn) => format!(
