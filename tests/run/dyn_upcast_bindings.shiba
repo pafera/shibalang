@@ -1,0 +1,133 @@
+//! stdout:
+//! [0, 1, 2]
+//! [1, 2] 5
+//! ["a", "b"] ["a", "b"]
+//! n3
+//! Some(0)
+//! Some("b")
+//! n4 5 3
+//! exit: 0
+// `dyn Sub<Item = T>` becomes `dyn Super<Item = T>`, or a `dyn` of a supertrait with none.
+use std::iter::DoubleEndedIterator
+
+trait Named {
+    fn name(&self) -> i64
+}
+
+trait Both: Named + Iterator {}
+
+struct Count { n: u8 }
+
+impl Named for Count {
+    fn name(&self) -> i64 {
+        5
+    }
+}
+
+impl Iterator for Count {
+    type Item = u8
+    fn next(&mut self) -> Option<u8> {
+        if self.n == 2 {
+            return None
+        }
+        self.n += 1
+        Some(self.n)
+    }
+}
+
+impl Both for Count {}
+
+trait Take<K> {
+    type Out
+    fn take(&self, k: K) -> Self::Out
+}
+
+trait Pair<A, B>: Take<B> {
+    fn a(&self, a: A) -> A {
+        a
+    }
+}
+
+impl Take<u8> for Count {
+    type Out = String
+    fn take(&self, k: u8) -> String {
+        format("n{k}")
+    }
+}
+
+impl Pair<bool, u8> for Count {}
+
+fn plain<T>(k: Box<dyn DoubleEndedIterator<Item = T>>) -> Box<dyn Iterator<Item = T>> {
+    k
+}
+
+fn second(k: Box<dyn Both<Item = u8> + Send>) -> Box<dyn Iterator<Item = u8>> {
+    k
+}
+
+fn dropped(k: Box<dyn Both<Item = u8>>) -> Box<dyn Named> {
+    k
+}
+
+fn elided<'a>(v: &'a [String]) -> Box<dyn Iterator<Item = &'a String> + 'a> {
+    let k: Box<dyn DoubleEndedIterator<Item = &String>> = Box::new(v.iter())
+    k
+}
+
+fn marker<'a>(v: &'a [String]) -> Box<dyn Iterator<Item = &'a String> + 'a> {
+    let k: Box<dyn Iterator<Item = &String> + Send> = Box::new(v.iter())
+    k
+}
+
+fn args(k: &dyn Pair<bool, u8, Out = String>) -> &dyn Take<u8, Out = String> {
+    k
+}
+
+// The type may be declared further up than the target.
+trait Ends: DoubleEndedIterator {}
+
+impl<T> Ends for T where T: DoubleEndedIterator {}
+
+fn deeper<'a>(
+    k: Box<dyn Ends<Item = &'a String> + 'a>,
+) -> Box<dyn DoubleEndedIterator<Item = &'a String> + 'a> {
+    k
+}
+
+trait Triple<Y, A, B>: Pair<A, B> {}
+
+impl Triple<i64, bool, u8> for Count {}
+
+fn deeper_args(k: &dyn Triple<i64, bool, u8, Out = String>) -> &dyn Pair<bool, u8, Out = String> {
+    k
+}
+
+fn order(k: Box<dyn Named + Send + Sync>) -> Box<dyn Named + Sync + Send> {
+    k
+}
+
+fn order_fn(k: &dyn Fn(&str) -> usize + Send + Sync) -> &dyn Fn(&str) -> usize + Sync + Send {
+    k
+}
+
+fn main() {
+    println("{:?}", plain::<i64>(Box::new(0..3)).collect::<Vec<i64>>())
+    println(
+        "{:?} {}",
+        second(Box::new(Count { n: 0 })).collect::<Vec<u8>>(),
+        dropped(Box::new(Count { n: 0 })).name(),
+    )
+    let v = vec!["a".to_string(), "b".to_string()]
+    println("{:?} {:?}", elided(&v).collect::<Vec<&String>>(), marker(&v).collect::<Vec<&String>>())
+    println("{}", args(&Count { n: 0 }).take(3))
+    let mut r: std::ops::Range<i64> = 0..3
+    let k: &mut dyn DoubleEndedIterator<Item = i64> = &mut r
+    println("{:?}", (k as &mut dyn Iterator<Item = i64>).next())
+    println("{:?}", deeper(Box::new(v.iter())).next_back())
+    println(
+        "{} {} {}",
+        deeper_args(&Count { n: 0 }).take(4),
+        order(Box::new(Count { n: 0 })).name(),
+        order_fn(&fn(s: &str) { s.len() })("abc"),
+    )
+}
