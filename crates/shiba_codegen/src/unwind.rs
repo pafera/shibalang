@@ -353,8 +353,10 @@ pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>, unwinds: bool) {
         .declarations()
         .get_functions()
         .any(|(_, function)| {
-            let name = function.name.as_deref().unwrap_or("_S");
-            function.linkage == Linkage::Export && !name.starts_with("_S")
+            let name = function.name.as_deref().unwrap_or(crate::ENTRY);
+            function.linkage == Linkage::Export
+                && name != crate::ENTRY
+                && !shiba_mono::is_mangled(name)
         });
     if !exports {
         return;

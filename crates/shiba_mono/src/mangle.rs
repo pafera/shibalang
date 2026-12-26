@@ -29,6 +29,13 @@ pub fn symbol_hashed(ctxt: &GlobalCtxt<'_>, package: &str, def: DefId, hash: &st
     }
 }
 
+/// Whether `name` is one this module makes, `_S<package>::…`. A name a program gives may start
+/// with `_S` too, and the entry point has no `::`.
+#[must_use]
+pub fn is_mangled(name: &str) -> bool {
+    name.starts_with("_S") && name.contains("::")
+}
+
 /// What tells apart two impls that [`path`] spells alike (`Say for W<a::X>` and
 /// `Say for W<b::X>`), if `def` is in one whose self type names a definition.
 fn impl_key(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {

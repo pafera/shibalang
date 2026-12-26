@@ -1425,8 +1425,7 @@ fn plan_wanted(options: &Options) -> bool {
 /// `_S<package>::…`, which `internalize` makes internal; the entry point
 /// has no `::`.
 fn mangled(name: &std::ffi::CStr) -> bool {
-    let name = name.to_bytes();
-    name.starts_with(b"_S") && name.windows(2).any(|pair| pair == b"::")
+    name.to_str().is_ok_and(shiba_mono::is_mangled)
 }
 
 /// The release pipeline. `mergefunc` folds functions that are the
@@ -2007,8 +2006,7 @@ impl State {
             } else {
                 now.get(name.as_str()) != last.get(name.as_str())
                     && !placed.import
-                    && name.starts_with("_S")
-                    && name.contains("::")
+                    && shiba_mono::is_mangled(name)
                     && !name.ends_with("::{untracked}")
             };
             if stays {
@@ -4890,7 +4888,8 @@ fn name_panic_flags(module: &Module<'_>, options: &Options, unwinds: bool) {
     let exports = module.get_functions().any(|function| {
         function.count_basic_blocks() > 0
             && function.get_linkage() == Linkage::External
-            && !function.get_name().to_bytes().starts_with(b"_S")
+            && function.get_name().to_bytes() != ENTRY.as_bytes()
+            && !mangled(function.get_name())
     });
     if !exports {
         return;

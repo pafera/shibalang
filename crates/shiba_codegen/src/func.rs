@@ -1490,6 +1490,10 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
                     return Val::One(self.builder.ins().load(self.ptr_ty, FLAGS, pointer, 0));
                 }
                 let id = m.static_id(*def);
+                if let Some(id) = m.static_ptr_id(*def, id) {
+                    let pointer = self.data_addr(m, id);
+                    return Val::One(self.builder.ins().load(self.ptr_ty, FLAGS, pointer, 0));
+                }
                 Val::One(self.data_addr(m, id))
             }
             ConstKind::ConstData(def, _) => {

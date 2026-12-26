@@ -2036,6 +2036,81 @@ pub extern "c" fn app_check(given: usize) -> i32 {
     }
 }
 
+/// A C program reads and writes a library's plain-named statics, and calls a function whose
+/// exported name starts as a mangled one does. A static without a name of its own stays inside
+/// a debug library.
+#[cfg(unix)]
+#[test]
+fn a_library_exports_its_plain_named_statics() {
+    let source = r#"mod inner
+
+#[unsafe_no_mangle]
+pub static APP_FIXED: i32 = 41
+
+#[unsafe_no_mangle]
+pub static mut APP_COUNT: i32 = 1
+
+pub static OWN: i32 = 1000
+
+#[export(name = "_Sodd")]
+pub extern "c" fn odd() -> i32 {
+    7
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_sum() -> i32 {
+    unsafe {
+        APP_COUNT += 1
+    }
+    inner::count() + APP_FIXED + OWN
+}
+"#;
+    let inner = "pub fn count() -> i32 {\n    unsafe {\n        super::APP_COUNT\n    }\n}\n";
+    let c = "extern const int APP_FIXED;\nextern int APP_COUNT;\nint app_sum(void);\nint _Sodd(void);\nint main(void) {\n  APP_COUNT = 100;\n  int sum = app_sum();\n  return sum == 1142 && APP_COUNT == 101 && APP_FIXED == 41 && _Sodd() == 7 ? 0 : 1;\n}\n";
+    let runtime = shiba_link::runtime_archive().expect("the runtime archive");
+    let dir = package("");
+    fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+    fs::write(dir.path().join("src/lib.shiba"), source).expect("lib");
+    fs::write(dir.path().join("src/inner.shiba"), inner).expect("inner");
+    fs::write(dir.path().join("main.c"), c).expect("c");
+    let shared = if cfg!(target_os = "macos") {
+        "libapp.dylib"
+    } else {
+        "libapp.so"
+    };
+    let programs: &[&[&str]] = if cfg!(target_os = "linux") {
+        &[&["-fPIE", "-pie"], &["-fno-pie", "-no-pie"]]
+    } else {
+        &[&[]]
+    };
+    for (kind, library) in [("cdylib", shared), ("staticlib", "libapp.a")] {
+        let built = shibac(dir.path(), &["build", "--lib-type", kind]);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let library = dir.path().join("target/shiba/debug").join(library);
+        if kind == "cdylib" {
+            let text = shared_exports(&library);
+            assert!(!text.contains("OWN"), "{text}");
+        }
+        for flags in programs {
+            let linked = Command::new("cc")
+                .current_dir(dir.path())
+                .args(*flags)
+                .arg("main.c")
+                .arg(&library)
+                .args((kind == "staticlib").then_some(&runtime))
+                .args(["-lpthread", "-lm", "-o", "main.exe"])
+                .output()
+                .expect("a C compiler");
+            let said = String::from_utf8_lossy(&linked.stderr);
+            assert!(linked.status.success(), "{kind} {flags:?}: {said}");
+            let ran = Command::new(dir.path().join("main.exe"))
+                .output()
+                .expect("run");
+            assert!(ran.status.success(), "{kind} {flags:?}: {ran:?}");
+        }
+    }
+}
+
 /// `#[unsafe_no_mangle]` functions are roots of a library only, and never a
 /// generic one: an executable builds without its unused ones (a `malloc` of
 /// its own would break the link), and a library builds with a generic one.
