@@ -2196,6 +2196,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         !self.trait_methods(probe, name, env, None).is_empty()
     }
 
+    /// The methods named `name` that traits give `ty` itself.
+    pub(crate) fn methods_of_traits(
+        &self,
+        ty: Ty,
+        name: Symbol,
+        param_env: &[TraitRef],
+    ) -> Vec<probe::Candidate> {
+        self.trait_methods(ty, name, param_env, None)
+    }
+
     fn trait_methods(
         &self,
         probe: Ty,

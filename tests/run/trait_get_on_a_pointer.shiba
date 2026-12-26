@@ -1,0 +1,59 @@
+//! stdout:
+//! 70 70 3
+//! 71 72 1
+//! Some(5) own
+// A trait's `get` for `Arc<T>` or `Box<T>` comes before `T`'s own, as in Rust.
+use std::collections::HashMap
+use std::rc::Rc
+use std::sync::Arc
+
+struct Db
+
+impl Db {
+    fn get(&self) -> i32 {
+        1
+    }
+}
+
+trait Ext {
+    fn get(&self) -> i32
+}
+
+impl Ext for Arc<Db> {
+    fn get(&self) -> i32 {
+        70
+    }
+}
+
+impl Ext for Rc<Db> {
+    fn get(&self) -> i32 {
+        71
+    }
+}
+
+impl Ext for Box<Db> {
+    fn get(&self) -> i32 {
+        72
+    }
+}
+
+struct Plain
+
+impl Ext for Plain {
+    fn get(&self) -> i32 {
+        3
+    }
+}
+
+fn main() {
+    let a = Arc::new(Db)
+    let by_ref = &a
+    println("{} {} {}", a.get(), by_ref.get(), Arc::new(Plain).get())
+    println("{} {} {}", Rc::new(Db).get(), Box::new(Db).get(), Db.get())
+    let mut map: Box<HashMap<&str, i32>> = Box::new(HashMap::new())
+    map.insert("k", 4)
+    if let Some(v) = map.get_mut("k") {
+        *v += 1
+    }
+    println("{:?} {}", map.get("k"), Box::new("own").get())
+}

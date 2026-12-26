@@ -35,8 +35,9 @@ impl Checker<'_, '_> {
     }
 
     /// A pointer's own `get`, which Rust's `Box` lacks and `Arc`/`Rc`
-    /// lack too, yields to a method of the pointee's that takes `count`
-    /// arguments (`s.get("v")` on an `Arc<Settings>`). Rust has no inherent
+    /// lack too, yields to a trait's method for the pointer, then to a method of
+    /// the pointee's, that takes `count` arguments (`s.get("v")` on an
+    /// `Arc<Settings>`). So does `Box::get_mut`. Rust has no inherent
     /// `Arc::get` taking a key, so its method resolution reaches the pointee's
     /// through the deref; shiba's `Arc::get(&self) -> &T` matches the outer
     /// type first and would otherwise shadow it.
@@ -50,7 +51,7 @@ impl Checker<'_, '_> {
         let [only] = candidates else {
             return None;
         };
-        if name.as_str() != "get" || only.trait_.is_some() {
+        if !matches!(name.as_str(), "get" | "get_mut") || only.trait_.is_some() {
             return None;
         }
         let mut ty = receiver;
@@ -74,15 +75,18 @@ impl Checker<'_, '_> {
             return None;
         }
         let inner = self.infcx.resolve(substs.ty(0)?);
-        let found = self
-            .solver()
-            .method_candidates(inner, name, &self.param_env);
+        let solver = self.solver();
         let fits = |candidate: &probe::Candidate| {
             self.ctxt
                 .fn_sig(candidate.def)
                 .is_some_and(|sig| sig.inputs.len() == count + 1)
         };
-        (!found.is_empty() && found.iter().all(fits)).then_some(found)
+        [
+            solver.methods_of_traits(ty, name, &self.param_env),
+            solver.method_candidates(inner, name, &self.param_env),
+        ]
+        .into_iter()
+        .find(|found| !found.is_empty() && found.iter().all(fits))
     }
 
     /// The first of `ty` and what it derefs to (references, pointers, `Box`,
