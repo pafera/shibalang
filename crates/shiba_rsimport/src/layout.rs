@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
+use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
@@ -487,60 +488,115 @@ fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
 }
 
 /// Whether the crate in `dir` may give the name `name`: a Rust file of it has the word, or
-/// passes on something from outside, or cannot be read. Links are not followed.
+/// it passes on something from outside, or cannot be read. Links are not followed.
 fn mentions(dir: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return true;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            return true;
-        };
-        if kind.is_dir() {
-            return entry.file_name() != "target" && mentions(&path, name);
-        }
-        if kind.is_symlink() {
-            return true;
-        }
-        if path.extension().is_none_or(|end| end != "rs") {
-            return false;
-        }
-        if !kind.is_file() {
-            return true;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return true;
-        };
-        let word = |c: char| c == '_' || c.is_alphanumeric();
-        // The last two may bring in a file from elsewhere.
-        text.split(|c| !word(c))
-            .any(|one| one == name || one == "include" || one == "path" && text.contains("#[path"))
-            || tree::parse(&text, syn::parse_file).map_or(true, |file| passes_on(&file.items))
-    })
+    let mut passed = Passed::default();
+    passed.dir(dir, name, true).is_none() || passed.on()
 }
 
-/// Whether one of `items` is a `use` that others see and that does not start at a module there,
-/// or a public `extern crate`.
-fn passes_on(items: &[syn::Item]) -> bool {
-    let own = |head: &String| {
-        ["crate", "self", "super"].contains(&head.as_str())
-            || (items.iter()).any(|item| matches!(item, syn::Item::Mod(one) if one.ident == *head))
-    };
-    items.iter().any(|item| match item {
-        syn::Item::ExternCrate(item) => !matches!(item.vis, syn::Visibility::Inherited),
-        syn::Item::Use(item) => {
-            item.leading_colon.is_some()
-                || crate::names::leaves(&item.tree).iter().any(|leaf| {
-                    (leaf.glob || !matches!(item.vis, syn::Visibility::Inherited))
-                        && leaf.path.first().is_none_or(|head| !own(head))
-                })
+/// What the `use`s of a crate bring in.
+#[derive(Default)]
+struct Passed {
+    /// Names for something of another crate.
+    taken: BTreeSet<String>,
+    /// Those that start in the crate itself, and whether others may see what they bring.
+    own: Vec<(crate::names::Leaf, bool)>,
+}
+
+impl Passed {
+    /// `None` when the crate may give `name`, whatever else it has.
+    fn dir(&mut self, dir: &Path, name: &str, root: bool) -> Option<()> {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let (path, kind) = (entry.path(), entry.file_type().ok()?);
+            if kind.is_dir() {
+                if !root || entry.file_name() != "target" {
+                    self.dir(&path, name, false)?;
+                }
+            } else if kind.is_symlink() {
+                return None;
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                let text = (kind.is_file())
+                    .then(|| std::fs::read_to_string(&path).ok())
+                    .flatten()?;
+                let word = |c: char| c == '_' || c.is_alphanumeric();
+                // `include!` brings in a file from elsewhere.
+                if (text.split(|c| !word(c))).any(|one| one == name || one == "include") {
+                    return None;
+                }
+                // Not `tree::parse`: the spans of the files parsed before are still used.
+                self.items(&syn::parse_file(&text).ok()?.items)?;
+            }
         }
-        syn::Item::Mod(item) => (item.content.as_ref()).is_some_and(|(_, items)| passes_on(items)),
-        // What it makes is not known.
-        syn::Item::Macro(item) => item.ident.is_none(),
-        _ => false,
-    })
+        Some(())
+    }
+
+    fn items(&mut self, items: &[syn::Item]) -> Option<()> {
+        let own = |head: &String| {
+            ["crate", "self", "super"].contains(&head.as_str())
+                || (items.iter())
+                    .any(|item| matches!(item, syn::Item::Mod(one) if one.ident == *head))
+        };
+        let shown = |vis: &syn::Visibility| !matches!(vis, syn::Visibility::Inherited);
+        for item in items {
+            match item {
+                syn::Item::ExternCrate(item) => {
+                    if shown(&item.vis) {
+                        return None;
+                    }
+                    let name = item.rename.as_ref().map_or(&item.ident, |(_, name)| name);
+                    self.taken.insert(name.to_string());
+                }
+                syn::Item::Use(item) => {
+                    for leaf in crate::names::leaves(&item.tree) {
+                        let seen = leaf.glob || shown(&item.vis);
+                        if item.leading_colon.is_none() && leaf.path.first().is_some_and(own) {
+                            self.own.push((leaf, seen));
+                        } else if seen {
+                            return None;
+                        } else {
+                            self.taken.insert(leaf.local().to_string());
+                        }
+                    }
+                }
+                syn::Item::Mod(item) => {
+                    // A file from elsewhere.
+                    if item.attrs.iter().any(|attr| {
+                        attr.path().is_ident("path")
+                            || attr.path().is_ident("cfg_attr")
+                                && attr.to_token_stream().to_string().contains("path")
+                    }) {
+                        return None;
+                    }
+                    if let Some((_, items)) = &item.content {
+                        self.items(items)?;
+                    }
+                }
+                // What it makes is not known.
+                syn::Item::Macro(item) if item.ident.is_none() => return None,
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// Whether something of another crate is passed on by a name the crate has for it.
+    fn on(mut self) -> bool {
+        loop {
+            let before = self.taken.len();
+            for (leaf, seen) in &self.own {
+                if leaf.path.iter().any(|part| self.taken.contains(part)) {
+                    if *seen {
+                        return true;
+                    }
+                    self.taken.insert(leaf.local().to_string());
+                }
+            }
+            if self.taken.len() == before {
+                return false;
+            }
+        }
+    }
 }
 
 /// A shiba package name: lower case, `_` for anything else.
@@ -1424,7 +1480,13 @@ impl<'a> Files<'a> {
                 let target = (packages.iter()).find(|one| Some(&one.dir) == dep.path.as_ref())?;
                 (called(dep, target) == *head).then_some(target)
             });
-            dep.is_none_or(|dep| mentions(&self.source.join(&dep.dir), name))
+            dep.is_none_or(|dep| {
+                let inside = |lib: &Target| {
+                    lib.path.starts_with(&dep.dir)
+                        && lib.path.extension().is_some_and(|end| end == "rs")
+                };
+                !dep.lib.as_ref().is_some_and(inside) || mentions(&self.source.join(&dep.dir), name)
+            })
         };
         // A build mounts what a used package needs too. Where the name may mean something
         // else in the code, the check reports the clash.
