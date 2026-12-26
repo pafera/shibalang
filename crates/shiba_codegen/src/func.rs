@@ -1472,6 +1472,10 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
                     return Val::One(self.builder.ins().func_addr(self.ptr_ty, fref));
                 }
                 let id = m.func_id(&symbol, &sig, Linkage::Import);
+                if let Some(id) = m.func_ptr_id(&symbol, id) {
+                    let pointer = self.data_addr(m, id);
+                    return Val::One(self.builder.ins().load(self.ptr_ty, FLAGS, pointer, 0));
+                }
                 let fref = m.func_ref(id, &sig, self.builder.func);
                 Val::One(self.builder.ins().func_addr(self.ptr_ty, fref))
             }

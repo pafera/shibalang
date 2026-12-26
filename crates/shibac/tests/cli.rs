@@ -1964,6 +1964,78 @@ fn a_cdylib_exports_every_plain_named_function() {
     assert!(text.contains("app_plain"), "{text}");
 }
 
+/// A shared library may take the address of a function with a plain name, its own or the one
+/// `catch_unwind` passes to the runtime. It is the address the C program sees, also in one
+/// that is not position independent.
+#[cfg(unix)]
+#[test]
+fn a_cdylib_takes_the_address_of_a_plain_named_function() {
+    let caught = r#"use std::panic
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_check(_given: usize) -> i32 {
+    panic::catch_unwind(fn() { println("ran") }).is_ok() as i32
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_shown(x: i32) -> i32 {
+    x + 2
+}
+"#;
+    let own = r#"extern "c" fn helper(x: i32) -> i32 {
+    x + 1
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_shown(x: i32) -> i32 {
+    x + 2
+}
+
+#[unsafe_no_mangle]
+pub extern "c" fn app_check(given: usize) -> i32 {
+    let hidden: fn(i32) -> i32 = helper
+    let shown: fn(i32) -> i32 = app_shown
+    (hidden(1) == 2 && shown(1) == 3 && shown as usize == given) as i32
+}
+"#;
+    let c = "#include <stddef.h>\nint app_shown(int);\nint app_check(size_t);\nint main(void) {\n  return app_check((size_t)app_shown) == 1 ? 0 : 1;\n}\n";
+    let library = if cfg!(target_os = "macos") {
+        "libapp.dylib"
+    } else {
+        "libapp.so"
+    };
+    let programs: &[&[&str]] = if cfg!(target_os = "linux") {
+        &[&["-fPIE", "-pie"], &["-fno-pie", "-no-pie"]]
+    } else {
+        &[&[]]
+    };
+    for source in [caught, own] {
+        let dir = package("");
+        fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+        fs::write(dir.path().join("src/lib.shiba"), source).expect("lib");
+        fs::write(dir.path().join("main.c"), c).expect("c");
+        let built = shibac(dir.path(), &["build", "--lib-type", "cdylib"]);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let shared = dir.path().join("target/shiba/debug").join(library);
+        for flags in programs {
+            let linked = Command::new("cc")
+                .current_dir(dir.path())
+                .args(*flags)
+                .arg("main.c")
+                .arg(&shared)
+                .args(["-o", "main.exe"])
+                .output()
+                .expect("a C compiler");
+            let said = String::from_utf8_lossy(&linked.stderr);
+            assert!(linked.status.success(), "{said}");
+            let ran = Command::new(dir.path().join("main.exe"))
+                .output()
+                .expect("run");
+            assert!(ran.status.success(), "{flags:?}: {ran:?}\n{source}");
+        }
+    }
+}
+
 /// `#[unsafe_no_mangle]` functions are roots of a library only, and never a
 /// generic one: an executable builds without its unused ones (a `malloc` of
 /// its own would break the link), and a library builds with a generic one.
