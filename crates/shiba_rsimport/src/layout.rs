@@ -484,8 +484,8 @@ fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
             .any(|(of, alias, _)| of != name && alias.as_deref() == Some(name))
 }
 
-/// Whether a Rust file below `dir` has the word `name`, takes all of something from outside, or
-/// cannot be read.
+/// Whether the crate in `dir` may give the name `name`: a Rust file of it has the word, or
+/// passes on something from outside, or cannot be read. Links are not followed.
 fn mentions(dir: &Path, name: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return true;
@@ -498,24 +498,46 @@ fn mentions(dir: &Path, name: &str) -> bool {
         if kind.is_dir() {
             return entry.file_name() != "target" && mentions(&path, name);
         }
+        if kind.is_symlink() {
+            return true;
+        }
         if path.extension().is_none_or(|end| end != "rs") {
             return false;
+        }
+        if !kind.is_file() {
+            return true;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
             return true;
         };
         let word = |c: char| c == '_' || c.is_alphanumeric();
-        text.split(|c| !word(c)).any(|one| one == name)
-            || tree::parse(&text, syn::parse_file).map_or(true, |file| {
-                (crate::names::uses(&file)
-                    .iter()
-                    .flat_map(|item| &item.leaves))
-                .any(|leaf| {
-                    leaf.glob
-                        && (leaf.path.first())
-                            .is_none_or(|head| !["crate", "self", "super"].contains(&head.as_str()))
+        // The last two may bring in a file from elsewhere.
+        text.split(|c| !word(c))
+            .any(|one| one == name || one == "include" || one == "path" && text.contains("#[path"))
+            || tree::parse(&text, syn::parse_file).map_or(true, |file| passes_on(&file.items))
+    })
+}
+
+/// Whether one of `items` is a `use` that others see and that does not start at a module there,
+/// or a public `extern crate`.
+fn passes_on(items: &[syn::Item]) -> bool {
+    let own = |head: &String| {
+        ["crate", "self", "super"].contains(&head.as_str())
+            || (items.iter()).any(|item| matches!(item, syn::Item::Mod(one) if one.ident == *head))
+    };
+    items.iter().any(|item| match item {
+        syn::Item::ExternCrate(item) => !matches!(item.vis, syn::Visibility::Inherited),
+        syn::Item::Use(item) => {
+            item.leading_colon.is_some()
+                || crate::names::leaves(&item.tree).iter().any(|leaf| {
+                    (leaf.glob || !matches!(item.vis, syn::Visibility::Inherited))
+                        && leaf.path.first().is_none_or(|head| !own(head))
                 })
-            })
+        }
+        syn::Item::Mod(item) => (item.content.as_ref()).is_some_and(|(_, items)| passes_on(items)),
+        // What it makes is not known.
+        syn::Item::Macro(item) => item.ident.is_none(),
+        _ => false,
     })
 }
 

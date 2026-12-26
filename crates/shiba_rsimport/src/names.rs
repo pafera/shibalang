@@ -39,6 +39,13 @@ pub struct Use {
     pub leaves: Vec<Leaf>,
 }
 
+/// What a `use` brings in.
+pub fn leaves(tree: &syn::UseTree) -> Vec<Leaf> {
+    let mut leaves = Vec::new();
+    flatten(tree, &mut Vec::new(), &mut leaves);
+    leaves
+}
+
 /// Every `use` of a file, in blocks too.
 pub fn uses(file: &syn::File) -> Vec<Use> {
     struct Uses(Vec<Use>);

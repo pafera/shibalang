@@ -975,6 +975,44 @@ fn import_sees_the_names_a_used_package_needs() {
     let (code, _, all) = shibac(&dir.path().join("all/app"), &["run"]);
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("1 1 5\n"), "{all}");
+    // A module of a third crate that the second passes on, by way of a file elsewhere too.
+    fs::create_dir_all(dir.path().join("rs/third")).expect("create");
+    let module = "pub mod util {\n    pub fn one() -> i64 { 77 }\n}\n";
+    fs::write(dir.path().join("rs/third/kept.rs"), module).expect("write");
+    let main = "use util_lib::third::*;\nfn main() {\n    println!(\"{}\", util::one());\n}\n";
+    fs::write(dir.path().join("rs/app/src/main.rs"), main).expect("write");
+    for (out, lib) in [
+        ("passed", "pub use third;\n"),
+        ("alias", "pub use third as t;\n"),
+        (
+            "outside",
+            "#[path = \"../../third/kept.rs\"]\npub mod third;\n",
+        ),
+        ("nested", "pub mod a {\n    pub use third::*;\n}\n"),
+    ] {
+        fs::write(dir.path().join("rs/other/src/lib.rs"), lib).expect("write");
+        let args = ["import", "rs", out, "--with", "x", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let port = fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read");
+        assert!(port.contains("would both be mounted"), "{out}: {port}");
+    }
+    // Neither a pipe nor a link is read.
+    #[cfg(unix)]
+    {
+        fs::write(
+            dir.path().join("rs/other/src/lib.rs"),
+            "pub fn five() -> i64 { 5 }\n",
+        )
+        .expect("write");
+        let pipe = dir.path().join("rs/other/pipe.rs");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo").success());
+        let args = ["import", "rs", "pipe", "--with", "x", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        fs::remove_file(&pipe).expect("remove");
+    }
     // A module that may be meant instead: nothing is renamed.
     fs::write(
         dir.path().join("rs/other/src/lib.rs"),
