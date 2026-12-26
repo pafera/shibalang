@@ -513,6 +513,7 @@ impl Build<'_, '_> {
                 continue;
             };
             let self_ty = substs.subst(tcx, param);
+            let elided = self.elided_in(param);
             let value = match self.given {
                 Some(Given {
                     elided: Some(_), ..
@@ -523,10 +524,19 @@ impl Build<'_, '_> {
             if !self.regions(self_ty) && !self.regions(value) {
                 continue;
             }
+            // With the trait's own lifetimes: `Out` of `De<'x>` may be nothing but `&'x str`.
             let mut args = vec![GenericArg::Ty(self_ty)];
-            for ty in bound.substs.tys() {
-                let ty = self.put(ty, substs);
-                args.push(GenericArg::Ty(ty));
+            for arg in &bound.substs.0 {
+                args.push(match *arg {
+                    GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, substs)),
+                    GenericArg::Region(region) => {
+                        let region = match region {
+                            Region::Erased => elided.unwrap_or(region),
+                            region => region,
+                        };
+                        GenericArg::Region(self.put_region(region, substs))
+                    }
+                });
             }
             let have = self.ctxt.projection(bound.trait_, args, data.name);
             let have = self.put(have, &Substs::empty());
@@ -535,6 +545,17 @@ impl Build<'_, '_> {
             if !unbound(tcx, have) {
                 self.eq(have, value);
             }
+        }
+    }
+
+    /// `region` at `substs`, as [`Self::put`] does it.
+    pub(super) fn put_region(&mut self, region: Region, substs: &Substs) -> Region {
+        match region {
+            Region::Erased => infer(self.fresh()),
+            Region::Param(index) => substs.region(index as usize).unwrap_or(infer(STATIC)),
+            Region::Static => infer(STATIC),
+            Region::Infer(_) if region == Region::UNNAMED => infer(self.fresh()),
+            Region::Infer(_) => region,
         }
     }
 
