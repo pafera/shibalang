@@ -340,10 +340,10 @@ async fn streams() {
     println!("{merged:?}");
     let slow = tokio_stream::iter(vec![1u64, 40, 2])
         .then(|n| async move {
-            tokio::time::sleep(ms(n)).await;
+            tokio::time::sleep(ms(n * 50)).await;
             n
         })
-        .timeout(ms(20));
+        .timeout(ms(500));
     let slow: Vec<Option<u64>> = slow.map(|item| item.ok()).collect().await;
     println!("{slow:?}");
     let parts: Vec<Vec<i32>> = tokio_stream::iter(0..5)
