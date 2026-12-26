@@ -896,17 +896,8 @@ impl Checker<'_, '_> {
         let tcx = self.tcx();
         let mut any = false;
         for index in 0..self.obligations.len() {
-            let mut obligation = self.obligations[index].0.clone();
+            let obligation = self.normalize_trait(&self.obligations[index].0.clone());
             let span = self.obligations[index].1;
-            obligation.self_ty = self.normalize(obligation.self_ty);
-            obligation.substs = Substs::new(
-                (obligation.substs.0.iter())
-                    .map(|arg| match *arg {
-                        GenericArg::Ty(ty) => GenericArg::Ty(self.normalize(ty)),
-                        region @ GenericArg::Region(_) => region,
-                    })
-                    .collect(),
-            );
             let TyKind::Adt(adt, _) = tcx.kind(obligation.self_ty) else {
                 continue;
             };
@@ -931,6 +922,10 @@ impl Checker<'_, '_> {
             let (Some((head, params)), None) = (fitting.next(), fitting.next()) else {
                 continue;
             };
+            let open = |ty: Ty| tcx.flags(ty).intersects(TyFlags::PROJECTION);
+            if open(head.self_ty) || head.substs.tys().any(open) {
+                continue;
+            }
             let head = head.clone();
             // A parameter is the type it met first, so that one stays open under its own span.
             let args = (params.into_iter())
@@ -951,15 +946,16 @@ impl Checker<'_, '_> {
         any
     }
 
-    /// Before literals take their defaults: one whose bounds hold for rustc's `i32` and
-    /// not for `i64` is an `i32` (`f64::from(2)`).
+    /// Before literals take their defaults: one whose bounds hold for rustc's `i32`, and one
+    /// of them not for `i64`, is an `i32` (`f64::from(2)`).
     pub(super) fn solve_i32_literals(&mut self) {
         let tcx = self.tcx();
+        let (small, wide) = (shiba_types::IntTy::I32, shiba_types::IntTy::I64);
+        let mut bounds: Vec<(TraitRef, Vec<Ty>)> = Vec::new();
+        let mut of = rustc_hash::FxHashMap::<Ty, Vec<usize>>::default();
         for index in 0..self.obligations.len() {
-            let mut obligation = self.obligations[index].0.clone();
-            obligation.self_ty = self.normalize(obligation.self_ty);
-            let args = (obligation.substs.tys()).map(|ty| self.normalize(ty));
-            obligation.substs = Substs::new(args.map(GenericArg::Ty).collect());
+            let obligation = self.obligations[index].0.clone();
+            let obligation = self.normalize_trait(&obligation);
             let mut literals = Vec::new();
             let mut parts: Vec<Ty> = (obligation.substs.tys())
                 .chain([obligation.self_ty])
@@ -974,23 +970,43 @@ impl Checker<'_, '_> {
             if literals.is_empty() {
                 continue;
             }
-            let select = |int| {
-                let at = self.solver().with_ints(&obligation, int)?;
-                Some(self.solver().select(&at, &self.param_env))
+            for &literal in &literals {
+                of.entry(literal).or_default().push(bounds.len());
+            }
+            bounds.push((obligation, literals));
+        }
+        for (obligation, literals) in &bounds {
+            let never = |bound: &TraitRef, int| {
+                let Some(at) = self.solver().with_ints(bound, int) else {
+                    return false;
+                };
+                // `<i32 as Tr>::Out: Display` says nothing where `i32` has no `Out`.
+                let at = self.normalize_trait(&at);
+                matches!(tcx.kind(at.self_ty), TyKind::Projection { .. })
+                    || matches!(
+                        self.solver().select(&at, &self.param_env),
+                        Err(SelectionError::NotImplemented)
+                    )
             };
-            let never = |int| {
-                matches!(
-                    select(int),
-                    None | Some(Err(SelectionError::NotImplemented))
-                )
-            };
-            if never(shiba_types::IntTy::I64)
-                && matches!(select(shiba_types::IntTy::I32), Some(Ok(_)))
-            {
-                for literal in literals {
-                    self.infcx.unify(literal, tcx.int(shiba_types::IntTy::I32));
+            let rest = || literals.iter().flat_map(|literal| &of[literal]);
+            if never(obligation, wide) && rest().all(|&index| !never(&bounds[index].0, small)) {
+                for &literal in literals {
+                    self.infcx.unify(literal, tcx.int(small));
                 }
             }
+        }
+    }
+
+    /// `bound` with each type in it normalized.
+    fn normalize_trait(&self, bound: &TraitRef) -> TraitRef {
+        let args = (bound.substs.0.iter()).map(|arg| match *arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(self.normalize(ty)),
+            region @ GenericArg::Region(_) => region,
+        });
+        TraitRef {
+            self_ty: self.normalize(bound.self_ty),
+            substs: Substs::new(args.collect()),
+            ..bound.clone()
         }
     }
 

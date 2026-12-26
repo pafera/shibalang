@@ -1502,8 +1502,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
         let have = std::iter::once(head.self_ty).chain(head.substs.tys());
         let want = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+        let tcx = self.tcx();
         let fits = have.zip(want).all(|(have, want)| {
-            !self.literal_clash(have, want) && probe::match_ty(self.ctxt, have, want, &mut bindings)
+            // What `X::Item` is depends on the impl's bounds, so it may be anything.
+            let fits = if tcx.flags(have).intersects(TyFlags::PROJECTION) {
+                matches!(tcx.kind(have), TyKind::Projection { .. })
+                    || !probe::heads_differ(tcx, have, want)
+            } else {
+                probe::match_ty(self.ctxt, have, want, &mut bindings)
+            };
+            fits && !self.literal_clash(have, want)
         });
         fits.then_some(bindings)
     }
@@ -1656,11 +1664,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self_ty: Ty,
         param_env: &[TraitRef],
     ) -> Option<Substs> {
-        if self.literal_clash(reference.self_ty, self_ty) {
-            return None;
-        }
         let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
-        if !probe::match_ty(self.ctxt, reference.self_ty, self_ty, &mut bindings) {
+        if !probe::match_ty(self.ctxt, reference.self_ty, self_ty, &mut bindings)
+            || self.literal_clash(reference.self_ty, self_ty)
+        {
             return None;
         }
         self.infer_from_predicates(id, &mut bindings, param_env);
