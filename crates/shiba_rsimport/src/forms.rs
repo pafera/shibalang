@@ -854,6 +854,24 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         ) {
             self.result(&call.receiver);
         }
+        // A closure that takes the error.
+        if let ("or_else" | "unwrap_or_else", Some(Expr::Closure(work))) =
+            (call.method.to_string().as_str(), call.args.first())
+        {
+            if work.inputs.len() == 1 {
+                let mut of = &*call.receiver;
+                while let Expr::MethodCall(map) = of {
+                    if map.method != "map" {
+                        break;
+                    }
+                    of = &map.receiver;
+                }
+                self.result(of);
+                if call.method == "or_else" {
+                    self.result(&work.body);
+                }
+            }
+        }
         // `p.strip_prefix(a).unwrap().display()`: here that is text.
         if let (Some(value), true) = (part(&call.receiver), of_paths(&call.method.to_string())) {
             let end = range(value).end;

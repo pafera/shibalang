@@ -1146,6 +1146,8 @@ pub struct Here<'a> {
     pub trial: bool,
     /// Whether it is of an integration test.
     pub apart: bool,
+    /// The new file's path.
+    pub file: String,
 }
 
 impl<'a> Here<'a> {
@@ -1154,6 +1156,7 @@ impl<'a> Here<'a> {
             calls,
             program: at.1.is_empty(),
             trial: false,
+            file: "src/lib.shiba".to_string(),
             apart: false,
             at,
             blocks: Vec::new(),

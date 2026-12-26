@@ -150,7 +150,7 @@ package = "csv"
 
 [rusqlite]
 drop = ["params"]
-differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only, and `FromSqlConversionFailure` holds text"
+differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has `to_sql_value`; `Error` has the common variants only; a `u64` or `usize` above `i64::MAX` as a parameter panics instead of giving an error"
 package = "sqlite"
 
 [sqlx]
@@ -257,6 +257,9 @@ differs = "`chacha20poly1305`: a cipher does not wipe its key from memory when i
 
 [getrandom]
 differs = "`getrandom`: the program panics if the system's random source fails, where Rust gives an `Err`"
+
+[unicode-width]
+differs = "`unicode-width`: the widths are those of version 0.2: a control character in a text takes 1"
 
 [aho-corasick]
 differs = "`aho-corasick`: no overlapping or anchored searches, and no streams"

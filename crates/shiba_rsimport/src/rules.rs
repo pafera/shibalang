@@ -17,8 +17,8 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    guards, hashes, heaps, json, locals, maxmind, rusqlite, selects, serdes, sqlx, stds, tauri,
-    threads, tracing, tree, turns,
+    guards, hashes, heaps, json, locals, maxmind, rusqlite, selects, serdes, spells, sqlx, stds,
+    tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -64,7 +64,8 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 32] = [
+    let passes: [&Pass<'_>; 34] = [
+        &|text, file, edits, out| spells::rewrite(text, file, &here.file, edits, out),
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -89,6 +90,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| guards::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| maxmind::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| views::rewrite(text, file, crates, edits, out),
         &forms::items,
         &|text, file, edits, out| forms::patterns(text, file, crates, edits, out),
         &|text, file, edits, out| names(text, file, crates, here, edits, out),
@@ -1728,6 +1730,26 @@ impl<'ast> Visit<'ast> for Breaks<'_> {
     fn visit_expr_unary(&mut self, unary: &'ast syn::ExprUnary) {
         visit::visit_expr_unary(self, unary);
         self.value(range(&unary.op).end, &unary.expr);
+    }
+
+    fn visit_expr_if(&mut self, choice: &'ast syn::ExprIf) {
+        visit::visit_expr_if(self, choice);
+        self.value(range(&choice.if_token).end, &choice.cond);
+    }
+
+    fn visit_expr_while(&mut self, again: &'ast syn::ExprWhile) {
+        visit::visit_expr_while(self, again);
+        self.value(range(&again.while_token).end, &again.cond);
+    }
+
+    fn visit_expr_for_loop(&mut self, all: &'ast syn::ExprForLoop) {
+        visit::visit_expr_for_loop(self, all);
+        self.value(range(&all.in_token).end, &all.expr);
+    }
+
+    fn visit_expr_match(&mut self, of: &'ast syn::ExprMatch) {
+        visit::visit_expr_match(self, of);
+        self.value(range(&of.match_token).end, &of.expr);
     }
 
     fn visit_expr_return(&mut self, exit: &'ast syn::ExprReturn) {

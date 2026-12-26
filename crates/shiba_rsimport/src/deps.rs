@@ -517,7 +517,10 @@ impl Rule<'_> {
         let target = |parts: &[String]| {
             let upper = |name: &str| name.starts_with(char::is_uppercase);
             target(self.crates, parts).filter(|new| {
-                !path.applied || upper(&parts[parts.len() - 1]) || !upper(last(&new.path))
+                !path.applied
+                    || new.taken < parts.len()
+                    || upper(&parts[parts.len() - 1])
+                    || !upper(last(&new.path))
             })
         };
         let here = whole.len() > 1 && target(&whole).is_none();

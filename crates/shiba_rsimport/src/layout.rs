@@ -1765,6 +1765,7 @@ impl<'a> Files<'a> {
         here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
         here.apart = placed.test.is_some();
+        here.file = placed.module.out.display().to_string();
         here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),

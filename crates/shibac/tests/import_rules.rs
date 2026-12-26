@@ -2163,6 +2163,111 @@ fn main() {
     assert_eq!(all.get(..rust.len()), Some(rust), "{all}");
 }
 
+/// R49.
+#[test]
+fn lists_with_a_cfg_and_guards_with_a_let_mean_the_same() {
+    same(
+        r#"
+const NAMES: &[(&str, i32)] = &[
+    ("a", 1),
+    #[cfg(target_os = "none")]
+    ("b", 2),
+    ("c", 3),
+];
+struct Loud(i32);
+impl Drop for Loud { fn drop(&mut self) { print!("drop {} ", self.0); } }
+fn look(n: i32) -> Option<String> { if n > 2 { Some(format!("<{n}>")) } else { None } }
+fn loud(n: i32) -> Result<Loud, Loud> { if n % 2 == 0 { Ok(Loud(n)) } else { Err(Loud(-n)) } }
+fn name(n: i32) -> String {
+    match n {
+        1 => "one".to_string(),
+        m if let Some(text) = look(m) => text,
+        2 => "two".to_string(),
+        _ => "none".to_string(),
+    }
+}
+fn main() {
+    let list = vec![1, #[cfg(not(target_os = "none"))] 2, 3];
+    let r#async = NAMES.len();
+    println!("{list:?} {:?} {}", NAMES, r#async);
+    for n in
+        0..4
+    {
+        println!("{}", name(n));
+        match
+            n {
+            1 => {}
+            m if let Ok(it) = loud(m) => println!("ok {}", it.0),
+            _ => println!("other"),
+        }
+    }
+    let at = std::env::temp_dir().join("at");
+    println!("{}", at.ends_with("at"));
+}
+"#,
+    );
+}
+
+/// R50.
+#[test]
+fn views_of_paths_and_names_mean_the_same() {
+    same(
+        r#"
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+fn root_of(p: &Path) -> Option<PathBuf> { p.parent().map(Path::to_path_buf) }
+fn known(map: &BTreeMap<PathBuf, i32>, set: &BTreeSet<PathBuf>, p: &Path) -> (Option<i32>, bool) {
+    (map.get(p).copied(), set.contains(p))
+}
+fn same_root(a: &Path, b: &Path) -> bool {
+    let Some(home) = root_of(a) else { return false };
+    root_of(b).as_deref() == Some(&*home)
+}
+fn joined(home: &Option<OsString>) -> Option<PathBuf> {
+    match home {
+        Some(h) if !h.is_empty() => Some(Path::new(h).join("x")),
+        _ => None,
+    }
+}
+fn name_of(program: &OsStr) -> bool {
+    let p = Path::new(program);
+    p.is_absolute() && p.starts_with("/usr")
+}
+fn below(p: &Path, a: &Path, b: &Path) -> String {
+    let rest = p.strip_prefix(a).or_else(|_| p.strip_prefix(b));
+    rest.map(|r| r.display().to_string()).unwrap_or_else(|_| "none".to_string())
+}
+fn lens(all: &[&OsStr]) -> usize { all.iter().map(|one| one.len()).sum() }
+fn bump(mut n: Option<&mut Vec<i32>>) -> usize {
+    if let Some(all) = n.as_deref_mut() { all.push(1); }
+    n.map(|all| all.len()).unwrap_or(0)
+}
+fn main() {
+    let mut map = BTreeMap::new();
+    map.insert(PathBuf::from("/a/b"), 7);
+    let set: BTreeSet<PathBuf> = map.keys().cloned().collect();
+    println!("{:?} {:?}", known(&map, &set, Path::new("/a/b")), known(&map, &set, Path::new("c")));
+    println!("{}", same_root(Path::new("/a/b"), Path::new("/a/c")));
+    println!("{:?} {:?}", joined(&Some(OsString::from("h"))), joined(&None));
+    println!("{}", name_of(OsStr::new("/usr/bin/env")));
+    println!("{}", below(Path::new("/a/b/c"), Path::new("/z"), Path::new("/a")));
+    println!("{}", below(Path::new("/a/b/c"), Path::new("/z"), Path::new("/y")));
+    let p = PathBuf::from("dir/file");
+    println!("{}", lens(&["-v".as_ref(), "error".as_ref(), p.as_os_str()]));
+    let texts = vec!["a".to_string(), "bc".to_string()];
+    let paths: Vec<&Path> = texts.iter().map(Path::new).collect();
+    let names: Vec<&OsStr> = ["x", "yz"].iter().map(OsStr::new).collect();
+    println!("{} {}", paths.len(), lens(&names));
+    let canon = Path::new("/").canonicalize();
+    println!("{}", canon.as_deref().unwrap_or(Path::new("no")).display());
+    let mut list = vec![0];
+    println!("{} {list:?}", bump(Some(&mut list)));
+}
+"#,
+    );
+}
+
 /// R33: labelled blocks and what else has another spelling.
 #[test]
 fn forms_with_another_spelling_mean_the_same() {

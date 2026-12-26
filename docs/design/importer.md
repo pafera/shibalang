@@ -73,6 +73,8 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `expand.rs` | expands the project's macros (R32) |
 | `reach.rs` | where each of those macros is known, as Rust reads the crate |
 | `builds.rs` | puts in the code that `include!` names, a build script's too (R48) |
+| `spells.rs` | lists with a `#[cfg]` inside, guards with a `let`, `file!()` and its like (R49) |
+| `views.rs` | `Path` and `OsStr` as views passed by value (R50) |
 | `derives.rs` | puts in what the project's derives write (R34) |
 | `maud.rs` | writes out the templates of `maud` (R37) |
 | `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs`, `serdes.rs` | the rewrites of §5.4 |
@@ -162,6 +164,8 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R45 | a `#[global_allocator]` of a type of the file that hands each call to `System` and keeps the live bytes, and maybe their peak, in atomics or in a thread's `Cell`s, becomes calls of `std::alloc::heap`, with a line in `PORT.md` as containers take other sizes; an `AtomicBool` the peak waits for becomes `heap::watch_peak` if the peak is set right before it is turned on, and read only after that in the same block; any other allocator, and one with a `cfg`, stays, with a finding |
 | R47 | a `static` `Mutex<()>` or `RwLock<()>` of `std` or `tokio` in test code becomes a `ProcessLock` on a file, `std::process_lock`'s or `rs_tokio`'s, as `shibac test` runs each test in a process of its own; the types of its guards and of `&'static` ones follow. Another `static` of a test with a lock, an atomic or a semaphore stays, with a line in `PORT.md`, and so does `current_exe` |
 | R48 | `include!("x")` of code in the project becomes that code. With `--run-macros`, so does `include!(concat!(env!("OUT_DIR"), "/x"))` and the same with `include_str!`: cargo builds the package's `build.rs` elsewhere, and it runs in the package's directory with the variables cargo gives it and the default features. A finding says that the text is that of the import; without the flag a finding names the script. A script that reads cargo's variables with `env!` is not run |
+| R49 | a list or a `const` array with `#[cfg]` before an element is written once for each case; `P if let Q = e` as the guard of a match arm tests `e` first and keeps what it gives; `file!()`, `line!()` and `column!()` become what they are in the Rust file's new place, and `PORT.md` says that `line!()` is the Rust line; a variable called `r#async` becomes `async_` |
+| R50 | `Path` and `OsStr` are views passed by value: a map's `get(p)` and its like take `&p`, `Path::new` of an `OsStr` becomes a `PathBuf`, which keeps a name that is not UTF-8, `&*path` becomes `.as_path()`, and `.as_ref()` in a list of `&OsStr` or `&Path` names the view |
 
 R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 

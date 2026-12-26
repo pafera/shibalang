@@ -66,6 +66,7 @@ impl<'a> Kinds<'a> {
         };
         match value {
             Expr::Paren(inner) => self.names(&inner.expr, word, depth),
+            Expr::Try(inner) => self.names(&inner.expr, word, depth),
             Expr::Reference(inner) => self.names(&inner.expr, word, depth),
             Expr::Path(path) => match self.bound(path) {
                 Some(all) => all.iter().all(|kind| match kind {
@@ -212,6 +213,26 @@ impl Bound {
     fn add(&mut self, name: &syn::PatIdent, kind: Kind) {
         self.0.entry(name.ident.to_string()).or_default().push(kind);
     }
+
+    /// `Some(x)` of `value`: `x` is of what `value` names.
+    fn matched(&mut self, pattern: &Pat, value: &Expr) {
+        match (pattern, value) {
+            (Pat::Tuple(all), Expr::Tuple(values)) if all.elems.len() == values.elems.len() => {
+                for (pattern, value) in all.elems.iter().zip(&values.elems) {
+                    self.matched(pattern, value);
+                }
+            }
+            (Pat::TupleStruct(of), _) if of.path.is_ident("Some") || of.path.is_ident("Ok") => {
+                match of.elems.first() {
+                    Some(Pat::Ident(name)) if of.elems.len() == 1 && name.subpat.is_none() => {
+                        self.add(name, Kind::From(value.clone()));
+                    }
+                    _ => self.visit_pat(pattern),
+                }
+            }
+            _ => self.visit_pat(pattern),
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for Bound {
@@ -220,11 +241,17 @@ impl<'ast> Visit<'ast> for Bound {
             (Pat::Ident(name), Some(init)) if init.diverge.is_none() => {
                 self.add(name, Kind::From((*init.expr).clone()));
             }
-            (pattern, _) => self.visit_pat(pattern),
+            (pattern, Some(init)) => self.matched(pattern, &init.expr),
+            (pattern, None) => self.visit_pat(pattern),
         }
         if let Some(init) = &local.init {
             self.visit_local_init(init);
         }
+    }
+
+    fn visit_expr_let(&mut self, given: &'ast syn::ExprLet) {
+        self.matched(&given.pat, &given.expr);
+        self.visit_expr(&given.expr);
     }
 
     fn visit_pat_type(&mut self, typed: &'ast syn::PatType) {

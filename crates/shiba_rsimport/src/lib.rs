@@ -42,6 +42,7 @@ mod rusqlite;
 mod scopes;
 mod selects;
 mod serdes;
+mod spells;
 mod sqlx;
 mod stds;
 mod tauri;
@@ -50,6 +51,7 @@ mod tokios;
 mod tracing;
 mod tree;
 mod turns;
+mod views;
 mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};
