@@ -188,7 +188,7 @@ A panicking thread also releases its locks and marks them poisoned. A panic insi
 
 The two backends find the values to drop in different ways:
 
-- LLVM uses landing pads and the platform's unwinder.
+- LLVM uses landing pads and the platform's unwinder. On Windows the runtime reads the landing pad tables itself ([windows.md](windows.md)).
 - Cranelift writes a table of stack offsets, drop flags and drop functions to the `shiba_unw` section. The runtime follows frame pointers and reads the table (`runtime/shiba_rt/thread.c`).
 
 Neither adds steps to code that does not panic. `shiba_mono/src/unwind.rs` finds functions that cannot panic, so they need no cleanup code.

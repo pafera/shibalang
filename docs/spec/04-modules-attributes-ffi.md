@@ -215,7 +215,7 @@ Anything with a C ABI uses §8.1. Go works through `-buildmode=c-archive` and Zi
 pub extern "c" fn add(a: i32, b: i32) -> i32 { a + b }
 ```
 
-`shibac build --lib-type cdylib` writes a shared library and a C header, `<name>.h`. A `cdylib` or `staticlib` keeps every non-generic `#[unsafe_no_mangle]` function, called or not; an executable keeps only the ones it reaches. `--emit python` also writes a Python module based on `ctypes`, and `--emit rust` a `-sys` crate.
+`shibac build --lib-type cdylib` writes a shared library and a C header, `<name>.h`. A `cdylib` or `staticlib` keeps every non-generic `#[unsafe_no_mangle]` function, called or not; an executable keeps only the ones it reaches. `--emit python` also writes a Python module based on `ctypes`, and `--emit rust` a `-sys` crate. A C program that links a `staticlib` names it before the runtime, `libshiba_rt.a`: in the other order a panic may abort without its drops.
 
 Only `#[repr(c)]` types, primitives, raw pointers, and `extern "c" fn` pointers may cross an `export` boundary (`E0601`).
 

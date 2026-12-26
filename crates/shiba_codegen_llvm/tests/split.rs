@@ -48,6 +48,7 @@ fn objects_of(source: &str, lto: bool) -> Vec<shiba_codegen_llvm::ObjectFile> {
         package: "app".to_string(),
         target: target_lexicon::Triple::host(),
         is_program: true,
+        static_library: false,
         optimize: false,
         lto,
         sources: shiba_span::SourceMap::new(),

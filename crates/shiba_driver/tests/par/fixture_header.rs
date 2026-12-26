@@ -31,10 +31,6 @@ pub struct Expect {
     /// (a Unix-only behaviour, or a runtime feature docs/windows.md has not
     /// ported yet), if it cannot.
     pub windows_skip: Option<String>,
-    /// `//! windows-llvm: skip REASON`: why the fixture's LLVM (release)
-    /// builds cannot pass on Windows yet: they skip drops during a panic
-    /// (docs/windows.md, "Panics in release builds"), if they cannot.
-    pub windows_llvm_skip: Option<String>,
     /// `//! stderr: TEXT` lines: each TEXT must be in stderr.
     pub stderr: Vec<String>,
     /// `//! memory: GIB`: what the program may hold; [`MEMORY_GIB`] unless it says.
@@ -97,13 +93,6 @@ pub fn header(text: &str) -> Expect {
             let why = why.trim();
             assert!(!why.is_empty(), "`//! wasm: skip` needs a reason");
             expect.wasm_skip = Some(why.to_string());
-            in_stdout = false;
-            continue;
-        }
-        if let Some(why) = rest.strip_prefix("windows-llvm: skip") {
-            let why = why.trim();
-            assert!(!why.is_empty(), "`//! windows-llvm: skip` needs a reason");
-            expect.windows_llvm_skip = Some(why.to_string());
             in_stdout = false;
             continue;
         }
