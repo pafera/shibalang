@@ -35,7 +35,7 @@ impl Checker<'_, '_> {
     }
 
     /// A pointer's own `get`, which Rust's `Box` lacks and `Arc`/`Rc`
-    /// lack too, yields to a method of the pointee's that takes `count`
+    /// lack too, yields to a trait's `get` and to a method of the pointee's that takes `count`
     /// arguments (`s.get("v")` on an `Arc<Settings>`). Rust has no inherent
     /// `Arc::get` taking a key, so its method resolution reaches the pointee's
     /// through the deref; shiba's `Arc::get(&self) -> &T` matches the outer
@@ -73,15 +73,20 @@ impl Checker<'_, '_> {
         if !pointer {
             return None;
         }
-        let inner = self.infcx.resolve(substs.ty(0)?);
-        let found = self
-            .solver()
-            .method_candidates(inner, name, &self.param_env);
         let fits = |candidate: &probe::Candidate| {
             self.ctxt
                 .fn_sig(candidate.def)
                 .is_some_and(|sig| sig.inputs.len() == count + 1)
         };
+        // A trait's method on the pointer itself comes before the pointee's.
+        let own = (self.solver()).trait_methods_of(ty, name, &self.param_env);
+        if !own.is_empty() && own.iter().all(fits) {
+            return Some(own);
+        }
+        let inner = self.infcx.resolve(substs.ty(0)?);
+        let found = self
+            .solver()
+            .method_candidates(inner, name, &self.param_env);
         (!found.is_empty() && found.iter().all(fits)).then_some(found)
     }
 
