@@ -985,13 +985,19 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         import(func, id, sig)
     }
 
-    /// The data object a symbol names, declaring it the first time it is seen.
+    /// The data object a symbol names, private to the package's objects, declaring it the
+    /// first time it is seen.
     fn data_id(&mut self, symbol: &str, writable: bool) -> DataId {
+        self.data_id_linked(symbol, writable, Linkage::Local)
+    }
+
+    /// [`Self::data_id`] with a linkage of its own.
+    fn data_id_linked(&mut self, symbol: &str, writable: bool, linkage: Linkage) -> DataId {
         if let Some(&id) = self.data.get(symbol) {
             return id;
         }
         let name = self.name_of(symbol);
-        let linkage = self.split_linkage(symbol, Linkage::Local);
+        let linkage = self.split_linkage(symbol, linkage);
         match self.module.declare_data(&name, linkage, writable, false) {
             Ok(id) => {
                 self.data.insert(symbol.to_string(), id);
@@ -1044,10 +1050,31 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         }
     }
 
-    /// A pointer to the function `id`, when other objects can define or see `symbol`:
-    /// ELF allows no address relative to the code for it in a shared library, and the
-    /// address the loader fills in is the one the rest of the program has.
+    /// A pointer to the function `id`, if `symbol` needs one ([`Self::address_cell`]).
     pub(crate) fn func_ptr_id(&mut self, symbol: &str, id: FuncId) -> Option<DataId> {
+        self.address_cell(symbol, |module, desc| {
+            let func = module.declare_func_in_data(id, desc);
+            desc.write_function_addr(0, func);
+        })
+    }
+
+    /// A pointer to the static `def` at `id`, if it needs one ([`Self::address_cell`]).
+    pub(crate) fn static_ptr_id(&mut self, def: DefId, id: DataId) -> Option<DataId> {
+        let symbol = shiba_mono::symbol(self.ctxt, &self.package, def, &Substs::empty());
+        self.address_cell(&symbol, |module, desc| {
+            let global = module.declare_data_in_data(id, desc);
+            desc.write_data_addr(0, global, 0);
+        })
+    }
+
+    /// A cell holding the address `write` puts there, when other objects can define or see
+    /// `symbol`: ELF allows no address relative to the code for it in a shared library, and
+    /// the address the loader fills in is the one the rest of the program has.
+    fn address_cell(
+        &mut self,
+        symbol: &str,
+        write: impl FnOnce(&mut ObjectModule, &mut DataDescription),
+    ) -> Option<DataId> {
         let elf = self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Elf;
         if !elf || linkage(symbol) != Linkage::Export || self.broken.is_some() {
             return None;
@@ -1059,8 +1086,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         let mut desc = DataDescription::new();
         desc.set_align(8);
         desc.define(vec![0; 8].into_boxed_slice());
-        let func = self.module.declare_func_in_data(id, &mut desc);
-        desc.write_function_addr(0, func);
+        write(&mut self.module, &mut desc);
         let cell = (self.module).declare_data(&pointer, Linkage::Local, false, false);
         let made = match cell {
             Ok(id) => self.module.define_data(id, &desc).map(|()| id),
@@ -1195,7 +1221,12 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             return id;
         }
         let writable = shiba_mono::static_writable(self.ctxt, def);
-        let id = self.data_id(&symbol, writable);
+        let linkage = if self.foreign(&symbol) {
+            Linkage::Import
+        } else {
+            linkage(&symbol)
+        };
+        let id = self.data_id_linked(&symbol, writable, linkage);
         if self.broken.is_some() || self.foreign(&symbol) {
             return id;
         }
@@ -2108,7 +2139,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
 /// How a symbol is linked: a mangled name stays private to its object, a raw
 /// name is the name the outside world calls.
 fn linkage(symbol: &str) -> Linkage {
-    if symbol.starts_with("_S") {
+    if shiba_mono::is_mangled(symbol) {
         Linkage::Local
     } else {
         Linkage::Export
