@@ -1,0 +1,226 @@
+// A const whose type names a type parameter of its impl keeps the tie between the
+// lifetimes in its type, as every other const of an impl does.
+fn keep<'b>(s: &'b str, v: &mut Vec<&'b str>) {
+    v.push(s)
+}
+
+fn same<'b>(s: &'b str) -> &'b str {
+    s
+}
+
+struct H<'b, T> {
+    v: &'b T
+}
+
+impl<'b, T> H<'b, T> {
+    const F: (Option<T>, fn(&'b str, &mut Vec<&'b str>)) = (None, keep)
+    const G: (Option<T>, fn(&'b str) -> &'b str) = (None, same)
+    const N: (u8, fn(&'b str, &mut Vec<&'b str>)) = (1, keep)
+    const O: Option<fn(&'b str, &mut Vec<&'b str>)> = Some(keep)
+    const P: fn(&'b str) -> &'b str = same
+
+    fn own(s: &str, v: &mut Vec<&'b str>) {
+        (Self::F.1)(s, v) //~ E0805 23:9
+    }
+
+    fn own_ok(s: &'b str, v: &mut Vec<&'b str>) {
+        (Self::F.1)(s, v)
+    }
+}
+
+fn left_open() {
+    let mut v = Vec::new()
+    {
+        let s = "local".to_string()
+        (H::<u8>::F.1)(&s, &mut v) //~ E0805 35:24
+    }
+    println("{v:?}")
+}
+
+fn no_parameter() {
+    let mut v = Vec::new()
+    {
+        let s = "local".to_string()
+        (H::<u8>::N.1)(&s, &mut v) //~ E0805 44:24
+    }
+    println("{v:?}")
+}
+
+fn option() {
+    let mut v = Vec::new()
+    {
+        let s = "local".to_string()
+        (H::<u8>::O.unwrap())(&s, &mut v) //~ E0805 53:31
+    }
+    println("{v:?}")
+}
+
+fn long_enough() {
+    let s = "local".to_string()
+    let mut v = Vec::new()
+    (H::<u8>::F.1)(&s, &mut v)
+    (H::<u8>::N.1)(&s, &mut v)
+    (H::<u8>::O.unwrap())(&s, &mut v)
+    println("{v:?}")
+}
+
+fn written<'c>(s: &str, v: &mut Vec<&'c str>) {
+    (H::<'c, u8>::F.1)(s, v) //~ E0805 68:5
+}
+
+fn written_ok<'c>(s: &'c str, v: &mut Vec<&'c str>) {
+    (H::<'c, u8>::F.1)(s, v)
+}
+
+fn result<'x>(x: &'x str) -> &'static str {
+    (H::<i32>::G.1)(x) //~ E0805 76:5
+}
+
+fn result_ok<'x>(x: &'x str) -> &'x str {
+    (H::<i32>::G.1)(x)
+}
+
+fn bare<'x>(x: &'x str) -> &'static str {
+    (H::<i32>::P)(x) //~ E0805 84:5
+}
+
+struct S<'b, T> {
+    v: &'b T
+}
+
+fn stay(s: &'static str) -> &'static str {
+    s
+}
+
+impl<'b, T> S<'b, T> where 'b: 'static {
+    const F: (Option<T>, fn(&'b str) -> &'static str) = (None, stay)
+}
+
+fn bound<'x>(x: &'x str) -> &'static str {
+    (S::<u8>::F.1)(x) //~ E0805 100:5
+}
+
+fn bound_ok(x: &'static str) -> &'static str {
+    (S::<u8>::F.1)(x)
+}
+
+trait It {
+    type I
+}
+
+impl<'a> It for &'a str {
+    type I = &'a str
+}
+
+struct B<'b, T>(&'b str, T)
+
+// The associated types that the impl binds are asked too.
+impl<'b, T> B<'b, T> where T: It<I = &'b str> {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+}
+
+fn binding<'x, 'y>(x: &'x str, _y: &'y str) -> &'x str {
+    (B::<'x, &'y str>::O.unwrap())(x) //~ E0805 123:5
+}
+
+fn binding_ok<'x>(x: &'x str) -> &'x str {
+    (B::<'x, &'x str>::O.unwrap())(x)
+}
+
+// A function in a method has generics of its own, whatever their names.
+struct Q<'b>(&'b str)
+
+impl<'b> Q<'b> where 'b: 'static {
+    const P: Option<fn(&'b str) -> &'static str> = Some(stay)
+
+    fn out(s: &'static str) -> &'static str {
+        fn inner<'x>(x: &'x str) -> &'static str {
+            (Q::<'x>::P.unwrap())(x) //~ E0805 138:13
+        }
+        fn inner_ok(x: &'static str) -> &'static str {
+            (Q::<'static>::P.unwrap())(x)
+        }
+        inner(s)
+        inner_ok(s)
+    }
+}
+
+impl<'b, T> S<'b, T> where 'b: 'static {
+    fn out(s: &'static str, t: T) -> &'static str {
+        fn inner<'x, T>(x: &'x str, _t: T) -> &'static str {
+            (S::<'x, T>::F.1)(x) //~ E0805 151:13
+        }
+        inner(s, t)
+    }
+}
+
+// What the type of an impl implies holds for its own types, in the reads of its consts.
+struct R<'b, T>(&'b T)
+
+impl<'b, T> R<'b, T> {
+    const N: (Option<T>, &'b str) = (None, "a")
+}
+
+impl<'b, T> R<'b, T> {
+    fn ok() -> &'b str {
+        Self::N.1
+    }
+
+    fn other<U>(_u: U) -> &'b str {
+        R::<'b, U>::N.1 //~ E0805 170:9
+    }
+
+    fn not_the_body(t: &T) -> &'b T {
+        let _ = Self::N
+        t //~ E0805 175:9
+    }
+}
+
+// The bounds an impl declares are asked in every other one: its consts rely on them.
+struct D<'a, T>(&'a T)
+
+impl<'a, 'b> D<'a, &'b str> where 'b: 'a {
+    const F: Option<fn(&'b str) -> &'a str> = Some(same)
+
+    fn declared(x: &'b str) -> &'a str {
+        (Self::F.unwrap())(x)
+    }
+}
+
+impl<'a, 'b> D<'a, &'b str> {
+    fn implied(x: &'b str) -> &'a str {
+        (Self::F.unwrap())(x) //~ E0805 192:9
+    }
+}
+
+trait Show {
+    fn show(&self) -> String
+}
+
+struct Held<X>(X)
+
+impl<X> Show for Held<X> {
+    fn show(&self) -> String {
+        "held".to_string()
+    }
+}
+
+struct Src<T>(Held<T::I>) where T: It
+
+struct Pk<'b, T>(&'b T, &'b T::I) where T: It
+
+fn boxed<'c, T>(s: Src<T>) -> Box<dyn Show + 'c> where T: It, T::I: 'c {
+    Box::new(s.0)
+}
+
+// Nor does the read of a const change what is asked after it.
+impl<'b, T> Pk<'b, T> where T: It {
+    const S: (u8, &'b str) = (1, "a")
+
+    fn after(s: Src<T>) -> Box<dyn Show + 'static> {
+        let _ = Self::S
+        boxed(s) //~ E0805 222:9
+    }
+}
+
+fn main() {}

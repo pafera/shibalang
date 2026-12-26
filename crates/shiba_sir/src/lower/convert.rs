@@ -428,7 +428,7 @@ impl Lowerer<'_, '_> {
                 let value =
                     shiba_typeck::eval_expr(self.ctxt, (self.hir_owner, self.results), inner, ty)
                         .ok()?;
-                Some(self.promoted_place(ty, value))
+                Some(self.promoted_place(ty, value, None))
             }
         }
     }
@@ -451,10 +451,16 @@ impl Lowerer<'_, '_> {
         false
     }
 
-    /// The place a promoted temporary's read-only object is read from.
-    pub(super) fn promoted_place(&mut self, ty: Ty, value: ConstValue) -> Place {
+    /// The place a promoted temporary's read-only object is read from; `read` is the
+    /// constant it is a copy of.
+    pub(super) fn promoted_place(
+        &mut self,
+        ty: Ty,
+        value: ConstValue,
+        read: Option<(DefId, Substs)>,
+    ) -> Place {
         let index = self.body.promoted.len() as u32;
-        self.body.promoted.push(Promoted { ty, value });
+        self.body.promoted.push(Promoted { ty, value, read });
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);
         let address = Operand::Const(Const {

@@ -412,37 +412,172 @@ impl Build<'_, '_> {
                     };
                     map(self.ctxt, ty, Site::Plain, false, &mut |_| infer(STATIC))
                 }
-                ConstKind::AssocConst(def, substs)
-                    if substs.0.iter().any(|a| matches!(a, GenericArg::Region(_))) =>
-                {
-                    // `<T as Tr<'a>>::N` carries the trait's lifetimes.
-                    let Some(declared) = self.ctxt.type_of(*def) else {
-                        return self.renumber(constant.ty);
-                    };
-                    let mut out = Vec::new();
-                    for arg in &substs.0 {
-                        let shown = match *arg {
-                            GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
-                            // The written `Self` keeps its own regions.
-                            GenericArg::Ty(ty) => GenericArg::Ty(self.own(ty)),
-                        };
-                        out.push(shown);
+                ConstKind::AssocConst(def, substs) if names_regions(substs) => self
+                    .const_ty(*def, substs)
+                    .unwrap_or_else(|| self.renumber(constant.ty)),
+                ConstKind::ConstData(def, substs) if names_regions(substs) => {
+                    self.const_data_ty(*def, substs, constant.ty)
+                }
+                ConstKind::Promoted(index) => {
+                    match self.body.promoted[*index as usize].read.clone() {
+                        Some((def, substs)) if names_regions(&substs) => {
+                            self.const_data_ty(def, &substs, constant.ty)
+                        }
+                        _ => self.renumber(constant.ty),
                     }
-                    let substs = Substs(out);
-                    // The trait obligation with those lifetimes, as the fn path proves it.
-                    if let Some(trait_) = self.ctxt.pkg().def(*def).parent {
-                        let tcx = self.tcx();
-                        let bound = TraitRef {
-                            trait_,
-                            self_ty: shiba_typeck::trait_self(self.ctxt, trait_),
-                            substs: self.ctxt.generics_of(trait_).identity(tcx),
-                        };
-                        self.prove(&bound, &substs, 0);
-                    }
-                    substs.subst(self.tcx(), declared)
                 }
                 _ => self.renumber(constant.ty),
             },
         }
     }
+
+    /// [`Self::const_ty`] behind the pointer `ptr` to the copy of the const.
+    fn const_data_ty(&mut self, def: DefId, substs: &Substs, ptr: Ty) -> Ty {
+        match (self.const_ty(def, substs), self.tcx().kind(ptr)) {
+            (Some(ty), TyKind::Ptr(m, _)) => self.tcx().intern(TyKind::Ptr(m, ty)),
+            _ => self.renumber(ptr),
+        }
+    }
+
+    /// The type of the const `def` of an impl or a trait, read at `substs`: one region for
+    /// each lifetime, so that every place that names it stays tied to the others.
+    fn const_ty(&mut self, def: DefId, substs: &Substs) -> Option<Ty> {
+        let declared = self.ctxt.type_of(def)?;
+        let mut out = Vec::new();
+        for arg in &substs.0 {
+            out.push(match *arg {
+                // `<T as Tr<'a>>::N` carries the trait's lifetimes.
+                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                // The written `Self` keeps its own regions.
+                GenericArg::Ty(ty) => GenericArg::Ty(self.own(ty)),
+            });
+        }
+        let substs = Substs(out);
+        let ctxt = self.ctxt;
+        match ctxt.pkg().def(def).parent {
+            // The trait obligation with those lifetimes, as the fn path proves it.
+            Some(trait_) if ctxt.pkg().def(trait_).kind == DefKind::Trait => {
+                let bound = TraitRef {
+                    trait_,
+                    self_ty: shiba_typeck::trait_self(ctxt, trait_),
+                    substs: ctxt.generics_of(trait_).identity(self.tcx()),
+                };
+                self.prove(&bound, &substs, 0);
+            }
+            Some(imp) => self.const_impl_applies(imp, &substs),
+            None => {}
+        }
+        Some(substs.subst(self.tcx(), declared))
+    }
+
+    /// The types `parts` of a const's impl are well formed where the const is read. What
+    /// the impl around the body says holds for that: `T: 'b` in `impl<'b, T> H<'b, T>` with a
+    /// `&'b T` in `H`. The rest of the body may not use it, nor the bounds a const's impl
+    /// declares, as calls of the impl's functions do not ask for it.
+    fn const_parts_formed(&mut self, parts: &[Ty]) {
+        let asked = self.edges.len();
+        for &part in parts {
+            let part = self.normalize(part);
+            self.well_formed(part, false);
+        }
+        if self.edges.len() == asked {
+            return;
+        }
+        let Some(around) = self.impl_around() else {
+            return;
+        };
+        let demands = self.edges.split_off(asked);
+        let spans = self.spans.split_off(asked);
+        // Whatever names a projection from here on would change later checks.
+        let known = self.known.clone();
+        let vars = (self.proj_vars.clone(), self.proj_parts.clone());
+        let (names, elided) = (self.param_names.clone(), self.elided.clone());
+        let (gaps, missed) = (self.gaps.len(), self.missed);
+        self.proved.clear();
+        let around = self.own(around);
+        let around = self.normalize(around);
+        self.assume_formed(around);
+        self.edges.truncate(asked);
+        self.spans.truncate(asked);
+        self.close();
+        // Asked again, as a projection has a name now: `T::I: 'b`, not `T: 'b`.
+        for &part in parts {
+            let part = self.normalize(part);
+            self.well_formed(part, false);
+        }
+        let holds = (self.edges[asked..].iter()).all(|demand| self.known.contains(demand));
+        self.edges.truncate(asked);
+        self.spans.truncate(asked);
+        self.gaps.truncate(gaps);
+        self.missed = missed;
+        self.proved.clear();
+        self.known = known;
+        (self.proj_vars, self.proj_parts) = vars;
+        (self.param_names, self.elided) = (names, elided);
+        if !holds {
+            self.edges.extend(demands);
+            self.spans.extend(spans);
+        }
+    }
+
+    /// The type of the impl the body is directly in, as a closure there is. An item in a
+    /// function is in none: it has its own generics.
+    fn impl_around(&self) -> Option<Ty> {
+        let pkg = self.ctxt.pkg();
+        let mut owner = self.owner?;
+        while pkg.def(owner).kind == DefKind::Closure {
+            owner = pkg.def(owner).parent?;
+        }
+        let imp = pkg.def(owner).parent?;
+        (pkg.def(imp).kind == DefKind::Impl)
+            .then(|| self.ctxt.type_of(imp))
+            .flatten()
+    }
+
+    /// The bounds the impl `imp` of a const declares hold where it is read, and its type is
+    /// well formed there (`impl<'a, 'b> H<&'a &'b str>` has `'b: 'a`).
+    fn const_impl_applies(&mut self, imp: DefId, substs: &Substs) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        for (long, short) in ctxt.declared_outlives(imp) {
+            if let (Some(long), Some(short)) =
+                (substs.region(long as usize), substs.region(short as usize))
+            {
+                self.outlives(var(long), var(short));
+            }
+        }
+        for long in ctxt.declared_static(imp) {
+            if let Some(long) = substs.region(long as usize) {
+                self.outlives(var(long), STATIC);
+            }
+        }
+        let Some(self_ty) = ctxt.type_of(imp) else {
+            return;
+        };
+        // `G::S` may leave types open that decide neither the type nor the value of `S`.
+        // The parts of the type of the impl that do not name them are asked all the same.
+        let params = ctxt.generics_of(imp).params.len();
+        if substs.tys().count() < params || substs.tys().any(|ty| ty.has_error(tcx)) {
+            let mut parts = vec![self_ty];
+            let mut named = Vec::new();
+            while let Some(part) = parts.pop() {
+                if shiba_typeck::is_open(tcx, part) {
+                    parts.extend(part.walk(tcx));
+                } else {
+                    named.push(substs.subst(tcx, part));
+                }
+            }
+            self.const_parts_formed(&named);
+            return;
+        }
+        self.params_outlive(imp, substs);
+        for bound in ctxt.predicates_of(imp) {
+            self.prove(bound, substs, 0);
+        }
+        self.bound_items(imp, substs);
+        self.const_parts_formed(&[substs.subst(tcx, self_ty)]);
+    }
+}
+
+fn names_regions(substs: &Substs) -> bool {
+    (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_)))
 }

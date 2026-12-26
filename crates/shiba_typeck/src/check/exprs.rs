@@ -751,7 +751,7 @@ impl Checker<'_, '_> {
                 self.trait_const_ty(expr, trait_const, args)
             }
             ExprKind::Res(Res::Def(id), args) if self.inherent_const_impl(*id).is_some() => {
-                self.inherent_const_ty(expr, *id, args)
+                self.inherent_const_ty(expr, *id, args, true)
             }
             ExprKind::Res(Res::Def(id), args) if self.generic_const_impl(*id).is_some() => {
                 self.generic_const_ty(expr, *id, args)

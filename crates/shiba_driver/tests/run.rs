@@ -195,8 +195,9 @@ const MIN_FIXTURES: usize = 349;
 /// `let_else_extends`, `let_drop_order` and `panic_drops_ok` (no catch point) the 143rd-145th.
 /// `drop_replaced` (no catch point) the 146th, `net_poller_no_wait` the 147th.
 /// `unwind_nested_enum_parts` and `unwind_saved_registers` (no catch point) the 148th and 149th.
+/// `unwind_assign_partly_moved` (no catch point) the 150th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 149;
+const MAX_WASM_SKIP: usize = 150;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak
