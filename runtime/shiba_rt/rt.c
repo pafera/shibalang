@@ -480,6 +480,10 @@ int shiba_rt_open(const char *path, size_t len, int flags, int mode, int extra) 
     how |= O_NONBLOCK;
   }
   // Raw `open` flags from `custom_flags` (always close-on-exec).
+#ifdef SHIBA_O_NOFOLLOW
+  // Rust code means `FILE_FLAG_NO_BUFFERING` by this bit.
+  extra &= ~SHIBA_O_NOFOLLOW;
+#endif
   how |= extra;
   int fd;
   do {
