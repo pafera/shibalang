@@ -137,6 +137,15 @@ pub fn erase(text: &str, gap: Range<usize>, holders: &[Range<usize>], edits: &mu
     edits.replace(gap, "");
 }
 
+/// Whether a line ends in `gap`, which is space and comments: not in a `/* .. */`.
+pub fn ends_line(gap: &str) -> bool {
+    let mut lines = gap.matches('\n').count();
+    for comment in comments(gap) {
+        lines -= gap[comment].matches('\n').count();
+    }
+    lines > 0
+}
+
 /// The comments of `text`, each as it is written.
 pub fn kept(text: &str) -> Vec<String> {
     comments(text)
