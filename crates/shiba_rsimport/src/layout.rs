@@ -1295,8 +1295,12 @@ fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
     false
 }
 
+/// What a build of a package runs: no file of the project may take its place.
+const BUILD_SCRIPT: &str = "build.shiba";
+
 fn lower(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    // A Mac's file system takes `ſ` for an `s` too.
+    path.to_string_lossy().to_lowercase().replace('ſ', "s")
 }
 
 /// The files of the output, and what is where.
@@ -1334,7 +1338,7 @@ impl<'a> Files<'a> {
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut taken = BTreeSet::from(["port.md".to_string(), "port-rest.md".to_string()]);
         for plan in plans {
-            for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE] {
+            for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE, BUILD_SCRIPT] {
                 taken.insert(lower(&plan.dir.join(name)));
             }
             let src = packages[plan.cargo].dir.join("src");
@@ -2020,6 +2024,14 @@ impl<'a> Files<'a> {
             };
             // An `include_str!` may have put it there.
             if !self.taken.insert(lower(&place)) {
+                let name = place.file_name().unwrap_or_default();
+                if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(&file) {
+                    let text = format!(
+                        "`{}` was not copied: a build runs a file of that name",
+                        slashed(&file)
+                    );
+                    self.finding(rust, line, text);
+                }
                 continue;
             }
             if let Ok(contents) = std::fs::read(self.source.join(&file)) {

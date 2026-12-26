@@ -918,6 +918,35 @@ fn import_depends_on_a_shiba_package_that_is_there() {
 
 /// A member gives way to a package that the used one needs.
 #[test]
+fn import_copies_no_build_script() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", include_str!(\"../build.shiba\").len());\n    println!(\"{}\", std::fs::read_to_string(\"data/build.shiba\").is_ok());\n}\n",
+        ),
+        (
+            "rs/tests/it.rs",
+            "#[test]\nfn reads() {\n    assert!(std::fs::read_to_string(\"Build.shiba\").is_ok());\n}\n",
+        ),
+        ("rs/build.shiba", "fn main() {\n    panic(\"it ran\")\n}\n"),
+        ("rs/data/build.shiba", "text"),
+    ]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let out = dir.path().join("out");
+    assert!(!out.join("build.shiba").exists(), "{all}");
+    assert!(out.join("data/build.shiba").is_file(), "{all}");
+    let (code, _, all) = shibac(&out, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("34\ntrue\n"), "{all}");
+}
+
+#[test]
 fn import_sees_the_names_a_used_package_needs() {
     let dir = tree(&[
         (
