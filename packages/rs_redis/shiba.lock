@@ -2,9 +2,9 @@
 
 [[package]]
 name = "digest"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../digest"
-checksum = "sha256:0dfa1ddf7a5b0d1e53e4d8391d15c335853ac8728482f446e48787e50c90fb97"
+checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e097"
 
 [[package]]
 name = "rs_bytes"
@@ -23,7 +23,7 @@ dependencies = ["rs_tokio"]
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:50f2ee3b34214cef61d54e26568b569f52eb8e5740198576f29a54ee6aa28cb0"
+checksum = "sha256:4413b2b960799efcc1a323bf9a3c465b2df6e1258aaebe1d36ca20c460bc2726"
 dependencies = ["rs_bytes"]
 
 [[package]]

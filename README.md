@@ -5,7 +5,7 @@ models to write. It has ownership and borrowing, no garbage collector, and one
 standard way to write each construct. The compiler and package manager is
 `shibac`; source files end in `.shiba`.
 
-This is v0.2.3 and pre-1.0: the language and the tools can change between
+This is v0.2.4 and pre-1.0: the language and the tools can change between
 versions. macOS and Linux are the main platforms. Windows works with some
 [limits](docs/windows.md).
 

@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/pafera/shibalang/main/scripts/get.sh | sh
 #
 # Options, as environment variables:
-#   SHIBA_VERSION=0.2.3    a version other than the newest
+#   SHIBA_VERSION=0.2.4    a version other than the newest
 #   SHIBA_INSTALL=<dir>    where to install; ~/.shiba/bin when unset
 #   SHIBA_NO_PATH=1        leave the shell's startup file alone
 #   SHIBA_BASE_URL=<url>   the folder that holds the download

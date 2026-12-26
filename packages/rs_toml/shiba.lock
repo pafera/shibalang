@@ -2,6 +2,6 @@
 
 [[package]]
 name = "toml"
-version = "0.2.0"
+version = "0.2.1"
 source = "path+../toml"
-checksum = "sha256:275b888cfb971865df5c94eb140167edc5a5e1b50534bd29d426e8d12fb9e336"
+checksum = "sha256:57f7196f1105e8d1a5c6a1f3ddc12374887db0bc67dc8444d83535563b1c9a23"

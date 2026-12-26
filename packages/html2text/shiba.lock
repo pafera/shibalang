@@ -2,9 +2,9 @@
 
 [[package]]
 name = "html"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../html"
-checksum = "sha256:00984894de7af04e25b96652917bfd77bdf32ba9688ebc15c7d5e2dd9c67ae9a"
+checksum = "sha256:fe09b63ec14f0496cb01fc979387e7727239fb56d36f159df033e049f0342033"
 
 [[package]]
 name = "unicode_width"

@@ -2,15 +2,15 @@
 
 [[package]]
 name = "brotli"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../brotli"
-checksum = "sha256:040bad2e8b459be6e6b7ee21bacf915f3ad5d9c13a32bcf8ca5d6ebf424f0190"
+checksum = "sha256:f9bd5024d968b12c8a6ee82d4bf8d266e1230778510dc02ac2e27bc12ed4d89a"
 
 [[package]]
 name = "digest"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../digest"
-checksum = "sha256:0dfa1ddf7a5b0d1e53e4d8391d15c335853ac8728482f446e48787e50c90fb97"
+checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e097"
 
 [[package]]
 name = "flate"
@@ -22,7 +22,7 @@ checksum = "sha256:931dbf385b2f99740c3882e272a745166e8a266bcb48967a8ecdd8cf05411
 name = "rs_axum"
 version = "0.1.0"
 source = "path+../rs_axum"
-checksum = "sha256:f2d16deb3e2e8ff2aad5d2a54d77980c963d5547465618d514ee5975d1f1ba0b"
+checksum = "sha256:727795bf07e7b46f9515c4f63c3d6971389f227cd008bcf0e844cadcb79dea63"
 dependencies = ["rs_bytes", "rs_futures", "rs_http", "rs_maud", "rs_tokio", "rs_tower", "rs_tungstenite"]
 
 [[package]]
@@ -54,7 +54,7 @@ checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648
 name = "rs_tokio"
 version = "0.1.0"
 source = "path+../rs_tokio"
-checksum = "sha256:50f2ee3b34214cef61d54e26568b569f52eb8e5740198576f29a54ee6aa28cb0"
+checksum = "sha256:4413b2b960799efcc1a323bf9a3c465b2df6e1258aaebe1d36ca20c460bc2726"
 dependencies = ["rs_bytes"]
 
 [[package]]

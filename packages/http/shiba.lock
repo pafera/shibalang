@@ -2,9 +2,9 @@
 
 [[package]]
 name = "digest"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../digest"
-checksum = "sha256:0dfa1ddf7a5b0d1e53e4d8391d15c335853ac8728482f446e48787e50c90fb97"
+checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e097"
 
 [[package]]
 name = "flate"
@@ -14,6 +14,6 @@ checksum = "sha256:931dbf385b2f99740c3882e272a745166e8a266bcb48967a8ecdd8cf05411
 
 [[package]]
 name = "tls"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../tls"
-checksum = "sha256:c8292ad6d85225475b137452349192a110939b057bdf58b088be45a1153caeaa"
+checksum = "sha256:7ff43cca57626c980490223b15ae2f3c5a0d9821ffbaa8aeeb90b03b53b2fdc7"

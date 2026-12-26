@@ -2,6 +2,6 @@
 
 [[package]]
 name = "sqlite"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../sqlite"
-checksum = "sha256:3669f7891abb9eac6295ec7e97ef1d7c4739d2f66e3bd84daeb0365ba65317ec"
+checksum = "sha256:4259b5dd7f46ff9d29ee8f9c05737a34478b5b8fc3e0f014c18cd37457fdb8fa"
