@@ -8681,3 +8681,25 @@ fn arrays_and_slices_convert_to_slices() {
     let same: &[u8] = text.as_ref()
     assert_eq(same.len(), 2)
 }
+
+#[test]
+fn a_process_lock_is_read_by_many_and_held_by_one() {
+    static LOCK: std::test::ProcessLock = std::test::ProcessLock::new("std::tests::LOCK")
+    let inside = std::sync::atomic::AtomicUsize::new(0)
+    std::thread::scope(
+        fn(s) {
+            for _ in 0..4 {
+                s.spawn(
+                    fn() {
+                        let _held = LOCK.lock()
+                        assert_eq(inside.fetch_add(1), 0)
+                        std::thread::sleep(std::time::Duration::from_millis(2))
+                        inside.fetch_sub(1)
+                    },
+                )
+            }
+        },
+    )
+    let _one = LOCK.read()
+    let _two = LOCK.read()
+}

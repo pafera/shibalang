@@ -18,7 +18,7 @@ use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
     guards, hashes, heaps, json, locals, maxmind, rusqlite, selects, serdes, sqlx, stds, tauri,
-    threads, tracing, tree,
+    threads, tracing, tree, turns,
 };
 
 /// How often each rule was used.
@@ -64,7 +64,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 31] = [
+    let passes: [&Pass<'_>; 32] = [
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -101,6 +101,8 @@ pub fn rewrite_in(
         &block_comments,
         &breaks,
         &values,
+        // The rules before it know what a lock is.
+        &|text, file, edits, out| turns::rewrite(text, file, crates, here, module, edits, out),
     ];
     for pass in passes {
         let Ok(file) = tree::parse(&text, syn::parse_file) else {

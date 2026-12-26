@@ -1,6 +1,7 @@
 //! An imported program must print what `rustc`'s build of it prints
 //! (docs/design/importer.md §8, behaviour fixtures).
 
+use std::fmt::Write as _;
 use std::process::Command;
 
 use crate::import::{findings, has, import, shibac, tree};
@@ -678,6 +679,54 @@ fn paths_of_core_and_of_mapped_crates_move() {
     let other = &files["src/b.shiba"];
     assert!(other.contains("map: &Map)"), "{other}");
     has(&findings(&data), "`CARGO_MANIFEST_DIR` is `.` now");
+}
+
+/// R47: shiba runs each test in a process of its own, where a `static` keeps none apart.
+#[test]
+fn tests_that_take_turns_still_do() {
+    let mut text = String::from(
+        "#[cfg(test)]\nmod tests {\n    use std::sync::{Mutex, MutexGuard};\n    \
+         static TURN: Mutex<()> = Mutex::new(());\n    \
+         fn turn() -> MutexGuard<'static, ()> {\n        \
+         TURN.lock().unwrap_or_else(|e| e.into_inner())\n    }\n    \
+         fn alone() {\n        let dir = std::env::temp_dir().join(\"taken\");\n        \
+         std::fs::create_dir(&dir).unwrap();\n        \
+         std::thread::sleep(std::time::Duration::from_millis(40));\n        \
+         std::fs::remove_dir(&dir).unwrap();\n    }\n",
+    );
+    for (at, take) in [
+        "turn()",
+        "TURN.lock().unwrap()",
+        "TURN.lock().expect(\"free\")",
+        "TURN.lock()",
+        "turn()",
+        "turn()",
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(
+            text,
+            "    #[test]\n    fn t{at}() {{\n        let _held = {take};\n        alone();\n    }}"
+        )
+        .expect("text");
+    }
+    text.push_str("}\nfn main() {}\n");
+    let dir = tree(&[MANIFEST, ("rs/src/main.rs", &text)]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert_eq!(findings(&data).len(), 0, "{:#?}", findings(&data));
+    let temp = dir.path().join("temp");
+    std::fs::create_dir(&temp).expect("temp");
+    let run = crate::shibac_cmd()
+        .current_dir(dir.path().join("out"))
+        .arg("test")
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .output()
+        .expect("run shibac");
+    let all = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{all}\n{text}");
 }
 
 /// An allocator that is only faster goes; one of the project's own stays.

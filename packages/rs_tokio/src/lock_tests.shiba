@@ -4,9 +4,11 @@ use std::sync::Mutex as StdMutex
 use std::sync::atomic::AtomicUsize
 use std::time::Duration
 
+use pkg::join2
 use pkg::spawn
 use pkg::sync::Barrier
 use pkg::sync::OnceCell
+use pkg::sync::ProcessLock
 use pkg::sync::RwLock
 use pkg::sync::Semaphore
 use pkg::sync::SetError
@@ -215,4 +217,21 @@ fn many_owned_permits() {
     assert_eq(gate.available_permits(), 0)
     drop((two, three))
     assert_eq(gate.available_permits(), 5)
+}
+
+#[test]
+fn a_process_lock_waits_as_the_others_do() {
+    static LOCK: ProcessLock = ProcessLock::new("rs_tokio::lock_tests::LOCK")
+    let inside = Arc::new(AtomicUsize::new(0))
+    let turn = fn() {
+        let _held = LOCK.lock()
+        assert_eq(inside.fetch_add(1), 0)
+        // The other branch gets here, and must not keep this one from going on.
+        time::sleep(ms(5))
+        let _ = inside.fetch_sub(1)
+    }
+    let _ = join2(turn, turn)
+    let _read = LOCK.read()
+    let _too = LOCK.read()
+    assert(time::timeout(ms(20), fn() { LOCK.write() }).is_err())
 }

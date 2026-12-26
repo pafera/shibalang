@@ -8,6 +8,9 @@ pub use mutex::TryLockError
 pub use notify::Notify
 pub use once_cell::OnceCell
 pub use once_cell::SetError
+pub use process_lock::ProcessLock
+pub use process_lock::ProcessReadGuard
+pub use process_lock::ProcessWriteGuard
 pub use rwlock::OwnedRwLockReadGuard
 pub use rwlock::OwnedRwLockWriteGuard
 pub use rwlock::RwLock

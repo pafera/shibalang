@@ -51,7 +51,8 @@ The program needs `panic = "unwind"` in its profile, which `shibac import` write
 - `time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`,
   `Instant`, `pause`, `resume`, `advance`.
 - `sync`: `Mutex`, `RwLock`, `OnceCell`, `Barrier`, `Notify`, `Semaphore`, `mpsc`,
-  `oneshot`, `watch`, `broadcast` (without weak senders).
+  `oneshot`, `watch`, `broadcast` (without weak senders),
+  and `ProcessLock`, which tokio does not have: tests, each a process, take turns with it.
 - `net`: `TcpListener`, `TcpStream` and its owned halves, `lookup_host`.
 - `io`: `AsyncReadExt`, `AsyncWriteExt`, `AsyncSeekExt`, `AsyncBufReadExt`, `BufReader`,
   `BufWriter`, `BufStream`, `Lines`, `Split`, `copy`, `copy_buf`, `split`, `duplex`, `empty`,

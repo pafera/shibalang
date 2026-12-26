@@ -99,3 +99,42 @@ fn futures_util_is_futures() {
     assert_eq!(code, 0, "{all}");
     assert!(all.starts_with("2\n4\n6\n[0, 1]\n"), "{all}");
 }
+
+/// R47, with the lock in a module of an integration test.
+#[test]
+fn tests_that_take_turns_still_do() {
+    let common = "pub static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());\n\
+                  static ALL: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());\n\
+                  pub fn all() -> &'static tokio::sync::RwLock<()> {\n    &ALL\n}\n";
+    let mut text = String::from(
+        "mod common;\nasync fn alone(name: &str) {\n    \
+         let dir = std::env::temp_dir().join(name);\n    std::fs::create_dir(&dir).unwrap();\n    \
+         tokio::time::sleep(std::time::Duration::from_millis(40)).await;\n    \
+         std::fs::remove_dir(&dir).unwrap();\n}\n",
+    );
+    for at in 0..4 {
+        for (kind, take) in [("turn", "TURN.lock()"), ("all", "all().write()")] {
+            text.push_str(&format!(
+                "#[tokio::test]\nasync fn {kind}{at}() {{\n    \
+                 let _held = common::{take}.await;\n    alone(\"{kind}\").await;\n}}\n"
+            ));
+        }
+    }
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", ""),
+        ("rs/tests/turns.rs", &text),
+        ("rs/tests/common/mod.rs", common),
+        ("temp/x", ""),
+    ]);
+    let (_, files) = import(&dir);
+    let run = crate::shibac_cmd()
+        .current_dir(dir.path().join("out"))
+        .arg("test")
+        .env("TMPDIR", dir.path().join("temp"))
+        .env("TMP", dir.path().join("temp"))
+        .output()
+        .expect("run shibac");
+    let all = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{all}\n{files:#?}");
+}

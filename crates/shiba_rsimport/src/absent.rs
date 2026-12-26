@@ -47,7 +47,7 @@ struct Tests<'a> {
 }
 
 /// `#[cfg(test)]`, `#[test]` and `#[tokio::test]`.
-fn tested(attributes: &[syn::Attribute]) -> bool {
+pub fn tested(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|one| {
         let path = one.path();
         path.segments
