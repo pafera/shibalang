@@ -997,6 +997,60 @@ fn import_sees_the_names_a_used_package_needs() {
         let port = fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read");
         assert!(port.contains("would both be mounted"), "{out}: {port}");
     }
+    // The same by a name that the second has for the third, and from files that it has in
+    // other places.
+    let other = dir.path().join("rs/other");
+    fs::create_dir_all(other.join("src/target")).expect("create");
+    let manifest = "[package]\nname = \"util_lib\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    for (out, from, more, lib) in [
+        ("self", "", "", "use third as t;\npub use self::t::*;\n"),
+        ("crate", "", "", "use third;\npub use crate::third::*;\n"),
+        (
+            "super",
+            "::a",
+            "",
+            "use third as t;\npub mod a {\n    pub use super::t::*;\n}\n",
+        ),
+        (
+            "extern",
+            "",
+            "",
+            "extern crate third as t;\npub use self::t::*;\n",
+        ),
+        (
+            "again",
+            "",
+            "",
+            "use third as t;\nuse self::t as u;\npub use self::u::*;\n",
+        ),
+        ("target", "::target", "", "pub mod target;\n"),
+        ("elsewhere", "", "[lib]\npath = \"../third/kept.rs\"\n", ""),
+        (
+            "spaced",
+            "::m",
+            "",
+            "#[ path = \"../../third/kept.rs\"]\npub mod m;\n",
+        ),
+    ] {
+        let module = if out == "target" { module } else { "" };
+        let main = format!(
+            "use util_lib{from}::*;\nfn main() {{\n    println!(\"{{}}\", util::one());\n}}\n"
+        );
+        for (path, text) in [
+            ("src/target/mod.rs", module),
+            ("Cargo.toml", &format!("{manifest}{more}")),
+            ("src/lib.rs", lib),
+            ("../app/src/main.rs", &main),
+        ] {
+            fs::write(other.join(path), text).expect("write");
+        }
+        let args = ["import", "rs", out, "--with", "x", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let port = fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read");
+        assert!(port.contains("would both be mounted"), "{out}: {port}");
+    }
+    fs::write(other.join("Cargo.toml"), manifest).expect("write");
     // Neither a pipe nor a link is read.
     #[cfg(unix)]
     {
