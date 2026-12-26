@@ -2230,6 +2230,122 @@ fn build_lib_type_names_the_output() {
     assert_eq!(refused.code, 2, "{}{}", refused.stdout, refused.stderr);
 }
 
+/// The DLL's import library and the static library are both `.lib` files, so each has its own
+/// name: a build of one leaves the other, and C and Rust programs link with both.
+#[cfg(windows)]
+#[test]
+fn a_dll_and_a_static_library_of_one_package_both_link() {
+    let dir = package("");
+    fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+    fs::write(
+        dir.path().join("src/lib.shiba"),
+        "#[export(name = \"app_twice\")]\npub extern \"c\" fn twice(a: i32) -> i32 {\n    a * 2\n}\n",
+    )
+    .expect("lib");
+    let out = dir.path().join("target/shiba/debug");
+    let build = |kind: &str| {
+        let built = shibac(dir.path(), &["build", "--emit", kind]);
+        assert_eq!(built.code, 0, "{kind}: {}{}", built.stdout, built.stderr);
+    };
+    let read = |name: &str| fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    build("rust");
+    assert!(
+        !out.join("app.lib").exists(),
+        "only a static library is `app.lib`"
+    );
+    build("staticlib");
+    let archive = read("app.lib");
+    build("cdylib");
+    let import = read("app.dll.lib");
+    assert!(
+        read("app.lib") == archive,
+        "the DLL's build changed `app.lib`"
+    );
+    build("staticlib");
+    assert!(read("app.dll.lib") == import, "`app.dll.lib` changed");
+
+    fs::write(
+        out.join("c.c"),
+        "int app_twice(int);\nint main(void) { return app_twice(21); }\n",
+    )
+    .expect("c.c");
+    fs::write(
+        out.join("r.rs"),
+        "#[path = \"app-sys/src/lib.rs\"]\nmod app;\n\
+         fn main() { std::process::exit(unsafe { app::app_twice(21) }) }\n",
+    )
+    .expect("r.rs");
+    let runtime = shiba_link::runtime_archive().expect("the runtime archive");
+    let runtime = runtime.to_str().expect("a path");
+    let programs: [(&str, &str, &[&str]); 3] = [
+        ("c_dll.exe", "clang", &["c.c", "app.dll.lib"]),
+        (
+            "c_static.exe",
+            "clang",
+            &[
+                "c.c",
+                "app.lib",
+                runtime,
+                "-lntdll",
+                "-lws2_32",
+                "-lbcrypt",
+                "-ladvapi32",
+                "-luserenv",
+                "-lshell32",
+            ],
+        ),
+        ("r_dll.exe", "rustc", &["r.rs", "-L", "."]),
+    ];
+    for (program, compiler, args) in programs {
+        let linked = Command::new(compiler)
+            .current_dir(&out)
+            .args(args)
+            .args(["-o", program])
+            .output()
+            .expect(compiler);
+        assert!(
+            linked.status.success(),
+            "{program}: {}{}",
+            String::from_utf8_lossy(&linked.stdout),
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        let ran = Command::new(out.join(program)).status().expect(program);
+        assert_eq!(ran.code(), Some(42), "{program}");
+        let imports = shared_exports(&out.join(program)).contains("app.dll");
+        assert_eq!(imports, program != "c_static.exe", "{program}");
+    }
+}
+
+/// A program whose C code exports a function has an import library as well.
+#[cfg(windows)]
+#[test]
+fn a_program_that_exports_leaves_the_static_library() {
+    let dir = package("fn main() {}\n");
+    let manifest = dir.path().join("shiba.toml");
+    let text = fs::read_to_string(&manifest).expect("manifest")
+        + "\n[dependencies.c]\nout = { header = \"out.h\", sources = [\"out.c\"] }\n";
+    fs::write(&manifest, text).expect("manifest");
+    fs::write(dir.path().join("out.h"), "int c_out(void);\n").expect("out.h");
+    fs::write(
+        dir.path().join("out.c"),
+        "__declspec(dllexport) int c_out(void) { return 1; }\n",
+    )
+    .expect("out.c");
+    let out = dir.path().join("target/shiba/debug");
+    let built = shibac(dir.path(), &["build", "--lib-type", "staticlib"]);
+    if built.stdout.contains("E1016") || built.stderr.contains("E1016") {
+        eprintln!("skipping: no libclang: {}{}", built.stdout, built.stderr);
+        return;
+    }
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    let archive = fs::read(out.join("app.lib")).expect("the static library");
+    let built = shibac(dir.path(), &["build"]);
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    assert!(out.join("app.exe.lib").is_file(), "no import library");
+    let now = fs::read(out.join("app.lib")).expect("the static library");
+    assert!(now == archive, "the program's build changed `app.lib`");
+}
+
 /// A linker takes what a C program names from a static library, and what that names: also the
 /// object that says how a panic unwinds. A panic in it drops, on the main thread too, and does
 /// not leave an `extern "c"` function.
