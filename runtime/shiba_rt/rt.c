@@ -4208,7 +4208,6 @@ static void serve_terminated(int sig) {
   pid_t pid = serve_child;
   if (pid > 0) {
     kill(-pid, SIGKILL);
-    kill(pid, SIGKILL);
   }
   signal(sig, SIG_DFL);
   raise(sig);
@@ -4218,7 +4217,8 @@ static void serve_terminated(int sig) {
 /// as fd 0, entered through `shiba_rt_fork_server`. Each message is a test index carrying the test's stdout and
 /// stderr fds; a forked child returns from here to run it as `argv0 <index>`
 /// would, and the server replies with its wait status. EOF ends the server,
-/// and during a test it kills that test and its process group.
+/// and during a test it kills that test and its process group. What a test leaves running in
+/// its group is killed at the next message or EOF.
 /// No thread exists before the fork: this runs ahead of the tests.
 static void serve(char *argv0) {
   static char index[32];
@@ -4271,6 +4271,7 @@ static void serve(char *argv0) {
   if (write(0, "\n", 1) != 1) {
     _exit(0);
   }
+  pid_t left = 0; // The group of the last test, if something of it still runs
   for (;;) {
     char text[32];
     int fds[2];
@@ -4289,6 +4290,11 @@ static void serve(char *argv0) {
     do {
       got = recvmsg(0, &msg, 0);
     } while (got < 0 && errno == EINTR);
+    if (left > 0) {
+      kill(-left, SIGKILL);
+      left = 0;
+      serve_child = 0;
+    }
     if (got <= 0) {
       _exit(0);
     }
@@ -4372,7 +4378,12 @@ static void serve(char *argv0) {
       while (read(serve_wake[0], drain, sizeof drain) > 0) {
       }
     }
-    serve_child = 0;
+    // `shibac test` reads the output of what the test left for a while longer.
+    if (kill(-pid, 0) == 0) {
+      left = pid;
+    } else {
+      serve_child = 0;
+    }
     char reply[32];
     int len = snprintf(reply, sizeof reply, "%d\n", status);
     if (write(0, reply, (size_t)len) != len) {

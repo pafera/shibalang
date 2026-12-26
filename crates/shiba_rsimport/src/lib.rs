@@ -105,6 +105,10 @@ pub struct Package {
     pub dir: PathBuf,
     /// The Cargo package it came from.
     pub cargo: String,
+    /// That package's directory, relative to the source.
+    pub rust: PathBuf,
+    /// What is left of its `default` features, if some were turned off.
+    pub defaults: Option<Vec<String>>,
     pub edition: u16,
     pub files: usize,
     pub lines: usize,
@@ -135,6 +139,10 @@ pub struct Source {
     /// Its shiba file; an inlined module has its parent's.
     pub out: PathBuf,
     pub inlined: bool,
+    /// Its crate root, a Rust file.
+    pub root: PathBuf,
+    /// Its module path in shiba. In an integration test it starts with the test's module.
+    pub path: Vec<String>,
     /// The names it imports from outside crates, by Cargo package.
     pub names: BTreeMap<String, String>,
     /// The project's other shiba files it names.

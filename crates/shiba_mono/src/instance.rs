@@ -93,10 +93,7 @@ pub fn roots_with(ctxt: &GlobalCtxt<'_>, library: bool) -> Vec<DefId> {
     ctxt.pkg()
         .iter_defs()
         .filter(|(id, data)| {
-            // Only a free `fn main` is the entry point: a trait method or an
-            // inherent method named `main` is an ordinary function, and a
-            // trait method may have no body at all.
-            let entry = data.kind == DefKind::Fn && data.name.as_str() == "main";
+            let entry = ctxt.pkg().is_program_main(*id);
             matches!(data.kind, DefKind::Fn | DefKind::AssocFn)
                 && (entry
                     || has_attr(ctxt, *id, "export")

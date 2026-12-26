@@ -24,6 +24,7 @@ mod fork_server;
 mod harness;
 mod import;
 mod import_macros;
+mod import_tests;
 mod lsp;
 mod port;
 mod primer;

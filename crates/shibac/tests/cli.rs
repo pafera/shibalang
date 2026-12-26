@@ -1253,6 +1253,67 @@ fn check_tests_flag_nocapture_and_child_by_name() {
     assert!(run.stdout.contains("from-child"), "{}", run.stdout);
 }
 
+/// A test calls the program's own `main`, under any name, attribute or
+/// backend, and gets its result; so does the test of a `[[bin]]`.
+#[test]
+fn a_test_calls_the_programs_own_main() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src/bin")).expect("mkdir");
+    fs::write(
+        dir.path().join("src/main.shiba"),
+        "use pkg::main as start\n\nfn main() -> Result<(), String> {\n    println(\"in main\")\n    Err(\"bad\".to_string())\n}\n\n#[test]\nfn direct() {\n    assert(main() == Err(\"bad\".to_string()))\n}\n\n#[test]\nfn by_path() {\n    assert(pkg::main().is_err())\n}\n\n#[test]\nfn alias() {\n    let f: fn() -> Result<(), String> = main\n    assert(start() == f())\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn from_super() {\n        assert(super::main().is_err())\n    }\n}\n",
+    )
+    .expect("main");
+    // A plain-named `main` must not clash with the C runtime's.
+    fs::write(
+        dir.path().join("src/bin/tool.shiba"),
+        "#[unsafe_no_mangle]\nfn main() {\n    println(\"in tool\")\n}\n\n#[test]\nfn runs() {\n    main()\n}\n",
+    )
+    .expect("tool");
+    let backends: &[&str] = if cfg!(feature = "llvm") {
+        &["cranelift", "llvm"]
+    } else {
+        &["cranelift"]
+    };
+    for backend in backends {
+        fs::write(
+            dir.path().join("shiba.toml"),
+            format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/tool.shiba\"\n\n[profile.debug]\nbackend = \"{backend}\"\n\n[profile.release]\nbackend = \"{backend}\"\n"),
+        )
+        .expect("manifest");
+        for args in [
+            &["test", "--show-output"][..],
+            &["test", "--show-output", "--release"],
+        ] {
+            let run = shibac(dir.path(), args);
+            let out = format!("{backend} {args:?}\n{}{}", run.stdout, run.stderr);
+            assert_eq!(run.code, 0, "{out}");
+            assert_eq!(run.stdout.matches(" ... ok").count(), 5, "{out}");
+            assert_eq!(run.stdout.matches("in main\n").count(), 5, "{out}");
+            assert_eq!(run.stdout.matches("in tool\n").count(), 1, "{out}");
+        }
+    }
+    // The program itself still starts at `main` and reports its `Err`.
+    let run = shibac(dir.path(), &["run"]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert_eq!(run.stdout, "in main\n");
+    assert!(run.stderr.contains("Error: \"bad\""), "{}", run.stderr);
+}
+
+/// A doc test's `fn main` may return a `Result`: `?` works in it and an
+/// `Err` fails it. The program's own `main` is another function.
+#[test]
+fn a_doc_tests_main_returns_a_result() {
+    let dir = package(
+        "/// One.\n///\n/// ```shiba\n/// fn main() -> Result<(), String> {\n///     let n = pkg::one()?\n///     assert(n == 1)\n///     Ok(())\n/// }\n/// ```\n///\n/// ```shiba\n/// fn main() -> Result<(), String> {\n///     Err(\"wrong\".to_string())\n/// }\n/// ```\npub fn one() -> Result<i64, String> {\n    Ok(1)\n}\n\nfn main() {\n    println(\"own\")\n}\n",
+    );
+    let run = shibac(dir.path(), &["test"]);
+    let out = format!("{}{}", run.stdout, run.stderr);
+    assert_ne!(run.code, 0, "{out}");
+    assert!(out.contains("1 passed; 1 failed"), "{out}");
+    assert!(out.contains("(line 11): Error: \"wrong\""), "{out}");
+}
+
 /// Only **parsing** is shared between `check`'s plain pass and its
 /// `cfg(test)` one, so the ways the two configurations differ must still be
 /// told apart. The first three programs are ones the **plain** pass rejects,
@@ -5175,6 +5236,67 @@ fn a_hung_test_times_out_and_the_rest_still_report() {
         assert!(out.contains("timed out after 2 s"), "fork {fork}: {out}");
         assert!(out.contains("fine ... ok"), "fork {fork}: {out}");
         assert!(out.contains("1 passed; 1 failed"), "fork {fork}: {out}");
+    }
+}
+
+/// The mark of a test that is done is found after text without a newline, and no text of a
+/// test is taken for it.
+#[test]
+fn a_test_may_print_anything() {
+    let dir = package(concat!(
+        "mod app;\n",
+        "#[test]\n",
+        "fn half_a_line() {\n",
+        "    print(\"abc\")\n",
+        "}\n",
+        "#[test]\n",
+        "fn leaves_early() {\n",
+        "    println(\"-0\\n-1\\n-2\\n-3\")\n",
+        "    std::process::exit(0)\n",
+        "}\n",
+        "#[test]\n",
+        "fn x() {\n",
+        "    panic(\"root\")\n",
+        "}\n",
+    ));
+    fs::write(dir.path().join("src/app.shiba"), "#[test]\nfn x() {}\n").expect("write");
+    for fork in ["1", "0"] {
+        let env = [("SHIBA_TEST_FORK", fork)];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        let out = &run.stdout;
+        for wanted in [
+            "half_a_line ... ok\n---- app::half_a_line stdout ----\nabc",
+            "the test exited before it finished",
+            // A module with the package's name.
+            "test app::x ... FAILED",
+            "test app::app::x ... ok",
+            "2 passed; 2 failed",
+        ] {
+            assert!(out.contains(wanted), "fork {fork}: no `{wanted}` in {out}");
+        }
+        assert!(!out.contains('\u{1}'), "fork {fork}: {out}");
+    }
+}
+
+/// A process that a test leaves running neither holds the run up nor outlives it.
+#[cfg(unix)]
+#[test]
+fn a_child_that_a_test_leaves_is_ended() {
+    for fork in ["1", "0"] {
+        let nap = format!("96.{}{fork}", std::process::id());
+        let dir = package(&format!(
+            "#[test]\nfn leaves() {{\n    let mut sleeper = std::process::Command::new(\"sleep\")\n    \
+             sleeper.arg(\"{nap}\")\n    sleeper.spawn().unwrap()\n    println(\"said\")\n}}\n"
+        ));
+        let env = [("SHIBA_TEST_FORK", fork), ("SHIBA_TEST_TIMEOUT_SECS", "60")];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        assert_eq!(run.code, 0, "fork {fork}: {}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("said"), "fork {fork}: {}", run.stdout);
+        let start = std::time::Instant::now();
+        while !pids_with(&format!("sleep {nap}")).is_empty() {
+            assert!(start.elapsed().as_secs() < 10, "fork {fork}: it still runs");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 

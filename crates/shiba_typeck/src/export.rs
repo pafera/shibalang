@@ -101,7 +101,9 @@ pub fn raw_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
     if instantiated(ctxt, def) {
         return None;
     }
-    Some(name.unwrap_or_else(|| data.name.as_str().to_string()))
+    // A test build's own `main` has none that clashes with the C runtime's.
+    (Some(name.unwrap_or_else(|| data.name.as_str().to_string())))
+        .filter(|name| name != "main" || !ctxt.pkg().is_tested_main(def))
 }
 
 /// Whether `def` is a method that a trait declares, with a body or without: each type that
