@@ -4196,6 +4196,7 @@ mod tests {
     /// `Result` may be the project's alias, whose `Ok` need not hold its parameter.
     #[test]
     fn an_alias_named_result_is_followed() {
+        let own = "mod k {\n    pub struct Box<T>(pub T);\n    pub type Result<T> = std::result::Result<Box<T>, String>;\n}\nuse k::Result;";
         let types = "pub struct Db;\nimpl Db {\n    pub async fn save(&self) {}\n}\n\
                      pub struct Page<T>(T);\nimpl<T> Page<T> {\n    pub fn save(&self) -> JoinHandle<()> {\n        x()\n    }\n}\n";
         for (alias, waits) in [
@@ -4221,6 +4222,7 @@ mod tests {
                 false,
             ),
             ("", false),
+            (own, true),
         ] {
             for (body, wait) in [
                 (

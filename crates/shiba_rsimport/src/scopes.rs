@@ -939,6 +939,7 @@ impl Calls {
         // `ty` looks through a pointer too.
         let pointed = (of.path.segments.last())
             .filter(|last| is_pointer(last))
+            .filter(|_| matches!(find(&parts(&of.path)), Full::Outside(_) | Full::Missing))
             .and_then(first_type);
         match pointed {
             Some(Type::Path(of)) => of.path.is_ident(first),
