@@ -2114,6 +2114,40 @@ fn a_cdylib_export_name_the_linker_cannot_carry_is_refused() {
     }
 }
 
+/// A function that an edit exports, which nothing calls, reaches the library.
+#[test]
+fn an_edit_that_exports_a_function_puts_it_in_the_library() {
+    let late = "pub extern \"c\" fn exported_late(n: i32) -> i32 {\n    n + 1\n}\n";
+    let first =
+        "#[unsafe_no_mangle]\npub extern \"c\" fn exported_first(n: i32) -> i32 {\n    n + 2\n}\n";
+    let dir = package("");
+    fs::remove_file(dir.path().join("src/main.shiba")).expect("remove main");
+    let library = dir.path().join("src/lib.shiba");
+    let archive = (dir.path().join("target/shiba/debug")).join(if cfg!(windows) {
+        "app.lib"
+    } else {
+        "libapp.a"
+    });
+    let has = |name: &str| {
+        let bytes = fs::read(&archive).expect("an archive");
+        (bytes.windows(name.len())).any(|part| part == name.as_bytes())
+    };
+    let build = || {
+        let run = shibac_env(
+            dir.path(),
+            &["build", "--lib-type", "staticlib", "--no-daemon"],
+            &[("SHIBA_SHARED_CACHE", "")],
+        );
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    };
+    fs::write(&library, format!("{late}{first}")).expect("write");
+    build();
+    assert!(has("exported_first") && !has("exported_late"));
+    fs::write(&library, format!("#[unsafe_no_mangle]\n{late}{first}")).expect("write");
+    build();
+    assert!(has("exported_first") && has("exported_late"));
+}
+
 #[test]
 fn build_lib_type_names_the_output() {
     let dir = package(concat!(

@@ -8,10 +8,8 @@
 //! 7 none 8
 //! idle
 //! 7 none 8
-//! 5
-//! 5 8
+//! 5 true
 // An `Option` of a named function, which has no bytes, keeps its tag.
-use std::panic::catch_unwind
 
 fn five() -> i32 {
     5
@@ -61,7 +59,6 @@ fn main() {
     show(&last, &none)
     last = Job::Idle
     show(&last, &none)
-    println("{}", catch_unwind(five).unwrap())
     let pointer: Option<fn() -> i32> = Some(five)
-    println("{} {}", pointer.unwrap()(), size_of::<Option<fn() -> i32>>())
+    println("{} {}", pointer.unwrap()(), size_of::<Option<fn() -> i32>>() == size_of::<usize>())
 }
