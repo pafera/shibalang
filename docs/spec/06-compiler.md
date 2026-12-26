@@ -46,7 +46,7 @@ Every diagnostic has the shape:
 
 - A warning's fix is kept only if the rewritten text parses to the node its idiom intends, and the body still has the same typed meaning (bindings, callees, method and operator resolutions, coercions, captures, non-`Copy` locals) except for what the idiom may change. Otherwise that fix alone is taken back (`data.taken_back`, `path:line: idiom`). A fix whose body changed alongside others is tried again alone.
 - It then formats every changed file that parses, as `shibac fmt` does. A file that cannot be formatted keeps the fixes, and the error is reported.
-- `--likely <idiom>` (repeatable; an unknown name is a usage error) also applies that `W0008` idiom's likely fixes under the same checks. For example, `--likely as_truncating` rewrites a cast that `?` cannot check to `T::saturating_from(x)`. `--idioms` applies every idiom's likely fixes.
+- `--likely <idiom>` (repeatable; an unknown name is a usage error) also applies that `W0008` idiom's likely fixes under the same checks. For example, `--likely as_truncating` rewrites a cast that may lose a value to `T::try_from(x)?`, or to `T::saturating_from(x)` where `?` cannot convert the error. `--idioms` applies every idiom's likely fixes.
 - `--test <command>` runs the command afterwards. If it fails, every source file is restored and the pass is reported as reverted (`data.reverted`). This is the only check that the program still behaves the same.
 
 ### 11.3 Commands

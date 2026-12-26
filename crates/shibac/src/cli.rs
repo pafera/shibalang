@@ -1268,6 +1268,9 @@ fn fix_command(
     let mut likely = likely.to_vec();
     if idioms {
         likely.push("*".to_string());
+    } else if likely.iter().any(|name| name == "as_truncating") {
+        // `?` on such a cast needs it first.
+        likely.push("try_from_impl".to_string());
     }
     let run = |ctx: &Context| tools::fix(ctx, paths, test, &likely);
     match fmt_root(paths) {

@@ -125,8 +125,14 @@ fn main() {
 #[test]
 fn as_truncating_inserts_one_impl_then_rewrites_every_site() {
     let dir = package();
-    fs::write(dir.path().join("src/main.shiba"), TRUNCATING).expect("main");
+    let main = dir.path().join("src/main.shiba");
+    fs::write(&main, TRUNCATING).expect("main");
+    // Only when asked: the code may mean what `as` gives.
     let (code, out, err) = shibac(dir.path(), &["fix"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let after = fs::read_to_string(&main).expect("main");
+    assert_eq!(after.matches(" as ").count(), 3, "{after}");
+    let (code, out, err) = shibac(dir.path(), &["fix", "--likely", "as_truncating"]);
     assert_eq!(code, 0, "{out}{err}");
     assert!(
         !out.contains("took back") && !err.contains("took back"),

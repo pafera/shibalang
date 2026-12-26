@@ -11,6 +11,7 @@
 //! //~ note: text   the `note` of the expectation above it contains `text`
 //! //~ fix-ok      applying every certain fix leaves a program that checks
 //! //~ strict      the fixture is checked in strict mode (`E0901`)
+//! //~ likely      the fixture's likely fixes count as certain ones
 //! ```
 //!
 //! A fixture may also be a directory, a whole package. With a `shiba.toml` the
@@ -73,6 +74,10 @@ fn check(fixture: &Path) {
     let name = fixture.file_name().expect("a file name").to_string_lossy();
     let text = fs::read_to_string(fixture).expect("read the fixture");
     let expects = expectations(&text);
+    let likely = text.lines().any(|line| line.trim() == "//~ likely");
+    let taken = |fix: &Fix| {
+        fix.confidence == Confidence::Certain || likely && fix.confidence == Confidence::Likely
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let src = dir.path().join("src");
     fs::create_dir_all(&src).expect("create src");
@@ -96,8 +101,8 @@ fn check(fixture: &Path) {
             let (span, _) = diag.spans.first()?;
             (span.file == shiba_span::FileId(0)).then(|| {
                 let (line, col) = line_col(&text, span.lo);
-                let fix = diag
-                    .certain_fix()
+                let fix = (diag.fixes.iter())
+                    .find(|fix| taken(fix))
                     .filter(|_| diag.code.as_str() != "E0901")
                     .map(|fix| fix.text.split_whitespace().collect::<Vec<_>>().join(" "));
                 (line, col, diag.code.as_str().to_string(), fix)
@@ -184,11 +189,7 @@ fn check(fixture: &Path) {
             if diag.code.as_str() == "E0901" {
                 continue;
             }
-            let unit: Vec<&Fix> = diag
-                .fixes
-                .iter()
-                .filter(|fix| fix.confidence == Confidence::Certain)
-                .collect();
+            let unit: Vec<&Fix> = diag.fixes.iter().filter(|fix| taken(fix)).collect();
             let usable = unit
                 .iter()
                 .all(|fix| !fix.span.is_dummy() && fix.span.file == FileId(0));
@@ -257,7 +258,7 @@ fn check(fixture: &Path) {
         let unit: Vec<Fix> = diag
             .fixes
             .iter()
-            .filter(|fix| fix.confidence == Confidence::Certain)
+            .filter(|fix| taken(fix))
             .filter(|fix| !fix.span.is_dummy() && fix.span.file == FileId(0))
             .cloned()
             .collect();
@@ -430,7 +431,7 @@ fn expectations(text: &str) -> Vec<Expect> {
             last.note = Some(note.trim().to_string());
             continue;
         }
-        if rest == "strict" {
+        if matches!(rest, "strict" | "likely") {
             continue;
         }
         if rest == "fix-ok" {
@@ -511,7 +512,7 @@ struct Mark {
 /// is dropped. `//~ note:` and `//~ fix-ok` go with their marker; its
 /// `//~ fix:` line is written from the diagnostic's certain fix (added, updated
 /// or dropped). Final line numbers count every line added or removed, so a
-/// blessed file blesses to itself. `//~ strict` stays where it is.
+/// blessed file blesses to itself. `//~ strict` and `//~ likely` stay where they are.
 fn blessed(text: &str, found: &[(u32, u32, String, Option<String>)]) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut marks: Vec<Mark> = Vec::new();
@@ -528,7 +529,7 @@ fn blessed(text: &str, found: &[(u32, u32, String, Option<String>)]) -> String {
             }
             continue;
         }
-        if rest == "strict" || rest.is_empty() {
+        if matches!(rest, "strict" | "likely" | "") {
             continue;
         }
         marks.push(Mark {

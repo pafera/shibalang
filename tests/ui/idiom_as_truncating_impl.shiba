@@ -1,5 +1,6 @@
 // `W0008` `try_from_impl`: where `?` cannot yet turn a `TryFromIntError`
 // into a local error, the fix inserts the `From` impl, once.
+//~ likely
 const UNSPECIFIED: &str = "unspecified"
 
 struct AppError {
@@ -15,13 +16,13 @@ impl AppError {
 
 fn first(x: u64) -> Result<u32, AppError> {
     Ok(x as u32)
-//~ W0008 17:8
+//~ W0008 18:8
 //~ fix: impl From<std::num::TryFromIntError> for AppError { fn from(why: std::num::TryFromIntError) -> AppError { AppError::new(UNSPECIFIED, why.to_string()) } }
 }
 
 fn second(x: i64) -> Result<u8, AppError> {
     Ok(x as u8)
-//~ W0008 23:8
+//~ W0008 24:8
 //~ fix: impl From<std::num::TryFromIntError> for AppError { fn from(why: std::num::TryFromIntError) -> AppError { AppError::new(UNSPECIFIED, why.to_string()) } }
 }
 
@@ -39,7 +40,7 @@ impl CodeError {
 
 fn coded(x: i64) -> Result<i32, CodeError> {
     Ok(x as i32)
-//~ W0008 41:8
+//~ W0008 42:8
 //~ fix: impl From<std::num::TryFromIntError> for CodeError { fn from(why: std::num::TryFromIntError) -> CodeError { CodeError::new(&why.to_string(), 500) } }
 }
 
@@ -56,7 +57,7 @@ impl From<String> for TextError {
 
 fn texted(x: u32) -> Result<i16, TextError> {
     Ok(x as i16)
-//~ W0008 58:8
+//~ W0008 59:8
 //~ fix: impl From<std::num::TryFromIntError> for TextError { fn from(why: std::num::TryFromIntError) -> TextError { why.to_string().into() } }
 }
 
@@ -78,14 +79,16 @@ mod twice {
 
     pub fn twiced(x: u64) -> Result<u8, TwiceError> {
         Ok(x as u8)
-//~ W0008 80:12
+//~ W0008 81:12
+//~ fix: u8::saturating_from(x)
     }
 }
 
 // A closure's `?` is not the fn's: only the hint.
 fn closed(xs: &Vec<u64>) -> Result<usize, AppError> {
     Ok(xs.iter().map(fn(x) { *x as u8 }).count())
-//~ W0008 87:30
+//~ W0008 89:30
+//~ fix: u8::saturating_from(*x)
 }
 
 fn main() {

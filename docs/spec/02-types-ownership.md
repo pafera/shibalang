@@ -19,7 +19,7 @@ No implicit numeric conversion. Use `T::from(x)` or `x.into()` for a conversion 
 - An `as` that can lose value (narrower on some target, or of the other sign) is `W0008` `as_truncating`, unless the operand provably fits. These fit:
   - a literal or constant (`i64::MAX` too), `x & M`, `x % N`, `x >> K`, a std `len()`, std `min`/`max`, and `+ - * / << | ^` and casts of bounded values;
   - a local that is never assigned and is bounded by its `let` value, by `for i in a..b`, or by a dominating `local <op> constant`: `if` comparisons joined by `&&` in the then-branch, their negation in the `else`, the negated `||` after an `if` whose block is `!`, a `while` condition in its body.
-- In a `Result` fn, `shibac fix` rewrites such an `as` to `T::try_from(x)?`, and adds `impl From<TryFromIntError>` to a local error that lacks it.
+- `shibac fix --likely as_truncating` rewrites such an `as`: in a `Result` fn to `T::try_from(x)?`, with an `impl From<TryFromIntError>` added to a local error that lacks it, else to `T::saturating_from(x)`. Plain `shibac fix` leaves it, since the code may mean the value `as` gives.
 
 `T::saturating_from(x)` (shiba only; `x` is an integer or `f64`) clamps instead of failing: `T::MIN` below the range, `T::MAX` above. `f64::from_int(n)` takes any integer.
 

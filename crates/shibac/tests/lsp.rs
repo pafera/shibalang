@@ -695,9 +695,9 @@ fn main() {
 }
 ";
 
-/// Two sites share one inserted `From` impl; `source.fixAll` has it once.
+/// A cast may mean the value it gives, so `source.fixAll` leaves it.
 #[test]
-fn lsp_fix_all_inserts_a_shared_impl_once() {
+fn lsp_fix_all_leaves_casts() {
     let (dir, uri) = package(TRUNCATING);
     let mut client = Client::start(dir.path());
     let diagnostics = client.open(&uri, TRUNCATING);
@@ -717,22 +717,12 @@ fn lsp_fix_all_inserts_a_shared_impl_once() {
     let actions = reply["result"]
         .as_array()
         .unwrap_or_else(|| panic!("no actions in {reply}"));
-    let all = actions
-        .iter()
-        .find(|action| action["kind"] == "source.fixAll")
-        .unwrap_or_else(|| panic!("no source.fixAll in {actions:?}"));
-    let edits = all["edit"]["changes"][&uri]
-        .as_array()
-        .unwrap_or_else(|| panic!("no edits in {all}"));
-    let impls = edits
-        .iter()
-        .filter(|edit| {
-            edit["newText"].as_str().is_some_and(|text| {
-                text.contains("impl From<std::num::TryFromIntError> for AppError")
-            })
-        })
-        .count();
-    assert_eq!(impls, 1, "{edits:?}");
+    assert!(
+        actions
+            .iter()
+            .all(|action| action["kind"] != "source.fixAll"),
+        "{actions:?}"
+    );
     exit(client);
 }
 

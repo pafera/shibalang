@@ -360,10 +360,10 @@ fn as_truncating_offers_try_from_only_where_question_mark_converts() {
         .map(|(_, fix)| fix)
         .collect();
     assert_eq!(fixes.len(), 2, "{diags:?}");
-    // Certain where `?` converts.
+    // The code may mean what `as` gives.
     assert!(
         diags.iter().any(|(code, fix)| code == "W0008"
-            && fix["confidence"] == "certain"
+            && fix["confidence"] == "likely"
             && fix["text"] == "u32::try_from(x)?"),
         "{diags:?}"
     );

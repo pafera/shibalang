@@ -1,21 +1,23 @@
 // `W0008` `as_truncating`: an integer cast that can lose value is a
-// `try_from`, a certain fix where `?` converts its error; else a likely `T::saturating_from`.
+// `try_from` where `?` converts its error, else a `T::saturating_from`; both are likely fixes.
+//~ likely
 use std::num::TryFromIntError
 
 fn narrow(x: i64) -> u8 {
     x as u8
-//~ W0008 6:5
+//~ W0008 7:5
+//~ fix: u8::saturating_from(x)
 }
 
 fn checked(x: u64) -> Result<u32, TryFromIntError> {
     Ok(x as u32)
-//~ W0008 11:8
+//~ W0008 13:8
 //~ fix: u32::try_from(x)?
 }
 
 fn boxed(x: i32) -> Result<usize, Error> {
     Ok(x as usize)
-//~ W0008 17:8
+//~ W0008 19:8
 //~ fix: usize::try_from(x)?
 }
 
@@ -32,14 +34,18 @@ fn kept(x: u8, y: i64, n: u32) -> i64 {
 
 fn signs(x: u32, y: i8) {
     let a = x as i32
-//~ W0008 34:13
-    let b = y as u64
 //~ W0008 36:13
+//~ fix: i32::saturating_from(x)
+    let b = y as u64
+//~ W0008 39:13
+//~ fix: u64::saturating_from(y)
     let c = (y % 3) as u8
-//~ W0008 38:13
+//~ W0008 42:13
+//~ fix: u8::saturating_from(y % 3)
     let all = vec![1u64, 2]
     let d = all.iter().map(fn(v) { *v as u16 }).count()
-//~ W0008 41:36
+//~ W0008 46:36
+//~ fix: u16::saturating_from(*v)
     println("{a} {b} {c} {d}")
 }
 
@@ -56,18 +62,24 @@ fn lossless(segments: &[u16], s: &str, v: &Vec<i32>) {
 
 fn lossy(v: &Vec<i32>, units: &Vec<()>, d: std::time::Duration, w: u128, n: usize) -> i64 {
     let a = v.len() as i32
-//~ W0008 58:13
-    let b = units.len() as i64
-//~ W0008 60:13
-    let c = d.as_secs() as i64
-//~ W0008 62:13
-    let e = (STEP_MS * 1_000_000_000_000) as u32
 //~ W0008 64:13
+//~ fix: i32::saturating_from(v.len())
+    let b = units.len() as i64
+//~ W0008 67:13
+//~ fix: i64::saturating_from(units.len())
+    let c = d.as_secs() as i64
+//~ W0008 70:13
+//~ fix: i64::saturating_from(d.as_secs())
+    let e = (STEP_MS * 1_000_000_000_000) as u32
+//~ W0008 73:13
+//~ fix: u32::saturating_from(STEP_MS * 1_000_000_000_000)
     let f = (w >> 64) as i64
-//~ W0008 66:13
+//~ W0008 76:13
+//~ fix: i64::saturating_from(w >> 64)
     let g = (w >> 65) as i64
     let h = (n >> 56) as u8
-//~ W0008 69:13
+//~ W0008 80:13
+//~ fix: u8::saturating_from(n >> 56)
     a as i64 + b + c + e as i64 + f + g + h as i64
 }
 

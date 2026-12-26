@@ -212,7 +212,8 @@ impl Checker<'_, '_> {
 
     /// `x as T` that can lose value (`T` narrower on some target, or of the
     /// other sign) is `T::try_from(x)?` where `?` converts the error. Where
-    /// a local `E` lacks the `From`, the fix inserts it (`try_from_impl`).
+    /// a local `E` lacks the `From`, the fix inserts it (`try_from_impl`). Each is
+    /// likely: the code may mean the value that `as` gives.
     pub(super) fn idiom_as_truncating(&mut self, expr: &HirExpr, closure: bool, known: &Known) {
         let ExprKind::Cast(inner, _) = &expr.kind else {
             return;
@@ -294,7 +295,7 @@ impl Checker<'_, '_> {
                 "\n\nimpl From<std::num::TryFromIntError> for {name} {{\n    \
                  fn from(why: std::num::TryFromIntError) -> {name} {{\n        {made}\n    }}\n}}"
             );
-            let fix = Fix::insert(Span::new(item.file, item.hi, item.hi), text);
+            let fix = Fix::insert(Span::new(item.file, item.hi, item.hi), text).likely();
             self.idiom_emit(expr.span, "try_from_impl", message, vec![fix]);
             return;
         }
@@ -306,7 +307,8 @@ impl Checker<'_, '_> {
         let fix = Fix::replace(
             expr.span,
             format!("{target}::try_from({})?", source_mark(value)),
-        );
+        )
+        .likely();
         self.idiom_emit(expr.span, "as_truncating", message, vec![fix]);
     }
 
