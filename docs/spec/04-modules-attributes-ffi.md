@@ -21,7 +21,7 @@ Closed set:
 
 ```
 #[derive(Trait, ...)]
-#[repr(c)] #[repr(u8)] #[repr(transparent)] #[repr(packed)]
+#[repr(c)] or #[repr(C)]  #[repr(u8)] #[repr(transparent)] #[repr(packed)]
 #[inline] #[inline(never)] #[cold]
 #[test] #[bench] #[ignore(reason = "...")]
 #[cfg(test)]  #[cfg(debug_assertions)]  #[cfg(feature = "x")]
