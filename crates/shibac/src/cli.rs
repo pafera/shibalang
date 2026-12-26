@@ -277,10 +277,13 @@ pub enum Command {
         /// dependencies in it (repeatable). Without it none is read.
         #[arg(long = "with", value_name = "DIR")]
         with: Vec<PathBuf>,
-        /// Also run `shibac fix` on each package, which can take minutes.
-        #[arg(long)]
+        /// Asked for what is the default now.
+        #[arg(long, hide = true, conflicts_with = "no_fix")]
         fix: bool,
-        /// Do not check the new packages: `PORT.md` then has no errors in it.
+        /// Do not rewrite the new code in shiba's idioms, which takes most of the time.
+        #[arg(long = "no-fix")]
+        no_fix: bool,
+        /// Do not check the new packages, nor fix them: `PORT.md` then has no errors in it.
         #[arg(long = "no-check", conflicts_with = "fix")]
         no_check: bool,
         /// Build the project's own derive macros with cargo and run them. This
@@ -677,7 +680,8 @@ pub fn run(cli: Cli) -> u8 {
             dest,
             members,
             with,
-            fix,
+            fix: _,
+            no_fix,
             no_check,
             run_macros,
         } => (
@@ -688,7 +692,7 @@ pub fn run(cli: Cli) -> u8 {
                 dest,
                 members,
                 with,
-                *fix,
+                !*no_fix,
                 !*no_check,
                 *run_macros,
             ),

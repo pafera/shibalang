@@ -77,6 +77,9 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
     if fix {
         for at in order(&imported.packages) {
             let root = dest.join(&imported.packages[at].dir);
+            // The check of it below then reads this one's cache.
+            let mut own = own.clone();
+            own.target_dir = Some(target.join(at.to_string()));
             fixes[at] = guarded(&|| fixed(&root, &own));
         }
     }
@@ -139,9 +142,7 @@ fn first_message(report: Report) -> Checked {
 fn fixed(root: &Path, globals: &Globals) -> Checked {
     match Context::load_at(globals.clone(), root.to_path_buf()) {
         Ok(ctx) => Checked {
-            fixes: tools::fix(&ctx, &[], None, &[]).data["fixes"]
-                .as_u64()
-                .unwrap_or(0),
+            fixes: tools::fix_import(&ctx).data["fixes"].as_u64().unwrap_or(0),
             ..Checked::default()
         },
         Err(report) => first_message(report),

@@ -52,7 +52,9 @@ fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// Import `rs` into `out`; the source must not change.
 pub fn import(dir: &TempDir) -> (Value, BTreeMap<String, String>) {
     let before = contents(&dir.path().join("rs"));
-    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    // The importer's own text.
+    let args = ["import", "rs", "out", "--no-fix", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
     assert_eq!(before, contents(&dir.path().join("rs")), "the source moved");
     let files = contents(&dir.path().join("out"))
@@ -1026,7 +1028,7 @@ fn import_runs_no_script_of_a_package_it_uses() {
         assert!(json["ok"].as_bool().is_some(), "{all}");
         fs::read_to_string(dir.path().join(out).join("PORT.md")).expect("read")
     };
-    for (out, more) in [("a", &[][..]), ("b", &["--fix"])] {
+    for (out, more) in [("a", &[][..]), ("b", &["--no-fix"])] {
         let port = import(out, more);
         assert!(!port.contains("it ran"), "{port}");
         assert!(

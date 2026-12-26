@@ -204,19 +204,24 @@ fn the_report_keeps_to_its_size_and_loses_nothing_unsaid() {
 }
 
 #[test]
-fn fix_runs_before_the_check_when_asked() {
+fn fix_runs_before_the_check() {
     let app = manifest("app", "");
     let dir = tree(&[
         ("rs/Cargo.toml", &app),
-        ("rs/src/main.rs", "fn main() {\n    let m = Mutex::new(1);\n    println!(\"{}\", m.lock().unwrap());\n}\n"),
+        ("rs/src/main.rs", "fn main() {\n    let _m = Mutex::new(1);\n    \
+             println!(\"{:?}\", most(usize::MAX));\n}\n\nfn most(n: usize) -> Result<i64, Box<dyn std::error::Error>> {\n    \
+             Ok(n as i64)\n}\n"),
     ]);
     let (_, files) = import(&dir);
     assert!(!files["src/main.shiba"].contains("use std"));
-    let (code, json, all) = shibac(dir.path(), &["import", "rs", "fixed", "--fix", "--json"]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "fixed", "--json"]);
     assert_eq!(code, 0, "{all}");
     assert_eq!(json["data"]["errors"], 0, "{json:#}");
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).expect("read");
-    assert!(read("fixed/src/main.shiba").contains("use std::sync::Mutex"));
+    let new = read("fixed/src/main.shiba");
+    assert!(new.contains("use std::sync::Mutex"));
+    // `shibac fix` alone makes it `try_from`, which fails here.
+    assert!(new.contains("n as i64"), "{new}");
     let port = read("fixed/PORT.md");
     holds(&port, &["`shibac fix` "]);
 }

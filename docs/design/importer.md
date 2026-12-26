@@ -38,15 +38,15 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--fix | --no-check] [--run-macros] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--json]
 ```
 
 - `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
 - `DST` must be missing or empty. Neither directory may be inside the other.
 - `--member` imports one workspace member and the path dependencies it needs.
 - `--with` names a directory outside `SRC` that may be read too. A path dependency in it is converted, and so are its own. Without the flag nothing outside `SRC` is read. The importer then only looks whether a crate that was left out exists and whether a directory above it has a `Cargo.toml`, and `PORT.md` and the command's output give the `--with` to use.
-- `--fix` also runs `shibac fix` on each package. This can take minutes.
-- `--no-check` skips the check, so `PORT.md` lists no errors.
+- Each package is then rewritten in shiba's idioms, in one pass of `shibac fix`. It applies only the idioms that keep behaviour (docs/spec/06-compiler.md §11.3), so a cast that may lose a value stays, and takes back a rewrite that changes what its function does. `--no-fix` skips this, which takes most of the time of an import.
+- `--no-check` skips that and the check, so `PORT.md` lists no errors.
 - `--run-macros` runs the project's own derive macros (R34). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build. It also lets the check run the `build.shiba` of a shiba package that was there before (see below).
 - Exit codes: 0 when the import finished, even if errors remain in the new code; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.

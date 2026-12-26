@@ -176,7 +176,7 @@ fn first_hunk(stale: &[(PathBuf, String)]) -> (String, usize) {
 /// `likely` names the idioms whose likely fixes apply too.
 pub fn fix(ctx: &Context, only: &[PathBuf], test: Option<&str>, likely: &[String]) -> Report {
     let snapshot = test.map(|_| snapshot_sources(ctx)).unwrap_or_default();
-    let report = fix_all(ctx, only, likely);
+    let report = fix_all(ctx, only, likely, false);
     let Some(command) = test else {
         return report;
     };
@@ -250,7 +250,12 @@ fn run_command(root: &Path, command: &str) -> Result<(), String> {
     ))
 }
 
-fn fix_all(ctx: &Context, only: &[PathBuf], likely: &[String]) -> Report {
+/// [`fix`] in one pass, with only the idioms that keep behaviour: `x as i64` stays.
+pub fn fix_import(ctx: &Context) -> Report {
+    fix_all(ctx, &[], &[], true)
+}
+
+fn fix_all(ctx: &Context, only: &[PathBuf], likely: &[String], import: bool) -> Report {
     let name = ctx.root_package().manifest.package.name.clone();
     let source = match ctx.root_files() {
         Ok(source) => source,
@@ -267,7 +272,7 @@ fn fix_all(ctx: &Context, only: &[PathBuf], likely: &[String]) -> Report {
     let mut all: Option<Report> = None;
     for target in targets {
         *ctx.bin.borrow_mut() = target;
-        let report = fix_program(ctx, &wanted, likely);
+        let report = fix_program(ctx, &wanted, likely, import);
         all = Some(match all {
             None => report,
             Some(all) => merge_fixes(all, report),
@@ -373,7 +378,7 @@ fn absorb(report: &mut Report, other: &Report) {
 }
 
 /// [`fix`] for the program `ctx.bin` selects.
-fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String]) -> Report {
+fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: bool) -> Report {
     let check = |ctx: &Context| {
         let mut report = ctx.compile_limited(Emit::Check, usize::MAX);
         ctx.add_test_diagnostics(&mut report);
@@ -391,9 +396,9 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String]) -> Report {
     let mut per_file: BTreeMap<PathBuf, usize> = BTreeMap::new();
     let mut originals: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
     let mut verdicts = Verdicts::default();
-    while iterations < 40 {
+    while iterations < if import { 1 } else { 40 } {
         iterations += 1;
-        let mut units = units_of(ctx, &report, wanted, likely);
+        let mut units = units_of(ctx, &report, wanted, likely, import);
         inject(&mut units);
         let units = verdicts.choose(&report, units);
         if units.is_empty() {
@@ -419,6 +424,10 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String]) -> Report {
                 Ok(written) => written,
                 Err(why) => return Report::internal(why),
             };
+            if bad.len() == units.len() {
+                // Every file is as `report` has it.
+                continue;
+            }
             after = check(ctx);
         }
         report = after;
@@ -2448,7 +2457,14 @@ fn extent(edits: &[Edit]) -> (u32, u32) {
 
 /// Every certain fix the diagnostics offer, in the root package's own files
 /// that `wanted` names.
-fn units_of(ctx: &Context, report: &Report, wanted: &[PathBuf], likely: &[String]) -> Vec<Unit> {
+/// With `import`, of the idioms only those that keep behaviour.
+fn units_of(
+    ctx: &Context,
+    report: &Report,
+    wanted: &[PathBuf],
+    likely: &[String],
+    import: bool,
+) -> Vec<Unit> {
     let owns = |path: &Path| {
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -2457,7 +2473,14 @@ fn units_of(ctx: &Context, report: &Report, wanted: &[PathBuf], likely: &[String
         };
         ctx.owns(&path) && picked(wanted, &path)
     };
-    certain_units(&report.diagnostics, &report.sources, &owns, likely)
+    if !import {
+        return certain_units(&report.diagnostics, &report.sources, &owns, likely);
+    }
+    let kept: Vec<Diagnostic> = (report.diagnostics.iter())
+        .filter(|diag| diag.code != shiba_diag::codes::W0008 || shiba_diag::is_accepted(diag))
+        .cloned()
+        .collect();
+    certain_units(&kept, &report.sources, &owns, likely)
 }
 
 /// Apply the edits of each file in descending byte order, and write it back.
