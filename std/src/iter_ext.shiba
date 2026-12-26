@@ -2314,6 +2314,11 @@ impl<T, I> IntoVec<T> for Fuse<I> where I: IterExt<T> {
     }
 }
 
+/// An iterator that keeps giving `None` once it has given it.
+pub trait FusedIterator: Iterator {}
+
+impl<T, I> FusedIterator for Fuse<I> where I: IterExt<T> {}
+
 /// The values of `start` over and over; see [`IterExt::cycle`].
 #[derive(Clone)]
 pub struct Cycle<I> {
