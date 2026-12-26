@@ -493,7 +493,7 @@ impl Lowerer<'_, '_> {
     ) {
         if let ExprKind::Range(Some(start), Some(end), false) = &iter.kind {
             let ty = self.pat_ty(pat);
-            let counted = matches!(self.tcx().kind(ty), TyKind::Int(_) | TyKind::Uint(_))
+            let counted = matches!(self.tcx().kind_ref(ty), TyKind::Int(_) | TyKind::Uint(_))
                 && matches!(
                     pat.kind,
                     PatKind::Bind(ByRef::No, _, _, None) | PatKind::Wild
@@ -927,7 +927,7 @@ impl Lowerer<'_, '_> {
         name: &str,
     ) -> Option<(DefId, Substs, DefId)> {
         if !matches!(
-            self.tcx().kind(ty),
+            self.tcx().kind_ref(ty),
             TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. }
         ) {
             return None;
@@ -975,7 +975,7 @@ impl Lowerer<'_, '_> {
                 continue;
             };
             // A blanket impl (`impl<I: Tr> .. for I`) needs `ty: Tr`.
-            if matches!(self.tcx().kind(self_ty), TyKind::Param(..))
+            if matches!(self.tcx().kind_ref(self_ty), TyKind::Param(..))
                 && !self.blanket_bounds_hold(impl_id, ty)
             {
                 continue;
@@ -1076,7 +1076,7 @@ impl Lowerer<'_, '_> {
             None => self.unit(),
         };
         let ret = self.body.local(Local::RETURN).ty;
-        if !matches!(self.tcx().kind(ret), TyKind::Never) {
+        if !matches!(self.tcx().kind_ref(ret), TyKind::Never) {
             self.assign(Place::new(Local::RETURN), Rvalue::Use(value));
         }
         self.span = span;

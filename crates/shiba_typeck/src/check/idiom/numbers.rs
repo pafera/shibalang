@@ -221,8 +221,8 @@ impl Checker<'_, '_> {
         let (Some(from), Some(to)) = (self.idiom_ty(inner.id), self.idiom_ty(expr.id)) else {
             return;
         };
-        let u128_to_other = matches!(self.tcx().kind(from), TyKind::Uint(UintTy::U128))
-            && !matches!(self.tcx().kind(to), TyKind::Uint(UintTy::U128));
+        let u128_to_other = matches!(self.tcx().kind_ref(from), TyKind::Uint(UintTy::U128))
+            && !matches!(self.tcx().kind_ref(to), TyKind::Uint(UintTy::U128));
         let (Some(from), Some(to)) = (
             int_range(self.tcx().kind(from)),
             int_range(self.tcx().kind(to)),

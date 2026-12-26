@@ -295,7 +295,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     pub fn is_unsized(&self, ty: Ty, param_env: &[TraitRef]) -> bool {
         let ty = self.infcx.resolve(ty);
         matches!(
-            self.tcx().kind(ty),
+            self.tcx().kind_ref(ty),
             TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
         ) || self.is_relaxed(ty, param_env)
     }
@@ -481,7 +481,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             return None;
         }
         let (id, substs, declared) = found.pop()?;
-        if depth > 0 && matches!(tcx.kind(declared), TyKind::Param(..)) {
+        if depth > 0 && matches!(tcx.kind_ref(declared), TyKind::Param(..)) {
             let mut wants = (self.ctxt.predicates_of(id).iter())
                 .filter(|predicate| predicate.self_ty == declared)
                 .map(|predicate| self.substitute(predicate, &substs))
@@ -494,7 +494,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         for predicate in self.ctxt.predicates_of(id).iter().filter(|_| depth > 0) {
             let goal = self.substitute(predicate, &substs);
             let inner = self.infcx.resolve(goal.self_ty);
-            let open = inner.has_infer(tcx) && !matches!(tcx.kind(inner), TyKind::Infer(_));
+            let open = inner.has_infer(tcx) && !matches!(tcx.kind_ref(inner), TyKind::Infer(_));
             let known = !goal.substs.tys().any(|ty| {
                 let ty = self.infcx.resolve(ty);
                 ty.has_error(tcx) || ty.has_infer(tcx)
@@ -689,7 +689,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         impl Folder for Settle<'_> {
             fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-                if matches!(tcx.kind(ty), TyKind::Projection { .. }) && (self.known)(ty) {
+                if matches!(tcx.kind_ref(ty), TyKind::Projection { .. }) && (self.known)(ty) {
                     return (self.to)(ty);
                 }
                 shiba_types::fold_ty(self, tcx, ty)
@@ -885,7 +885,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         // `I::Item: Clone` at `I = Iter<'_, String>` is `&String: Clone`, and
         // `I::Item: PartialEq<I::Item>` normalizes its argument too.
-        if matches!(tcx.kind(self_ty), TyKind::Projection { .. }) {
+        if matches!(tcx.kind_ref(self_ty), TyKind::Projection { .. }) {
             let normalized = TraitRef {
                 trait_: obligation.trait_,
                 self_ty: self.normalize(self_ty, param_env),
@@ -1679,7 +1679,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let fits = have.zip(want).all(|(have, want)| {
             // What `X::Item` is depends on the impl's bounds, so it may be anything; so may
             // `<{integer} as Tr>::Out` be.
-            let open = |ty: Ty| matches!(tcx.kind(ty), TyKind::Projection { .. });
+            let open = |ty: Ty| matches!(tcx.kind_ref(ty), TyKind::Projection { .. });
             let part = tcx.flags(have)
                 | if want.has_infer(tcx) {
                     tcx.flags(want)
@@ -1731,7 +1731,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let tcx = self.tcx();
         let actual = self.infcx.shallow(actual);
         let clash = |x: Ty, y: Ty| self.literal_clash(x, y);
-        match (tcx.kind(pattern), tcx.kind(actual)) {
+        match (tcx.kind_ref(pattern), tcx.kind_ref(actual)) {
             (TyKind::Projection { .. }, _) if actual.has_infer(tcx) && !pattern.has_params(tcx) => {
                 let known = self.normalize(pattern, &[]);
                 known != pattern && clash(known, actual)
@@ -1749,16 +1749,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             (TyKind::Ref(_, _, x), TyKind::Ref(_, _, y))
             | (TyKind::Ptr(_, x), TyKind::Ptr(_, y))
             | (TyKind::Slice(x), TyKind::Slice(y))
-            | (TyKind::Array(x, _), TyKind::Array(y, _)) => clash(x, y),
+            | (TyKind::Array(x, _), TyKind::Array(y, _)) => clash(*x, *y),
             (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => {
                 xs.tys().zip(ys.tys()).any(|(x, y)| clash(x, y))
             }
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
-                xs.len() == ys.len() && xs.iter().zip(&ys).any(|(&x, &y)| clash(x, y))
+                xs.len() == ys.len() && xs.iter().zip(ys).any(|(&x, &y)| clash(x, y))
             }
             (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y)) => {
                 xs.len() == ys.len()
-                    && (xs.iter().zip(&ys).any(|(&x, &y)| clash(x, y)) || clash(x, y))
+                    && (xs.iter().zip(ys).any(|(&x, &y)| clash(x, y)) || clash(*x, *y))
             }
             _ => false,
         }
@@ -1860,6 +1860,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self_ty: Ty,
         param_env: &[TraitRef],
     ) -> Option<Substs> {
+        // Most impls differ here already.
+        if probe::heads_differ(self.tcx(), reference.self_ty, self_ty)
+            || (reference.substs.tys().zip(obligation.substs.tys())).any(|(pattern, actual)| {
+                probe::heads_differ(self.tcx(), pattern, self.infcx.shallow(actual))
+            })
+        {
+            return None;
+        }
         let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
         if !probe::match_ty(self.ctxt, reference.self_ty, self_ty, &mut bindings)
             || self.literal_clash(reference.self_ty, self_ty)
@@ -2068,7 +2076,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     ) -> Option<Ty> {
         let self_ty = self.infcx.resolve(reference.self_ty);
         if !matches!(
-            self.tcx().kind(self_ty),
+            self.tcx().kind_ref(self_ty),
             TyKind::Param(..) | TyKind::Projection { .. }
         ) {
             return None;
@@ -2273,7 +2281,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     substs: Substs::new(args.iter().skip(1).copied().collect()),
                 };
                 if matches!(
-                    tcx.kind(self_ty),
+                    tcx.kind_ref(self_ty),
                     TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. }
                 ) {
                     let value = (self.solver).binding(&reference, name.as_str(), self.param_env);
@@ -2402,7 +2410,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
 
     /// Whether nothing is known of `ty`: an open literal is a number.
     fn is_open(&self, ty: Ty) -> bool {
-        matches!(self.tcx().kind(ty), TyKind::Error)
+        matches!(self.tcx().kind_ref(ty), TyKind::Error)
             || self.infcx.var_kind_of(ty) == Some(VarKind::General)
     }
 
@@ -2639,7 +2647,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let wanted = |def| takes.is_none_or(|takes| takes == self.takes(def));
         let mut out = Vec::new();
         // A where-clause on a type that is no parameter, `Wr<T>: Show`.
-        if matches!(self.tcx().kind(probe), TyKind::Adt(..)) {
+        if matches!(self.tcx().kind_ref(probe), TyKind::Adt(..)) {
             let erased = |ty: Ty| crate::impls::Erase.fold_ty(self.tcx(), self.infcx.resolve(ty));
             let want = erased(probe);
             for bound in param_env.iter().filter(|b| erased(b.self_ty) == want) {
@@ -2903,7 +2911,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// are `UNNAMED`: `Erased` would make a `fn(&'a str)` in them a `fn(&str)`.
     fn bound_substs(&self, bound: &TraitRef) -> Substs {
         let mut substs = self.trait_substs(bound);
-        if !matches!(self.tcx().kind(bound.self_ty), TyKind::Dyn(..)) {
+        if !matches!(self.tcx().kind_ref(bound.self_ty), TyKind::Dyn(..)) {
             return substs;
         }
         let lifetimes = self.ctxt.generics_of(bound.trait_).lifetimes.len();
@@ -3081,7 +3089,7 @@ fn regions_of(ctxt: &GlobalCtxt<'_>, tys: Vec<Ty>, at: Pos) -> Vec<Region> {
         if pos != Pos::Contra {
             found.append(&mut regions);
         }
-        let behind = matches!(tcx.kind(ty), TyKind::Ref(..) | TyKind::Ptr(..));
+        let behind = matches!(tcx.kind_ref(ty), TyKind::Ref(..) | TyKind::Ptr(..));
         stack.extend(ty.walk(tcx).map(|ty| (ty, inner, behind)));
     }
     found
@@ -3373,7 +3381,7 @@ fn sized_params(tcx: &TyCtxt<'_>, pattern: Ty, out: &mut Vec<u32>) {
                 stack.extend(
                     substs
                         .tys()
-                        .filter(|&t| !matches!(tcx.kind(t), TyKind::Param(..))),
+                        .filter(|&t| !matches!(tcx.kind_ref(t), TyKind::Param(..))),
                 );
             }
             _ => stack.extend(ty.walk(tcx)),
@@ -3406,17 +3414,19 @@ fn same_up_to_regions_bound(
 ) -> bool {
     // No `a == b` shortcut: two identical `&'a str` still have to *record* what
     // the impl's `'a` bound to, or a second occurrence escapes the check (r9).
-    match (tcx.kind(a), tcx.kind(b)) {
-        (TyKind::Ref(ra, m, x), TyKind::Ref(rb, n, y)) => {
+    match (tcx.kind_ref(a), tcx.kind_ref(b)) {
+        (&TyKind::Ref(ra, m, x), &TyKind::Ref(rb, n, y)) => {
             regions_agree(ra, rb, binder, bound)
                 && m == n
                 && same_up_to_regions_bound(tcx, x, y, binder, bound)
         }
-        (TyKind::Ptr(m, x), TyKind::Ptr(n, y)) => {
+        (&TyKind::Ptr(m, x), &TyKind::Ptr(n, y)) => {
             m == n && same_up_to_regions_bound(tcx, x, y, binder, bound)
         }
-        (TyKind::Slice(x), TyKind::Slice(y)) => same_up_to_regions_bound(tcx, x, y, binder, bound),
-        (TyKind::Array(x, nx), TyKind::Array(y, ny)) => {
+        (&TyKind::Slice(x), &TyKind::Slice(y)) => {
+            same_up_to_regions_bound(tcx, x, y, binder, bound)
+        }
+        (&TyKind::Array(x, nx), &TyKind::Array(y, ny)) => {
             consts_agree(tcx, nx, ny) && same_up_to_regions_bound(tcx, x, y, binder, bound)
         }
         // A `fn` pointer is `Copy` and rustc does collect a `'static` written
@@ -3429,17 +3439,17 @@ fn same_up_to_regions_bound(
         (TyKind::FnPtr(xs, xo), TyKind::FnPtr(ys, yo)) => {
             xs.len() == ys.len()
                 && xs
-                    .into_iter()
+                    .iter()
                     .zip(ys)
-                    .all(|(x, y)| same_up_to_regions_bound(tcx, x, y, true, bound))
-                && same_up_to_regions_bound(tcx, xo, yo, true, bound)
+                    .all(|(&x, &y)| same_up_to_regions_bound(tcx, x, y, true, bound))
+                && same_up_to_regions_bound(tcx, *xo, *yo, true, bound)
         }
         (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
             xs.len() == ys.len()
                 && xs
-                    .into_iter()
+                    .iter()
                     .zip(ys)
-                    .all(|(x, y)| same_up_to_regions_bound(tcx, x, y, binder, bound))
+                    .all(|(&x, &y)| same_up_to_regions_bound(tcx, x, y, binder, bound))
         }
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
             x == y
@@ -3462,7 +3472,7 @@ fn same_up_to_regions_bound(
         // `ty.walk` never yields it. So are its associated-type
         // bindings — `dyn It<Item = u8>` is not `dyn It<Item = u16>`.
         (TyKind::Dyn(xs, xb, region), TyKind::Dyn(ys, yb, other)) => {
-            regions_agree(region, other, binder, bound)
+            regions_agree(*region, *other, binder, bound)
                 && xs.len() == ys.len()
                 && xs.iter().zip(ys).all(|(x, y)| {
                     x.trait_ == y.trait_
@@ -3482,7 +3492,7 @@ fn same_up_to_regions_bound(
                             })
                 })
                 && xb.len() == yb.len()
-                && xb.iter().zip(yb).all(|(&(def, x), (other, y))| {
+                && xb.iter().zip(yb).all(|(&(def, x), &(other, y))| {
                     def == other && same_up_to_regions_bound(tcx, x, y, binder, bound)
                 })
         }
@@ -3538,7 +3548,7 @@ fn regions_agree(
 fn consts_agree(tcx: &TyCtxt<'_>, a: Ty, b: Ty) -> bool {
     a == b
         || matches!(
-            (tcx.kind(a), tcx.kind(b)),
+            (tcx.kind_ref(a), tcx.kind(b)),
             (TyKind::Infer(_), _) | (_, TyKind::Infer(_))
         )
 }
@@ -4538,7 +4548,7 @@ fn is_local(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
         TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner) => inner,
         _ => ty,
     };
-    matches!(tcx.kind(ty), TyKind::Adt(..))
+    matches!(tcx.kind_ref(ty), TyKind::Adt(..))
 }
 
 /// Whether `id` is a blanket impl (`impl<I: Tr> .. for I`) whose bound on
@@ -4548,8 +4558,8 @@ fn bound_excludes(ctxt: &GlobalCtxt<'_>, id: DefId, other: Ty) -> bool {
     let Some(own) = ctxt.impl_trait_ref(id) else {
         return false;
     };
-    if !matches!(tcx.kind(own.self_ty), TyKind::Param(..))
-        || matches!(tcx.kind(other), TyKind::Param(..))
+    if !matches!(tcx.kind_ref(own.self_ty), TyKind::Param(..))
+        || matches!(tcx.kind_ref(other), TyKind::Param(..))
     {
         return false;
     }
@@ -4630,7 +4640,7 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
                     return true;
                 };
                 match bindings.get(&index) {
-                    Some(&bound_ty) if !matches!(tcx.kind(bound_ty), TyKind::Param(..)) => {
+                    Some(&bound_ty) if !matches!(tcx.kind_ref(bound_ty), TyKind::Param(..)) => {
                         may_impl(ctxt, bound.trait_, bound_ty, depth - 1)
                     }
                     _ => true,
@@ -4666,7 +4676,7 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     if depth == 0
         || BUILTIN_TRAITS.contains(&ctxt.lang_name(goal.trait_).unwrap_or(""))
         || matches!(
-            tcx.kind(goal.self_ty),
+            tcx.kind_ref(goal.self_ty),
             TyKind::Param(..) | TyKind::Dyn(..) | TyKind::Closure(..) | TyKind::FnDef(..)
         )
         || open(goal)
@@ -4737,7 +4747,7 @@ fn heads_clash(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
 /// `<u8 as As>::X` reads as the `S` it names. A projection of a parameter stays
 /// as it is: its impl is unknown here, so no conclusion may be drawn from it.
 fn normalized_head(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
-    if !matches!(ctxt.tcx().kind(ty), TyKind::Projection { .. }) {
+    if !matches!(ctxt.tcx().kind_ref(ty), TyKind::Projection { .. }) {
         return ty;
     }
     let infcx = InferCtxt::new(ctxt.tcx());
@@ -4827,14 +4837,14 @@ fn binding_excludes(
         // and a `T` bound to an unsized type fails the bound.
         if name == "Sized" {
             return matches!(
-                tcx.kind(ty),
+                tcx.kind_ref(ty),
                 TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
             );
         }
         if ty.has_params(tcx)
             || BUILTIN_TRAITS.contains(&name)
             || matches!(
-                tcx.kind(ty),
+                tcx.kind_ref(ty),
                 TyKind::Infer(_) | TyKind::Error | TyKind::Dyn(..)
             )
         {

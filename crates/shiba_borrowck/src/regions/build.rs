@@ -154,7 +154,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             let vars = match var.or_else(|| build.proj_vars.get(&erased)) {
                 Some(&var) => vec![var],
                 // `Wr<T>: Trait<'r>` gives `T: 'r`.
-                None if matches!(tcx.kind(bound.self_ty), TyKind::Adt(..)) => {
+                None if matches!(tcx.kind_ref(bound.self_ty), TyKind::Adt(..)) => {
                     build.params_of(bound.self_ty)
                 }
                 None => continue,

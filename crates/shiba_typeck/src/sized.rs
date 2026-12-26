@@ -327,7 +327,7 @@ fn by_value(ctxt: &GlobalCtxt<'_>, ty: Ty, name: shiba_ast::Symbol, depth: u8) -
 /// Whether `ty` has no size known at compile time.
 fn unsized_ty(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     matches!(
-        ctxt.tcx().kind(ty),
+        ctxt.tcx().kind_ref(ty),
         TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..)
     )
 }
@@ -337,7 +337,7 @@ fn unsized_ty(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
 #[must_use]
 pub fn frozen(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     let tcx = ctxt.tcx();
-    match tcx.kind(ty) {
+    match tcx.kind_ref(ty) {
         TyKind::Int(_)
         | TyKind::Uint(_)
         | TyKind::Float(_)
@@ -351,7 +351,7 @@ pub fn frozen(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
         | TyKind::FnPtr(..)
         | TyKind::FnDef(..) => true,
         TyKind::Tuple(tys) => tys.iter().all(|&ty| frozen(ctxt, ty)),
-        TyKind::Array(ty, _) | TyKind::Slice(ty) => frozen(ctxt, ty),
+        TyKind::Array(ty, _) | TyKind::Slice(ty) => frozen(ctxt, *ty),
         // A closure is frozen when everything it captures is — a
         // capture-free one holds the empty environment, so `&fn() { 1 }` is a
         // promoted `'static` constant, as in Rust.
@@ -359,20 +359,20 @@ pub fn frozen(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
         TyKind::Adt(def, substs) => {
             let pkg = ctxt.pkg();
             let module = pkg
-                .def(def)
+                .def(*def)
                 .parent
                 .map(|parent| pkg.def(parent).name.as_str());
             if matches!(module, Some("cell" | "sync" | "atomic")) {
                 return false;
             }
-            let Some(adt) = ctxt.adt_def(def) else {
+            let Some(adt) = ctxt.adt_def(*def) else {
                 return false;
             };
             adt.variants.iter().all(|variant| {
                 variant
                     .fields
                     .iter()
-                    .all(|field| frozen(ctxt, ctxt.field_ty(field, &substs)))
+                    .all(|field| frozen(ctxt, ctxt.field_ty(field, substs)))
             })
         }
         _ => false,

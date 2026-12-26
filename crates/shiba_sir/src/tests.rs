@@ -372,9 +372,15 @@ fn display_without_a_context_prints_placeholder_types() {
 fn successors_lists_targets_then_the_default() {
     let (pkg, ..) = fixture();
     let body = diamond_body(unit_ty(&pkg));
-    assert_eq!(body.successors(BlockId(0)), vec![BlockId(1), BlockId(2)]);
-    assert_eq!(body.successors(BlockId(1)), vec![BlockId(3)]);
-    assert!(body.successors(BlockId(3)).is_empty());
+    assert_eq!(
+        body.successors(BlockId(0)).collect::<Vec<_>>(),
+        vec![BlockId(1), BlockId(2)]
+    );
+    assert_eq!(
+        body.successors(BlockId(1)).collect::<Vec<_>>(),
+        vec![BlockId(3)]
+    );
+    assert!(body.successors(BlockId(3)).next().is_none());
 }
 
 #[test]

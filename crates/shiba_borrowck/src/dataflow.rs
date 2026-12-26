@@ -112,9 +112,9 @@ pub(crate) fn analyze(body: &Body, analysis: &impl Analysis) -> Results {
                 }
             }
         } else {
-            let successors = body.successors(block);
+            let mut successors = body.successors(block).peekable();
             let mut state = BitSet::new(bits);
-            if successors.is_empty() {
+            if successors.peek().is_none() {
                 state.union(&seed);
             }
             for next in successors {

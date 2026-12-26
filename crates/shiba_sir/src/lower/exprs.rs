@@ -100,7 +100,7 @@ impl Lowerer<'_, '_> {
         let mut referent = source;
         while let TyKind::Ref(_, _, inner) = self.tcx().kind(ty) {
             referent = inner;
-            if !matches!(self.tcx().kind(inner), TyKind::Ref(..)) {
+            if !matches!(self.tcx().kind_ref(inner), TyKind::Ref(..)) {
                 break;
             }
             place = place.deref();
@@ -143,7 +143,10 @@ impl Lowerer<'_, '_> {
         let target = self.ty_of(expr);
         self.unsizing.insert(expr.id, source);
         // A `&mut` reborrow goes through `IndexMut`/`DerefMut` (`f(v[i])`).
-        let mutable = matches!(self.tcx().kind(target), TyKind::Ref(_, Mutability::Mut, _));
+        let mutable = matches!(
+            self.tcx().kind_ref(target),
+            TyKind::Ref(_, Mutability::Mut, _)
+        );
         let outer = std::mem::replace(&mut self.mutable_place, mutable);
         // A closure may hold only the referent.
         let pointee = self.upvar_pointee(expr);

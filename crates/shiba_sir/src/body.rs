@@ -195,7 +195,7 @@ impl Body {
     /// The blocks `block` may continue to, in the order its terminator lists
     /// them.
     #[must_use]
-    pub fn successors(&self, block: BlockId) -> Vec<BlockId> {
+    pub fn successors(&self, block: BlockId) -> impl DoubleEndedIterator<Item = BlockId> + '_ {
         self.block(block).term.successors()
     }
 
@@ -231,25 +231,25 @@ impl Body {
         }
         let mut visited = vec![false; self.blocks.len()];
         let mut order = Vec::with_capacity(self.blocks.len());
-        let mut stack = vec![(BlockId::START, 0)];
+        // The last successor first, so a fall-through edge tends to come out before the jump
+        // it shadows.
+        let rest = |block| {
+            (!cut(block))
+                .then(|| self.successors(block).rev())
+                .into_iter()
+                .flatten()
+        };
+        let mut stack = vec![(BlockId::START, rest(BlockId::START))];
         visited[BlockId::START.index()] = true;
-        while let Some((block, taken)) = stack.pop() {
-            let successors = if cut(block) {
-                Vec::new()
-            } else {
-                block_successors(self, block)
-            };
-            if taken < successors.len() {
-                stack.push((block, taken + 1));
-                // Visit the first successor first, so a fall-through edge
-                // tends to come out before the jump it shadows.
-                let succ = successors[successors.len() - 1 - taken];
+        while let Some((block, next)) = stack.last_mut() {
+            if let Some(succ) = next.next() {
                 if !visited[succ.index()] {
                     visited[succ.index()] = true;
-                    stack.push((succ, 0));
+                    stack.push((succ, rest(succ)));
                 }
             } else {
-                order.push(block);
+                order.push(*block);
+                stack.pop();
             }
         }
         order.reverse();
@@ -260,10 +260,6 @@ impl Body {
     pub fn display<'a, 'pkg>(&'a self, ctxt: &'a GlobalCtxt<'pkg>) -> DisplayBody<'a, 'pkg> {
         DisplayBody::with_ctxt(self, ctxt)
     }
-}
-
-fn block_successors(body: &Body, block: BlockId) -> Vec<BlockId> {
-    body.block(block).term.successors()
 }
 
 /// One local: its type, whether it may be assigned, and what it is called.
@@ -778,18 +774,15 @@ pub enum DropGuard {
 impl Terminator {
     /// The blocks this terminator may continue to.
     #[must_use]
-    pub fn successors(&self) -> Vec<BlockId> {
-        match self {
-            Terminator::Goto(next) => vec![*next],
-            Terminator::SwitchInt(_, targets, otherwise) => {
-                let mut blocks: Vec<BlockId> = targets.iter().map(|(_, block)| *block).collect();
-                blocks.push(*otherwise);
-                blocks
-            }
-            Terminator::Return | Terminator::Unreachable => Vec::new(),
-            Terminator::Call { next, .. }
+    pub fn successors(&self) -> impl DoubleEndedIterator<Item = BlockId> + '_ {
+        let (targets, last) = match self {
+            Terminator::SwitchInt(_, targets, otherwise) => (&targets[..], Some(*otherwise)),
+            Terminator::Return | Terminator::Unreachable => (&[][..], None),
+            Terminator::Goto(next)
+            | Terminator::Call { next, .. }
             | Terminator::Drop { next, .. }
-            | Terminator::Assert { next, .. } => vec![*next],
-        }
+            | Terminator::Assert { next, .. } => (&[][..], Some(*next)),
+        };
+        targets.iter().map(|(_, block)| *block).chain(last)
     }
 }

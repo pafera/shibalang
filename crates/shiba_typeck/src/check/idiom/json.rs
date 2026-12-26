@@ -769,8 +769,9 @@ impl Checker<'_, '_> {
     ) -> Option<(&'hir HirExpr, bool)> {
         let mut via = false;
         let int = |id: NodeId| {
-            self.idiom_ty(id)
-                .is_some_and(|ty| matches!(self.tcx().kind(ty), TyKind::Int(_) | TyKind::Uint(_)))
+            self.idiom_ty(id).is_some_and(|ty| {
+                matches!(self.tcx().kind_ref(ty), TyKind::Int(_) | TyKind::Uint(_))
+            })
         };
         loop {
             expr = match &expr.kind {
@@ -847,7 +848,7 @@ impl Checker<'_, '_> {
         while let TyKind::Ref(_, _, inner) = self.tcx().kind(ty) {
             ty = self.infcx.resolve(inner);
         }
-        matches!(self.tcx().kind(ty), TyKind::Str) || self.is_string(Some(ty))
+        matches!(self.tcx().kind_ref(ty), TyKind::Str) || self.is_string(Some(ty))
     }
 
     /// The struct of this package a local or `self` place is, behind any

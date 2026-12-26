@@ -133,7 +133,7 @@ impl Checker<'_, '_> {
             if let Some(found) = found(self.ctxt, current) {
                 return Some((found, raw));
             }
-            raw |= matches!(self.tcx().kind(current), TyKind::Ptr(..));
+            raw |= matches!(self.tcx().kind_ref(current), TyKind::Ptr(..));
             let next = match probe::deref_once(self.ctxt, current) {
                 Some(inner) => inner,
                 None => self.overloaded_deref(current)?.0,
@@ -265,7 +265,7 @@ impl Checker<'_, '_> {
         if let Some(inner) = self.builtin_element(base_ty) {
             // `b[i]` of a `Box<[T]>` or `Box<[T; N]>` indexes what it holds.
             let boxed = !matches!(
-                self.tcx().kind(base_ty),
+                self.tcx().kind_ref(base_ty),
                 TyKind::Ref(..) | TyKind::Array(..) | TyKind::Slice(_)
             );
             let index_ty = match range_index {
@@ -305,13 +305,13 @@ impl Checker<'_, '_> {
         if self.settle_open_receiver(index_ty) {
             index_ty = self.infcx.resolve(index_ty);
         }
-        if matches!(self.tcx().kind(index_ty), TyKind::Infer(_)) {
+        if matches!(self.tcx().kind_ref(index_ty), TyKind::Infer(_)) {
             self.unify_expect(self.usize_ty(), index_ty, index.span);
             index_ty = self.usize_ty();
         }
         for (step, receiver) in receivers.into_iter().flatten().enumerate() {
             if let Some(ty) = self.index_output(receiver, index_ty) {
-                let raw = step > 0 && matches!(self.tcx().kind(base_ty), TyKind::Ptr(..));
+                let raw = step > 0 && matches!(self.tcx().kind_ref(base_ty), TyKind::Ptr(..));
                 self.check_raw_place(raw, expr.span);
                 self.unify_index(receiver, index_ty, index.span);
                 self.record_index(expr, receiver, index_ty);
@@ -322,7 +322,7 @@ impl Checker<'_, '_> {
         let mut current = base_ty;
         let mut raw = false;
         for _ in 0..probe::AUTODEREF_STEPS {
-            raw |= matches!(self.tcx().kind(current), TyKind::Ptr(..));
+            raw |= matches!(self.tcx().kind_ref(current), TyKind::Ptr(..));
             let next = match probe::deref_once(self.ctxt, current) {
                 Some(inner) => inner,
                 None => match self.overloaded_deref(current) {
@@ -446,7 +446,7 @@ impl Checker<'_, '_> {
         let checked = self.check_expr(inner, None);
         // Of a `&_` only the reference matters here.
         if matches!(
-            self.tcx().kind(self.infcx.resolve(checked)),
+            self.tcx().kind_ref(self.infcx.resolve(checked)),
             TyKind::Infer(_)
         ) {
             self.settle_open_receiver(checked);
@@ -517,7 +517,7 @@ impl Checker<'_, '_> {
         let checked = self.check_expr(inner, None);
         let mut inner_ty = self.infcx.resolve(checked);
         // A callee's `T` in `F: FnOnce() -> T` is otherwise bound only at the end.
-        if matches!(self.tcx().kind(inner_ty), TyKind::Infer(_)) {
+        if matches!(self.tcx().kind_ref(inner_ty), TyKind::Infer(_)) {
             self.settle_waiting_result(inner_ty);
             self.settle_open_bounds(inner_ty);
             inner_ty = self.infcx.resolve(checked);
@@ -546,7 +546,10 @@ impl Checker<'_, '_> {
                 // `let n: i32 = s.parse()?`: the `Ok` type picks `F::Err`.
                 if let TyKind::Projection { .. } = self.tcx().kind(self.infcx.resolve(err)) {
                     if let Some(expected) = expected {
-                        if matches!(self.tcx().kind(self.infcx.resolve(ok)), TyKind::Infer(_)) {
+                        if matches!(
+                            self.tcx().kind_ref(self.infcx.resolve(ok)),
+                            TyKind::Infer(_)
+                        ) {
                             self.infcx.unify(ok, expected);
                         }
                     }
@@ -554,7 +557,7 @@ impl Checker<'_, '_> {
                 }
                 // Identity: the error is the function's own non-`Result` type.
                 let not_result = target.as_ref().is_none_or(|(adt, _)| Some(*adt) != result);
-                let open = |ty| matches!(self.tcx().kind(ty), TyKind::Infer(_) | TyKind::Never);
+                let open = |ty| matches!(self.tcx().kind_ref(ty), TyKind::Infer(_) | TyKind::Never);
                 if not_result
                     && !open(ret_ty)
                     && !open(self.infcx.resolve(err))
@@ -594,10 +597,13 @@ impl Checker<'_, '_> {
                     open(self.infcx.resolve(target_err)) && !open(self.infcx.resolve(err));
                 // `it.collect::<Result<Vec<_>, _>>()?`: its impl decides the error.
                 let undecided = !open(self.infcx.resolve(target_err))
-                    && matches!(self.tcx().kind(self.infcx.resolve(err)), TyKind::Infer(_));
+                    && matches!(
+                        self.tcx().kind_ref(self.infcx.resolve(err)),
+                        TyKind::Infer(_)
+                    );
                 if unknown
                     || undecided
-                    || matches!(self.tcx().kind(err), TyKind::Projection { .. })
+                    || matches!(self.tcx().kind_ref(err), TyKind::Projection { .. })
                         && err.has_infer(self.tcx())
                 {
                     self.try_converts.push((target_err, err, span));
@@ -618,7 +624,7 @@ impl Checker<'_, '_> {
                     Some((target_adt, _)) if Some(target_adt) == option => {}
                     // A closure whose result nothing has said yet: its last
                     // expression gives the rest.
-                    None if matches!(self.tcx().kind(ret_ty), TyKind::Infer(_)) => {
+                    None if matches!(self.tcx().kind_ref(ret_ty), TyKind::Infer(_)) => {
                         let value = self.infcx.var_at(VarKind::General, span);
                         let whole = self.tcx().intern(TyKind::Adt(
                             source,
@@ -706,7 +712,7 @@ impl Checker<'_, '_> {
             // A `Box<dyn _>`/`Box<[T]>` target is an unsizing, so it
             // settles the `_` as any other cast target does.
             if matches!(
-                self.tcx().kind(expected),
+                self.tcx().kind_ref(expected),
                 TyKind::FnPtr(..) | TyKind::Ptr(..) | TyKind::Char
             ) || self.boxed_dyn(expected).is_some()
                 || self.boxed_inner(expected).is_some()
@@ -715,7 +721,7 @@ impl Checker<'_, '_> {
             }
         }
         let to = self.infcx.resolve(lowered);
-        if matches!(self.tcx().kind(to), TyKind::FnPtr(..)) {
+        if matches!(self.tcx().kind_ref(to), TyKind::FnPtr(..)) {
             self.fn_ptr_cast(inner, to, span);
             return to;
         }
@@ -724,7 +730,7 @@ impl Checker<'_, '_> {
         if self.boxed_dyn(to).is_some()
             || (self.boxed_inner(to).is_some()
                 && matches!(
-                    self.tcx().kind(self.boxed_inner(to).unwrap_or(to)),
+                    self.tcx().kind_ref(self.boxed_inner(to).unwrap_or(to)),
                     TyKind::Slice(_)
                 ))
         {
@@ -761,7 +767,10 @@ impl Checker<'_, '_> {
         if let (TyKind::Ref(..) | TyKind::Ptr(..), TyKind::Ptr(_, want)) =
             (self.tcx().kind(from), self.tcx().kind(to))
         {
-            if matches!(self.tcx().kind(self.infcx.resolve(want)), TyKind::Infer(_)) {
+            if matches!(
+                self.tcx().kind_ref(self.infcx.resolve(want)),
+                TyKind::Infer(_)
+            ) {
                 self.casts.push((inner.id, from, to, span));
                 return to;
             }
@@ -772,7 +781,7 @@ impl Checker<'_, '_> {
             (self.tcx().kind(from), self.tcx().kind(to))
         {
             let have = self.infcx.resolve(have);
-            if matches!(self.tcx().kind(have), TyKind::Infer(_))
+            if matches!(self.tcx().kind_ref(have), TyKind::Infer(_))
                 && self.infcx.var_kind_of(have) == Some(VarKind::General)
             {
                 self.casts.push((inner.id, from, to, span));
@@ -825,7 +834,7 @@ impl Checker<'_, '_> {
                         {
                             let inner = self.normalize(inner);
                             let sized = !matches!(
-                                self.tcx().kind(inner),
+                                self.tcx().kind_ref(inner),
                                 TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
                             );
                             if sized {
@@ -875,7 +884,7 @@ impl Checker<'_, '_> {
             return;
         }
         if matches!(
-            self.tcx().kind(self.infcx.resolve(natural)),
+            self.tcx().kind_ref(self.infcx.resolve(natural)),
             TyKind::FnDef(..) | TyKind::Closure(..)
         ) {
             let key = self.hir(inner);
@@ -894,7 +903,7 @@ impl Checker<'_, '_> {
         };
         // A raw pointer never casts to a reference (rustc E0605).
         if matches!(
-            (tcx.kind(from), tcx.kind(to)),
+            (tcx.kind_ref(from), tcx.kind(to)),
             (TyKind::Ptr(..), TyKind::Ref(..))
         ) {
             return false;
@@ -911,7 +920,7 @@ impl Checker<'_, '_> {
             if let TyKind::Dyn(bounds, bindings, region) = tcx.kind(target) {
                 // Only a pointer or reference unsizes; never `*const` to `*mut`.
                 let Some((have, pointee)) = source else {
-                    return matches!(tcx.kind(from), TyKind::Infer(_) | TyKind::Error);
+                    return matches!(tcx.kind_ref(from), TyKind::Infer(_) | TyKind::Error);
                 };
                 if let Some(want) = want {
                     if !have.is_mut() && want.is_mut() {

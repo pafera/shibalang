@@ -201,7 +201,7 @@ impl Checker<'_, '_> {
             return None;
         }
         let integer = |ty: Option<Ty>| {
-            ty.is_some_and(|ty| matches!(self.tcx().kind(ty), TyKind::Int(_) | TyKind::Uint(_)))
+            ty.is_some_and(|ty| matches!(self.tcx().kind_ref(ty), TyKind::Int(_) | TyKind::Uint(_)))
         };
         if !integer(self.idiom_ty(bound.id)) {
             return None;
@@ -937,7 +937,7 @@ impl Checker<'_, '_> {
             ty = self.infcx.resolve(pointee);
         }
         matches!(
-            self.tcx().kind(ty),
+            self.tcx().kind_ref(ty),
             TyKind::Int(_) | TyKind::Uint(_) | TyKind::Bool | TyKind::Char | TyKind::Str
         ) || self.is_string(Some(ty))
     }

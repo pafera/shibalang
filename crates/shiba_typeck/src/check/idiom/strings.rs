@@ -141,7 +141,7 @@ impl Checker<'_, '_> {
                 matches!(
                     region,
                     shiba_types::Region::Erased | shiba_types::Region::Infer(_)
-                ) && matches!(self.tcx().kind(self.infcx.resolve(inner)), TyKind::Str)
+                ) && matches!(self.tcx().kind_ref(self.infcx.resolve(inner)), TyKind::Str)
             }
             _ => false,
         }
@@ -210,7 +210,7 @@ impl Checker<'_, '_> {
             "Bool"
                 if self
                     .idiom_ty(arg.id)
-                    .is_some_and(|ty| matches!(self.tcx().kind(ty), TyKind::Bool)) =>
+                    .is_some_and(|ty| matches!(self.tcx().kind_ref(ty), TyKind::Bool)) =>
             {
                 Some(arg)
             }
@@ -282,7 +282,7 @@ impl Checker<'_, '_> {
             while let TyKind::Ref(_, _, inner) = self.tcx().kind(ty) {
                 ty = self.infcx.resolve(inner);
             }
-            Some(matches!(self.tcx().kind(ty), TyKind::Str) || self.is_string(Some(ty)))
+            Some(matches!(self.tcx().kind_ref(ty), TyKind::Str) || self.is_string(Some(ty)))
         };
         match &arg.kind {
             ExprKind::MethodCall(receiver, name, None, args)

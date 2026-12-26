@@ -23,7 +23,10 @@ impl Checker<'_, '_> {
                 }
             }
             if expected.is_none_or(|ty| {
-                matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Infer(_))
+                matches!(
+                    self.tcx().kind_ref(self.infcx.resolve(ty)),
+                    TyKind::Infer(_)
+                )
             }) {
                 let elem = self.infcx.var_at(VarKind::General, span);
                 return self.tcx().array(elem, 0);
@@ -284,7 +287,7 @@ impl Checker<'_, '_> {
         };
         if let (true, Some(tail)) = (unit_wanted, &then.tail) {
             let resolved = self.infcx.resolve(then_ty);
-            let concrete = !matches!(self.tcx().kind(resolved), TyKind::Infer(_));
+            let concrete = !matches!(self.tcx().kind_ref(resolved), TyKind::Infer(_));
             if concrete && !self.is_unit(resolved) && !self.is_never(resolved) {
                 let at = Span::new(tail.span.file, tail.span.lo, tail.span.lo);
                 self.sink.emit(
@@ -360,7 +363,7 @@ impl Checker<'_, '_> {
         self.unify_expect(then_ty, else_ty, otherwise.span);
         // A diverging `then` says nothing about the type.
         let resolved = self.infcx.resolve(then_ty);
-        if matches!(self.tcx().kind(resolved), TyKind::Never) {
+        if matches!(self.tcx().kind_ref(resolved), TyKind::Never) {
             else_ty
         } else {
             then_ty
@@ -404,7 +407,7 @@ impl Checker<'_, '_> {
             if arm.diverges {
                 let ty = self.check_block(&arm.body, None, false, false);
                 let resolved = self.infcx.resolve(ty);
-                if !matches!(self.tcx().kind(resolved), TyKind::Never | TyKind::Error) {
+                if !matches!(self.tcx().kind_ref(resolved), TyKind::Never | TyKind::Error) {
                     let at = arm
                         .body
                         .tail
@@ -492,7 +495,7 @@ impl Checker<'_, '_> {
                     self.unify_expect(previous, arm_ty, arm.span);
                     // A diverging first arm says nothing about the type.
                     let previous_ty = self.infcx.resolve(previous);
-                    if matches!(self.tcx().kind(previous_ty), TyKind::Never) {
+                    if matches!(self.tcx().kind_ref(previous_ty), TyKind::Never) {
                         arm_ty
                     } else {
                         previous
@@ -511,11 +514,19 @@ impl Checker<'_, '_> {
     /// `expected`, unless it is a variable: a function item would fix it to
     /// its own type before another branch is seen.
     pub(super) fn unless_open(&self, expected: Option<Ty>) -> Option<Ty> {
-        expected.filter(|&ty| !matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Infer(_)))
+        expected.filter(|&ty| {
+            !matches!(
+                self.tcx().kind_ref(self.infcx.resolve(ty)),
+                TyKind::Infer(_)
+            )
+        })
     }
 
     pub(super) fn is_fn_item(&self, ty: Ty) -> bool {
-        matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::FnDef(..))
+        matches!(
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
+            TyKind::FnDef(..)
+        )
     }
 
     /// A closure that captures nothing, which a `fn` pointer can hold.
@@ -656,7 +667,7 @@ impl Checker<'_, '_> {
         match self.tcx().kind(self.infcx.resolve(ty)) {
             TyKind::Ref(_, Mutability::Not, inner) => {
                 let inner = self.infcx.resolve(inner);
-                matches!(self.tcx().kind(inner), TyKind::Adt(..))
+                matches!(self.tcx().kind_ref(inner), TyKind::Adt(..))
                     && (probe::deref_once(self.ctxt, inner).is_some()
                         || self.overloaded_deref(inner).is_some())
             }
@@ -674,7 +685,7 @@ impl Checker<'_, '_> {
             return None;
         };
         let to = self.infcx.resolve(to);
-        if matches!(self.tcx().kind(to), TyKind::Infer(_)) || self.could_unify(from, to) {
+        if matches!(self.tcx().kind_ref(to), TyKind::Infer(_)) || self.could_unify(from, to) {
             return None;
         }
         let found = self.deref_chain(from, to, Mutability::Not);
@@ -803,7 +814,7 @@ impl Checker<'_, '_> {
 
     pub(super) fn check_arms(&mut self, arms: &[(&HirPat, bool)], ty: Ty, span: Span) {
         let ty = self.infcx.resolve(ty);
-        if ty.has_infer(self.tcx()) || matches!(self.tcx().kind(ty), TyKind::Error) {
+        if ty.has_infer(self.tcx()) || matches!(self.tcx().kind_ref(ty), TyKind::Error) {
             return;
         }
         let mut normalized = Vec::with_capacity(arms.len());
@@ -883,7 +894,7 @@ impl Checker<'_, '_> {
         // Integer ends stay open until use (`let r = 1..3` then `v[r]`); any
         // other open end iterates `i64`.
         let open_int = self.infcx.var_kind_of(elem) == Some(VarKind::Int);
-        if !open_int && matches!(self.tcx().kind(elem), TyKind::Infer(_)) {
+        if !open_int && matches!(self.tcx().kind_ref(elem), TyKind::Infer(_)) {
             self.infcx.force(elem, self.tcx().int(IntTy::I64));
             elem = self.infcx.resolve(elem);
         }
@@ -936,7 +947,7 @@ impl Checker<'_, '_> {
                 }
                 // `I: IntoIterator`: nothing says what `I::IntoIter` is, but
                 // the trait's own `Item` is what it yields.
-                if matches!(self.tcx().kind(ty), TyKind::Param(..)) {
+                if matches!(self.tcx().kind_ref(ty), TyKind::Param(..)) {
                     let item = self
                         .solver()
                         .assoc_type_of(&obligation, "Item", &self.param_env);
@@ -963,7 +974,7 @@ impl Checker<'_, '_> {
         struct Open<'c, 'a, 'pkg>(&'c InferCtxt<'a, 'pkg>, Span);
         impl shiba_types::Folder for Open<'_, '_, '_> {
             fn fold_ty(&mut self, tcx: &shiba_types::TyCtxt, ty: Ty) -> Ty {
-                if matches!(tcx.kind(ty), TyKind::Error) {
+                if matches!(tcx.kind_ref(ty), TyKind::Error) {
                     return self.0.var_at(VarKind::General, self.1);
                 }
                 shiba_types::fold_ty(self, tcx, ty)

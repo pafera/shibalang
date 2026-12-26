@@ -29,7 +29,7 @@ impl Checker<'_, '_> {
                     let ty = match expected.map(|ty| self.infcx.shallow(ty)) {
                         Some(expected)
                             if matches!(
-                                self.tcx().kind(expected),
+                                self.tcx().kind_ref(expected),
                                 TyKind::Int(_) | TyKind::Uint(_)
                             ) =>
                         {
@@ -239,7 +239,7 @@ impl Checker<'_, '_> {
         let own = parent.is_some_and(|imp| {
             pkg.def(imp).kind == DefKind::Impl && self.ctxt.impl_trait_ref(imp).is_none()
         });
-        let is_adt = matches!(self.tcx().kind(through), TyKind::Adt(..));
+        let is_adt = matches!(self.tcx().kind_ref(through), TyKind::Adt(..));
         let mut inherent = if own && !is_adt && kind == DefKind::AssocConst {
             // A primitive has one inherent impl.
             vec![id]
@@ -288,7 +288,7 @@ impl Checker<'_, '_> {
             && applies.is_empty()
             && pkg.def(id).kind == DefKind::AssocConst
             && matches!(
-                self.tcx().kind(self.infcx.resolve(through)),
+                self.tcx().kind_ref(self.infcx.resolve(through)),
                 TyKind::Adt(..)
             )
             && (!traits.is_empty() || {
@@ -453,7 +453,7 @@ impl Checker<'_, '_> {
             _ => return Some(id),
         };
         let through = self.infcx.resolve(through);
-        if matches!(self.tcx().kind(through), TyKind::Param(..)) {
+        if matches!(self.tcx().kind_ref(through), TyKind::Param(..)) {
             return Some(id);
         }
         let mut found = self.applicable_inherent(name, DefKind::AssocFn, through);
@@ -971,7 +971,7 @@ impl Checker<'_, '_> {
             return None;
         }
         let of_std = |&imp: &DefId| crate::export::in_std(self.ctxt, imp);
-        let primitive = !matches!(self.tcx().kind(head.self_ty), TyKind::Adt(..));
+        let primitive = !matches!(self.tcx().kind_ref(head.self_ty), TyKind::Adt(..));
         if primitive && (self.callee != Some(span) || impls.iter().all(of_std)) {
             return None;
         }
@@ -1167,7 +1167,7 @@ impl Checker<'_, '_> {
         let mut found = Vec::new();
         let mut stack = vec![self.infcx.resolve(ty)];
         while let Some(ty) = stack.pop() {
-            if matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+            if matches!(self.tcx().kind_ref(ty), TyKind::Infer(_)) {
                 if !found.contains(&ty) {
                     found.push(ty);
                 }
@@ -1189,7 +1189,7 @@ impl Checker<'_, '_> {
             return false;
         };
         let self_ty = reference.self_ty;
-        !matches!(self.tcx().kind(self_ty), TyKind::Adt(..))
+        !matches!(self.tcx().kind_ref(self_ty), TyKind::Adt(..))
             && (reference.substs.tys()).any(|ty| self.infcx.resolve(ty).has_infer(self.tcx()))
             && (self.solver())
                 .source_fitting(reference, self_ty, &self.param_env)
@@ -1254,7 +1254,7 @@ impl Checker<'_, '_> {
     fn settled_impl_method(&self, callee: Span, output: Ty) -> Option<(DefId, TraitRef, Vec<Ty>)> {
         let mut calls = self.overlap_calls.iter().rev();
         let (reference, _, first, method_args) = calls.find(|call| call.1 == callee)?;
-        if matches!(self.tcx().kind(reference.self_ty), TyKind::Adt(..)) {
+        if matches!(self.tcx().kind_ref(reference.self_ty), TyKind::Adt(..)) {
             return None;
         }
         let id = if self.is_opaque(output) || self.is_unsettled(output) {
@@ -1285,7 +1285,10 @@ impl Checker<'_, '_> {
     }
 
     fn is_opaque(&self, ty: Ty) -> bool {
-        matches!(self.tcx().kind(self.infcx.resolve(ty)), TyKind::Opaque(..))
+        matches!(
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
+            TyKind::Opaque(..)
+        )
     }
 
     /// `E0722` for an [`Self::overlapping_impl_item`] call whose arguments

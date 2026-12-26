@@ -71,7 +71,7 @@ pub(crate) fn solve(
         }
     }
     // A closure's env reference: its call may be short.
-    if closure.is_some() && matches!(tcx.kind(build.locals[1]), TyKind::Ref(..)) {
+    if closure.is_some() && matches!(tcx.kind_ref(build.locals[1]), TyKind::Ref(..)) {
         let env = build.universals - 1;
         for (to, span) in graph.reach(env, &|_| false) {
             if universal(to) && to != env && !build.known.contains(&(env, to)) {

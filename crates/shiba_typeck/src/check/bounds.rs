@@ -252,7 +252,7 @@ impl Checker<'_, '_> {
                 // `Sized` by this rule unless the caller said `?Sized`, and
                 // then passing it here is the error — `outer<T: ?Sized>`
                 // handing its `&T` to a `Sized` callee.
-                if matches!(tcx.kind(ty), TyKind::Param(..)) && !self.param_is_relaxed(ty) {
+                if matches!(tcx.kind_ref(ty), TyKind::Param(..)) && !self.param_is_relaxed(ty) {
                     continue;
                 }
                 self.obligations.push((
@@ -284,7 +284,7 @@ impl Checker<'_, '_> {
                     if self.param_relaxes_sized(def, index) {
                         continue;
                     }
-                    if matches!(tcx.kind(ty), TyKind::Param(..)) && !self.param_is_relaxed(ty) {
+                    if matches!(tcx.kind_ref(ty), TyKind::Param(..)) && !self.param_is_relaxed(ty) {
                         continue;
                     }
                     self.obligations.push((
@@ -474,7 +474,7 @@ impl Checker<'_, '_> {
             .filter(|(o, _, _, _)| {
                 !bounded
                     || matches!(
-                        tcx.kind(self.infcx.resolve(o.self_ty)),
+                        tcx.kind_ref(self.infcx.resolve(o.self_ty)),
                         TyKind::Param(..)
                             | TyKind::Opaque(..)
                             | TyKind::FnDef(..)
@@ -499,7 +499,7 @@ impl Checker<'_, '_> {
                     TyKind::Ref(_, _, inner) => Some(inner),
                     TyKind::Adt(id, substs) if self.ctxt.lang_item("Box") == Some(id) => {
                         let held = substs.ty(0).map(|ty| self.infcx.resolve(ty));
-                        held.filter(|&ty| !matches!(tcx.kind(ty), TyKind::Dyn(..)))
+                        held.filter(|&ty| !matches!(tcx.kind_ref(ty), TyKind::Dyn(..)))
                     }
                     _ => None,
                 };
@@ -595,7 +595,7 @@ impl Checker<'_, '_> {
                 // is a type mismatch (rustc's E0308).
                 let arity_differs = want.len() != inputs.len()
                     && matches!(
-                        tcx.kind(callee),
+                        tcx.kind_ref(callee),
                         TyKind::Closure(..) | TyKind::FnPtr(..) | TyKind::FnDef(..)
                     );
                 let message = if arity_differs {
@@ -744,7 +744,7 @@ impl Checker<'_, '_> {
     pub(super) fn hint_for_into(&mut self, param: Ty, arg: &HirExpr) -> Option<Ty> {
         let tcx = self.tcx();
         let param = self.infcx.resolve(param);
-        if !matches!(tcx.kind(param), TyKind::Infer(_)) {
+        if !matches!(tcx.kind_ref(param), TyKind::Infer(_)) {
             return None;
         }
         let by_ref = match &arg.kind {
@@ -775,7 +775,7 @@ impl Checker<'_, '_> {
     /// to, when it is a known type.
     pub(super) fn target_of_into(&mut self, param: Ty) -> Option<Ty> {
         let param = self.infcx.resolve(param);
-        if !matches!(self.tcx().kind(param), TyKind::Infer(_)) {
+        if !matches!(self.tcx().kind_ref(param), TyKind::Infer(_)) {
             return None;
         }
         // `From::from(g)` has no `Into` obligation — the callee's
@@ -796,12 +796,12 @@ impl Checker<'_, '_> {
             into.then(|| obligation.substs.ty(0)).flatten()
         })?;
         let target = self.infcx.resolve(target);
-        matches!(self.tcx().kind(target), TyKind::Adt(..)).then_some(target)
+        matches!(self.tcx().kind_ref(target), TyKind::Adt(..)).then_some(target)
     }
 
     pub(super) fn holds_fn_ptr(&self, ty: Ty) -> bool {
         let ty = self.infcx.resolve(ty);
-        matches!(self.tcx().kind(ty), TyKind::FnPtr(..))
+        matches!(self.tcx().kind_ref(ty), TyKind::FnPtr(..))
             || ty.walk(self.tcx()).any(|part| self.holds_fn_ptr(part))
     }
 
@@ -863,7 +863,7 @@ impl Checker<'_, '_> {
         for index in 0..self.obligations.len() {
             let mut obligation = self.obligations[index].0.clone();
             let self_ty = self.normalize(self.infcx.resolve(obligation.self_ty));
-            let bare = matches!(tcx.kind(self.infcx.shallow(self_ty)), TyKind::Infer(_));
+            let bare = matches!(tcx.kind_ref(self.infcx.shallow(self_ty)), TyKind::Infer(_));
             if bare || !self_ty.has_infer(tcx) {
                 continue;
             }
@@ -917,7 +917,7 @@ impl Checker<'_, '_> {
             // `impl<T> From<T> for T` is one of the impls of every type.
             let blanket = (self.ctxt.impls_of_trait(obligation.trait_).iter()).filter(|&&id| {
                 (self.ctxt.impl_trait_ref(id))
-                    .is_some_and(|head| !matches!(tcx.kind(head.self_ty), TyKind::Adt(..)))
+                    .is_some_and(|head| !matches!(tcx.kind_ref(head.self_ty), TyKind::Adt(..)))
             });
             let mut fitting = (self.ctxt.impls_of_trait_for(obligation.trait_, adt).iter())
                 .chain(blanket)
@@ -1002,7 +1002,7 @@ impl Checker<'_, '_> {
                 };
                 // `<i32 as Tr>::Out: Display` says nothing where `i32` has no `Out`.
                 let at = self.normalize_trait(&at);
-                matches!(tcx.kind(at.self_ty), TyKind::Projection { .. })
+                matches!(tcx.kind_ref(at.self_ty), TyKind::Projection { .. })
                     || matches!(
                         self.solver().select(&at, &self.param_env),
                         Err(SelectionError::NotImplemented)
@@ -1057,7 +1057,7 @@ impl Checker<'_, '_> {
         let tcx = self.tcx();
         for index in 0..self.results.local_ty.len() {
             let ty = self.infcx.resolve(self.results.local_ty[index]);
-            if matches!(tcx.kind(ty), TyKind::Adt(..)) && self.only_literal_vars(ty) {
+            if matches!(tcx.kind_ref(ty), TyKind::Adt(..)) && self.only_literal_vars(ty) {
                 self.copies_with(ty, true);
             }
         }
@@ -1096,7 +1096,7 @@ impl Checker<'_, '_> {
         for (ty, span) in std::mem::take(&mut self.continued_tails) {
             let ty = self.infcx.resolve(ty);
             if !matches!(
-                self.tcx().kind(ty),
+                self.tcx().kind_ref(ty),
                 TyKind::Unit | TyKind::Never | TyKind::Error
             ) {
                 self.sink.emit(shiba_diag::continued_line(
@@ -1150,7 +1150,7 @@ impl Checker<'_, '_> {
                 );
                 if compares
                     && self.only_literal_vars(self_ty)
-                    && (matches!(tcx.kind(*arg), TyKind::Infer(_)) || self.is_numeric(*arg))
+                    && (matches!(tcx.kind_ref(*arg), TyKind::Infer(_)) || self.is_numeric(*arg))
                     && self.could_unify(*arg, self_ty)
                 {
                     self.infcx.unify(*arg, self_ty);
@@ -1173,7 +1173,7 @@ impl Checker<'_, '_> {
                 }
                 continue;
             }
-            if matches!(tcx.kind(self_ty), TyKind::Infer(_))
+            if matches!(tcx.kind_ref(self_ty), TyKind::Infer(_))
                 || (self_ty.has_infer(tcx) && !self.only_literal_vars(self_ty))
                 || !(self_ty.has_infer(tcx) || args.iter().any(|ty| ty.has_infer(tcx)))
             {
@@ -1434,7 +1434,7 @@ impl Checker<'_, '_> {
         // what rustc reports.
         // A type that is known has no such method, which is what to say.
         let ty = self.peel_refs(ty);
-        if !matches!(self.tcx().kind(ty), TyKind::Infer(_)) {
+        if !matches!(self.tcx().kind_ref(ty), TyKind::Infer(_)) {
             return false;
         }
         let Some(options) = self.literal_types(self.infcx.var_kind_of(ty).unwrap_or(VarKind::Int))
@@ -1899,7 +1899,7 @@ impl Checker<'_, '_> {
     pub(super) fn check_negations(&mut self) {
         for (ty, span) in std::mem::take(&mut self.negations) {
             let ty = self.infcx.resolve(ty);
-            if matches!(self.tcx().kind(ty), TyKind::Uint(_)) {
+            if matches!(self.tcx().kind_ref(ty), TyKind::Uint(_)) {
                 let message = format!(
                     "cannot negate a value of the unsigned type `{}`",
                     self.show(ty)
@@ -1932,7 +1932,7 @@ impl Checker<'_, '_> {
             .split_off(before.min(self.try_converts.len()));
         let (later, now): (Vec<_>, _) = seen.into_iter().partition(|(_, source, _)| {
             matches!(
-                self.tcx().kind(self.infcx.resolve(*source)),
+                self.tcx().kind_ref(self.infcx.resolve(*source)),
                 TyKind::Projection { .. } | TyKind::Infer(_)
             )
         });
@@ -1944,7 +1944,7 @@ impl Checker<'_, '_> {
         for (target, source, span) in tries {
             let source = self.normalize(source);
             // Still open: the unmet `FromStr` bound is the error to report.
-            let open = matches!(self.tcx().kind(source), TyKind::Projection { .. });
+            let open = matches!(self.tcx().kind_ref(source), TyKind::Projection { .. });
             if open || source.has_error(self.tcx()) || self.converts(target, source) {
                 continue;
             }
@@ -1964,8 +1964,10 @@ impl Checker<'_, '_> {
             if let (TyKind::Ref(_, have, pointee), TyKind::Ptr(want, open)) =
                 (self.tcx().kind(from), self.tcx().kind(to))
             {
-                let open_var =
-                    matches!(self.tcx().kind(self.infcx.resolve(open)), TyKind::Infer(_));
+                let open_var = matches!(
+                    self.tcx().kind_ref(self.infcx.resolve(open)),
+                    TyKind::Infer(_)
+                );
                 if open_var && (have.is_mut() || !want.is_mut()) {
                     self.infcx.unify(open, pointee);
                 }
@@ -1974,7 +1976,10 @@ impl Checker<'_, '_> {
             if let (TyKind::Ptr(_, pointee), TyKind::Ptr(_, open)) =
                 (self.tcx().kind(from), self.tcx().kind(to))
             {
-                if matches!(self.tcx().kind(self.infcx.resolve(open)), TyKind::Infer(_)) {
+                if matches!(
+                    self.tcx().kind_ref(self.infcx.resolve(open)),
+                    TyKind::Infer(_)
+                ) {
                     self.infcx.unify(open, pointee);
                 }
             }
@@ -1985,7 +1990,7 @@ impl Checker<'_, '_> {
     pub(super) fn check_casts(&mut self) {
         for (inner, from, to, span) in std::mem::take(&mut self.casts) {
             let (from, to) = (self.infcx.resolve(from), self.infcx.resolve(to));
-            if matches!(self.tcx().kind(to), TyKind::FnPtr(..)) {
+            if matches!(self.tcx().kind_ref(to), TyKind::FnPtr(..)) {
                 self.reify_cast(inner, from, to, span);
                 continue;
             }
@@ -2056,7 +2061,7 @@ impl Checker<'_, '_> {
         let mut args = Vec::with_capacity(substs.0.len() + own);
         for arg in substs.0 {
             args.push(match arg {
-                GenericArg::Ty(ty) if matches!(self.tcx().kind(ty), TyKind::Error) => {
+                GenericArg::Ty(ty) if matches!(self.tcx().kind_ref(ty), TyKind::Error) => {
                     GenericArg::Ty(self.infcx.var_at(VarKind::General, span))
                 }
                 other => other,

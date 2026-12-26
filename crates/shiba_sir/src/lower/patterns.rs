@@ -29,7 +29,9 @@ impl Lowerer<'_, '_> {
             for _ in 0..8 {
                 let ty = place.ty(&self.body, self.ctxt);
                 match self.tcx().kind(ty) {
-                    TyKind::Ref(_, _, inner) if !matches!(self.tcx().kind(inner), TyKind::Str) => {
+                    TyKind::Ref(_, _, inner)
+                        if !matches!(self.tcx().kind_ref(inner), TyKind::Str) =>
+                    {
                         place = place.deref();
                     }
                     _ => break,
@@ -45,7 +47,7 @@ impl Lowerer<'_, '_> {
                 match self.tcx().kind(ty) {
                     TyKind::Ref(_, _, inner)
                         if !matches!(
-                            self.tcx().kind(inner),
+                            self.tcx().kind_ref(inner),
                             TyKind::Slice(_) | TyKind::Array(..)
                         ) =>
                     {
@@ -59,7 +61,7 @@ impl Lowerer<'_, '_> {
         let mut place = place.clone();
         for _ in 0..8 {
             let ty = place.ty(&self.body, self.ctxt);
-            if !matches!(self.tcx().kind(ty), TyKind::Ref(..)) {
+            if !matches!(self.tcx().kind_ref(ty), TyKind::Ref(..)) {
                 break;
             }
             place = place.deref();
@@ -81,7 +83,7 @@ impl Lowerer<'_, '_> {
                 PatKind::TupleStruct(..) | PatKind::Struct(..) => self.is_enum(place),
                 PatKind::Slice(_) => {
                     let ty = place.ty(&self.body, self.ctxt);
-                    matches!(self.tcx().kind(ty), TyKind::Slice(_))
+                    matches!(self.tcx().kind_ref(ty), TyKind::Slice(_))
                 }
                 _ => false,
             };
@@ -403,7 +405,7 @@ impl Lowerer<'_, '_> {
                         .intern(TyKind::Ref(Region::Erased, mutability, slice_ty));
                 let range = self.slice_range(place, mutability, slice_ref, elem, index, count);
                 // A subarray is the same address as its slice.
-                let rvalue = if matches!(self.tcx().kind(target), TyKind::Array(..)) {
+                let rvalue = if matches!(self.tcx().kind_ref(target), TyKind::Array(..)) {
                     Rvalue::Cast(CastKind::PtrToPtr, Operand::Move(Place::new(range)), ty)
                 } else {
                     Rvalue::Use(Operand::Move(Place::new(range)))
@@ -442,7 +444,7 @@ impl Lowerer<'_, '_> {
             .intern(TyKind::Ref(Region::Erased, mutability, place_ty));
         let mut whole = self.temp(borrowed);
         self.assign(whole, Rvalue::Ref(mutability, place.clone()));
-        if matches!(self.tcx().kind(place_ty), TyKind::Array(..)) {
+        if matches!(self.tcx().kind_ref(place_ty), TyKind::Array(..)) {
             let unsized_ = self.temp(slice_ref);
             let cast = Rvalue::Cast(
                 CastKind::Unsize,
@@ -755,7 +757,7 @@ impl Lowerer<'_, '_> {
                     TyKind::Ref(_, mutability, inner)
                         if matches!(by_ref, ByRef::Yes(_))
                             || self.same_ty(inner, place_ty)
-                            || !matches!(self.tcx().kind(place_ty), TyKind::Ref(..)) =>
+                            || !matches!(self.tcx().kind_ref(place_ty), TyKind::Ref(..)) =>
                     {
                         self.assign(Place::new(local), Rvalue::Ref(mutability, place.clone()));
                         if let (Some(binds @ GuardBinds { strict: true, .. }), Mutability::Mut) =

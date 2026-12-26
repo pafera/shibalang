@@ -251,7 +251,7 @@ impl Loans {
                 let mutable = *mutability == Mutability::Mut;
                 if let Some(pointer) = pointers(body, ctxt, place).next() {
                     if matches!(
-                        ctxt.tcx().kind(pointer.ty(body, ctxt)),
+                        ctxt.tcx().kind_ref(pointer.ty(body, ctxt)),
                         TyKind::Ref(_, Mutability::Not, _)
                     ) {
                         shared_last.insert(place.clone());
@@ -270,7 +270,7 @@ impl Loans {
                     activation,
                     shallow: body.fake_borrows.contains(&dest.local),
                     of_shared_ref: matches!(
-                        ctxt.tcx().kind(place.ty(body, ctxt)),
+                        ctxt.tcx().kind_ref(place.ty(body, ctxt)),
                         TyKind::Ref(_, Mutability::Not, _)
                     ),
                     active_in: std::cell::OnceCell::new(),
@@ -569,7 +569,7 @@ fn reads_through_ref(body: &Body, ctxt: &GlobalCtxt<'_>, place: &Place) -> bool 
         local: place.local,
         proj: place.proj[..first].to_vec(),
     };
-    matches!(ctxt.tcx().kind(pointer.ty(body, ctxt)), TyKind::Ref(..))
+    matches!(ctxt.tcx().kind_ref(pointer.ty(body, ctxt)), TyKind::Ref(..))
 }
 
 fn operand_place(operand: &Operand) -> Option<&Place> {
@@ -844,7 +844,7 @@ fn may_keep(ctxt: &GlobalCtxt<'_>, def: Option<DefId>, index: usize) -> bool {
     let Some(&param) = sig.inputs.get(index) else {
         return true;
     };
-    if !matches!(tcx.kind(param), TyKind::Param(..)) {
+    if !matches!(tcx.kind_ref(param), TyKind::Param(..)) {
         return true;
     }
     let names = |ty: Ty| {
@@ -970,7 +970,7 @@ fn static_dyn_only(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 /// `&'static` (its referent outlives it), or a type holding only `'static`
 /// borrows.
 fn needs_static(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
-    matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _))
+    matches!(tcx.kind_ref(ty), TyKind::Ref(Region::Static, _, _))
         || (static_only(tcx, ty) && may_borrow(tcx, ty))
 }
 
@@ -1042,7 +1042,7 @@ fn static_results(body: &Body, ctxt: &GlobalCtxt<'_>) -> FxHashSet<Location> {
             continue;
         };
         if matches!(
-            tcx.kind(dest.ty(body, ctxt)),
+            tcx.kind_ref(dest.ty(body, ctxt)),
             TyKind::Ref(Region::Static, _, _)
         ) && declared_static(body, ctxt, func)
         {
@@ -1198,7 +1198,7 @@ fn static_reads(
     from_call.retain(|local| !tainted.contains(local));
     let is_static = |place: &Place| {
         let ty = place.ty(body, ctxt);
-        matches!(tcx.kind(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty)
+        matches!(tcx.kind_ref(ty), TyKind::Ref(Region::Static, _, _)) || static_dyn_only(tcx, ty)
     };
     // A projection of such a local is one too, so a match binding of the
     // `Err` arm is covered. Iterated to a fixpoint: the arms of a `match` are
@@ -1646,7 +1646,7 @@ fn inferred_static(
 fn keeps_closure(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Closure(..)) {
+        if matches!(tcx.kind_ref(ty), TyKind::Closure(..)) {
             return true;
         }
         stack.extend(ty.walk(tcx));
@@ -1659,7 +1659,7 @@ fn hides_closure(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
         if matches!(
-            tcx.kind(ty),
+            tcx.kind_ref(ty),
             TyKind::Dyn(..) | TyKind::Opaque(..) | TyKind::Param(..)
         ) {
             return true;
@@ -1979,7 +1979,7 @@ fn may_point_to(ctxt: &GlobalCtxt<'_>, deref: Option<DefId>, target: Ty, pointee
     let tcx = ctxt.tcx();
     let open = |ty: Ty| {
         matches!(
-            tcx.kind(ty),
+            tcx.kind_ref(ty),
             TyKind::Str
                 | TyKind::Slice(_)
                 | TyKind::Dyn(..)
@@ -1991,7 +1991,7 @@ fn may_point_to(ctxt: &GlobalCtxt<'_>, deref: Option<DefId>, target: Ty, pointee
         )
     };
     let unknown = matches!(
-        tcx.kind(pointee),
+        tcx.kind_ref(pointee),
         TyKind::Dyn(..)
             | TyKind::Param(..)
             | TyKind::Projection { .. }
@@ -2010,7 +2010,7 @@ fn may_point_to(ctxt: &GlobalCtxt<'_>, deref: Option<DefId>, target: Ty, pointee
         TyKind::Ref(..) | TyKind::Array(..) => true,
         // What a `&` element points to is held by that `&`'s own
         // region (`iter().cloned()` of `&[&'a T]` gives `&'a T`).
-        TyKind::Slice(item) if matches!(tcx.kind(item), TyKind::Ref(_, Mutability::Not, _)) => {
+        TyKind::Slice(item) if matches!(tcx.kind_ref(item), TyKind::Ref(_, Mutability::Not, _)) => {
             match tcx.kind(target) {
                 TyKind::Array(want, _) => same_shape(tcx, want, item),
                 _ => same_shape(tcx, target, item),
@@ -2369,7 +2369,10 @@ fn call_flow(
             let own = sig_flow(tcx, &sig.inputs, sig.output, false, &declared);
             let shared = |index: usize| {
                 !own.whole.contains(&index)
-                    && matches!(tcx.kind(arg_tys[index]), TyKind::Ref(_, Mutability::Not, _))
+                    && matches!(
+                        tcx.kind_ref(arg_tys[index]),
+                        TyKind::Ref(_, Mutability::Not, _)
+                    )
             };
             let demoted: Vec<usize> = flow.whole.iter().copied().filter(|&i| shared(i)).collect();
             flow.whole.retain(|index| !demoted.contains(index));
@@ -2388,7 +2391,7 @@ fn call_flow(
             let Some(&param) = sig.inputs.get(index) else {
                 return true;
             };
-            if !matches!(tcx.kind(param), TyKind::Param(..)) {
+            if !matches!(tcx.kind_ref(param), TyKind::Param(..)) {
                 return true;
             }
             let mut stack = vec![sig.output];
@@ -2795,9 +2798,9 @@ fn follows_call(body: &Body, ctxt: &GlobalCtxt<'_>, term: &Terminator) -> bool {
             Some(Operand::Copy(place) | Operand::Move(place)) => place.ty(body, ctxt),
             _ => return false,
         };
-        return matches!(tcx.kind(arg), TyKind::Adt(..))
+        return matches!(tcx.kind_ref(arg), TyKind::Adt(..))
             && wraps_ref(tcx, arg)
-            && matches!(tcx.kind(dest.ty(body, ctxt)), TyKind::Ref(..));
+            && matches!(tcx.kind_ref(dest.ty(body, ctxt)), TyKind::Ref(..));
     }
     let Some(sig) = ctxt.fn_sig(*def) else {
         return false;
@@ -3213,7 +3216,7 @@ fn closure_taint(ctxt: &GlobalCtxt<'_>, body: &Body, tainted: Option<&FxHashSet<
                 let sinks = args.iter().filter_map(|arg| match arg {
                     Operand::Copy(place) | Operand::Move(place)
                         if matches!(
-                            tcx.kind(place.ty(body, ctxt)),
+                            tcx.kind_ref(place.ty(body, ctxt)),
                             TyKind::Ref(_, Mutability::Mut, _)
                         ) =>
                     {
@@ -3458,7 +3461,7 @@ fn names_region(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 fn holds_opaque(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Opaque(..)) {
+        if matches!(tcx.kind_ref(ty), TyKind::Opaque(..)) {
             return true;
         }
         stack.extend(ty.walk(tcx));
@@ -3483,7 +3486,7 @@ fn linked(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     let has_param = |ty: Ty| {
         let mut stack = vec![ty];
         while let Some(ty) = stack.pop() {
-            if matches!(tcx.kind(ty), TyKind::Param(..)) {
+            if matches!(tcx.kind_ref(ty), TyKind::Param(..)) {
                 return true;
             }
             stack.extend(ty.walk(tcx));
@@ -3844,7 +3847,7 @@ fn reaches_keeper(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
 fn holds_ref(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
-        if matches!(tcx.kind(ty), TyKind::Ref(..)) {
+        if matches!(tcx.kind_ref(ty), TyKind::Ref(..)) {
             return true;
         }
         stack.extend(ty.walk(tcx));
@@ -4668,13 +4671,13 @@ fn absorbs(ctxt: &GlobalCtxt<'_>, mut ty: Ty) -> bool {
 /// assign to it.
 fn only_calls(ctxt: &GlobalCtxt<'_>, ty: Ty, others: impl Iterator<Item = Ty>) -> bool {
     let tcx = ctxt.tcx();
-    if !matches!(tcx.kind(ty), TyKind::Closure(..)) || absorbs(ctxt, ty) {
+    if !matches!(tcx.kind_ref(ty), TyKind::Closure(..)) || absorbs(ctxt, ty) {
         return false;
     }
     let mut stack: Vec<Ty> = others.collect();
     while let Some(ty) = stack.pop() {
         if matches!(
-            tcx.kind(ty),
+            tcx.kind_ref(ty),
             TyKind::Closure(..)
                 | TyKind::Opaque(..)
                 | TyKind::Dyn(..)
@@ -4786,10 +4789,10 @@ fn reaches(ctxt: &GlobalCtxt<'_>, target: Ty, pointee: Ty, raw: bool) -> bool {
     {
         wants.push(item);
     }
-    if matches!(tcx.kind(target), TyKind::Str) {
+    if matches!(tcx.kind_ref(target), TyKind::Str) {
         wants.push(tcx.intern(TyKind::Uint(UintTy::U8)));
     }
-    let byte = |ty: Ty| matches!(tcx.kind(ty), TyKind::Uint(UintTy::U8));
+    let byte = |ty: Ty| matches!(tcx.kind_ref(ty), TyKind::Uint(UintTy::U8));
     let mut seen = FxHashSet::default();
     let mut stack = vec![pointee];
     while let Some(ty) = stack.pop() {

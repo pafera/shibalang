@@ -347,7 +347,7 @@ fn parts_in(ctxt: &GlobalCtxt<'_>, whole: Ty, depth: usize) -> Vec<Ty> {
                 let closures = FxHashMap::default();
                 let solver = shiba_typeck::Solver::new(ctxt, &infcx, &closures);
                 let known = solver.normalize(ty, &[]);
-                let open = matches!(tcx.kind(known), TyKind::Projection { .. });
+                let open = matches!(tcx.kind_ref(known), TyKind::Projection { .. });
                 let own = parts_in(ctxt, known, depth + 1);
                 if open || own.iter().any(|&part| !owns_all(tcx, part)) {
                     parts.push(ty);
@@ -581,7 +581,8 @@ impl Planner<'_, '_> {
                         }),
                         _ => false,
                     };
-                    let raw = matches!(tcx.kind(base.ty(self.body, self.ctxt)), TyKind::Ptr(..));
+                    let raw =
+                        matches!(tcx.kind_ref(base.ty(self.body, self.ctxt)), TyKind::Ptr(..));
                     if raw && !owner {
                         return false;
                     }
@@ -1721,7 +1722,7 @@ impl Rewriter<'_, '_> {
                         && place.proj.starts_with(&path.proj)
                         && {
                             let ty = place.ty(self.body, self.ctxt);
-                            let array = matches!(self.ctxt.tcx().kind(ty), TyKind::Array(..));
+                            let array = matches!(self.ctxt.tcx().kind_ref(ty), TyKind::Array(..));
                             !array && !is_enum(self.ctxt, ty)
                         }
                 })

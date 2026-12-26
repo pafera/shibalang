@@ -363,7 +363,7 @@ pub(crate) fn in_trait(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
 pub fn is_scalar(tcx: &TyCtxt, ty: Ty) -> bool {
     match tcx.kind(ty) {
         TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char => true,
-        TyKind::Ref(_, _, inner) => matches!(tcx.kind(inner), TyKind::Str),
+        TyKind::Ref(_, _, inner) => matches!(tcx.kind_ref(inner), TyKind::Str),
         _ => false,
     }
 }
@@ -642,7 +642,7 @@ impl Arith<'_, '_> {
         let Some(ty) = self.results.expr(HirId::new(self.def, expr.id)) else {
             return false;
         };
-        if !matches!(tcx.kind(ty), TyKind::Int(_) | TyKind::Uint(_)) {
+        if !matches!(tcx.kind_ref(ty), TyKind::Int(_) | TyKind::Uint(_)) {
             return false;
         }
         let mut eval = Eval::new(self.ctxt);
@@ -880,7 +880,7 @@ impl<'a, 'pkg> Eval<'a, 'pkg> {
                 ExprKind::Lit(Lit::Char(value)) => Ok(ConstValue::Char(*value)),
                 _ => Err(self.mismatch_or_unsupported(expr, ty)),
             },
-            TyKind::Ref(_, _, inner) if matches!(tcx.kind(inner), TyKind::Str) => {
+            TyKind::Ref(_, _, inner) if matches!(tcx.kind_ref(inner), TyKind::Str) => {
                 match &expr.kind {
                     ExprKind::Lit(Lit::Str(text) | Lit::RawStr(text)) if text.len() > LONG_STR => {
                         Ok(ConstValue::Bytes(std::sync::Arc::from(text.as_bytes())))
@@ -906,12 +906,12 @@ impl<'a, 'pkg> Eval<'a, 'pkg> {
                 _ => Err(self.mismatch_or_unsupported(expr, ty)),
             },
             TyKind::Ref(_, Mutability::Not, inner)
-                if matches!(tcx.kind(inner), TyKind::Slice(_)) =>
+                if matches!(tcx.kind_ref(inner), TyKind::Slice(_)) =>
             {
                 self.elements(expr, inner).map(ConstValue::Slice)
             }
             TyKind::Ref(_, Mutability::Not, inner)
-                if matches!(tcx.kind(inner), TyKind::Dyn(..)) =>
+                if matches!(tcx.kind_ref(inner), TyKind::Dyn(..)) =>
             {
                 self.dyn_ref(expr, inner)
             }
@@ -1324,8 +1324,8 @@ impl<'a, 'pkg> Eval<'a, 'pkg> {
 
     fn int(&mut self, expr: &HirExpr, ty: Ty) -> Result<Int, ConstError> {
         let tcx = self.ctxt.tcx();
-        let wide = matches!(tcx.kind(ty), TyKind::Uint(UintTy::U128));
-        let signed = matches!(tcx.kind(ty), TyKind::Int(_));
+        let wide = matches!(tcx.kind_ref(ty), TyKind::Uint(UintTy::U128));
+        let signed = matches!(tcx.kind_ref(ty), TyKind::Int(_));
         let value = match &expr.kind {
             ExprKind::Lit(Lit::Int { value, suffix }) => {
                 if let Some(suffix) = suffix {
@@ -1677,7 +1677,7 @@ pub(crate) const ARRAY_LENGTH: &str =
 /// Whether `ty` is `[u8]`.
 pub(crate) fn bytes(tcx: &shiba_types::TyCtxt, ty: Ty) -> bool {
     match tcx.kind(ty) {
-        TyKind::Slice(element) => matches!(tcx.kind(element), TyKind::Uint(UintTy::U8)),
+        TyKind::Slice(element) => matches!(tcx.kind_ref(element), TyKind::Uint(UintTy::U8)),
         _ => false,
     }
 }

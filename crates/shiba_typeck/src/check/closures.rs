@@ -49,7 +49,7 @@ impl Checker<'_, '_> {
             .results
             .local_ty
             .iter()
-            .map(|&ty| !matches!(self.tcx().kind(ty), TyKind::Error))
+            .map(|&ty| !matches!(self.tcx().kind_ref(ty), TyKind::Error))
             .collect();
         self.captures.push((outer, Vec::new()));
         let deferred_before = self.deferred_closures.len();
@@ -104,7 +104,10 @@ impl Checker<'_, '_> {
         self.ret_ty = saved;
         self.unify_expect(ret_ty, body_ty, block.span);
         self.check_closure_tries(tries);
-        if matches!(self.tcx().kind(self.infcx.resolve(body_ty)), TyKind::Never) {
+        if matches!(
+            self.tcx().kind_ref(self.infcx.resolve(body_ty)),
+            TyKind::Never
+        ) {
             self.open_units.push(ret_ty);
         }
         // A `move` closure takes its captures by value. Otherwise each is
@@ -428,7 +431,10 @@ impl Checker<'_, '_> {
             .and_then(|resolution| self.ctxt.fn_sig(resolution.def))
             .and_then(|sig| sig.inputs.first().copied())
             .is_some_and(|first| {
-                matches!(self.tcx().kind(first), TyKind::Ref(_, Mutability::Mut, _))
+                matches!(
+                    self.tcx().kind_ref(first),
+                    TyKind::Ref(_, Mutability::Mut, _)
+                )
             })
     }
 
@@ -516,7 +522,7 @@ impl Checker<'_, '_> {
                     .results
                     .expr(self.hir(inner.id))
                     .map(|ty| self.infcx.resolve(ty))
-                    .is_some_and(|ty| matches!(self.tcx().kind(ty), TyKind::Ptr(..)));
+                    .is_some_and(|ty| matches!(self.tcx().kind_ref(ty), TyKind::Ptr(..)));
                 ptr || self.through_raw_deref(inner)
             }
             ExprKind::Field(inner, _)
@@ -621,7 +627,7 @@ impl Checker<'_, '_> {
         ) {
             return true;
         }
-        if !matches!(self.tcx().kind(ty), TyKind::Param(..)) {
+        if !matches!(self.tcx().kind_ref(ty), TyKind::Param(..)) {
             return false;
         }
         self.obligation("Copy", ty, &[])
@@ -714,7 +720,7 @@ impl Checker<'_, '_> {
                     .get(&self.hir(expr.id))
                     .and_then(|resolution| self.ctxt.fn_sig(resolution.def))
                     .and_then(|sig| sig.inputs.first().copied())
-                    .is_some_and(|first| !matches!(self.tcx().kind(first), TyKind::Ref(..)));
+                    .is_some_and(|first| !matches!(self.tcx().kind_ref(first), TyKind::Ref(..)));
                 let receiver_moved = if by_value {
                     value(receiver)
                 } else {
@@ -769,7 +775,8 @@ impl Checker<'_, '_> {
             ExprKind::Res(res, _) => self.res_local(res).is_some_and(|id| {
                 captured.contains(&id)
                     && !matches!(
-                        self.tcx().kind(self.infcx.resolve(self.results.local(id))),
+                        self.tcx()
+                            .kind_ref(self.infcx.resolve(self.results.local(id))),
                         TyKind::Ref(..)
                     )
             }),
@@ -930,7 +937,7 @@ impl Checker<'_, '_> {
                     .rposition(|proj| *proj == CaptureProj::Deref);
                 if let Some(at) = last {
                     if matches!(
-                        self.tcx().kind(self.infcx.resolve(tys[at])),
+                        self.tcx().kind_ref(self.infcx.resolve(tys[at])),
                         TyKind::Ref(_, Mutability::Not, _)
                     ) {
                         keep = at + 1;
@@ -1234,7 +1241,10 @@ impl Checker<'_, '_> {
         let taken = shared(first).or(Some(first));
         let sees_through = |taken: Ty| {
             taken != self.infcx.resolve(held)
-                && !matches!(self.tcx().kind(taken), TyKind::Ref(..) | TyKind::Infer(_))
+                && !matches!(
+                    self.tcx().kind_ref(taken),
+                    TyKind::Ref(..) | TyKind::Infer(_)
+                )
         };
         shared(held).is_some() && taken.is_some_and(sees_through)
     }
@@ -1251,7 +1261,7 @@ impl Checker<'_, '_> {
 
     fn is_shared_ref(&self, ty: Ty) -> bool {
         matches!(
-            self.tcx().kind(self.infcx.resolve(ty)),
+            self.tcx().kind_ref(self.infcx.resolve(ty)),
             TyKind::Ref(_, Mutability::Not, _)
         )
     }

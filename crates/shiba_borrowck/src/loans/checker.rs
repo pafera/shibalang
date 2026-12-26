@@ -195,7 +195,7 @@ impl LoanChecker<'_, '_> {
                                     field.is_some_and(|field| {
                                         let tcx = self.ctxt.tcx();
                                         let ty = substs.subst(tcx, field.ty);
-                                        matches!(tcx.kind(ty), TyKind::Ptr(..))
+                                        matches!(tcx.kind_ref(ty), TyKind::Ptr(..))
                                     })
                                 };
                                 let held: Vec<&Operand> = (operands.iter().enumerate())
@@ -403,7 +403,7 @@ impl LoanChecker<'_, '_> {
         let place = &self.loans.get(index).place;
         match self.pointer_ty(place) {
             Some(ty) => !matches!(
-                self.ctxt.tcx().kind(ty),
+                self.ctxt.tcx().kind_ref(ty),
                 TyKind::Ptr(..)
                     | TyKind::Ref(Region::Static, _, _)
                     | TyKind::Ref(_, Mutability::Not, _)
@@ -536,7 +536,7 @@ impl LoanChecker<'_, '_> {
         !self.loans.closure_results.contains(&place.local)
             && self.pointer_ty(place).is_some_and(|ty| {
                 matches!(
-                    self.ctxt.tcx().kind(ty),
+                    self.ctxt.tcx().kind_ref(ty),
                     TyKind::Ptr(..) | TyKind::Ref(Region::Static, _, _)
                 )
             })
@@ -878,7 +878,7 @@ impl LoanChecker<'_, '_> {
             }
             let Some(bound) = bounds.iter().find(|bound| {
                 self.ctxt.lang_name(bound.trait_) == Some("Static")
-                    && matches!(tcx.kind(bound.self_ty), TyKind::Param(..))
+                    && matches!(tcx.kind_ref(bound.self_ty), TyKind::Param(..))
                     && parts.contains(&bound.self_ty)
             }) else {
                 continue;
@@ -1081,7 +1081,7 @@ impl LoanChecker<'_, '_> {
                 while let TyKind::Ref(_, _, inner) = tcx.kind(callee) {
                     callee = inner;
                 }
-                if !matches!(tcx.kind(callee), TyKind::Param(..)) {
+                if !matches!(tcx.kind_ref(callee), TyKind::Param(..)) {
                     return out;
                 }
                 for bound in env_bounds.iter().filter(named_bound).filter(|bound| {
@@ -1309,7 +1309,7 @@ impl LoanChecker<'_, '_> {
             let behind_shared = (0..place.proj.len()).any(|at| {
                 matches!(place.proj[at], Proj::Deref)
                     && matches!(
-                        self.ctxt.tcx().kind(
+                        self.ctxt.tcx().kind_ref(
                             Place {
                                 local: place.local,
                                 proj: place.proj[..at].to_vec(),
@@ -1459,7 +1459,7 @@ impl LoanChecker<'_, '_> {
         self.returned_region(loc, &held);
         self.escapes_closure(loc, &held);
         let reference = matches!(
-            self.ctxt.tcx().kind(self.body.local(Local::RETURN).ty),
+            self.ctxt.tcx().kind_ref(self.body.local(Local::RETURN).ty),
             TyKind::Ref(..)
         );
         // A `-> impl Trait` may be a closure, whose borrow of a by-value

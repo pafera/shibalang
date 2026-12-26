@@ -304,7 +304,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             return;
         }
         let ret = self.body.local(Local::RETURN).ty;
-        if !matches!(self.tcx().kind(ret), TyKind::Never) {
+        if !matches!(self.tcx().kind_ref(ret), TyKind::Never) {
             let value = value.unwrap_or_else(|| self.unit());
             self.assign(Place::new(Local::RETURN), Rvalue::Use(value));
         }
@@ -754,7 +754,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             return self.read(place);
         };
         let unsized_ = matches!(
-            self.tcx().kind(ty),
+            self.tcx().kind_ref(ty),
             TyKind::Dyn(..) | TyKind::Slice(_) | TyKind::Str
         );
         if self.is_copy(ty) || !unsized_ {

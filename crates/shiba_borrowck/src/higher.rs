@@ -141,7 +141,7 @@ fn hr_inputs(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Option<Vec<Ty>> {
         let mut stack = vec![output];
         let mut found = false;
         while let Some(ty) = stack.pop() {
-            found |= matches!(tcx.kind(ty), TyKind::Opaque(..));
+            found |= matches!(tcx.kind_ref(ty), TyKind::Opaque(..));
             stack.extend(ty.walk(tcx));
         }
         found
@@ -345,7 +345,7 @@ pub fn check_fn_types(
 }
 
 fn has_fn_ptr(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
-    matches!(tcx.kind(ty), TyKind::FnPtr(..))
+    matches!(tcx.kind_ref(ty), TyKind::FnPtr(..))
         || ty.walk(tcx).into_iter().any(|part| has_fn_ptr(tcx, part))
 }
 

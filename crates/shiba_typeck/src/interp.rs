@@ -816,7 +816,7 @@ impl<'pkg> Interp<'_, 'pkg> {
             },
             ExprKind::Deref(inner) => {
                 let ty = self.ty(inner);
-                if !matches!(self.ctxt.tcx().kind(ty), TyKind::Ref(..)) {
+                if !matches!(self.ctxt.tcx().kind_ref(ty), TyKind::Ref(..)) {
                     return fail(span, "a `const fn` dereferences only a reference");
                 }
                 let value = self.expr(inner)?;
@@ -1399,9 +1399,9 @@ impl<'pkg> Interp<'_, 'pkg> {
             .ctxt
             .fn_sig(resolution.def)
             .and_then(|sig| sig.inputs.first().copied())
-            .is_some_and(|input| matches!(tcx.kind(input), TyKind::Ref(_, Mutability::Mut, _)));
+            .is_some_and(|input| matches!(tcx.kind_ref(input), TyKind::Ref(_, Mutability::Mut, _)));
         let receiver_ty = self.ty(receiver);
-        let self_value = if by_mut && !matches!(tcx.kind(receiver_ty), TyKind::Ref(..)) {
+        let self_value = if by_mut && !matches!(tcx.kind_ref(receiver_ty), TyKind::Ref(..)) {
             match self.place(receiver)? {
                 Some(place) => Val::Ref(place),
                 None => return fail(span, "a `const fn` takes `&mut` only of a local"),
@@ -1950,7 +1950,7 @@ impl<'pkg> Interp<'_, 'pkg> {
                             None => Err(self.overflow(ty, span)),
                         }
                     }
-                    _ if matches!(self.ctxt.tcx().kind(ty), TyKind::Uint(UintTy::U128)) => {
+                    _ if matches!(self.ctxt.tcx().kind_ref(ty), TyKind::Uint(UintTy::U128)) => {
                         let value = match op {
                             BinOp::Add => x.checked_add(y),
                             BinOp::Sub => x.checked_sub(y),
@@ -2058,7 +2058,7 @@ impl<'pkg> Interp<'_, 'pkg> {
             TyKind::Ptr(..) => match value {
                 ConstValue::Int(bits)
                     if matches!(
-                        tcx.kind(from),
+                        tcx.kind_ref(from),
                         TyKind::Int(_) | TyKind::Uint(_) | TyKind::Ptr(..)
                     ) =>
                 {
@@ -2179,12 +2179,12 @@ impl<'pkg> Interp<'_, 'pkg> {
             (TyKind::Ref(_, _, inner), value) => match (tcx.kind(inner), value) {
                 (TyKind::Str, value @ (ConstValue::Str(_) | ConstValue::Bytes(_))) => Ok(value),
                 (TyKind::Slice(element), ConstValue::Bytes(bytes))
-                    if matches!(tcx.kind(element), TyKind::Uint(UintTy::U8)) =>
+                    if matches!(tcx.kind_ref(element), TyKind::Uint(UintTy::U8)) =>
                 {
                     Ok(ConstValue::Bytes(bytes))
                 }
                 (TyKind::Slice(element), ConstValue::Array(items) | ConstValue::Slice(items)) => {
-                    if matches!(tcx.kind(element), TyKind::Uint(UintTy::U8)) {
+                    if matches!(tcx.kind_ref(element), TyKind::Uint(UintTy::U8)) {
                         let mut out = Vec::with_capacity(items.len());
                         for item in items {
                             let ConstValue::Int(bits) = item else {
@@ -2405,7 +2405,7 @@ impl<'h> shiba_hir::visit::Visitor<'h> for BodyCheck<'_, '_> {
                     while let TyKind::Ref(_, _, inner) = tcx.kind(ty) {
                         ty = inner;
                     }
-                    if matches!(tcx.kind(ty), TyKind::Dyn(..)) {
+                    if matches!(tcx.kind_ref(ty), TyKind::Dyn(..)) {
                         let what = format!("call `{}` through a trait object", name.name);
                         self.reject(expr.span, what);
                     } else {

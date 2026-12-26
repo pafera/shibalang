@@ -360,7 +360,7 @@ impl Build<'_, '_> {
                 region
             });
             self.next = next;
-            if index == 0 && receiver && matches!(self.tcx().kind(ty), TyKind::Ref(..)) {
+            if index == 0 && receiver && matches!(self.tcx().kind_ref(ty), TyKind::Ref(..)) {
                 first = own.first().copied();
             }
             all.extend(own);
@@ -450,7 +450,7 @@ impl Build<'_, '_> {
         // `fn(&'x T)` needs `T: 'x` just as a `&'x T` argument does. A
         // demand checks its parameters too; its own (erased) lifetimes ask
         // nothing.
-        if assume && matches!(tcx.kind(ty), TyKind::FnPtr(..)) {
+        if assume && matches!(tcx.kind_ref(ty), TyKind::FnPtr(..)) {
             self.seed_implied_fields(ty);
             return;
         }
@@ -675,7 +675,7 @@ impl Build<'_, '_> {
                     out.push(position);
                 }
             }
-            if matches!(tcx.kind(part), TyKind::Projection { .. }) {
+            if matches!(tcx.kind_ref(part), TyKind::Projection { .. }) {
                 continue;
             }
             stack.extend(part.walk(tcx));

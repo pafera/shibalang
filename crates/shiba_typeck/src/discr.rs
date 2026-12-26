@@ -213,7 +213,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSin
             };
             if let Some(first) = seen.insert(value, variant.name) {
                 let unsigned = matches!(
-                    ctxt.tcx().kind(ctxt.discr_ty(adt)),
+                    ctxt.tcx().kind_ref(ctxt.discr_ty(adt)),
                     TyKind::Uint(UintTy::U128)
                 );
                 let shown = if unsigned {

@@ -226,7 +226,7 @@ impl Checker<'_, '_> {
                 continue;
             };
             // `*g` needs `g` to be the guard, not a reference to it.
-            let owned = matches!(self.tcx().kind(receiver_ty), TyKind::Adt(..));
+            let owned = matches!(self.tcx().kind_ref(receiver_ty), TyKind::Adt(..));
             let mutable = name.name.as_str() == "value_mut";
             let drop = Fix::replace(after(receiver.span, call.span), "");
             let fix = match parent.map(|parent| (parent, &parent.kind)) {

@@ -28,7 +28,7 @@ impl Lowerer<'_, '_> {
 
     /// Whether a call of `func` has the type `!`.
     fn never_returns(&self, func: &Operand, dest: &Place) -> bool {
-        let never = |ty: Ty| matches!(self.tcx().kind(ty), TyKind::Never);
+        let never = |ty: Ty| matches!(self.tcx().kind_ref(ty), TyKind::Never);
         let output = match func {
             Operand::Const(Const {
                 kind: ConstKind::FnItem(def, _),
@@ -156,7 +156,7 @@ impl Lowerer<'_, '_> {
         // Borrowing a scalar local would keep it in memory for the whole body,
         // so a copy is borrowed instead.
         let scalar = matches!(
-            self.ctxt.tcx().kind(value_ty),
+            self.ctxt.tcx().kind_ref(value_ty),
             TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char
         );
         if scalar && !evaluated && target.proj.is_empty() {
@@ -589,7 +589,7 @@ impl Lowerer<'_, '_> {
             }
             loop {
                 let ty = place.ty(&self.body, self.ctxt);
-                if matches!(self.tcx().kind(ty), TyKind::Ref(..)) {
+                if matches!(self.tcx().kind_ref(ty), TyKind::Ref(..)) {
                     place = place.deref();
                 } else if self.is_unsize_ptr(ty) && once {
                     // An `FnOnce` is moved out of its box.
@@ -601,7 +601,7 @@ impl Lowerer<'_, '_> {
                     place = place.field(0).deref();
                 } else if once {
                     return self.read(place);
-                } else if !matches!(self.tcx().kind(target), TyKind::FnPtr(..)) {
+                } else if !matches!(self.tcx().kind_ref(target), TyKind::FnPtr(..)) {
                     if by_mut {
                         return self.mut_callee(place);
                     }
@@ -638,7 +638,7 @@ impl Lowerer<'_, '_> {
                     break;
                 }
                 let Some(inner) = substs.ty(0) else { break };
-                if matches!(self.tcx().kind(inner), TyKind::Dyn(..)) {
+                if matches!(self.tcx().kind_ref(inner), TyKind::Dyn(..)) {
                     break;
                 }
                 let TyKind::Adt(inner_id, inner_substs) = self.tcx().kind(inner) else {
@@ -649,7 +649,7 @@ impl Lowerer<'_, '_> {
                 }
                 let holds_fn = inner_substs
                     .ty(0)
-                    .is_some_and(|held| matches!(self.tcx().kind(held), TyKind::Dyn(..)));
+                    .is_some_and(|held| matches!(self.tcx().kind_ref(held), TyKind::Dyn(..)));
                 if !holds_fn {
                     break;
                 }
@@ -661,13 +661,13 @@ impl Lowerer<'_, '_> {
                 let boxed = self.boxed(inner).map(|inner| self.tcx().kind(inner));
                 // And `f(..)` with `f: &fn(..)` is `(*f)(..)`.
                 if matches!(boxed, Some(TyKind::Dyn(..)))
-                    || matches!(self.tcx().kind(inner), TyKind::FnPtr(..))
+                    || matches!(self.tcx().kind_ref(inner), TyKind::FnPtr(..))
                 {
                     place = place.deref();
                 }
             }
             let ty = place.ty(&self.body, self.ctxt);
-            if matches!(self.tcx().kind(ty), TyKind::FnPtr(..)) {
+            if matches!(self.tcx().kind_ref(ty), TyKind::FnPtr(..)) {
                 // Read before the arguments run, which may assign or move it.
                 let temp = self.temp(ty);
                 self.assign(Place::new(temp), Rvalue::Use(Operand::Copy(place)));
@@ -691,7 +691,7 @@ impl Lowerer<'_, '_> {
         }
         // A temporary `&fn(..)` is called through.
         if let TyKind::Ref(_, _, inner) = self.tcx().kind(self.ty_of(expr)) {
-            if matches!(self.tcx().kind(inner), TyKind::FnPtr(..)) {
+            if matches!(self.tcx().kind_ref(inner), TyKind::FnPtr(..)) {
                 let place = self.base_place(expr).deref();
                 return Operand::Copy(place);
             }
@@ -759,7 +759,7 @@ impl Lowerer<'_, '_> {
         // that reference (`(*f)(..)`), so the binding is not borrowed and an
         // argument may assign to it.
         if matches!(
-            self.tcx().kind(place.ty(&self.body, self.ctxt)),
+            self.tcx().kind_ref(place.ty(&self.body, self.ctxt)),
             TyKind::Ref(..)
         ) {
             return self.read(place);
@@ -797,7 +797,7 @@ impl Lowerer<'_, '_> {
                 proj: place.proj[..index].to_vec(),
             };
             if matches!(
-                self.tcx().kind(prefix.ty(&self.body, self.ctxt)),
+                self.tcx().kind_ref(prefix.ty(&self.body, self.ctxt)),
                 TyKind::Ref(_, Mutability::Not, _)
             ) {
                 return true;
@@ -814,13 +814,13 @@ impl Lowerer<'_, '_> {
             if matches!(self.tcx().def_name(id).as_str(), "Box" | "Arc" | "Rc")
                 && substs
                     .ty(0)
-                    .is_some_and(|inner| matches!(self.tcx().kind(inner), TyKind::Dyn(..)))
+                    .is_some_and(|inner| matches!(self.tcx().kind_ref(inner), TyKind::Dyn(..)))
             {
                 return true;
             }
         }
         matches!(
-            self.tcx().kind(ty),
+            self.tcx().kind_ref(ty),
             TyKind::Param(..)
                 | TyKind::Opaque(..)
                 | TyKind::FnPtr(..)
@@ -949,7 +949,7 @@ impl Lowerer<'_, '_> {
         while let TyKind::Ref(_, _, inner) = self.tcx().kind(ty) {
             ty = inner;
         }
-        if !matches!(self.tcx().kind(ty), TyKind::Str) {
+        if !matches!(self.tcx().kind_ref(ty), TyKind::Str) {
             return None;
         }
         self.find_method(ty, "to_owned")
@@ -1075,7 +1075,10 @@ impl Lowerer<'_, '_> {
                 }
             }
             // A method of a user `Deref`'s target (`arc.lock()`).
-            let mutable = matches!(self.tcx().kind(self_ty), TyKind::Ref(_, Mutability::Mut, _));
+            let mutable = matches!(
+                self.tcx().kind_ref(self_ty),
+                TyKind::Ref(_, Mutability::Mut, _)
+            );
             if self.overloaded(ty).is_some() {
                 place = self
                     .overloaded_deref(place.clone(), mutable)
@@ -1147,7 +1150,10 @@ impl Lowerer<'_, '_> {
     /// A receiver whose place already has the `self` parameter's type. A `&mut`
     /// receiver is reborrowed rather than moved, so the caller keeps its own.
     pub(super) fn reborrow(&mut self, place: Place, self_ty: Ty) -> Operand {
-        if !matches!(self.tcx().kind(self_ty), TyKind::Ref(_, Mutability::Mut, _)) {
+        if !matches!(
+            self.tcx().kind_ref(self_ty),
+            TyKind::Ref(_, Mutability::Mut, _)
+        ) {
             return self.read(place);
         }
         let temp = self.temp(self_ty);

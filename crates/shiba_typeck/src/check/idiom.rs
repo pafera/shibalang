@@ -2265,7 +2265,7 @@ impl Checker<'_, '_> {
                     self.idiom_inert(ty, &mut Vec::new())
                         && (!borrows
                             || (byval && id == scrutinee.id)
-                            || matches!(self.tcx().kind(ty), TyKind::Ref(..)))
+                            || matches!(self.tcx().kind_ref(ty), TyKind::Ref(..)))
                 })
         })
     }
@@ -2742,7 +2742,7 @@ impl Checker<'_, '_> {
             ExprKind::Res(Res::Local(local), _) => {
                 let ty = self.infcx.resolve(self.results.local_ty[local.index()]);
                 matches!(
-                    self.tcx().kind(ty),
+                    self.tcx().kind_ref(ty),
                     TyKind::Int(_)
                         | TyKind::Uint(_)
                         | TyKind::Float(_)
@@ -2784,7 +2784,7 @@ impl Checker<'_, '_> {
         let text = |ty: Ty| match tcx.kind(ty) {
             TyKind::Adt(id, _) => (self.ctxt.lang_name(id) == Some("String")).then_some(true),
             TyKind::Ref(_, Mutability::Not, inner) => {
-                matches!(tcx.kind(inner), TyKind::Str).then_some(false)
+                matches!(tcx.kind_ref(inner), TyKind::Str).then_some(false)
             }
             _ => None,
         };
@@ -2902,7 +2902,7 @@ impl Checker<'_, '_> {
             }
             let is_u8 = self
                 .idiom_ty(lit.id)
-                .is_some_and(|ty| matches!(self.tcx().kind(ty), TyKind::Uint(UintTy::U8)));
+                .is_some_and(|ty| matches!(self.tcx().kind_ref(ty), TyKind::Uint(UintTy::U8)));
             if is_u8 {
                 self.idiom_byte_lit(lit.span, &lit.kind);
             }
@@ -2922,7 +2922,7 @@ impl Checker<'_, '_> {
             let key = self.hir(pat.id);
             let is_u8 = self.results.pat_ty.get(&key).is_some_and(|ty| {
                 let ty = self.infcx.resolve(*ty);
-                matches!(self.tcx().kind(ty), TyKind::Uint(UintTy::U8))
+                matches!(self.tcx().kind_ref(ty), TyKind::Uint(UintTy::U8))
             });
             if let (true, PatKind::Lit(lit)) = (is_u8, &pat.kind) {
                 self.idiom_byte_int(pat.span, lit);
