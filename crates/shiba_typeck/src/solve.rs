@@ -1504,10 +1504,17 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let want = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
         let tcx = self.tcx();
         let fits = have.zip(want).all(|(have, want)| {
-            // What `X::Item` is depends on the impl's bounds, so it may be anything.
-            let fits = if tcx.flags(have).intersects(TyFlags::PROJECTION) {
-                matches!(tcx.kind(have), TyKind::Projection { .. })
-                    || !probe::heads_differ(tcx, have, want)
+            // What `X::Item` is depends on the impl's bounds, so it may be anything; so may
+            // `<{integer} as Tr>::Out` be.
+            let open = |ty: Ty| matches!(tcx.kind(ty), TyKind::Projection { .. });
+            let part = tcx.flags(have)
+                | if want.has_infer(tcx) {
+                    tcx.flags(want)
+                } else {
+                    TyFlags::EMPTY
+                };
+            let fits = if part.intersects(TyFlags::PROJECTION) {
+                open(have) || open(want) || !probe::heads_differ(tcx, have, want)
             } else {
                 probe::match_ty(self.ctxt, have, want, &mut bindings)
             };

@@ -7,6 +7,7 @@
 //! 2 true
 //! 32 8
 //! unit
+//! by string
 //! exit: 0
 use std::error::Error
 use std::net::IpAddr
@@ -74,6 +75,45 @@ fn unused() -> Result<(), String> {
     Ok(())
 }
 
+trait Key {
+    type Of
+}
+
+impl Key for i64 {
+    type Of = String
+}
+
+trait Small {}
+
+impl Small for u8 {}
+
+trait Read<T, U> {
+    fn read(&self) -> T
+}
+
+impl<U> Read<u8, U> for Conn where U: Small {
+    fn read(&self) -> u8 {
+        println("small")
+        1
+    }
+}
+
+impl Read<(), String> for Conn {
+    fn read(&self) -> () {
+        println("by string")
+    }
+}
+
+fn read<K, X, T>(x: X, k: K) -> Result<T, String> where K: Key, X: Read<T, K::Of> {
+    Ok(x.read())
+}
+
+// What `K::Of` is stays open until the literal has a type, so both impls may fit.
+fn keyed() -> Result<(), String> {
+    read(Conn, 1)?
+    Ok(())
+}
+
 fn main() {
     // Of the two impls for arrays, the length picks one.
     let a: SocketAddr = ([127, 0, 0, 1], 80).into()
@@ -106,4 +146,5 @@ fn main() {
     println("{} {}", count(&["1", "2"]).unwrap(), count(&["x"]).is_err())
     println("{} {}", name(5), name(5u8))
     unused().unwrap()
+    keyed().unwrap()
 }

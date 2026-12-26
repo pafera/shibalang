@@ -975,6 +975,8 @@ impl Checker<'_, '_> {
             }
             bounds.push((obligation, literals));
         }
+        // Whether every bound on a literal may hold for `i32`.
+        let mut may = rustc_hash::FxHashMap::<Ty, bool>::default();
         for (obligation, literals) in &bounds {
             let never = |bound: &TraitRef, int| {
                 let Some(at) = self.solver().with_ints(bound, int) else {
@@ -988,8 +990,11 @@ impl Checker<'_, '_> {
                         Err(SelectionError::NotImplemented)
                     )
             };
-            let rest = || literals.iter().flat_map(|literal| &of[literal]);
-            if never(obligation, wide) && rest().all(|&index| !never(&bounds[index].0, small)) {
+            let mut may_be_small = |literal: &Ty| {
+                *may.entry(*literal)
+                    .or_insert_with(|| of[literal].iter().all(|&at| !never(&bounds[at].0, small)))
+            };
+            if never(obligation, wide) && literals.iter().all(&mut may_be_small) {
                 for &literal in literals {
                     self.infcx.unify(literal, tcx.int(small));
                 }
