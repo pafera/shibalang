@@ -719,6 +719,30 @@ fn bodies_lowered_on_threads_match_one_thread() {
     assert!(added > 0);
 }
 
+/// A name that a body's own item or type parameter does not have is an error on a thread too.
+#[test]
+fn threads_report_an_unknown_name_in_a_bodys_own_item() {
+    let files = sources(&[
+        (
+            &["main"],
+            "fn a() {\n    fn b<F>(f: F::Out) {}\n    struct S {}\n    S::none()\n}\n",
+        ),
+        (&["other"], "fn c() {\n    enum E { A }\n    E::B\n}\n"),
+    ]);
+    let lower = |threads| {
+        let (mut package, _) = collect(PkgId(0), files.clone());
+        let (sink, _) = resolve_on(&mut package, &files, &Roots::default(), threads);
+        let found: Vec<String> = (sink.diagnostics().iter())
+            .map(|found| format!("{} {}", found.code, found.message))
+            .collect();
+        found
+    };
+    let one = lower(1);
+    assert!(one.len() >= 2, "{one:?}");
+    assert_eq!(one, lower(4));
+    assert!(THREADED.get(), "the bodies were lowered on threads");
+}
+
 /// std files whose bodies fill their layout ranges, one left out.
 const LAID_OUT_BODIES: [(&[&str], &str); 3] = [
     (
