@@ -1,0 +1,56 @@
+//! stdout:
+//! abc a b
+//! exit: 0
+// What a trait method's `impl Trait` binds has the lifetimes of the trait.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Make<'m> {
+    fn make(&self) -> impl Give<Out = &'m str>
+}
+
+trait Pairs<'m, 'n> {
+    fn pairs(&self) -> impl Iterator<Item = (&'m str, &'n str)>
+}
+
+struct Q<'q>(&'q str)
+
+impl<'q> Give for Q<'q> {
+    type Out = &'q str
+    fn give(&self) -> &'q str {
+        self.0
+    }
+}
+
+impl<'q> Make<'q> for Q<'q> {
+    fn make(&self) -> impl Give<Out = &'q str> {
+        Q(self.0)
+    }
+}
+
+impl<'q> Pairs<'q, 'static> for Q<'q> {
+    fn pairs(&self) -> impl Iterator<Item = (&'q str, &'static str)> {
+        std::iter::once((self.0, "b"))
+    }
+}
+
+fn made<'m, T>(t: T) -> &'m str where T: Make<'m> {
+    t.make().give()
+}
+
+fn first<'m, 'n, T>(t: T) -> (&'m str, &'n str) where T: Pairs<'m, 'n> {
+    t.pairs().next().unwrap()
+}
+
+fn kept<'a>(s: &'a str) -> &'a str {
+    made(Q(s))
+}
+
+fn main() {
+    let s = "abc".to_string()
+    let a = "a".to_string()
+    let (x, y) = first(Q(&a))
+    println("{} {x} {y}", kept(&s))
+}

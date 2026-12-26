@@ -830,11 +830,25 @@ impl Folder for Erase {
 
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let ty = shiba_types::fold_ty(self, tcx, ty);
-        // An `impl Trait` is written with its lifetimes or without.
+        // An `impl Trait` is written with its lifetimes or without, a trait method's too.
+        let types = |mut substs: Substs| {
+            (substs.0).retain(|arg| matches!(arg, shiba_types::GenericArg::Ty(_)));
+            substs
+        };
         match tcx.kind(ty) {
-            TyKind::Opaque(def, index, mut substs) if substs.region(0).is_some() => {
-                (substs.0).retain(|arg| matches!(arg, shiba_types::GenericArg::Ty(_)));
-                tcx.intern(TyKind::Opaque(def, index, substs))
+            TyKind::Opaque(def, index, substs) if substs.region(0).is_some() => {
+                tcx.intern(TyKind::Opaque(def, index, types(substs)))
+            }
+            TyKind::Projection {
+                trait_,
+                substs,
+                name,
+            } if substs.region(0).is_some() && shiba_hir::opaque_assoc_method(name).is_some() => {
+                tcx.intern(TyKind::Projection {
+                    trait_,
+                    substs: types(substs),
+                    name,
+                })
             }
             _ => ty,
         }

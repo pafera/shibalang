@@ -1,0 +1,24 @@
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Make<'m> {
+    fn make(&self) -> impl Give<Out = &'m str>
+}
+
+trait Pairs<'m, 'n> {
+    fn pairs(&self) -> impl Iterator<Item = (&'m str, &'n str)>
+}
+
+fn longer<'m, T>(t: T) -> &'static str where T: Make<'m> {
+    t.make().give()
+//~ E0805 15:5
+}
+
+fn swapped<'m, 'n, T>(t: T) -> (&'n str, &'m str) where T: Pairs<'m, 'n> {
+    t.pairs().next().unwrap()
+//~ E0805 20:5
+}
+
+fn main() {}
