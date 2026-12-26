@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use crate::expand::moved;
+
 /// The edits of one pass over a file.
 #[derive(Debug, Default)]
 pub struct Edits(Vec<Edit>);
@@ -55,6 +57,26 @@ impl Edits {
             taken.add(&(edit.start..edit.end));
         }
         taken
+    }
+
+    /// The line of `text` that each line is from, once every edit is made; `None` if they
+    /// stay as they are.
+    pub fn lines(&self, text: &str) -> Option<Vec<usize>> {
+        let breaks = |text: &str| text.matches('\n').count();
+        let same = |edit: &Edit| {
+            text.get(edit.start..edit.end)
+                .is_none_or(|old| breaks(old) == breaks(&edit.text))
+        };
+        if self.0.iter().all(same) {
+            return None;
+        }
+        let mut edits = self.0.clone();
+        edits.sort_by_key(|edit| (edit.start, edit.order));
+        let spans: Vec<_> = (edits.into_iter())
+            .map(|edit| (edit.start..edit.end, edit.text))
+            .collect();
+        let lines: Vec<usize> = (1..=breaks(text) + 1).collect();
+        Some(moved(text, &lines, &spans))
     }
 
     /// Those that are not in one of `gone`.

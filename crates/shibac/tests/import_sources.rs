@@ -562,3 +562,82 @@ fn main() {
         "{found:#?}"
     );
 }
+
+/// A comparison that is one line now moves no line after it.
+#[test]
+fn lines_stay_after_a_joined_comparison() {
+    let main = r#"use std::ffi::OsStr;
+use std::path::Path;
+
+fn is(p: &Path) -> bool {
+    p.extension()
+        == Some(
+            OsStr::new("rs"),
+        )
+}
+
+fn main() {
+    println!("{} line {}", is(Path::new("a.rs")), line!());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    #[test]
+    fn walks() {
+        let mut found = 0;
+        for entry in std::fs::read_dir("src").unwrap() {
+            if entry.unwrap().path().extension()
+                == Some(OsStr::new("rs"))
+            {
+                found += 1;
+            }
+        }
+        assert_eq!((found, line!()), (1, 29));
+    }
+}
+"#;
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/src/main.rs", main),
+    ]);
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let out = dir.path().join("out");
+    let (code, _, all) = shibac(&out, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("true line 12\n"), "{all}");
+    let (code, _, all) = shibac(&out, &["test"]);
+    assert_eq!(code, 0, "{all}");
+    let port = std::fs::read_to_string(out.join("PORT.md")).expect("read");
+    assert!(
+        port.contains("(Rust 12)") || port.contains("main.rs:12"),
+        "{port}"
+    );
+}
+
+/// The place of a name in one file is not looked for in the text of another.
+#[test]
+fn files_of_any_size_are_read_together() {
+    let main = "use std::ffi::OsStr;\nuse std::path::Path;\nmod a;\n\
+                fn main() { println!(\"{}\", Path::new(\"x\").file_name() == Some(OsStr::new(\"x\"))); }\n";
+    for more in 0..12 {
+        let other = format!("pub fn f() {{}}\n//{}\n", "x".repeat(more));
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("rs/src/main.rs", main),
+            ("rs/src/a.rs", &other),
+        ]);
+        let args = ["import", "rs", "out", "--no-check", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{more}: {all}");
+    }
+}

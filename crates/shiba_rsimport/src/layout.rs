@@ -1674,8 +1674,13 @@ impl<'a> Files<'a> {
             }
             crates.crates.insert(head, dep.package.clone());
         }
+        // Each again: no span is left of the ones before the last.
+        let parsed = |text: &str, file: &Option<syn::File>| {
+            file.as_ref()
+                .and_then(|_| tree::parse(text, syn::parse_file).ok())
+        };
         for (placed, text, file) in &files {
-            if let Some(file) = file {
+            if let Some(file) = &parsed(text, file) {
                 crates.note(placed.walk, &placed.module.path, file);
                 // One in the root is seen in every file.
                 let root = placed.module.path.is_empty();
@@ -1687,8 +1692,8 @@ impl<'a> Files<'a> {
                 crates.add(file, text.parse().unwrap_or_default());
             }
         }
-        for (placed, _, file) in &files {
-            if let Some(file) = file {
+        for (placed, text, file) in &files {
+            if let Some(file) = &parsed(text, file) {
                 let trial = placed.test.is_some()
                     || turns::trial(placed.walk, &placed.module.path, &crates);
                 let found = turns::homes(file, &crates, trial);
@@ -2000,11 +2005,21 @@ impl<'a> Files<'a> {
             reads,
             (&mut edits, summary),
         );
+        let mut lines = edits.lines(&text);
         let text = edits.apply(&text).unwrap_or_else(|| {
             let why = "importer bug: two edits overlap, so names of files and crates are left";
             self.finding(rust, 0, why.to_string());
+            lines = None;
             text
         });
+        // Where a line was before the edits.
+        let old = |line: usize| {
+            let known = line.checked_sub(1).zip(lines.as_ref());
+            known
+                .and_then(|(at, lines)| lines.get(at))
+                .copied()
+                .unwrap_or(line)
+        };
         let mut here = known.here(&place);
         here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
@@ -2012,6 +2027,10 @@ impl<'a> Files<'a> {
         here.file = placed.module.out.display().to_string();
         here.lines = expand::overlaid(&self.source.join(rust))
             .map_or_else(Vec::new, |file| file.lines.clone());
+        if let Some(lines) = &lines {
+            let first = |line: usize| here.lines.get(line - 1).copied().unwrap_or(line);
+            here.lines = lines.iter().map(|line| first(*line)).collect();
+        }
         here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),
@@ -2033,11 +2052,11 @@ impl<'a> Files<'a> {
                     used.files.insert(rust.clone());
                 }
                 for (line, what) in new.findings {
-                    self.finding(rust, line, what);
+                    self.finding(rust, old(line), what);
                 }
                 for (line, what) in new.differ {
                     self.findings
-                        .push(Finding::new(Kind::Check, rust, line, what));
+                        .push(Finding::new(Kind::Check, rust, old(line), what));
                 }
                 Some(new.text)
             }
