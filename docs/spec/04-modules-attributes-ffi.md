@@ -52,6 +52,8 @@ An unknown attribute is `E0501`.
 
 **Lint levels.** Rust's `allow`, `warn`, `deny`, `forbid` and `expect` (tool lints like `clippy::x` included) are read and ignored, on an item, member or statement, or as `#![…]` above a file's first item. shiba's own lints are set in `shiba.lint` (§11.3). Another `#![…]`, or one below an item, is `E0501`.
 
+**`#![windows_subsystem = "windows"]`**, above the first item of a program's main file, makes a Windows program that opens no console window, as in Rust; `"console"` is the default. `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` does so in a release build only. What such a program prints is lost unless its output is redirected. A test program keeps its console, and other systems ignore the attribute. Of two that apply, the first counts. In another file, or with another value, it is `E0501`. A `#![cfg_attr(…)]` may set only this and lint levels.
+
 **Tests.** A test may return a `Result` (an `Err` fails it) or an `ExitCode`. `#[should_panic]` makes a `#[test]` pass only if it panics; with `expected = "text"` the panic message must contain the text. `#[ignore = "why"]` is `#[ignore]` with a reason.
 
 **`#[default]`** goes on an enum variant only (`E0501` elsewhere). `#[derive(Default)]` on an enum returns its one `#[default]` unit variant. No such variant, two, or one with fields is `E0503`.

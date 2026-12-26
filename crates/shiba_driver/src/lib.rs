@@ -1118,6 +1118,8 @@ pub struct Session {
     stats: IncrementalStats,
     /// Wall time the last link took; zero when none ran.
     link_time: std::time::Duration,
+    /// The program's main file asks for no console window on Windows.
+    no_console: bool,
     /// Leave the ASTs, HIR, types and bodies allocated when a build ends.
     skip_teardown: bool,
     /// The build read an `import` declaration's foreign input.
@@ -1701,6 +1703,7 @@ impl Session {
             recorded: None,
             stats: IncrementalStats::default(),
             link_time: std::time::Duration::ZERO,
+            no_console: false,
             skip_teardown: false,
             saw_import: false,
             foreign_import: false,
@@ -2795,6 +2798,7 @@ impl Session {
         } else {
             self.expand_fresh(&mut loaded);
         }
+        self.read_subsystem(&loaded);
         // The ASTs move out of `loaded`, which keeps only ids and hashes.
         let files: Vec<(ModulePath, ast::File)> = loaded
             .iter_mut()
@@ -3460,6 +3464,12 @@ impl Session {
         mark("c_objects (pkg-config)");
         if self.has_errors() {
             return Err(self.aborted());
+        }
+        if self.no_console
+            && kind == OutputKind::Exe
+            && shiba_link::is_windows(&self.options.target)
+        {
+            c_libs.push(shiba_link::NO_CONSOLE.to_string());
         }
         // A Windows DLL exports only what its link names, where an ELF or
         // Mach-O library exports every global: list each plain-named function
@@ -4309,6 +4319,36 @@ impl Session {
     /// The features of the dependency that holds `module`, if one does.
     fn dependency(&self, module: &ModulePath) -> Option<&Vec<String>> {
         self.dep_features.get(module.0.first()?)
+    }
+
+    /// Read `#![windows_subsystem = ".."]`, which a program's main file alone
+    /// may set. A test program keeps its console.
+    fn read_subsystem(&mut self, loaded: &[Loaded]) {
+        self.no_console = false;
+        for item in loaded {
+            let Some(attr) = item.file.attrs.first() else {
+                continue;
+            };
+            // A dependency's is checked where that package is built.
+            if self.dependency(&item.module).is_some() {
+                continue;
+            }
+            // The root module is a program's file and `src/lib.shiba`.
+            let library = self.sources.path(item.id).ends_with("src/lib.shiba");
+            if library || !item.module.0.is_empty() {
+                self.emit(Diagnostic::error(
+                    codes::E0501,
+                    attr.span,
+                    "`windows_subsystem` is for a program's main file",
+                ));
+                continue;
+            }
+            let config = self.cfg_of(&item.module);
+            let mut sink = ErrorSink::new();
+            let set = shiba_resolve::cfg::windows_subsystem(&item.file, &config, &mut sink);
+            self.sink.extend(sink.take());
+            self.no_console |= !config.test && set.as_deref() == Some("windows");
+        }
     }
 
     /// The `cfg` filter and derive expansion of a resident session: a file

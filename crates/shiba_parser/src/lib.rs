@@ -210,6 +210,7 @@ impl<'a> Parser<'a> {
     #[must_use]
     pub fn parse_file(mut self) -> File {
         let mut items = Vec::new();
+        let mut attrs = Vec::new();
         loop {
             self.skip_newlines();
             if self.at_eof() {
@@ -217,7 +218,7 @@ impl<'a> Parser<'a> {
             }
             if self.at_punct(Punct::Hash) && self.peek_n(1) == TokenKind::Punct(Punct::Not) {
                 let top = items.is_empty();
-                self.inner_attrs(top);
+                attrs.extend(self.inner_attrs(top));
                 continue;
             }
             self.parse_item_into(&mut items);
@@ -232,6 +233,7 @@ impl<'a> Parser<'a> {
             );
         }
         let file = File {
+            attrs,
             items,
             comments: std::mem::take(&mut self.comments),
             json: std::mem::take(&mut self.json),
@@ -1354,23 +1356,46 @@ impl<'a> Parser<'a> {
     }
 
     /// `#![…]` at the top of a file: Rust's lint levels are read and
-    /// ignored, as `#[allow(…)]` is; anything else is `E0501`.
-    fn inner_attrs(&mut self, top: bool) {
+    /// ignored, as `#[allow(…)]` is; `windows_subsystem` is returned, with
+    /// the `cfg_attr` around it; anything else is `E0501`.
+    fn inner_attrs(&mut self, top: bool) -> Vec<Attr> {
+        let lint = |name: &str| matches!(name, "allow" | "warn" | "deny" | "forbid" | "expect");
+        let mut kept = Vec::new();
         for attr in self.attrs_of(true) {
             let name = attr.name.name.as_str();
+            let subsystem = |arg: &&AttrArg| arg.name.name.as_str() == "windows_subsystem";
+            // What a `cfg_attr` sets follows its predicate.
+            let set = attr.args.get(1..).unwrap_or_default();
             let message = if !top {
                 format!("`#![{name}]` applies to the whole file: write it above the first item")
-            } else if matches!(name, "allow" | "warn" | "deny" | "forbid" | "expect") {
+            } else if lint(name) {
                 continue;
+            } else if name == "windows_subsystem"
+                || name == "cfg_attr"
+                    && !set.is_empty()
+                    && (set.iter()).all(|arg| subsystem(&arg) || lint(arg.name.name.as_str()))
+            {
+                let found: Vec<&AttrArg> = attr.args.iter().filter(subsystem).collect();
+                let known = found.iter().all(|arg| {
+                    matches!(&arg.value, Some(Lit::Str(value) | Lit::RawStr(value)) if value == "windows" || value == "console")
+                });
+                if known && (name == "cfg_attr" || !found.is_empty()) {
+                    if !found.is_empty() {
+                        kept.push(attr);
+                    }
+                    continue;
+                }
+                String::from("`windows_subsystem` is `\"windows\"` or `\"console\"`")
             } else {
                 format!(
                     "`#![{name}]` is not an attribute the compiler knows; a file-level \
-                     attribute may only set a lint level (`#![allow(…)]`)"
+                     attribute may only set a lint level (`#![allow(…)]`) or `windows_subsystem`"
                 )
             };
             self.sink
                 .emit(Diagnostic::error(codes::E0501, attr.span, message));
         }
+        kept
     }
 
     /// The outer (`#[…]`) or inner (`#![…]`) attributes here.

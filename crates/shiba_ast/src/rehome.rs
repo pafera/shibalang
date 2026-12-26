@@ -87,7 +87,7 @@ macro_rules! fields {
 }
 
 fields! {
-    File { items, comments, json, cfg_bang, failed_items, test_items }
+    File { attrs, items, comments, json, cfg_bang, failed_items, test_items }
     FailedItem { name, inline }
     Comment { span, text, doc }
     Item { id, span, doc, attrs, vis, kind }

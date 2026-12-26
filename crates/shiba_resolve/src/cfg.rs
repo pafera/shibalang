@@ -74,6 +74,21 @@ pub fn filter(file: &mut File, config: &Config, sink: &mut ErrorSink) {
     }
 }
 
+/// The `windows_subsystem` that `file` sets under `config`: the first, as in Rust.
+pub fn windows_subsystem(file: &File, config: &Config, sink: &mut ErrorSink) -> Option<String> {
+    let mut found = None;
+    for attr in &file.attrs {
+        if attr.name.name.as_str() == "cfg_attr" && enabled(attr, config, sink) != Some(true) {
+            continue;
+        }
+        let set = (attr.args.iter()).find(|arg| arg.name.name.as_str() == "windows_subsystem");
+        if let Some(Lit::Str(value) | Lit::RawStr(value)) = set.and_then(|arg| arg.value.as_ref()) {
+            found = found.or(Some(value.clone()));
+        }
+    }
+    found
+}
+
 /// Whether [`filter`] leaves `item` in its file.
 #[must_use]
 pub fn kept(item: &Item, config: &Config) -> bool {

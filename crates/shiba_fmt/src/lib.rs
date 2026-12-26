@@ -95,6 +95,7 @@ impl<'a> Fmt<'a> {
             .items
             .first()
             .map(|item| item.span.file)
+            .or_else(|| file.attrs.first().map(|attr| attr.span.file))
             .or_else(|| file.comments.first().map(|comment| comment.span.file))
             .unwrap_or(FileId(0));
         let mut comments: Vec<&Comment> = file.comments.iter().collect();
@@ -237,8 +238,21 @@ impl<'a> Fmt<'a> {
     // ---- file -------------------------------------------------------------
 
     fn file(&mut self, file: &File) -> Doc {
+        let mut parts = Vec::new();
+        for attr in &file.attrs {
+            parts.push(self.leading(attr.span.lo));
+            parts.push(self.file_attr(attr));
+            self.with_trailing(&mut parts, attr.span);
+            parts.push(hardline());
+        }
         let blocks = self.items(&file.items, u32::MAX);
-        let mut parts = vec![separated(blocks)];
+        if blocks.is_empty() && !parts.is_empty() {
+            return concat(parts);
+        }
+        if !parts.is_empty() {
+            parts.push(hardline());
+        }
+        parts.push(separated(blocks));
         parts.push(hardline());
         concat(parts)
     }
@@ -478,6 +492,16 @@ impl<'a> Fmt<'a> {
         }
         parts.push(text("]"));
         concat(parts)
+    }
+
+    /// `#![windows_subsystem = ".."]`, or the `#![cfg_attr(..)]` around it.
+    fn file_attr(&mut self, attr: &Attr) -> Doc {
+        let args: Vec<Doc> = attr.args.iter().map(|arg| self.attr_arg(arg)).collect();
+        if attr.name.name.as_str() == "cfg_attr" {
+            concat([text("#![cfg_attr("), join(text(", "), args), text(")]")])
+        } else {
+            concat([text("#!["), concat(args), text("]")])
+        }
     }
 
     /// One attribute argument, which may nest: `all(unix, not(test))`.
