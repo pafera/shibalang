@@ -1,0 +1,42 @@
+use std::iter::DoubleEndedIterator
+
+trait De<'d> {
+    type Out
+    fn go(&self, s: &'d str) -> Self::Out
+}
+
+trait Sub<'x, 'y>: De<'y> {}
+
+struct U
+
+impl<'x> De<'x> for U {
+    type Out = &'x str
+    fn go(&self, s: &'x str) -> &'x str {
+        s
+    }
+}
+
+impl<'x, 'y> Sub<'x, 'y> for U {}
+
+fn object<'a>(s: &'a str) -> &'static str {
+    let k: &dyn Sub<'static, 'a, Out = &'static str> = &U
+//~ E0805 22:56
+    k.go(s)
+}
+
+fn boxed<'a>(s: &'a str) -> Box<dyn Sub<'a, 'a, Out = &'static str>> {
+    Box::new(U)
+//~ E0805 28:5
+}
+
+fn each<'a>(v: &'a [String]) -> Box<dyn DoubleEndedIterator<Item = &'static String> + 'a> {
+    Box::new(v.iter())
+//~ E0805 33:5
+}
+
+fn two<'a, 'b>(s: &'a str, t: &'b str) -> impl De<'a, Out = &'b str> + De<'b, Out = &'b str> {
+    U
+//~ E0805 38:5
+}
+
+fn main() {}

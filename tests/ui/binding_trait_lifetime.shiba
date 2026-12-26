@@ -1,0 +1,56 @@
+trait De<'d> {
+    type Out
+    fn go(&self, s: &'d str) -> Self::Out
+}
+
+trait Sub<'x>: De<'x> {}
+
+// The associated type is nothing but the trait's lifetime.
+struct U
+
+impl<'x> De<'x> for U {
+    type Out = &'x str
+    fn go(&self, s: &'x str) -> &'x str {
+        s
+    }
+}
+
+impl<'x> Sub<'x> for U {}
+
+trait Mk<'m> {
+    fn mk(&self) -> impl De<'m, Out = &'static str>
+}
+
+impl<'m> Mk<'m> for U {
+    fn mk(&self) -> impl De<'m, Out = &'static str> {
+        U
+//~ E0805 26:9
+    }
+}
+
+fn own<'a>(s: &'a str) -> impl De<'a, Out = &'static str> {
+    U
+//~ E0805 32:5
+}
+
+fn through<'a>(s: &'a str) -> impl Sub<'a, Out = &'static str> {
+    U
+//~ E0805 37:5
+}
+
+fn bound<'x, T>(t: T, s: &'x str) -> &'static str where T: De<'x, Out = &'static str> {
+    t.go(s)
+}
+
+fn calls<'a>(s: &'a str) -> &'static str {
+    bound(U, s)
+//~ E0805 46:5
+}
+
+fn object<'x>(s: &'x str) -> &'static str {
+    let t: &dyn De<'x, Out = &'static str> = &U
+//~ E0805 51:46
+    t.go(s)
+}
+
+fn main() {}

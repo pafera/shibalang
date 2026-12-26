@@ -122,7 +122,10 @@ impl Build<'_, '_> {
             let mut region_args: Vec<shiba_types::Region> = Vec::new();
             for arg in &reference.substs.0 {
                 if let shiba_types::GenericArg::Region(region) = arg {
-                    region_args.push(*region);
+                    region_args.push(match region {
+                        shiba_types::Region::Erased => infer(self.fresh()),
+                        region => *region,
+                    });
                 }
             }
             if self.regions(have) || !args.is_empty() || !region_args.is_empty() {
@@ -133,6 +136,7 @@ impl Build<'_, '_> {
                 if data.parent == Some(reference.trait_) {
                     let value = if own { self.own(value) } else { value };
                     let mut list = vec![GenericArg::Ty(have)];
+                    list.extend(region_args.iter().map(|&region| GenericArg::Region(region)));
                     list.extend(args.iter().map(|&ty| GenericArg::Ty(ty)));
                     if let Some(found) = self.project(reference.trait_, &Substs(list), data.name) {
                         let found = self.normalize(found);
@@ -165,6 +169,27 @@ impl Build<'_, '_> {
                     }
                 }
                 self.satisfies(have, &refs, &bindings, false);
+                // `dyn Sub<Out = &'a str>` binds an associated type of a supertrait.
+                for &(assoc, value) in &bindings {
+                    let parent = self.ctxt.pkg().def(assoc).parent;
+                    if refs.iter().any(|own| Some(own.trait_) == parent) {
+                        continue;
+                    }
+                    for own in &refs {
+                        let bound = TraitRef {
+                            self_ty: have,
+                            ..own.clone()
+                        };
+                        let binding = shiba_typeck::Binding {
+                            bound,
+                            assoc,
+                            value,
+                        };
+                        if let Some(of) = binding.reference(self.ctxt) {
+                            self.satisfies(have, &[of], &[(assoc, value)], false);
+                        }
+                    }
+                }
             }
             (TyKind::Ref(x, m, p), TyKind::Ref(y, n, q)) => {
                 self.region(x, y, Var::Co);
