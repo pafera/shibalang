@@ -691,18 +691,6 @@ fn statements(pool: &PgPool) {
     assert_eq(many.build_query_scalar::<i64>().fetch_one(&mut conn).unwrap(), 2)
 }
 
-/// Wait until the pool has so many idle connections.
-fn until_idle(pool: &PgPool, count: usize) {
-    // Logging in takes seconds on a busy machine.
-    for _ in 0..6000 {
-        if pool.num_idle() == count {
-            return
-        }
-        time::sleep(Duration::from_millis(10))
-    }
-    panic(&format("{} idle connections, not {count}", pool.num_idle()))
-}
-
 fn settings(server: &Server) {
     let options: PgConnectOptions = server.url().parse().unwrap()
     let text = "a b\t-c\nc=d\r\x0b\x0c\\e"
@@ -764,8 +752,9 @@ fn pools(server: &Server) {
     assert(pool.is_closed())
     assert_eq(text_of(pool.acquire()), "attempted to acquire a connection on a closed pool")
     // The least is opened at once and again after a loss; the unused go.
+    // A login has this long; one that takes longer is not tried again.
     let pool = PoolOptions::new().max_connections(3).min_connections(2).idle_timeout(
-        Duration::from_millis(200),
+        Duration::from_secs(3),
     ).after_connect(
         fn(conn, _about) {
             let _ = query("SET application_name = 'hooked'").execute(conn)?
@@ -778,9 +767,20 @@ fn pools(server: &Server) {
     let all: Vec<PoolConnectionOf> = (0..3).map(fn(_) { pool.acquire().unwrap() }).collect()
     assert_eq(pool.size(), 3)
     drop(all)
-    time::sleep(Duration::from_millis(600))
-    until_idle(&pool, 2)
-    assert_eq(pool.size(), 2)
+    // Not only for a moment, between closing one and opening the next.
+    let mut settled = 0
+    for _ in 0..6000 {
+        settled = if (pool.size(), pool.num_idle()) == (2, 2) {
+            settled + 1
+        } else {
+            0
+        }
+        if settled == 5 {
+            break
+        }
+        time::sleep(Duration::from_millis(10))
+    }
+    assert_eq((settled, pool.size(), pool.num_idle()), (5, 2, 2))
     pool.close()
     // No server there: the pool goes on trying until its time is up.
     let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
