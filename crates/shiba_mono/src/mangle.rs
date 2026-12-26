@@ -77,7 +77,13 @@ pub fn vtable(package: &str, key: &str) -> String {
 
 /// The name an exported or `extern "c"` function is emitted under, if it has
 /// one of its own; a foreign static has too.
+///
+/// A test build's own `main` has none that clashes with the C runtime's.
 pub fn raw_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
+    own_name(ctxt, def).filter(|name| name != "main" || !ctxt.pkg().is_tested_main(def))
+}
+
+fn own_name(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<String> {
     let data = ctxt.pkg().def(def);
     for attr in &data.attrs {
         if attr.name.name.as_str() != "export" {

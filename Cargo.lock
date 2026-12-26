@@ -1161,6 +1161,7 @@ dependencies = [
  "shiba_driver",
  "shiba_eval",
  "shiba_fmt",
+ "shiba_hir",
  "shiba_lexer",
  "shiba_link",
  "shiba_parser",
