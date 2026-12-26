@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
 use serde::Deserialize;
 use syn::visit::{self, Visit};
 
@@ -258,7 +259,7 @@ pub fn rewrite(
     for path in &written {
         rule.path(path);
     }
-    Externs(&mut rule, false).visit_file(file);
+    Externs(&mut rule, Held::default()).visit_file(file);
 }
 
 /// Each `extern crate name as alias;`, and whether `#[macro_use]` is on it.
@@ -718,7 +719,24 @@ fn inside(path: &[String]) -> bool {
 
 /// `extern crate alloc;`, and the attributes and derives of `drop`; whether it
 /// is in an enum's variant.
-struct Externs<'a, 'b>(&'a mut Rule<'b>, bool);
+struct Externs<'a, 'b>(&'a mut Rule<'b>, Held);
+
+fn tokens(attributes: &[syn::Attribute]) -> String {
+    let all = attributes.iter().map(ToTokens::to_token_stream);
+    all.collect::<TokenStream>().to_string()
+}
+
+/// What holds the attribute at hand.
+#[derive(Default)]
+struct Held {
+    variant: bool,
+    /// `struct Id(u8);`, which is its field's JSON.
+    newtype: bool,
+    /// Whether the struct takes a name that it does not read.
+    lax: bool,
+    /// A field of such a struct with no function of its own.
+    plain: bool,
+}
 
 impl Externs<'_, '_> {
     /// The crate whose `drop` names what `path` is.
@@ -773,12 +791,33 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
         }
     }
 
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.1.newtype =
+            matches!(&item.fields, syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1);
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.1.newtype = false;
+        self.1.lax = !tokens(&item.attrs).contains("deny_unknown_fields");
+        self.visit_generics(&item.generics);
+        self.visit_fields(&item.fields);
+        self.1.lax = false;
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        let all = tokens(&field.attrs);
+        let own = ["with =", "default =", "flatten", "skip_serializing_if"];
+        self.1.plain = self.1.lax && !own.iter().any(|own| all.contains(own));
+        visit::visit_field(self, field);
+        self.1.plain = false;
+    }
+
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        self.1 = true;
+        self.1.variant = true;
         for attribute in &variant.attrs {
             self.visit_attribute(attribute);
         }
-        self.1 = false;
+        self.1.variant = false;
         self.visit_fields(&variant.fields);
     }
 
@@ -933,9 +972,25 @@ impl Externs<'_, '_> {
         let text = self.0.text;
         let mut new = Vec::new();
         let mut kept = Vec::new();
+        let has = |name: &str| list.iter().any(|option| option.path().is_ident(name));
+        let transparent = self.1.newtype && has("transparent");
         for option in &list {
+            if transparent && option.path().is_ident("transparent") {
+                continue;
+            }
+            if self.1.plain && option.path().is_ident("skip_deserializing") {
+                if !has("default") {
+                    new.push("default".to_string());
+                }
+                new.push("with = \"std::json::write_only\"".to_string());
+                continue;
+            }
+            if self.1.plain && option.path().is_ident("skip_serializing") {
+                new.push("skip_if = \"std::json::always\"".to_string());
+                continue;
+            }
             // `#[json(..)]` renames an enum's variants, not one's fields.
-            let lacks = self.1 && option.path().is_ident("rename_all");
+            let lacks = self.1.variant && option.path().is_ident("rename_all");
             let new_form = json(option, text).or_else(|| self.with(option));
             match new_form.filter(|_| !lacks) {
                 Some(option) => new.push(option),

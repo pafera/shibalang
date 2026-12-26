@@ -36,6 +36,7 @@ mod maxmind;
 mod names;
 mod oracle;
 mod paths;
+mod pins;
 mod reach;
 mod rules;
 mod rusqlite;

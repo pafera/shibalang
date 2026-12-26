@@ -54,6 +54,23 @@ fn caught_panics_kept_commands_and_boxed_streams() {
     assert!(all.starts_with(wanted), "{all}");
 }
 
+/// `main.txt` is what the Rust program printed.
+#[test]
+fn futures_that_are_given_pinned_or_change_things() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        (
+            "rs/src/main.rs",
+            include_str!("import_fixtures/waits/main.rs"),
+        ),
+    ]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted = include_str!("import_fixtures/waits/main.txt");
+    assert!(all.starts_with(wanted), "{all}");
+}
+
 /// A closure that gives a `sleep` sleeps when called, and its `.await` goes.
 #[test]
 fn a_closure_that_gives_a_sleep() {

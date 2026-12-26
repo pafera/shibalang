@@ -282,6 +282,24 @@ impl<'ast> Visit<'ast> for Bindings {
 }
 
 impl<'ast> Visit<'ast> for Json<'_> {
+    /// `serde_json::Result<T>`
+    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+        let item = self.item(&ty.path).filter(|_| ty.path.segments.len() > 1);
+        if let Some(item) = item.filter(|item| item.rest == "Result") {
+            if let Some(syn::PathArguments::AngleBracketed(given)) =
+                (ty.path.segments.last()).map(|last| &last.arguments)
+            {
+                let start = range(ty).start;
+                self.edits
+                    .replace(start..range(&given.lt_token).end, "std::result::Result<");
+                let end = range(&given.gt_token).start;
+                self.edits.before(end, format!(", {}::Error", item.head));
+                count(&mut self.out.counts, RULE, 1);
+            }
+        }
+        visit::visit_type_path(self, ty);
+    }
+
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let Some((true, head)) = self.call(call) {
             let place = range(call);

@@ -111,16 +111,7 @@ impl Views<'_> {
 
     /// Whether `value` is a `&Path` or `&OsStr`.
     fn is_view(&self, value: &Expr) -> bool {
-        match value {
-            Expr::Path(_) => self
-                .kinds
-                .declared(value)
-                .is_some_and(|ty| matches!(ty.rsplit("::").next(), Some("Path" | "OsStr"))),
-            Expr::MethodCall(call) => {
-                call.args.is_empty() && (call.method == "as_path" || call.method == "as_os_str")
-            }
-            _ => path_of(value).is_some(),
-        }
+        self.kinds.view(value, "Path") || self.kinds.view(value, "OsStr")
     }
 
     /// Whether `value` is an `OsStr` or `OsString`; `None` when nothing tells.
@@ -228,7 +219,192 @@ impl Views<'_> {
     }
 }
 
+/// The `s` of `Component::Normal(s)`.
+fn normal(pattern: &Pat) -> Option<&syn::Ident> {
+    let pattern = match pattern {
+        Pat::Guard(guarded) => &*guarded.pat,
+        _ => pattern,
+    };
+    let Pat::TupleStruct(of) = pattern else {
+        return None;
+    };
+    let mut parts = of.path.segments.iter().rev();
+    let is = parts.next()?.ident == "Normal" && parts.next()?.ident == "Component";
+    match of.elems.first() {
+        Some(Pat::Ident(name)) if is && name.subpat.is_none() => Some(&name.ident),
+        _ => None,
+    }
+}
+
+/// Each `name` that a call is given in `body`: a path's part is a `&str` here.
+fn parts(name: &syn::Ident, body: &Expr, found: &mut Vec<std::ops::Range<usize>>) {
+    struct Given<'a>(&'a syn::Ident, &'a mut Vec<std::ops::Range<usize>>);
+    impl Given<'_> {
+        fn add<'e>(&mut self, all: impl Iterator<Item = &'e Expr>) {
+            for one in all {
+                if matches!(one, Expr::Path(path) if path.path.is_ident(self.0)) {
+                    self.1.push(range(one));
+                }
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Given<'_> {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            self.add(call.args.iter());
+            visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            self.add(call.args.iter());
+            visit::visit_expr_method_call(self, call);
+        }
+    }
+    Given(name, found).visit_expr(body);
+}
+
+fn is_os_str(bound: &syn::TypeParamBound) -> bool {
+    let syn::TypeParamBound::Trait(bound) = bound else {
+        return false;
+    };
+    let Some(last) = bound.path.segments.last() else {
+        return false;
+    };
+    let syn::PathArguments::AngleBracketed(of) = &last.arguments else {
+        return false;
+    };
+    last.ident == "AsRef"
+        && matches!(of.args.first(), Some(syn::GenericArgument::Type(Type::Path(ty)))
+            if ty.path.segments.last().is_some_and(|last| last.ident == "OsStr"))
+}
+
+impl Views<'_> {
+    /// `name: impl AsRef<OsStr>`: the trait is `AsOsStr` here.
+    fn names_of(&mut self, signature: &syn::Signature, block: &syn::Block) {
+        let mut names = Vec::new();
+        let mut params = Vec::new();
+        for param in signature.generics.type_params() {
+            let rules = signature.generics.where_clause.iter();
+            let rules = rules
+                .flat_map(|rules| &rules.predicates)
+                .filter_map(|rule| match rule {
+                    syn::WherePredicate::Type(rule) => Some(rule),
+                    _ => None,
+                })
+                .filter(|rule| matches!(&rule.bounded_ty, Type::Path(ty) if ty.path.is_ident(&param.ident)));
+            let bounds = param
+                .bounds
+                .iter()
+                .chain(rules.flat_map(|rule| &rule.bounds));
+            for bound in bounds.filter(|bound| is_os_str(bound)) {
+                self.edits.replace(range(bound), "std::ffi::AsOsStr");
+                self.count();
+                params.push(param.ident.to_string());
+            }
+        }
+        for input in &signature.inputs {
+            let syn::FnArg::Typed(input) = input else {
+                continue;
+            };
+            let Pat::Ident(name) = &*input.pat else {
+                continue;
+            };
+            let mut ty = &*input.ty;
+            while let Type::Reference(inner) = ty {
+                ty = &inner.elem;
+            }
+            let is = match ty {
+                Type::ImplTrait(ty) => {
+                    let found: Vec<_> = ty.bounds.iter().filter(|bound| is_os_str(bound)).collect();
+                    for bound in &found {
+                        self.edits.replace(range(*bound), "std::ffi::AsOsStr");
+                        self.count();
+                    }
+                    !found.is_empty()
+                }
+                Type::Path(ty) => {
+                    (ty.path.get_ident()).is_some_and(|name| params.contains(&name.to_string()))
+                }
+                _ => false,
+            };
+            if is {
+                names.push(name.ident.clone());
+            }
+        }
+        struct AsRefs<'a, 'b>(&'a [syn::Ident], &'a mut Views<'b>);
+        impl<'ast> Visit<'ast> for AsRefs<'_, '_> {
+            fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+                let own = matches!(&*call.receiver, Expr::Path(path)
+                    if self.0.iter().any(|name| path.path.is_ident(name)));
+                if own && call.method == "as_ref" {
+                    self.1.edits.replace(range(&call.method), "as_os_str");
+                }
+                visit::visit_expr_method_call(self, call);
+            }
+        }
+        if !names.is_empty() {
+            AsRefs(&names, self).visit_block(block);
+        }
+    }
+
+    fn normal(&mut self, pattern: &Pat, body: &Expr) {
+        let Some(name) = normal(pattern) else {
+            return;
+        };
+        let mut found = Vec::new();
+        parts(name, body, &mut found);
+        for place in found {
+            self.edits
+                .replace(place, format!("std::ffi::OsStr::new({name})"));
+            self.count();
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for Views<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.names_of(&item.sig, &item.block);
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.names_of(&item.sig, &item.block);
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.normal(&arm.pat, &arm.body);
+        visit::visit_arm(self, arm);
+    }
+
+    fn visit_expr_binary(&mut self, both: &'ast syn::ExprBinary) {
+        // `path.file_name() == Some(OsStr::new("x"))`: here it gives text.
+        if matches!(both.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+            for (one, other) in [(&both.left, &both.right), (&both.right, &both.left)] {
+                let part = matches!(bare(one), Expr::MethodCall(call)
+                    if call.args.is_empty()
+                        && ["file_name", "extension", "file_stem"].iter().any(|name| call.method == name));
+                let (true, Expr::Call(some)) = (part, bare(other)) else {
+                    continue;
+                };
+                let (Expr::Path(path), Some(Expr::Call(made))) = (&*some.func, some.args.first())
+                else {
+                    continue;
+                };
+                let name = self.text[range(&*made.func)].replace(' ', "");
+                let new = name == "OsStr::new" || name.ends_with("::OsStr::new");
+                if let (true, true, Some(given)) =
+                    (path.path.is_ident("Some"), new, made.args.first())
+                {
+                    let (whole, given) = (range(made), range(given));
+                    self.edits.replace(whole.start..given.start, "");
+                    self.edits.replace(given.end..whole.end, "");
+                    self.count();
+                    return self.visit_expr(one);
+                }
+            }
+        }
+        visit::visit_expr_binary(self, both);
+    }
+
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         for argument in &arguments(call) {
             self.visit_expr(argument);

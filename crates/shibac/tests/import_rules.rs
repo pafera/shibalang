@@ -2268,6 +2268,108 @@ fn main() {
     );
 }
 
+/// R49 and R50: values thrown away at the end of a block, names inference needs, lengths, a
+/// panic's payload, and names of files as text.
+#[test]
+fn what_inference_needs_told_means_the_same() {
+    same(
+        r#"
+use std::any::Any;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+#[derive(Debug, Clone, Copy)]
+enum Pass { Keys, Commas, Quotes }
+impl Pass { const ALL: [Pass; 3] = [Pass::Keys, Pass::Commas, Pass::Quotes]; }
+struct Counts { all: [u32; Pass::ALL.len()] }
+fn total(all: [u32; Pass::ALL.len()]) -> u32 { all.iter().sum() }
+const LETTERS: &[u8; 4] = b"abcd";
+fn drop_two(v: &mut Vec<i32>) {
+    let mut cut = |all: &mut Vec<i32>| {
+        if let Some(at) = all.iter().rposition(|n| *n == 2) {
+            all.remove(at);
+        }
+    };
+    cut(v);
+}
+fn trim(log: &Mutex<Vec<i32>>) {
+    {
+        let mut log = log.lock().unwrap();
+        log.push(9);
+        let over = log.len().saturating_sub(2);
+        log.drain(..over);
+    }
+}
+fn lines(text: &str, crlf: bool) -> Cow<'_, str> {
+    let new = if crlf { Cow::Owned(text.replace("\n", "\r\n")) } else { Cow::Borrowed(text) };
+    new
+}
+fn note(on: bool) -> Option<Cow<'static, str>> { on.then(|| Cow::Owned(format!("on {}", 1))) }
+fn shout(why: Option<&str>, end: &str) -> Option<String> {
+    let louder = |text: &str| format!("{text}{end}");
+    let made = why.map(louder);
+    made.as_deref().map(str::to_uppercase)
+}
+fn text_of(payload: &Box<dyn Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&'static str>() { return text.to_string(); }
+    if let Some(text) = payload.downcast_ref::<String>() { return text.clone(); }
+    "?".to_string()
+}
+fn in_deps(p: &Path) -> bool { p.parent().map(|d| d.file_name() == Some(OsStr::new("deps"))).unwrap_or(false) }
+fn parts(p: &Path) -> Vec<OsString> {
+    let mut all: Vec<&OsStr> = Vec::new();
+    for part in p.components() {
+        match part {
+            Component::Normal(name) => all.push(name),
+            _ => {}
+        }
+    }
+    all.iter().map(|name| name.to_os_string()).collect()
+}
+fn wide(name: impl AsRef<OsStr>) -> usize { name.as_ref().len() }
+fn seen(last: &Mutex<Option<(u8, BTreeSet<PathBuf>)>>, p: &Path) -> bool {
+    let last = last.lock().unwrap();
+    matches!(&*last, Some((n, all)) if *n == 1 && all.contains(p))
+}
+fn below(home: Option<PathBuf>, p: &Path, a: &Path) -> PathBuf {
+    match (p.strip_prefix(a), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => p.to_path_buf(),
+    }
+}
+fn cached(all: &BTreeMap<PathBuf, i32>, p: &Path) -> Option<i32> {
+    let start = if p.ends_with("x") { p.parent()? } else { p };
+    all.get(start).copied()
+}
+fn main() {
+    let mut v = vec![1, 2, 3];
+    drop_two(&mut v);
+    let log = Mutex::new(v);
+    trim(&log);
+    println!("{:?}", log.lock().unwrap());
+    let counts = Counts { all: [1; Pass::ALL.len()] };
+    println!("{} {}", total(counts.all), LETTERS.len());
+    println!("{:?} {:?} {:?}", lines("a\nb", true), lines("a\nb", false), note(true));
+    println!("{:?}", shout(Some("a"), "!"));
+    let caught = std::panic::catch_unwind(|| { let v: Vec<i32> = Vec::new(); if v.is_empty() { panic!("no {}", 1) } });
+    if let Err(payload) = caught { println!("{}", text_of(&payload)); }
+    println!("{} {}", in_deps(Path::new("/a/deps/b")), in_deps(Path::new("/a/b")));
+    println!("{:?} {} {}", parts(Path::new("/a/b")), wide("abc"), wide(OsString::from("ab")));
+    let last = Mutex::new(Some((1, BTreeSet::from([PathBuf::from("/a")]))));
+    println!("{} {}", seen(&last, Path::new("/a")), seen(&last, Path::new("/b")));
+    println!("{}", below(Some("/h".into()), Path::new("/a/b"), Path::new("/a")).display());
+    let all = BTreeMap::from([(PathBuf::from("/a"), 5)]);
+    println!("{:?} {:?}", cached(&all, Path::new("/a/x")), cached(&all, Path::new("/c")));
+    std::env::set_var("SOME_DIR_OF_MINE", "/tmp/of");
+    let mine = std::env::var_os("SOME_DIR_OF_MINE").map(|dir| Path::new(&dir).join("x"));
+    println!("{mine:?}");
+}
+"#,
+    );
+}
+
 /// R33: labelled blocks and what else has another spelling.
 #[test]
 fn forms_with_another_spelling_mean_the_same() {

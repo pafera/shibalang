@@ -17,8 +17,8 @@ use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
     absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    guards, hashes, heaps, json, locals, maxmind, rusqlite, selects, serdes, spells, sqlx, stds,
-    tauri, threads, tracing, tree, turns, views,
+    guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects, serdes, spells, sqlx,
+    stds, tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -64,8 +64,8 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 34] = [
-        &|text, file, edits, out| spells::rewrite(text, file, &here.file, edits, out),
+    let passes: [&Pass<'_>; 35] = [
+        &|text, file, edits, out| spells::rewrite(text, file, crates, &here.file, edits, out),
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
@@ -75,6 +75,7 @@ pub fn rewrite_in(
         // What it makes is for the others to see.
         &|text, file, edits, out| locals::rewrite(text, file, crates, edits, out),
         &threads::rewrite,
+        &|text, file, edits, out| pins::rewrite(text, file, crates, edits, out),
         // A second time for one inside another.
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| selects::rewrite(text, file, crates, edits, out),
@@ -163,11 +164,18 @@ pub fn arguments(call: &syn::Macro) -> Vec<Expr> {
     if name != "matches" && name != "assert_matches" {
         return Vec::new();
     }
-    // `matches!(value, pattern)`.
+    // `matches!(value, pattern if guard)`.
     call.parse_body_with(|input: syn::parse::ParseStream| {
-        let first: Expr = input.parse()?;
+        let mut found = vec![input.parse::<Expr>()?];
+        input.parse::<Option<Token![,]>>()?;
+        // Its guard, if it has one.
+        if input.call(syn::Pat::parse_multi_with_leading_vert).is_ok()
+            && input.parse::<Option<Token![if]>>()?.is_some()
+        {
+            found.push(input.parse()?);
+        }
         input.parse::<TokenStream>()?;
-        Ok(vec![first])
+        Ok(found)
     })
     .unwrap_or_default()
 }
@@ -2597,6 +2605,18 @@ mod tests {
             (
                 "fn f(p: &PathBuf) { let r = p.strip_prefix(a).unwrap_or(p); println!(\"{}\", r.display()); }\n",
                 "fn f(p: &PathBuf) { let r = p.strip_prefix(a).map(std::path::Path::new).unwrap_or(p); println!(\"{}\", r.display()); }\n",
+            ),
+            (
+                "fn f(p: &Path) { let r = p.strip_prefix(a).unwrap_or(p); g(r) }\n",
+                "fn f(p: &Path) { let r = p.strip_prefix(a).map(std::path::Path::new).unwrap_or(p); g(r) }\n",
+            ),
+            (
+                "fn f() { g(h().strip_prefix(a).map(Path::to_path_buf)) }\n",
+                "fn f() { g(h().strip_prefix(a).map(std::path::Path::new).map(Path::to_path_buf)) }\n",
+            ),
+            (
+                "fn f() { match (p.strip_prefix(a), b) { (Ok(r), Some(b)) => g(r, b), _ => {} } }\n",
+                "fn f() { match (p.strip_prefix(a).map(std::path::Path::new).ok_or(()), b) { (Ok(r), Some(b)) => g(r, b), _ => {} } }\n",
             ),
             (
                 "fn f(p: &Path) -> bool { p.is_relative() && g() }\n",

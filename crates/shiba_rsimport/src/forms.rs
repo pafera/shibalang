@@ -131,6 +131,7 @@ pub fn patterns(
         crates,
         ids,
         failures,
+        again: BTreeSet::new(),
         kinds: Kinds::of(file, crates),
         edits,
         out,
@@ -513,6 +514,8 @@ struct Patterns<'a> {
     ids: BTreeSet<String>,
     /// What the file calls `std::io::Error`.
     failures: BTreeSet<String>,
+    /// The ends of the `strip_prefix` calls whose text is a path again.
+    again: BTreeSet<usize>,
     kinds: Kinds<'a>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
@@ -538,6 +541,21 @@ impl Patterns<'_> {
             _ => return,
         }
         count(&mut self.out.counts, RULE, 1);
+    }
+
+    /// Makes a path of what `value`, a path's `strip_prefix`, gives.
+    fn again(&mut self, value: &Expr) {
+        let end = range(value).end;
+        if self.again.insert(end) {
+            self.edits.after(end, ".map(std::path::Path::new)");
+            count(&mut self.out.counts, RULE, 1);
+        }
+    }
+
+    /// Whether `value` is a name declared as a path.
+    fn is_path(&self, value: &Expr) -> bool {
+        (self.kinds.declared(value))
+            .is_some_and(|ty| matches!(ty.rsplit("::").next(), Some("Path" | "PathBuf")))
     }
 
     /// Whether `path` is `std::io::Error::<name>`.
@@ -608,6 +626,16 @@ impl Patterns<'_> {
 
     /// Whether `value` is declared a `serde_json::Value`.
     fn is_json(&self, value: &Expr) -> bool {
+        match value {
+            Expr::Paren(inner) => return self.is_json(&inner.expr),
+            // `value["key"]`, `value.get("key")?`
+            Expr::Index(part) => return self.is_json(&part.expr),
+            Expr::Try(inner) => {
+                return matches!(&*inner.expr, Expr::MethodCall(call)
+                    if call.method == "get" && call.args.len() == 1 && self.is_json(&call.receiver));
+            }
+            _ => {}
+        }
         let Some(ty) = self.kinds.declared(value) else {
             return false;
         };
@@ -809,9 +837,7 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
                 };
                 path.statements(&block.stmts[at + 1..]);
                 if path.found {
-                    let end = range(value).end;
-                    self.edits.after(end, ".map(std::path::Path::new)");
-                    count(&mut self.out.counts, RULE, 1);
+                    self.again(value);
                 }
             }
         }
@@ -844,6 +870,15 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         if choice.arms.iter().any(|arm| is_ok_of(&arm.pat)) {
             self.result(&choice.expr);
         }
+        if let Expr::Tuple(values) = &*choice.expr {
+            for (at, value) in values.elems.iter().enumerate() {
+                if (choice.arms.iter()).any(
+                    |arm| matches!(&arm.pat, Pat::Tuple(pat) if pat.elems.get(at).is_some_and(is_ok_of)),
+                ) {
+                    self.result(value);
+                }
+            }
+        }
         visit::visit_expr_match(self, choice);
     }
 
@@ -874,9 +909,21 @@ impl<'ast> Visit<'ast> for Patterns<'_> {
         }
         // `p.strip_prefix(a).unwrap().display()`: here that is text.
         if let (Some(value), true) = (part(&call.receiver), of_paths(&call.method.to_string())) {
-            let end = range(value).end;
-            self.edits.after(end, ".map(std::path::Path::new)");
-            count(&mut self.out.counts, RULE, 1);
+            self.again(value);
+        }
+        if let (Expr::MethodCall(cut), Some(given)) = (&*call.receiver, call.args.first()) {
+            if cut.method == "strip_prefix" && cut.args.len() == 1 {
+                // `p.strip_prefix(a).unwrap_or(p)`, `p.strip_prefix(a).map(Path::to_path_buf)`.
+                let same = call.method == "unwrap_or"
+                    && self.is_path(&cut.receiver)
+                    && self.is_path(given);
+                let owned = call.method == "map"
+                    && matches!(given, Expr::Path(path) if path.path.segments.len() > 1
+                        && path.path.segments.last().is_some_and(|name| name.ident == "to_path_buf"));
+                if same || owned {
+                    self.again(&call.receiver);
+                }
+            }
         }
         self.time(call);
         if call.method == "is_relative" && !self.crates.methods.contains("is_relative") {
