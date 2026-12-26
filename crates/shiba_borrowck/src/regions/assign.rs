@@ -60,11 +60,17 @@ impl Build<'_, '_> {
                     self.sub(have, want);
                 }
             }
-            // `IntToInt` is also a cast that changes nothing, and a `&` made a raw
-            // pointer: that one needs `unsafe` to read.
             Rvalue::Cast(kind, operand, _) => {
                 let have = self.operand_ty(operand);
-                if *kind != CastKind::IntToInt || !matches!(tcx.kind(want), TyKind::Ptr(..)) {
+                // `as` between raw pointers changes any lifetime, as in Rust, but not one that
+                // a vtable is for.
+                let free = match (tcx.kind(have), tcx.kind(want)) {
+                    (TyKind::Ptr(..), TyKind::Ptr(_, to)) if *kind == CastKind::PtrToPtr => {
+                        !matches!(tcx.kind(to), TyKind::Dyn(..))
+                    }
+                    _ => false,
+                };
+                if !free {
                     self.coerce(have, want);
                 }
             }
