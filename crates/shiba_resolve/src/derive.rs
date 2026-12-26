@@ -9,7 +9,7 @@ use shiba_ast::{
     Attr, AttrArg, Bound, File, GenericParam, Ident, Item, ItemKind, Lit, Mutability, StructKind,
     Type, TypeKind, VariantKind,
 };
-use shiba_diag::{codes, Diagnostic, ErrorSink};
+use shiba_diag::{codes, Diagnostic, ErrorSink, Severity};
 use shiba_lexer::{source_name, tokenize};
 use shiba_parser::parse_file;
 use shiba_span::{FileId, Span};
@@ -640,7 +640,12 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
             let mut generated_sink = ErrorSink::new();
             let tokens = tokenize(id, &source, &mut generated_sink);
             let mut generated = parse_file(id, &source, &tokens, &mut generated_sink);
-            debug_assert!(!generated_sink.has_errors(), "derived source: {source}");
+            // The declaration has already reported a name with the wrong case.
+            debug_assert!(
+                (generated_sink.diagnostics().iter())
+                    .all(|found| found.code == codes::E0001 || found.severity != Severity::Error),
+                "derived source: {source}"
+            );
             let with: Vec<(String, Span)> = target
                 .variants
                 .iter()
