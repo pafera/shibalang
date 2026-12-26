@@ -103,18 +103,21 @@ impl Build<'_, '_> {
                     self.hidden.insert(index, hidden);
                     let bounds = self.opaque_bounds(def, index, &own);
                     // `impl Sub<Key = &'a u8>` binds an associated type of a supertrait.
-                    let supers: Vec<TraitRef> = (bounds.bindings.iter())
-                        .filter_map(|b| b.reference(self.ctxt))
-                        .filter(|sup| !bounds.traits.iter().any(|own| own.same_but_self(sup)))
+                    let bindings: Vec<(TraitRef, (DefId, Ty))> = (bounds.bindings.iter())
+                        .filter_map(|b| Some((b.reference(self.ctxt)?, (b.assoc, b.value))))
                         .collect();
-                    for bound in bounds.traits.iter().chain(&supers) {
+                    let supers = (bindings.iter().map(|(of, _)| of))
+                        .filter(|sup| !bounds.traits.iter().any(|own| own.same_but_self(sup)));
+                    for own in bounds.traits.iter().chain(supers) {
                         let bound = TraitRef {
                             self_ty: hidden,
-                            ..bound.clone()
+                            ..own.clone()
                         };
-                        let bindings: Vec<(DefId, Ty)> = (bounds.bindings.iter())
-                            .filter(|b| self.binds(&b.of(hidden), &bound))
-                            .map(|b| (b.assoc, b.value))
+                        // Lifetimes included: `De<'a> + De<'b, Out = &'b str>` says nothing
+                        // of the `Out` of `De<'a>`.
+                        let bindings: Vec<(DefId, Ty)> = (bindings.iter())
+                            .filter(|(of, _)| of.same_but_self(own))
+                            .map(|&(_, binding)| binding)
                             .collect();
                         self.satisfies(hidden, std::slice::from_ref(&bound), &bindings, true);
                     }

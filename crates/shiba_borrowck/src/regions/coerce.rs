@@ -169,6 +169,27 @@ impl Build<'_, '_> {
                     }
                 }
                 self.satisfies(have, &refs, &bindings, false);
+                // `dyn Sub<Out = &'a str>` binds an associated type of a supertrait.
+                for &(assoc, value) in &bindings {
+                    let parent = self.ctxt.pkg().def(assoc).parent;
+                    if refs.iter().any(|own| Some(own.trait_) == parent) {
+                        continue;
+                    }
+                    for own in &refs {
+                        let bound = TraitRef {
+                            self_ty: have,
+                            ..own.clone()
+                        };
+                        let binding = shiba_typeck::Binding {
+                            bound,
+                            assoc,
+                            value,
+                        };
+                        if let Some(of) = binding.reference(self.ctxt) {
+                            self.satisfies(have, &[of], &[(assoc, value)], false);
+                        }
+                    }
+                }
             }
             (TyKind::Ref(x, m, p), TyKind::Ref(y, n, q)) => {
                 self.region(x, y, Var::Co);

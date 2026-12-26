@@ -1,0 +1,64 @@
+//! stdout:
+//! ok
+//! a b
+//! x
+//! y
+//! exit: 0
+use std::iter::DoubleEndedIterator
+
+// A binding is of the bound with its lifetimes, not of each bound on that trait.
+trait De<'d> {
+    type Out
+    fn go(&self, s: &'d str) -> Self::Out
+}
+
+trait Sub<'x, 'y>: De<'y> {}
+
+struct U
+
+impl<'x> De<'x> for U {
+    type Out = &'x str
+    fn go(&self, s: &'x str) -> &'x str {
+        s
+    }
+}
+
+impl<'x, 'y> Sub<'x, 'y> for U {}
+
+fn one<'a, 'b>(s: &'a str, t: &'b str) -> impl De<'a> + De<'b, Out = &'b str> {
+    U
+}
+
+fn both<'a, 'b>(s: &'a str, t: &'b str) -> impl De<'a, Out = &'a str> + De<'b, Out = &'b str> {
+    U
+}
+
+fn above<'a, 'b>(s: &'a str, t: &'b str) -> impl Sub<'a, 'b, Out = &'b str> + De<'a> {
+    U
+}
+
+fn object<'a>(s: &'a str) -> &'a str {
+    let k: &dyn Sub<'static, 'a, Out = &'a str> = &U
+    k.go(s)
+}
+
+fn boxed<'a>(s: &'a str) -> &'a str {
+    let k: Box<dyn Sub<'_, 'a, Out = &'a str>> = Box::new(U)
+    k.go(s)
+}
+
+fn each<'a>(v: &'a [String]) -> Box<dyn DoubleEndedIterator<Item = &'a String> + 'a> {
+    Box::new(v.iter())
+}
+
+fn main() {
+    one("a", "b")
+    both("a", "b")
+    above("a", "b")
+    println("ok")
+    println("{} {}", object("a"), boxed("b"))
+    let v = vec!["x".to_string(), "y".to_string()]
+    for s in each(&v) {
+        println("{s}")
+    }
+}
