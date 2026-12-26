@@ -7,8 +7,12 @@
 use std::fs
 use std::thread
 
-/// Memory in use, in pages; 0 where the system has no such file.
+/// Memory in use, in pages; 0 where the system has no such file, and under
+/// AddressSanitizer, which holds freed blocks back.
 fn resident() -> u64 {
+    if std::env::var("SHIBA_SANITIZE").is_ok() {
+        return 0
+    }
     let Ok(text) = fs::read_to_string("/proc/self/statm") else {
         return 0
     }

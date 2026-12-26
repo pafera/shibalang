@@ -3600,10 +3600,10 @@ fn publish_to_a_github_registry_proposes_a_file() {
 }
 
 /// The packages shipped beside `shibac` answer when the public registry does
-/// not, with and without the network.
+/// not, or holds only an older version, with and without the network.
 #[cfg(unix)]
 #[test]
-fn shipped_packages_answer_for_an_unreachable_public_registry() {
+fn shipped_packages_answer_for_what_the_public_registry_lacks() {
     let install = tempfile::tempdir().expect("install");
     let shibac = install.path().join("shibac");
     crate::copy_executable(env!("CARGO_BIN_EXE_shibac"), &shibac);
@@ -3638,19 +3638,26 @@ fn shipped_packages_answer_for_an_unreachable_public_registry() {
     );
 
     let bin = tempfile::tempdir().expect("bin");
-    fs::write(bin.path().join("curl"), "#!/bin/sh\nexit 6\n").expect("curl");
-    fs::set_permissions(
-        bin.path().join("curl"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .expect("chmod");
+    let unreachable = "#!/bin/sh\nexit 6\n";
+    let older = "#!/bin/sh\ncase \"$*\" in\n  */index/left.json*) echo '{\"name\":\"left\",\"versions\":[{\"version\":\"0.0.1\",\"checksum\":\"sha256:0\"}]}' ;;\n  *) exit 22 ;;\nesac\n";
     let path = format!(
         "{}:{}",
         bin.path().display(),
         std::env::var("PATH").expect("PATH")
     );
     let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    for args in [&["check"][..], &["check", "--offline"], &["search", "left"]] {
+    for (curl, args) in [
+        (unreachable, &["check"][..]),
+        (unreachable, &["check", "--offline"]),
+        (unreachable, &["search", "left"]),
+        (older, &["check"]),
+    ] {
+        fs::write(bin.path().join("curl"), curl).expect("curl");
+        fs::set_permissions(
+            bin.path().join("curl"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .expect("chmod");
         let app = package("use left\n\nfn main() {\n    println(\"{}\", left::one())\n}\n");
         let manifest = app.path().join("shiba.toml");
         let text = fs::read_to_string(&manifest).expect("manifest");

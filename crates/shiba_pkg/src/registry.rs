@@ -857,11 +857,7 @@ pub fn install(
         let index = if offline && local(registry).is_err() {
             let mut versions = cached(registry, name);
             if let Some(shipped) = fallback(registry) {
-                for release in index_at(&shipped, name)?.versions {
-                    if !versions.iter().any(|held| held.version == release.version) {
-                        versions.push(release);
-                    }
-                }
+                add_missing(&mut versions, index_at(&shipped, name)?.versions);
             }
             if versions.is_empty() {
                 return Err(Refused::from(format!(
@@ -1039,8 +1035,8 @@ fn cached(registry: &Registry, name: &str) -> Vec<Release> {
     out
 }
 
-/// One package's index, from the registry or, when that has none, from the
-/// packages shipped beside `shibac`. `offline` asks no server.
+/// One package's index: the registry's versions, and the ones shipped beside
+/// `shibac` that it does not hold. `offline` asks no server.
 pub fn fetch_index(registry: &Registry, name: &str, offline: bool) -> Result<Index, String> {
     checked_name(name)?;
     let asked = if offline && local(registry).is_err() {
@@ -1051,12 +1047,26 @@ pub fn fetch_index(registry: &Registry, name: &str, offline: bool) -> Result<Ind
     } else {
         index_at(registry, name)
     };
-    asked.or_else(|why| {
-        fallback(registry)
-            .and_then(|shipped| index_at(&shipped, name).ok())
-            .filter(|index| !index.versions.is_empty())
-            .ok_or(why)
-    })
+    let shipped = fallback(registry)
+        .and_then(|shipped| index_at(&shipped, name).ok())
+        .filter(|index| !index.versions.is_empty());
+    match (asked, shipped) {
+        (Ok(mut index), Some(shipped)) => {
+            add_missing(&mut index.versions, shipped.versions);
+            Ok(index)
+        }
+        (Err(_), Some(shipped)) => Ok(shipped),
+        (asked, None) => asked,
+    }
+}
+
+/// Add the releases of `more` whose version `held` lacks.
+fn add_missing(held: &mut Vec<Release>, more: Vec<Release>) {
+    for release in more {
+        if !held.iter().any(|have| have.version == release.version) {
+            held.push(release);
+        }
+    }
 }
 
 fn index_at(registry: &Registry, name: &str) -> Result<Index, String> {
