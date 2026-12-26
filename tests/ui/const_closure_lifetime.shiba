@@ -1,0 +1,110 @@
+// A constant that holds a closure is of its declared type, and a promoted value of its parts'.
+struct Of<T>(T)
+
+struct Pair<A, B> { f: fn(A) -> B }
+
+fn id(s: &str) -> &str {
+    s
+}
+
+impl<'x> Of<&'x str> {
+    const O: fn(&'x str) -> &'x str = fn(s) { s }
+    const W: fn(&'x str) -> &'x str = fn(s: &'x str) -> &'x str { s }
+//~ W0008 12:39
+//~ fix: fn(s)
+    const A: [fn(&'x str) -> &'x str; 1] = [fn(s) { s }]
+    const P: (fn(&'x str) -> &'x str, u8) = (fn(s) { s }, 1)
+    const S: &'static [fn(&'x str) -> &'x str] = &[fn(s) { s }]
+}
+
+impl<'a, T> Of<(&'a str, T)> {
+    const O: fn(&'a str) -> &'a str = fn(s) { s }
+}
+
+impl<'x> Of<Of<&'x str>> {
+    const O: fn(&'x str) -> &'x str = fn(s) { s }
+    fn own(s: &str) -> &'x str {
+        (Self::O)(s)
+//~ E0805 27:9
+    }
+}
+
+fn f0<'y>(s: &'y str) -> &'static str {
+    (Of::<&'y str>::O)(s)
+//~ E0805 33:5
+}
+
+fn f1<'y>(s: &'y str) -> &'static str {
+    (Of::<&'y str>::W)(s)
+//~ E0805 38:5
+}
+
+fn f2<'y>(s: &'y str) -> &'static str {
+    (Of::<&'y str>::A[0])(s)
+//~ E0805 43:5
+}
+
+fn f3<'y>(s: &'y str) -> &'static str {
+    (Of::<&'y str>::P.0)(s)
+//~ E0805 48:5
+}
+
+fn f4<'y>(s: &'y str) -> &'static str {
+    (Of::<&'y str>::S[0])(s)
+//~ E0805 53:5
+}
+
+fn f5<'y>(s: &'y str) -> &'static str {
+    (Of::<(&'y str, u8)>::O)(s)
+//~ E0805 58:5
+}
+
+fn f6<'y>(s: &'y str) -> &'static str {
+    let f = Of::<&'y str>::O
+    f(s)
+//~ E0805 64:5
+}
+
+fn f7<'y>(s: &'y str) -> &'static str {
+    let f = &Of::<&'y str>::O
+    (*f)(s)
+//~ E0805 70:5
+}
+
+fn f8<'y>(s: &'y str) -> &'static str {
+    let a = Of::<&'y str>::A
+    (a[0])(s)
+//~ E0805 76:5
+}
+
+fn f9<'y>(s: &'y str) -> &'static str {
+    let f = &(Of::<&'y str>::O, 1)
+    (f.0)(s)
+//~ E0805 82:5
+}
+
+fn f10<'y>(s: &'y str) -> &'static str {
+    let f = &[Of::<&'y str>::O]
+    (f[0])(s)
+//~ E0805 88:5
+}
+
+fn f11<'y>(s: &'y str) -> &'static str {
+    let f = &Pair { f: Of::<&'y str>::O }
+    (f.f)(s)
+//~ E0805 94:5
+}
+
+fn f12<'y>(s: &'y str) -> &'static str {
+    let f = &Some(Of::<&'y str>::O)
+    (f.unwrap())(s)
+//~ E0805 100:5
+}
+
+fn f13<'y>(s: &'y str) -> &'static str {
+    let f: &[fn(&'y str) -> &'static str] = &[id]
+//~ E0805 105:47
+    (f[0])(s)
+}
+
+fn main() {}

@@ -382,6 +382,7 @@ impl Lowerer<'_, '_> {
                     TyKind::Dyn(..) => true,
                     _ => false,
                 },
+                TyKind::FnPtr(..) => self.holds_closure(def),
                 _ => false,
             };
             // `(Option<T>, i32)` of an impl's `T`: one value for every `T`, or no value.
@@ -426,17 +427,31 @@ impl Lowerer<'_, '_> {
 
     /// Whether the constant `def` holds a `&dyn Trait`.
     pub(super) fn holds_dyn(&self, def: DefId) -> bool {
-        fn walk(value: &ConstValue) -> bool {
-            match value {
-                ConstValue::Dyn(..) => true,
-                ConstValue::Repeat(item, _) => walk(item),
-                ConstValue::Array(items) | ConstValue::Slice(items) | ConstValue::Adt(_, items) => {
-                    items.iter().any(walk)
+        self.const_holds(def, &|value| matches!(value, ConstValue::Dyn(..)))
+    }
+
+    /// Whether the constant `def` holds a closure. The region check knows the signature of a
+    /// closure only in the function it is in, so such a value is read at the declared type.
+    pub(super) fn holds_closure(&self, def: DefId) -> bool {
+        let pkg = self.ctxt.pkg();
+        self.const_holds(
+            def,
+            &|value| matches!(value, ConstValue::Fn(id) if pkg.def(*id).kind == DefKind::Closure),
+        )
+    }
+
+    fn const_holds(&self, def: DefId, is: &dyn Fn(&ConstValue) -> bool) -> bool {
+        fn walk(value: &ConstValue, is: &dyn Fn(&ConstValue) -> bool) -> bool {
+            is(value)
+                || match value {
+                    ConstValue::Repeat(item, _) => walk(item, is),
+                    ConstValue::Array(items)
+                    | ConstValue::Slice(items)
+                    | ConstValue::Adt(_, items) => items.iter().any(|item| walk(item, is)),
+                    _ => false,
                 }
-                _ => false,
-            }
         }
-        shiba_typeck::eval_const(self.ctxt, def).is_ok_and(|value| walk(&value))
+        shiba_typeck::eval_const(self.ctxt, def).is_ok_and(|value| walk(&value, is))
     }
 
     /// A `const` array is reached through the address of its read-only copy.

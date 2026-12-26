@@ -614,11 +614,8 @@ impl Checker<'_, '_> {
         if self.ctxt.pkg().def(id).kind == DefKind::ExternFn {
             return None;
         }
-        let sig = self.ctxt.fn_sig(id).filter(|sig| !sig.is_unsafe)?;
-        let tcx = self.tcx();
-        let inputs = sig.inputs.iter().map(|&ty| substs.subst(tcx, ty)).collect();
-        let output = substs.subst(tcx, sig.output);
-        let pointer = tcx.intern(TyKind::FnPtr(inputs, output));
+        let sig = (self.ctxt.fn_sig(id)).filter(|sig| !sig.is_unsafe)?.clone();
+        let pointer = self.reified(id, &substs, &sig);
         Some(self.normalize(pointer))
     }
 

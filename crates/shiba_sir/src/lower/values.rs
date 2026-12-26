@@ -529,7 +529,8 @@ impl Lowerer<'_, '_> {
         // A tuple, struct, enum or slice constant in a mutable place: a copy.
         if let Res::Def(def) = res {
             let array = matches!(self.tcx().kind(self.ty_of(expr)), TyKind::Array(..));
-            if (!array || self.holds_dyn(*def)) && self.const_data(*def) {
+            let in_place = !array || self.holds_dyn(*def) || self.holds_closure(*def);
+            if in_place && self.const_data(*def) {
                 let place = self.const_data_place(*def, expr);
                 self.assign(dest, Rvalue::Use(Operand::Copy(place)));
                 return;

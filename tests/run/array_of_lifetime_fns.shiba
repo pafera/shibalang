@@ -1,0 +1,44 @@
+//! stdout:
+//! abc abc abc
+//! abc abc 3
+//! exit: 0
+// Functions with a named lifetime join as a `fn` pointer that takes any lifetime.
+fn a<'y>(s: &'y str) -> &'y str {
+    s
+}
+
+fn b<'z>(s: &'z str) -> &'z str {
+    s
+}
+
+fn c(s: &str) -> &str {
+    s
+}
+
+fn pick(n: i32) -> usize {
+    let s = "abc".to_string()
+    let f = match n {
+        0 => a
+        1 => b
+        2 => a
+        _ => c
+    }
+    f(&s).len()
+}
+
+fn main() {
+    let s = "abc".to_string()
+    let all = [a, b, c]
+    println("{} {} {}", (all[0])(&s), (all[1])(&s), (all[2])(&s))
+    let f = if s.is_empty() {
+        a
+    } else if s.len() > 5 {
+        b
+    } else {
+        c
+    }
+    for g in [c, a, b, f].iter().take(2) {
+        print("{} ", g(&s))
+    }
+    println("{}", pick(1))
+}

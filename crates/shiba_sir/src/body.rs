@@ -77,6 +77,8 @@ pub struct Promoted {
     /// The constant of an impl this is a copy of, and what it is read at: the region check
     /// ties the lifetimes in `ty` by it.
     pub read: Option<(DefId, Substs)>,
+    /// A local with the same value, whose type ties the lifetimes in `ty`.
+    pub like: Option<Local>,
 }
 
 /// One place a panic drops: when `flag` is set and `unless` is not.

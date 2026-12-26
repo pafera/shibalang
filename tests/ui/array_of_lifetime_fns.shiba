@@ -1,0 +1,16 @@
+// The joined pointer still ties its result to its argument.
+fn a<'y>(s: &'y str) -> &'y str {
+    s
+}
+
+fn b<'z>(s: &'z str) -> &'z str {
+    s
+}
+
+fn leak<'x, 'y>(s: &'y str, t: &'x str) -> &'x str {
+    let all = [a, b, a]
+    (all[2])(s)
+//~ E0805 12:5
+}
+
+fn main() {}

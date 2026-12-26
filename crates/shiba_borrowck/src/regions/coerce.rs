@@ -419,7 +419,14 @@ impl Build<'_, '_> {
                     self.const_data_ty(*def, substs, constant.ty)
                 }
                 ConstKind::Promoted(index) => {
-                    match self.body.promoted[*index as usize].read.clone() {
+                    let promoted = &self.body.promoted[*index as usize];
+                    if let (Some(like), TyKind::Ptr(m, _)) =
+                        (promoted.like, self.tcx().kind(constant.ty))
+                    {
+                        let ty = self.place_ty(&Place::new(like));
+                        return self.tcx().intern(TyKind::Ptr(m, ty));
+                    }
+                    match promoted.read.clone() {
                         Some((def, substs)) if names_regions(&substs) => {
                             self.const_data_ty(def, &substs, constant.ty)
                         }

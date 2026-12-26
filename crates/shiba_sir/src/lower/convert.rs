@@ -428,8 +428,38 @@ impl Lowerer<'_, '_> {
                 let value =
                     shiba_typeck::eval_expr(self.ctxt, (self.hir_owner, self.results), inner, ty)
                         .ok()?;
-                Some(self.promoted_place(ty, value, None))
+                // The value says how its lifetimes relate: `&[Of::<&'y str>::O]`.
+                let like = self.ties_regions(ty).then(|| self.temp(ty));
+                if let Some(like) = like {
+                    self.expr_into(inner, Place::new(like));
+                }
+                let place = self.promoted_place(ty, value, None);
+                if let Some(promoted) = self.body.promoted.last_mut() {
+                    promoted.like = like;
+                }
+                Some(place)
             }
+        }
+    }
+
+    /// Whether a value of type `ty` can hold a `fn` whose lifetimes depend on each other. The
+    /// data of a constant is `'static`, so that those of a plain reference are free.
+    fn ties_regions(&self, ty: Ty) -> bool {
+        match self.tcx().kind(ty) {
+            TyKind::Ref(_, _, inner) | TyKind::Array(inner, _) | TyKind::Slice(inner) => {
+                self.ties_regions(inner)
+            }
+            TyKind::Tuple(items) => items.iter().any(|&item| self.ties_regions(item)),
+            _ => self.names_region(ty),
+        }
+    }
+
+    fn names_region(&self, ty: Ty) -> bool {
+        let tcx = self.tcx();
+        match tcx.kind(ty) {
+            TyKind::Ref(..) | TyKind::Dyn(..) | TyKind::Closure(..) | TyKind::Opaque(..) => true,
+            TyKind::Adt(def, _) if !self.ctxt.generics_of(def).lifetimes.is_empty() => true,
+            _ => ty.walk(tcx).any(|part| self.names_region(part)),
         }
     }
 
@@ -460,7 +490,12 @@ impl Lowerer<'_, '_> {
         read: Option<(DefId, Substs)>,
     ) -> Place {
         let index = self.body.promoted.len() as u32;
-        self.body.promoted.push(Promoted { ty, value, read });
+        self.body.promoted.push(Promoted {
+            ty,
+            value,
+            read,
+            like: None,
+        });
         let ptr = self.tcx().intern(TyKind::Ptr(Mutability::Not, ty));
         let local = self.temp(ptr);
         let address = Operand::Const(Const {
