@@ -40,6 +40,8 @@ pub struct Context {
     pub bin: RefCell<Option<shiba_pkg::BinTarget>>,
     /// A check also records each own body's digest (`fix`).
     pub digests: std::cell::Cell<bool>,
+    /// Ask the check where each name is defined.
+    pub names: std::cell::Cell<bool>,
     /// Whether this command has already synced `shiba.lock`. `check`
     /// runs a plain pass and then a `cfg(test)` one, and the second must not
     /// hash every path dependency again.
@@ -266,6 +268,7 @@ impl Context {
             script: None,
             bin: RefCell::new(None),
             digests: std::cell::Cell::new(false),
+            names: std::cell::Cell::new(false),
             synced: std::cell::Cell::new(false),
             parses: RefCell::new(None),
             filtered: std::cell::Cell::new(false),
@@ -405,6 +408,7 @@ impl Context {
             script: self.script.clone(),
             bin: RefCell::new(bin),
             digests: std::cell::Cell::new(self.digests.get()),
+            names: std::cell::Cell::new(self.names.get()),
             synced: std::cell::Cell::new(self.synced.get()),
             parses: RefCell::new(self.parses.borrow().clone()),
             filtered: std::cell::Cell::new(self.filtered.get()),
@@ -892,6 +896,9 @@ impl Context {
         if self.digests.get() {
             session.want_digests();
         }
+        if self.names.get() {
+            session.enable_index();
+        }
         shiba_driver::mark("session (manifest read)");
         let mut report = Report::new();
         // The eta's history sits beside the incremental manifest.
@@ -949,6 +956,9 @@ impl Context {
         report.replayed = session.replayed_warnings();
         report.sources = session.sources().clone();
         report.digests = session.take_digests();
+        report.names = (session.index().iter())
+            .filter_map(|entry| Some((entry.span, entry.def?)))
+            .collect();
         // A replay has no text, so the record's answer stands in for it.
         report.test_code = session.incremental_stats().test_code;
         shiba_driver::mark("report copy");

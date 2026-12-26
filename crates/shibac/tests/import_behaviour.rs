@@ -245,3 +245,90 @@ fn a_second_tls_provider() {
     );
     assert_eq!(lines(&found, "second `install_default`"), [2], "{found:#?}");
 }
+
+/// The check of the new code knows which calls are of an `async` function.
+#[test]
+fn a_guess_by_name_is_settled_by_the_check() {
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+               [dependencies]\ntokio = { version = \"1\", features = [\"full\"] }\n";
+    let main = "use std::collections::HashMap;
+
+mod store;
+
+#[tokio::main]
+async fn main() {
+    let store = store::Store::new().await;
+    println!(\"{}\", store.get(1).await);
+}
+
+fn quiet(rows: &HashMap<String, i64>) -> usize {
+    let mut all = Vec::new();
+    all.push(rows.get(\"a\").copied());
+    all.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_is_waited_for() {
+        let mut seen = Vec::new();
+        seen.push(store::Store::new().await.len().await);
+        assert_eq!(quiet(&HashMap::new()), seen.len());
+    }
+}
+";
+    let store = "pub struct Store;
+
+impl Store {
+    pub async fn new() -> Store {
+        Store
+    }
+    pub async fn get(&self, at: i64) -> i64 {
+        at
+    }
+    pub async fn len(&self) -> usize {
+        0
+    }
+    pub async fn push(&self, _at: i64) {}
+}
+";
+    let dir = tree(&[
+        ("rs/Cargo.toml", app),
+        ("rs/src/main.rs", main),
+        ("rs/src/store.rs", store),
+    ]);
+    let guessed = |json: &serde_json::Value| {
+        lines(&findings(&json["data"]), "if this is the project's `async`")
+    };
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "raw", "--no-check", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(!guessed(&json).is_empty(), "{json:#}");
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{json:#}");
+    assert!(guessed(&json).is_empty(), "{json:#}");
+}
+
+/// An error that only test code has is found, and said to be there.
+#[test]
+fn test_code_is_checked_too() {
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let lib = "pub fn one() -> i64 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        assert_eq!(super::one(), missing());
+    }
+}
+";
+    let dir = tree(&[("rs/Cargo.toml", app), ("rs/src/lib.rs", lib)]);
+    let (_, files) = crate::import::import(&dir);
+    let port = &files["PORT.md"];
+    assert!(port.contains("1, all in test code"), "{port}");
+}

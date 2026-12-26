@@ -15,6 +15,7 @@ use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
 use crate::cli::Globals;
 use crate::context::Context;
 use crate::report::Report;
+use crate::settle::{self, Calls};
 use crate::{commands, tools};
 
 /// `PORT.md` is read whole by a model before it starts.
@@ -47,6 +48,9 @@ pub struct Checked {
     pub fixes: u64,
     /// Why there is no answer.
     pub failed: Option<String>,
+    /// How many of the errors are in test code, if it was checked too.
+    pub in_tests: Option<usize>,
+    pub calls: Calls,
 }
 
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
@@ -83,11 +87,10 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
                 let Some(package) = imported.packages.get(at) else {
                     return;
                 };
-                let root = dest.join(&package.dir);
                 // Of its own: two threads may not build one dependency's script.
                 let mut own = own.clone();
                 own.target_dir = Some(target.join(at.to_string()));
-                let mut checked = guarded(&|| check_one(dest, &root, &own));
+                let mut checked = guarded(&|| check_one(dest, imported, package, &own));
                 checked.fixes = fixes[at].fixes;
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -143,8 +146,8 @@ fn fixed(root: &Path, globals: &Globals) -> Checked {
     }
 }
 
-fn check_one(dest: &Path, root: &Path, globals: &Globals) -> Checked {
-    let ctx = match Context::load_at(globals.clone(), root.to_path_buf()) {
+fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Globals) -> Checked {
+    let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
         Ok(ctx) => ctx,
         Err(report) => return first_message(report),
     };
@@ -152,16 +155,29 @@ fn check_one(dest: &Path, root: &Path, globals: &Globals) -> Checked {
         Ok(programs) => programs,
         Err(report) => return first_message(report),
     };
+    ctx.names.set(true);
     let mut out = Checked::default();
     let mut all = BTreeSet::new();
     let several = programs.len() > 1;
-    for program in programs {
+    let has_tests = (package.sources.iter()).any(|source| {
+        std::fs::read_to_string(dest.join(&source.out))
+            .is_ok_and(|text| shiba_driver::holds_test_code(&text))
+    });
+    *ctx.parses.borrow_mut() = has_tests.then(shiba_driver::ParseCache::new);
+    for program in programs.iter().cloned() {
         let name = program.as_ref().map_or_else(
             || ctx.root_package().manifest.package.name.clone(),
             |bin| bin.name.clone(),
         );
         *ctx.bin.borrow_mut() = program;
         let report = ctx.compile(Emit::Check);
+        settle::calls(
+            dest,
+            ctx.std_path.as_deref(),
+            imported,
+            &report,
+            &mut out.calls,
+        );
         let found = problems(dest, &ctx, &report);
         let mut count = Ok(found.len());
         if found.is_empty() && report.has_errors() {
@@ -185,9 +201,31 @@ fn check_one(dest: &Path, root: &Path, globals: &Globals) -> Checked {
     if out.programs.iter().all(|(_, count)| count.is_err()) {
         out.failed = (out.programs.first()).and_then(|(_, count)| count.clone().err());
     }
+    let clean = all.is_empty() && out.programs.iter().all(|(_, count)| count.is_ok());
     if !several {
         out.programs.clear();
     }
+    if clean && has_tests {
+        out.calls.clear();
+        let mut known = true;
+        for program in programs {
+            *ctx.bin.borrow_mut() = program;
+            let report = ctx.check_tests(0, false);
+            // It has every call the check before has.
+            settle::calls(
+                dest,
+                ctx.std_path.as_deref(),
+                imported,
+                &report,
+                &mut out.calls,
+            );
+            let found = problems(dest, &ctx, &report);
+            known &= !found.is_empty() || !report.has_errors();
+            all.extend(found);
+        }
+        out.in_tests = known.then_some(all.len());
+    }
+    *ctx.parses.borrow_mut() = None;
     out.errors = all.into_iter().collect();
     out
 }
@@ -759,6 +797,9 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
                     });
                     let _ = write!(text, " ({})", each.collect::<Vec<_>>().join(", "));
                 }
+                if checked.in_tests.is_some_and(|some| some > 0) {
+                    text.push_str(", all in test code");
+                }
                 if let Some(why) = &checked.failed {
                     text = format!("not known: {}", code(why, 200).replace('|', "\\|"));
                 }
@@ -777,9 +818,9 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
     }
     Section {
         title: "State",
-        intro: "`shibac check --no-tests --error-limit 0` in a package's directory shows its \
-                errors; with several programs it stops at the first that fails. Test code was \
-                not checked."
+        intro: "`shibac check --error-limit 0` in a package's directory shows its errors; with \
+                several programs it stops at the first that fails. Test code is checked once \
+                the other code has no errors."
             .to_string(),
         lines,
         limit: 2560,
@@ -830,7 +871,8 @@ impl<'a> Places<'a> {
         Some((source, self.place(source, found)))
     }
 
-    fn place(&self, source: &Source, found: &Finding) -> Option<usize> {
+    /// The lines of the function `found` is in, from 0.
+    fn range(&self, source: &Source, found: &Finding) -> Option<std::ops::Range<usize>> {
         let within = found.within.as_ref()?;
         let (lines, holds) = self.texts.get(source.out.as_path())?;
         let starts = lines.iter().enumerate().filter(|(_, line)| {
@@ -856,6 +898,20 @@ impl<'a> Places<'a> {
         let end = (lines[start + 1..].iter())
             .position(|line| line.trim_start().starts_with('}') && indent(line) <= depth)
             .map_or(lines.len(), |rows| start + 1 + rows);
+        Some(start..end)
+    }
+
+    /// The lines of the function `found` is in, and how many come before.
+    pub fn function(&self, source: &Source, found: &Finding) -> Option<(&[String], usize)> {
+        let lines = self.range(source, found)?;
+        let (texts, _) = self.texts.get(source.out.as_path())?;
+        Some((&texts[lines.clone()], lines.start))
+    }
+
+    fn place(&self, source: &Source, found: &Finding) -> Option<usize> {
+        let within = found.within.as_ref()?;
+        let (lines, _) = self.texts.get(source.out.as_path())?;
+        let std::ops::Range { start, end } = self.range(source, found)?;
         let wanted = shiba_rsimport::words(&within.code);
         // Most of the words, then fewest others.
         let score = |at: usize| {
@@ -1322,9 +1378,7 @@ fn tests(imported: &Imported) -> Section {
         .filter(|package| package.tests > 0)
         .map(|package| format!("`{}` {}", dir_name(package), package.tests))
         .collect();
-    let first = "- When no package has an error: `shibac check`, which then checks test code \
-                 too, and `shibac test`."
-        .to_string();
+    let first = "- When no package has an error: `shibac test`.".to_string();
     let counts = with.chunks(6).enumerate().map(|(at, some)| {
         let title = if at == 0 { "Tests: " } else { "" };
         format!("- {title}{}", some.join(", "))

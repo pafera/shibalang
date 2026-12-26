@@ -28,6 +28,7 @@ mod lsp;
 mod port;
 mod primer;
 mod report;
+mod settle;
 mod sizes;
 mod target_lock;
 mod targets;

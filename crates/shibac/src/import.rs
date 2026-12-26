@@ -14,6 +14,7 @@ use crate::cli::Globals;
 use crate::context::default_std;
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
+use crate::settle;
 
 /// `shibac import`.
 pub fn import(
@@ -72,6 +73,7 @@ pub fn import(
     }
     // A compiler crash from here on leaves a whole project.
     let checked = port::check(&dest, &imported, globals, fix);
+    settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std) {
         return Report::internal(why.text);
     }

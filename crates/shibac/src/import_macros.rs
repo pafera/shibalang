@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::Command;
 
 use shiba_rsimport::{Asked, MacroCrate, Written};
@@ -48,7 +48,13 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
     };
 
     // A crate can call its own macros as functions, and only there.
-    let lib = given.lib.strip_prefix(given.dir).unwrap_or(given.lib);
+    // Only the copy may be written to.
+    let lib = (given.lib.strip_prefix(given.dir).ok())
+        .filter(|lib| {
+            lib.components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        })
+        .ok_or_else(|| format!("`{}` is not in the crate's directory", given.lib.display()))?;
     let lib = at.join("macros").join(lib);
     let mut text = fs::read_to_string(&lib).map_err(|why| show(&lib, why))?;
     let _ = write!(

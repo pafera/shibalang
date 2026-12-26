@@ -2018,7 +2018,6 @@ impl Session {
     /// std is trusted, so the bodies no program uses need no check.
     fn lazy_std(&self) -> bool {
         !self.check_std
-            && self.index.is_none()
             && !self.options.tolerant
             && !matches!(self.options.emit, Emit::Ast | Emit::Sir)
     }

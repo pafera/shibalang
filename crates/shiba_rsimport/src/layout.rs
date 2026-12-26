@@ -214,6 +214,35 @@ pub fn words(line: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The names of the calls that `text`, of Rust, waits for: `f` of `f::<T>(x).await`.
+#[must_use]
+pub fn awaited(text: &str) -> Vec<String> {
+    // The start of the pair that ends `text`.
+    let opening = |text: &str, open: char, close: char| {
+        let mut depth = 0;
+        text.char_indices().rev().find_map(|(at, ch)| {
+            depth += i32::from(ch == close) - i32::from(ch == open);
+            (depth == 0).then_some(at)
+        })
+    };
+    let name = |before: &str| {
+        let before = before.trim_end();
+        if !before.ends_with(')') {
+            return None;
+        }
+        let mut head = &before[..opening(before, '(', ')')?];
+        if head.ends_with('>') {
+            head = head[..opening(head, '<', '>')?].strip_suffix("::")?;
+        }
+        let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let name = &head[head.trim_end_matches(is_name).len()..];
+        (!name.is_empty()).then(|| name.to_string())
+    };
+    (text.match_indices(".await"))
+        .filter_map(|(at, _)| name(&text[..at]))
+        .collect()
+}
+
 /// Note the function each finding is in.
 fn within(source: &Path, findings: &mut [Finding]) {
     struct Functions(Vec<(String, std::ops::RangeInclusive<usize>)>);
@@ -238,6 +267,7 @@ fn within(source: &Path, findings: &mut [Finding]) {
         }
     }
     let mut files: HashMap<PathBuf, (String, Functions)> = HashMap::new();
+    let mut waits: HashMap<(PathBuf, usize), Vec<String>> = HashMap::new();
     for found in findings.iter_mut().filter(|found| found.line > 0) {
         let (text, functions) = files.entry(found.file.clone()).or_insert_with(|| {
             let mut functions = Functions(Vec::new());
@@ -252,9 +282,13 @@ fn within(source: &Path, findings: &mut [Finding]) {
             let name = &functions.0[at].0;
             let code = |line: usize| text.lines().nth(line - 1).unwrap_or("").trim();
             let own = words(code(found.line));
-            let start = *functions.0[at].1.start();
+            let (start, end) = functions.0[at].1.clone().into_inner();
+            let rows = || (text.lines().skip(start - 1).take(end + 1 - start)).collect::<Vec<_>>();
             Within {
                 name: name.clone(),
+                awaited: (waits.entry((found.file.clone(), at)))
+                    .or_insert_with(|| awaited(&rows().join("\n")))
+                    .clone(),
                 same: (start..found.line)
                     .filter(|line| words(code(*line)) == own)
                     .count(),
@@ -1677,7 +1711,13 @@ impl<'a> Files<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::package_name;
+    use super::{awaited, package_name};
+
+    #[test]
+    fn calls_that_are_awaited() {
+        let text = "f(a(1), b()).await?.len() + x.g::<Vec<u8>>(c)\n    .await + d.await";
+        assert_eq!(awaited(text), ["f", "g"]);
+    }
 
     #[test]
     fn package_names_are_ones_the_manifest_accepts() {

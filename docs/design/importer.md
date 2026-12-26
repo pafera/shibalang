@@ -74,7 +74,7 @@ The importer copies the files a crate root reaches and the assets named by a lit
 | `oracle.rs` | checks that Rust and shiba read the same statements |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -162,7 +162,7 @@ R26 and R27 follow each call to where it is defined, through the modules, `use` 
 
 ### 5.5 Format and check
 
-Each file that parses is formatted. If formatting would change the syntax tree, the unformatted text is kept. Then each package is checked. Test code is converted but not checked, because `PORT.md` leaves the tests for last.
+Each file that parses is formatted. If formatting would change the syntax tree, the unformatted text is kept. Then each package is checked. Test code is checked once the other code of the package has no errors. The importer guesses by name whether a call is one of an `async` function when it does not know a type; `settle.rs` in `shibac` asks the check which function each call reaches, and drops or confirms these findings.
 
 ### 5.6 `PORT.md`
 

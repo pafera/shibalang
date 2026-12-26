@@ -53,10 +53,11 @@ mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use cargo::Unmapped;
 pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
-pub use layout::words;
+pub use layout::{awaited, words};
 
 /// What the caller asks for.
 #[derive(Debug, Default)]
@@ -80,6 +81,8 @@ pub struct Imported {
     /// Methods the project gives to types it does not define: a finding each,
     /// if that type has a method of that name in shiba.
     pub extensions: Vec<Extension>,
+    /// The names of the `async` functions in each shiba file, as in Rust.
+    pub asyncs: BTreeMap<PathBuf, BTreeSet<String>>,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -186,6 +189,8 @@ pub struct Within {
     pub same: usize,
     /// The Rust line itself.
     pub code: String,
+    /// The names of the calls that the function awaits.
+    pub awaited: Vec<String>,
 }
 
 impl Finding {
@@ -232,6 +237,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     );
     let _overlay = expand::Overlay::new(expanded);
     let mut imported = layout::build(source, &project, options, findings)?;
+    imported.asyncs = asyncs(source, &imported.packages);
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
@@ -246,4 +252,26 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         .map(|extension| &mut extension.finding)
         .for_each(line);
     Ok(imported)
+}
+
+/// The `async` functions by shiba file. One in a comment is one too many, which does no harm.
+fn asyncs(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<String>> {
+    let mut found: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for file in packages.iter().flat_map(|package| &package.sources) {
+        let text = tree::read(source, &file.rust).unwrap_or_default();
+        let names = found.entry(file.out.clone()).or_default();
+        for (at, _) in text.match_indices("async") {
+            let mut words = text[at..].split_whitespace().skip(1);
+            let name = words
+                .find(|word| !matches!(*word, "unsafe" | "extern" | "\"C\""))
+                .filter(|word| *word == "fn")
+                .and_then(|_| words.next());
+            if let Some(name) = name {
+                let end = name.find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#'));
+                let name = &name[..end.unwrap_or(name.len())];
+                names.insert(name.trim_start_matches("r#").to_string());
+            }
+        }
+    }
+    found
 }
