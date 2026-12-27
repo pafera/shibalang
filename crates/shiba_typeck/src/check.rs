@@ -1015,9 +1015,10 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
     fn new(ctxt: &'a GlobalCtxt<'pkg>, owner: DefId, sink: &'a mut ErrorSink) -> Checker<'a, 'pkg> {
         let tcx = ctxt.tcx();
         let infcx = InferCtxt::new(tcx);
-        let ret_ty = ctxt
-            .fn_sig(owner)
-            .map_or_else(|| tcx.unit(), |sig| sig.output);
+        let sig = ctxt.fn_sig(owner);
+        // The body of an `unsafe fn` is unsafe code.
+        let unsafe_depth = u32::from(sig.is_some_and(|sig| sig.is_unsafe));
+        let ret_ty = sig.map_or_else(|| tcx.unit(), |sig| sig.output);
         let self_ty = receiver_ty(ctxt, owner);
         let local_ty = vec![tcx.error(); ctxt.pkg().body(owner).locals.len()];
         Checker {
@@ -1033,7 +1034,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             ret_ty,
             self_ty,
             self_local: ctxt.pkg().body(owner).local_named(Symbol::intern("self")),
-            unsafe_depth: 0,
+            unsafe_depth,
             breaks: Vec::new(),
             param_env: param_env(ctxt, owner),
             bindings: body_bindings(ctxt, owner),

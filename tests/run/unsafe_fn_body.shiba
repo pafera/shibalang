@@ -1,0 +1,35 @@
+//! stdout:
+//! 7 14
+//! exit: 0
+// The body of an `unsafe fn` is unsafe code, and so is a closure in it.
+struct Cell(*mut i64)
+
+impl Cell {
+    unsafe fn add(&self, more: i64) -> i64 {
+        *self.0 += more
+        *self.0
+    }
+}
+
+unsafe fn read(p: *const i64) -> i64 {
+    *p
+}
+
+unsafe fn twice(p: *const i64) -> i64 {
+    let get = fn() { *p + read(p) }
+    get()
+}
+
+fn main() {
+    let mut x = 5
+    let cell = Cell(&mut x)
+    println(
+        "{} {}",
+        unsafe {
+            cell.add(2)
+        },
+        unsafe {
+            twice(cell.0)
+        },
+    )
+}

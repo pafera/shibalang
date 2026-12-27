@@ -1,0 +1,13 @@
+// A function inside an `unsafe fn` is not unsafe itself.
+unsafe fn outer(p: *const i64) -> i64 {
+    fn inner(p: *const i64) -> i64 {
+        *p
+//~ E0719 4:9
+    }
+    inner(p) + *p
+}
+
+fn main() {
+    let x = 5
+    println("{}", unsafe { outer(&x) })
+}
