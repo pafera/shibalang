@@ -42,7 +42,7 @@ Closed set:
 
 An unknown attribute is `E0501`.
 
-**`cfg`.** A `#[cfg(...)]` predicate is `test`, `debug_assertions`, `panic = "..."`, `target_os = "..."`, `target_arch = "..."`, `target_pointer_width = "64"` or `"32"`, `feature = "..."`, or a combination of them with `all(...)`, `any(...)` and `not(...)`. `unix`, `windows` and `target_family = "…"` (`unix`, `windows`, `wasm`) follow `target_os`. An unknown predicate is `E0506`.
+**`cfg`.** A `#[cfg(...)]` predicate is `test`, `debug_assertions`, `panic = "..."`, `target_os = "..."`, `target_arch = "..."`, `target_pointer_width = "64"` or `"32"`, `feature = "..."`, or a combination of them with `all(...)`, `any(...)` and `not(...)`. `unix`, `windows` and `target_family = "…"` (`unix`, `windows`, `wasm`) follow `target_os`. `target_env` is `"gnu"`, `"musl"`, `"msvc"`, `"p1"` (wasm32-wasip1) or `""` (macOS), as in Rust. An unknown predicate is `E0506`.
 
 - `feature = "x"` is true when the package has its feature `x` on (§12.2).
 - A false `#[cfg]` drops the item, impl member, field, enum variant, match arm or statement before name resolution, so the names it would define do not exist.

@@ -176,7 +176,7 @@ A package is named by its own name (`shibac api http::v2`). It is a dependency o
 - `shibac run --target wasm32-wasip1 [-- args]` needs `node`. It writes `wasi_run.mjs` beside the module and runs `node --no-warnings wasi_run.mjs <pkg>.wasm args…`. `$SHIBA_NODE` names another node; a missing one is an internal error that names it.
 - The module's `argv[0]` is its path. It sees the whole environment, has `.` and `/` open, and starts in the host's working directory, so relative paths work as in a native program. It shares stdio, and its exit code is the command's. A wasm trap prints `wasm trap: <message>` on stderr and exits 134.
 - The runtime is a subset. Spawning a thread, every `std::net` call and `Command::status` panic with `P0007`. `process::id` is always 1. A panic exits with 134, as a native abort does.
-- `cfg(target_os)` is `"wasi"` and `cfg(target_pointer_width)` is `"32"`.
+- `cfg(target_os)` is `"wasi"`, `cfg(target_env)` is `"p1"` and `cfg(target_pointer_width)` is `"32"`.
 
 **Static C libraries.** `SHIBA_STATIC_C` lists the `[dependencies.c]` `pkg-config` names to link statically (comma-separated, `*` for all).
 

@@ -27,6 +27,9 @@ pub struct Config {
     pub target_os: String,
     /// `cfg(target_arch = "...")`.
     pub target_arch: String,
+    /// `cfg(target_env = "...")`, as rustc has it: `"gnu"`, `"musl"`, `"msvc"`, `"p1"`, or
+    /// `""` where the system has one C library.
+    pub target_env: String,
     /// `cfg(target_pointer_width = "...")`: `"64"` or `"32"`.
     pub target_pointer_width: String,
     /// `cfg(feature = "...")`: the features the package has on.
@@ -39,6 +42,17 @@ pub struct Config {
     pub in_std: bool,
 }
 
+/// The `target_env` of this machine.
+const HOST_ENV: &str = if cfg!(target_env = "msvc") {
+    "msvc"
+} else if cfg!(target_env = "gnu") {
+    "gnu"
+} else if cfg!(target_env = "musl") {
+    "musl"
+} else {
+    ""
+};
+
 impl Default for Config {
     fn default() -> Config {
         Config {
@@ -47,6 +61,7 @@ impl Default for Config {
             panic: String::from("abort"),
             target_os: std::env::consts::OS.to_string(),
             target_arch: std::env::consts::ARCH.to_string(),
+            target_env: String::from(HOST_ENV),
             target_pointer_width: usize::BITS.to_string(),
             features: Vec::new(),
             dep_features: BTreeMap::new(),
@@ -540,6 +555,7 @@ fn evaluate(arg: &AttrArg, config: &Config, sink: &mut ErrorSink) -> Option<bool
         "unix" | "windows" => Some(family(&config.target_os) == name),
         "target_family" => literal(arg).map(|wanted| wanted == family(&config.target_os)),
         "target_arch" => literal(arg).map(|wanted| wanted == config.target_arch),
+        "target_env" => literal(arg).map(|wanted| wanted == config.target_env),
         "target_pointer_width" => literal(arg).map(|wanted| wanted == config.target_pointer_width),
         "feature" => {
             let wanted = literal(arg)?;
@@ -568,7 +584,7 @@ fn family(os: &str) -> &'static str {
 /// The string a predicate compares with.
 fn literal(arg: &AttrArg) -> Option<String> {
     match &arg.value {
-        Some(Lit::Str(text)) => Some(text.clone()),
+        Some(Lit::Str(text) | Lit::RawStr(text)) => Some(text.clone()),
         _ => None,
     }
 }

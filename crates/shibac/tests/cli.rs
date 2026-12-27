@@ -5378,6 +5378,72 @@ fn std_tests_pass() {
     assert!(passed >= 40, "{passed} std tests passed");
 }
 
+/// `r"windows"` is a string as well: it was no answer, and the item stayed.
+#[test]
+fn a_cfg_value_may_be_a_raw_string() {
+    let one =
+        |when: &str, value: i32| format!("#[cfg({when})]\nfn one() -> i32 {{\n    {value}\n}}\n\n");
+    let os = format!("target_os = r#\"{}\"#", std::env::consts::OS);
+    let text = one(&os, 1)
+        + &one(&format!("not({os})"), 2)
+        + "fn main() {\n    println(\"{}\", one())\n}\n";
+    let run = shibac(package(&text).path(), &["run"]);
+    assert_eq!(run.stdout.trim(), "1", "{}", run.stderr);
+}
+
+/// `cfg(target_env)` is what rustc says, for each target and for this machine.
+#[test]
+fn cfg_target_env_follows_the_target() {
+    let env = |name: &str| {
+        format!(
+            "#[cfg(target_env = \"{name}\")]\nfn env() -> &'static str {{\n    \"{name}\"\n}}\n\n"
+        )
+    };
+    let names = ["gnu", "musl", "msvc", "p1", ""];
+    let text: String = names.iter().map(|name| env(name)).collect();
+    let main = "fn main() {\n    println(\"<{}> {}\", env(), cfg(target_env = \"sgx\"))\n}\n";
+    let dir = package(&format!("{text}{main}"));
+    let run = shibac(dir.path(), &["run"]);
+    let host = if cfg!(target_env = "msvc") {
+        "msvc"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        ""
+    };
+    assert_eq!(
+        run.stdout.trim(),
+        format!("<{host}> false"),
+        "{}",
+        run.stderr
+    );
+    for (target, wanted) in [
+        ("x86_64-pc-windows-msvc", "msvc"),
+        ("aarch64-unknown-linux-gnu", "gnu"),
+        ("armv7-unknown-linux-gnueabihf", "gnu"),
+        ("x86_64-unknown-linux-musl", "musl"),
+        ("aarch64-apple-darwin", ""),
+        ("wasm32-wasip1", "p1"),
+        ("wasm32-wasip2", "p2"),
+        ("aarch64-apple-ios-sim", "sim"),
+    ] {
+        for (name, code) in [(wanted, 0), ("sgx", 1)] {
+            let dir = package(&format!(
+                "{}fn main() {{\n    println(\"{{}}\", env())\n}}\n",
+                env(name)
+            ));
+            let run = shibac(dir.path(), &["check", "--target", target]);
+            assert_eq!(
+                run.code, code,
+                "{target} {name}: {}{}",
+                run.stdout, run.stderr
+            );
+        }
+    }
+}
+
 /// A constant too wide for a 32-bit `usize`, or a mistake in another system's part, shows only
 /// when all of std is checked.
 #[test]
