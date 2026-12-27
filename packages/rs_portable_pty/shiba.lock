@@ -2,6 +2,6 @@
 
 [[package]]
 name = "rs_anyhow"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_anyhow"
-checksum = "sha256:7883028073c29ace8e2890cf2f9a8317cfb7c05987fcbb25ba3004b519bdb833"
+checksum = "sha256:fcec98301fab6e1a186155860115371af092795c2565389b83518e43e61059fb"

@@ -39,9 +39,9 @@ checksum = "sha256:eecd1421b6c52a6d9d0aeac67d5d98f8ee3215303ffd772edf27caef0f692
 
 [[package]]
 name = "rs_futures"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_futures"
-checksum = "sha256:a92a71691a54453301fbf84b28b4f1bde79af41c0140a8946350b0b521a85ae3"
+checksum = "sha256:61ba418e02ce0071f02b43176ef565487754e92e274ecc0491006c6f7ded2d48"
 dependencies = ["rs_tokio"]
 
 [[package]]
@@ -66,16 +66,16 @@ dependencies = ["rs_opentelemetry", "rs_tracing"]
 
 [[package]]
 name = "rs_reqwest"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_reqwest"
-checksum = "sha256:a30038911fdcf574b860ffc80cc194f1db32d4aa6ccfd339db92bd15b68c2af4"
+checksum = "sha256:9b768b03e1d98208cfca62fcfa1bd8f04f4e9dbdf545eb63c7b15565977bde63"
 dependencies = ["flate", "http", "mime", "rs_bytes", "rs_form_urlencoded", "rs_futures", "rs_http", "rs_tokio", "rs_url", "tls"]
 
 [[package]]
 name = "rs_tokio"
-version = "0.1.0"
+version = "0.1.2"
 source = "path+../rs_tokio"
-checksum = "sha256:4413b2b960799efcc1a323bf9a3c465b2df6e1258aaebe1d36ca20c460bc2726"
+checksum = "sha256:f1d302745bd06c4b4db46230e22091d9303f9575df952e1c0ed21a9712ef6609"
 dependencies = ["rs_bytes"]
 
 [[package]]
