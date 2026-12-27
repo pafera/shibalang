@@ -5185,13 +5185,22 @@ fn std_tests_pass() {
     assert!(passed >= 40, "{passed} std tests passed");
 }
 
-/// A constant too wide for a 32-bit `usize` shows only when all of std is checked.
+/// A constant too wide for a 32-bit `usize`, or a mistake in another system's part, shows only
+/// when all of std is checked.
 #[test]
-fn std_checks_for_a_32_bit_target() {
+fn std_checks_for_every_target() {
     let dir = package("fn main() {}\n");
-    let args = ["check", "--target", "wasm32-wasip1"];
-    let run = shibac_env(dir.path(), &args, &[("SHIBA_CHECK_STD", "1")]);
-    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    for target in [
+        "wasm32-wasip1",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        let args = ["check", "--target", target];
+        let run = shibac_env(dir.path(), &args, &[("SHIBA_CHECK_STD", "1")]);
+        assert_eq!(run.code, 0, "{target}: {}{}", run.stdout, run.stderr);
+    }
 }
 
 /// A test's paused clock is its process's, so tests running beside it

@@ -20,6 +20,8 @@ impl Session {
         self.generated.clear();
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
+        // Asked once, and only if there is a header.
+        let mut target: Option<Vec<String>> = None;
         for item in loaded.iter() {
             let config = self.cfg_of(&item.module);
             for declaration in &item.file.items {
@@ -81,9 +83,9 @@ impl Session {
                             self.cpp_libs.push(runtime);
                         }
                     }
-                    let windows = shiba_link::is_windows(&self.options.target);
+                    let target = target.get_or_insert_with(|| self.header_target());
                     let lang = shiba_cimport::Lang::Cpp;
-                    match shiba_cimport::generate(&header, &includes, lang, windows) {
+                    match shiba_cimport::generate(&header, &includes, lang, target) {
                         Ok(bindings) => {
                             if !bindings.skipped.is_empty() {
                                 let names: Vec<&str> = bindings
@@ -102,7 +104,8 @@ impl Session {
                                     ),
                                 ));
                             }
-                            if !bindings.shims.is_empty() {
+                            // `c++` is this system's: a check for another one does without.
+                            if !bindings.shims.is_empty() && (target.is_empty() || self.links()) {
                                 self.compile_cpp_shims(
                                     &header,
                                     &bindings.shims,
@@ -120,7 +123,7 @@ impl Session {
                         Err(why) => errors.push(Diagnostic::error(
                             codes::E1016,
                             declaration.span,
-                            why.message,
+                            self.unread_header(why.message),
                         )),
                     }
                     continue;
@@ -142,7 +145,8 @@ impl Session {
                 for dep in &self.options.c_deps {
                     includes.extend(dep.include.iter().map(|dir| self.options.root.join(dir)));
                 }
-                match self.c_bindings(&header, &includes) {
+                let target = target.get_or_insert_with(|| self.header_target());
+                match self.c_bindings(&header, &includes, target) {
                     Ok((bindings, read)) => {
                         self.import_headers.extend(read);
                         if !bindings.skipped.is_empty() {
@@ -168,7 +172,7 @@ impl Session {
                         errors.push(Diagnostic::error(
                             codes::E1016,
                             declaration.span,
-                            why.message,
+                            self.unread_header(why.message),
                         ));
                     }
                 }
@@ -207,6 +211,30 @@ impl Session {
             });
         }
         Ok(())
+    }
+
+    /// What tells clang the target. A build runs the target's compiler anyway, so that one
+    /// says where its headers are; a check runs none.
+    fn header_target(&self) -> Vec<String> {
+        let target = &self.options.target;
+        let mut args = shiba_link::header_args(target);
+        if !self.only_checks() && args.iter().any(|arg| arg == "-nostdlibinc") {
+            args.extend(shiba_link::compiler_header_dirs(target));
+        }
+        args
+    }
+
+    /// Why clang could not read a header; and for another system, what names its headers.
+    fn unread_header(&self, why: String) -> String {
+        let target = &self.options.target;
+        if shiba_link::is_host(target) || !why.contains("file not found") {
+            return why;
+        }
+        let var = shiba_link::target_cc_env(target);
+        format!(
+            "{why}; this system's headers are not those of `{target}`: add `--sysroot=<dir>` or \
+             `-isystem <dir>` to the C compiler in `{var}`, as in `{var}=\"clang --sysroot=<dir>\"`"
+        )
     }
 
     /// The header an `import c` names, resolved against the package root and
@@ -361,13 +389,12 @@ impl Session {
         &self,
         header: &Path,
         includes: &[PathBuf],
+        target: &[String],
     ) -> Result<(incremental::Bindings, Vec<PathBuf>), shiba_cimport::Failure> {
-        let key = incremental::Bindings::key(header, includes);
-        let windows = shiba_link::is_windows(&self.options.target);
+        let key = incremental::Bindings::key(header, includes, target);
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
-        // `long` differs.
-        windows.hash(&mut hasher);
+        target.hash(&mut hasher);
         let dir = self.options.out_dir.join("cimport");
         let path = dir.join(format!("{:016x}.json", hasher.finish()));
         if self.incremental() && real_dir(&dir) {
@@ -388,7 +415,7 @@ impl Session {
         // What is saved from here on is newer than `started`.
         let started = SystemTime::now();
         resident::pass_tick(started);
-        let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C, windows)?;
+        let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C, target)?;
         let skipped: Vec<String> = made.skipped.into_iter().map(|skip| skip.name).collect();
         let _ = fs::create_dir_all(&dir);
         if self.incremental() && real_dir(&dir) {

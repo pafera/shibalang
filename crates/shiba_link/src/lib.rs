@@ -236,6 +236,114 @@ pub fn target_cc(target: &Triple) -> Option<(String, Vec<String>)> {
     runs(&name).then(|| (name, Vec::new()))
 }
 
+/// What clang needs to read a header as `target` does: its triple, and the directories that
+/// `$SHIBA_CC_<TRIPLE>` or wasi-sdk names. Nothing for this machine. It runs no compiler.
+#[must_use]
+pub fn header_args(target: &Triple) -> Vec<String> {
+    if is_host(target) {
+        return Vec::new();
+    }
+    let words = match std::env::var(target_cc_env(target)) {
+        Ok(text) if !text.trim().is_empty() => (text.split_whitespace().skip(1))
+            .map(str::to_string)
+            .collect(),
+        _ if target.architecture == Architecture::Wasm32 => {
+            wasi_sdk().map_or_else(Vec::new, |sdk| wasi_cc(&sdk).1)
+        }
+        _ => Vec::new(),
+    };
+    header_args_from(target, &host_triple(), &words)
+}
+
+/// [`header_args`] on `host`, where the C compiler has the arguments `words`.
+fn header_args_from(target: &Triple, host: &Triple, words: &[String]) -> Vec<String> {
+    let mac = |triple: &Triple| {
+        matches!(
+            triple.operating_system,
+            OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
+        )
+    };
+    if mac(target) && mac(host) {
+        // The SDK is the same, and clang finds it for its own triple.
+        let arch = match target.architecture {
+            Architecture::Aarch64(_) => String::from("arm64"),
+            other => other.to_string(),
+        };
+        let mut args = vec![String::from("-arch"), arch];
+        args.extend(header_dirs(words));
+        return args;
+    }
+    // clang does not know Rust's name for it.
+    let triple = target.to_string().replace("riscv64gc-", "riscv64-");
+    let mut args = vec![format!("--target={triple}")];
+    let dirs = header_dirs(words);
+    let rooted = |arg: &String| arg.starts_with("--sysroot") || arg.starts_with("-isysroot");
+    let alike =
+        target.operating_system == host.operating_system && target.environment == host.environment;
+    if !alike && !dirs.iter().any(rooted) {
+        // Else `/usr/include` of this machine answers for another system.
+        args.push(String::from("-nostdlibinc"));
+    }
+    args.extend(dirs);
+    args
+}
+
+/// Where the C compiler of `target` looks for system headers, as it says itself.
+#[must_use]
+pub fn compiler_header_dirs(target: &Triple) -> Vec<String> {
+    let Some((program, args)) = target_cc(target) else {
+        return Vec::new();
+    };
+    let output = std::process::Command::new(program)
+        .args(args)
+        .args(["-E", "-v", "-x", "c", "-"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    output.map_or_else(
+        |_| Vec::new(),
+        |output| listed_header_dirs(&String::from_utf8_lossy(&output.stderr)),
+    )
+}
+
+/// The directories that `cc -v` lists. After clang's own headers, which the list may have too.
+fn listed_header_dirs(text: &str) -> Vec<String> {
+    (text.lines().map(str::trim))
+        .skip_while(|line| !line.starts_with("#include <...>"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("End of search list"))
+        .filter(|line| !line.ends_with("(framework directory)"))
+        .flat_map(|dir| [String::from("-idirafter"), dir.to_string()])
+        .collect()
+}
+
+/// The arguments among a C compiler's that say where headers are.
+fn header_dirs(words: &[String]) -> Vec<String> {
+    const TWO: [&str; 10] = [
+        "--sysroot",
+        "-isysroot",
+        "-isystem",
+        "-isystem-after",
+        "-idirafter",
+        "-iframework",
+        "-iframeworkwithsysroot",
+        "-iquote",
+        "-I",
+        "-F",
+    ];
+    let mut dirs = Vec::new();
+    let mut words = words.iter().filter(|word| *word != "-Xclang");
+    while let Some(word) = words.next() {
+        if TWO.contains(&word.as_str()) {
+            if let Some(dir) = words.next() {
+                dirs.extend([word.clone(), dir.clone()]);
+            }
+        } else if TWO.iter().any(|name| word.starts_with(name)) {
+            dirs.push(word.clone());
+        }
+    }
+    dirs
+}
+
 /// The C++ compiler of this machine. On Windows a `c++` on `PATH` is MinGW's,
 /// whose objects need its own runtime, so `clang++` it is.
 #[must_use]
@@ -1601,6 +1709,68 @@ mod tests {
             read_cache(&cache, "k", owner, dev).is_none(),
             "open directory"
         );
+    }
+
+    /// Only what says where headers are is taken from the C compiler's arguments.
+    #[test]
+    fn a_header_is_read_with_the_targets_arguments() {
+        let args = |target: &str, host: &str, cc: &str| {
+            let words: Vec<String> = cc.split_whitespace().map(str::to_string).collect();
+            let triple = |text: &str| text.parse().expect("a triple");
+            header_args_from(&triple(target), &triple(host), &words).join(" ")
+        };
+        let (msvc, linux) = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu");
+        let (arm, mac) = ("aarch64-unknown-linux-gnu", "aarch64-apple-darwin");
+        for (target, host, cc, wanted) in [
+            (
+                msvc,
+                linux,
+                "",
+                "--target=x86_64-pc-windows-msvc -nostdlibinc",
+            ),
+            (
+                msvc,
+                mac,
+                "-isystem /a -O3 -I/b -o x -fuse-ld=lld -DX",
+                "--target=x86_64-pc-windows-msvc -nostdlibinc -isystem /a -I/b",
+            ),
+            (
+                linux,
+                mac,
+                "--sysroot=/s -lfoo",
+                "--target=x86_64-unknown-linux-gnu --sysroot=/s",
+            ),
+            (
+                mac,
+                linux,
+                "-isysroot /sdk",
+                "--target=aarch64-apple-darwin -isysroot /sdk",
+            ),
+            // A flag without its directory says nothing.
+            (
+                linux,
+                mac,
+                "-Xclang -isystem -Xclang /a -iquote /q -isystem",
+                "--target=x86_64-unknown-linux-gnu -nostdlibinc -isystem /a -iquote /q",
+            ),
+            // Another processor, the same system: clang knows where its headers are.
+            (arm, linux, "", "--target=aarch64-unknown-linux-gnu"),
+            (
+                "riscv64gc-unknown-linux-gnu",
+                linux,
+                "",
+                "--target=riscv64-unknown-linux-gnu",
+            ),
+            ("x86_64-apple-darwin", mac, "-arch x86_64", "-arch x86_64"),
+            (mac, "x86_64-apple-darwin", "", "-arch arm64"),
+        ] {
+            assert_eq!(args(target, host, cc), wanted, "{target} on {host}");
+        }
+        assert!(header_args(&Triple::host()).is_empty());
+        let said = "x\n#include \"...\" search starts here:\n#include <...> search starts here:\n \
+                    /a b/include\n /S/Frameworks (framework directory)\nEnd of search list.\n# 1\n";
+        assert_eq!(listed_header_dirs(said), ["-idirafter", "/a b/include"]);
+        assert!(listed_header_dirs("no such option").is_empty());
     }
 
     #[test]

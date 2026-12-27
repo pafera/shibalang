@@ -267,6 +267,36 @@ fn a_windows_target_is_e1017() {
     );
 }
 
+/// A check needs no runtime, so any host does it for Windows; a build needs a Windows host.
+#[test]
+fn any_host_checks_for_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main = "#[cfg(unix)]\nfn main() {\n    nothing()\n}\n\n#[cfg(windows)]\nfn main() {}\n";
+    let package = package(dir.path(), "app", main);
+    let codes = |emit, target: &str| {
+        let mut options = options(dir.path());
+        options.emit = emit;
+        options.target = target.parse().expect("a triple");
+        options.config.target_os = String::from("windows");
+        let mut session = Session::new(options);
+        let _ = session.compile_package(&package);
+        let codes = session.diagnostics().iter().map(|diag| diag.code.as_str());
+        codes.map(str::to_string).collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(codes(Emit::Check, "x86_64-pc-windows-msvc"), none);
+    for other in [
+        "aarch64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu",
+        "x86_64-uwp-windows-msvc",
+    ] {
+        assert_eq!(codes(Emit::Check, other), ["E1017"], "{other}");
+    }
+    if !cfg!(windows) {
+        assert_eq!(codes(Emit::Exe, "x86_64-pc-windows-msvc"), ["E1017"]);
+    }
+}
+
 #[test]
 fn the_error_limit_drops_the_rest() {
     let dir = tempfile::tempdir().expect("tempdir");

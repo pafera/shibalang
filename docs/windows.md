@@ -135,7 +135,7 @@ What is different on Windows:
 | A C++ exception, or a C `longjmp`, that passes a shiba function | does not drop what that function holds; a panic does |
 | `--sanitize` | not available |
 | `shibac daemon` | not available; every command compiles by itself |
-| Other targets | cross-building from Windows to another Windows target, or to Windows from another system, is `E1017` |
+| Other targets | building from Windows for another Windows target, or for Windows from another system, is `E1017`; `shibac check --target x86_64-pc-windows-msvc` works on every system |
 
 ## How it works
 
