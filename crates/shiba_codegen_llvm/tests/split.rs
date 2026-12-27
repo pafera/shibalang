@@ -53,6 +53,8 @@ fn objects_of(source: &str, lto: bool) -> Vec<shiba_codegen_llvm::ObjectFile> {
         lto,
         sources: shiba_span::SourceMap::new(),
         kept_closures: rustc_hash::FxHashSet::default(),
+        kept_statics: Vec::new(),
+        calling_statics: Vec::new(),
         overflow_checks: true,
         target_cpu: None,
         unwinds: None,

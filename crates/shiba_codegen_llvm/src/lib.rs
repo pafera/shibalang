@@ -153,6 +153,11 @@ pub struct Options {
     /// Closures whose bodies leave their environment to the caller, so a
     /// `dyn FnOnce` call drops it after the body returns.
     pub kept_closures: rustc_hash::FxHashSet<shiba_hir::DefId>,
+    /// The statics a library exports, defined whether or not a body names them.
+    pub kept_statics: Vec<shiba_hir::DefId>,
+    /// The symbols of those that point at code: foreign code may call it, as an
+    /// exported function.
+    pub calling_statics: Vec<String>,
     /// Whether `+ - *` panic on overflow (the default); see
     /// `shiba_codegen::Options::overflow_checks`.
     pub overflow_checks: bool,

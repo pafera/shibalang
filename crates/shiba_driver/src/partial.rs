@@ -1056,7 +1056,8 @@ impl Session {
         });
         let defs: Vec<DefId> = named.into_iter().collect::<Option<_>>()?;
         crate::mark("graph defs named");
-        // A function that became exported is in no unit yet.
+        // A function that became exported is in no unit yet. A static is no node of the graph, so
+        // a library that exports one is always collected whole.
         let held: FxHashSet<DefId> = (graph.nodes.iter())
             .filter_map(|node| Some(defs[node.def? as usize]))
             .collect();

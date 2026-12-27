@@ -343,8 +343,9 @@ pub(crate) fn emit(m: &mut ModuleCtx<'_, '_>) {
 }
 
 /// Refer to the runtime's panic flags in an object that defines a plain-named function, which
-/// foreign code may call. In a static library the flags are an archive member of their own
-/// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
+/// foreign code may call, or a plain-named static that points at one. In a static library the
+/// flags are an archive member of their own (`panic_unit` in `shiba_driver`), which a linker
+/// takes only for a symbol it still misses.
 /// Apple's may load the runtime, whose own are weak zeros, first: there the object defines them,
 /// also weak, and the first definition counts.
 pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>, unwinds: bool) {
@@ -357,6 +358,10 @@ pub(crate) fn name_panic_flags(m: &mut ModuleCtx<'_, '_>, unwinds: bool) {
             function.linkage == Linkage::Export
                 && name != crate::ENTRY
                 && !shiba_mono::is_mangled(name)
+        })
+        || m.module.declarations().get_data_objects().any(|(_, data)| {
+            data.linkage == Linkage::Export
+                && (data.name.as_ref()).is_some_and(|name| m.calling_statics.contains(name))
         });
     if !exports {
         return;

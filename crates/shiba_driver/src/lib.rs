@@ -1908,6 +1908,8 @@ impl Session {
                 SourceMap::new()
             },
             kept_closures: self.kept_closures.clone(),
+            kept_statics: Vec::new(),
+            calling_statics: Vec::new(),
             overflow_checks: self.overflow_checks(),
             target_cpu: self.target_cpu(),
             unwinds: None,
@@ -3365,6 +3367,7 @@ impl Session {
             return Ok(Artifacts::default());
         }
         self.line_bases = self.line_bases_of(&package, &pkg.name);
+        let kept_statics = self.kept_statics(&ctxt);
         let options = CodegenOptions {
             package: pkg.name.clone(),
             target: self.options.target.clone(),
@@ -3375,6 +3378,14 @@ impl Session {
             speed: self.dev_opt() >= 1,
             sources: self.codegen_sources(),
             kept_closures: self.kept_closures.clone(),
+            calling_statics: kept_statics
+                .iter()
+                .filter(|&&def| shiba_mono::points_at_code(&ctxt, def))
+                .map(|&def| {
+                    shiba_mono::symbol(&ctxt, &pkg.name, def, &shiba_types::Substs::empty())
+                })
+                .collect(),
+            kept_statics,
             threads: thread_count(),
             overflow_checks: self.overflow_checks(),
             target_cpu: self.target_cpu(),
@@ -5267,8 +5278,24 @@ fn unit_mismatch(
 }
 
 impl Session {
+    /// The statics a library exports, whether or not a body names them.
+    fn kept_statics(&self, ctxt: &GlobalCtxt<'_>) -> Vec<DefId> {
+        let mut roots = self.roots(ctxt);
+        roots.retain(|&def| ctxt.pkg().def(def).kind == DefKind::Static);
+        roots
+    }
+
+    /// The statics a build defines: those `instances` name and those a library exports.
+    fn statics(&self, ctxt: &GlobalCtxt<'_>, instances: &[shiba_mono::Instance]) -> Vec<DefId> {
+        let mut statics = shiba_codegen::statics(instances);
+        statics.extend(self.kept_statics(ctxt));
+        statics.sort_by_key(|def| def.index);
+        statics.dedup();
+        statics
+    }
+
     /// What mono starts from: a library also starts from its plain-named
-    /// (`#[unsafe_no_mangle]`) functions.
+    /// (`#[unsafe_no_mangle]`) functions and statics.
     fn roots(&self, ctxt: &GlobalCtxt<'_>) -> Vec<DefId> {
         let library = matches!(
             self.options.emit,

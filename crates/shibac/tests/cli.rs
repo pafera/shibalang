@@ -2772,6 +2772,199 @@ fn a_standard_stream_open_the_other_way_is_an_error() {
     assert_eq!(ran.code(), Some(7));
 }
 
+/// A library exports a plain-named static that nothing reads, with what its value points at, as
+/// Rust does; also one that is private or in a generic function. An edit of its value builds it
+/// again. An executable leaves it out.
+#[cfg(all(unix, feature = "llvm"))]
+#[test]
+fn a_library_exports_a_static_that_nothing_reads() {
+    let source = r#"trait Tell {
+    fn tell(&self) -> i32
+}
+
+struct Dog {
+    age: i32
+}
+
+impl Tell for Dog {
+    fn tell(&self) -> i32 {
+        self.age + 100
+    }
+}
+
+fn five() -> i32 {
+    5
+}
+
+fn six() -> i32 {
+    6
+}
+
+static APP_EXTRA: i32 = 1
+
+#[unsafe_no_mangle]
+static APP_PRIVATE: i32 = 1
+
+#[unsafe_no_mangle]
+pub static mut APP_COUNT: i32 = 2
+
+#[export(name = "app_named")]
+pub static OTHER: i32 = 3
+
+#[unsafe_no_mangle]
+pub static APP_CALLS: [fn() -> i32; 1] = [five]
+
+#[unsafe_no_mangle]
+pub static APP_PET: &(dyn Tell + Sync) = &Dog { age: 7 }
+
+pub fn generic<T>(x: T) -> T {
+    #[unsafe_no_mangle]
+    static APP_INNER: i32 = 4
+    x
+}
+"#;
+    let c = r#"extern const int APP_PRIVATE, app_named, APP_INNER;
+extern int APP_COUNT;
+extern int (*const APP_CALLS[1])(void);
+extern void *const APP_PET[2];
+int main(void) {
+  APP_COUNT += 10;
+  return APP_PRIVATE * 100 + APP_COUNT + app_named + APP_INNER + APP_CALLS[0]() + (APP_PET[1] != 0);
+}
+"#;
+    let shared = if cfg!(target_os = "macos") {
+        "libapp.dylib"
+    } else {
+        "libapp.so"
+    };
+    let runtime = shiba_link::runtime_archive().expect("the runtime archive");
+    for (extra, args) in BACKENDS {
+        let release = args.contains(&"--release");
+        let profile = if release { "release" } else { "debug" };
+        let dir = package("");
+        let manifest = dir.path().join("shiba.toml");
+        let text = fs::read_to_string(&manifest).expect("manifest")
+            + &format!("\n[profile.{profile}]\n{extra}");
+        fs::write(&manifest, text).expect("manifest");
+        fs::write(dir.path().join("main.c"), c).expect("c");
+        let main = dir.path().join("src/main.shiba");
+        let program = format!("{source}\nfn main() {{\n    println(\"hi\")\n}}\n");
+        fs::write(&main, program).expect("main");
+        let mut build = vec!["build"];
+        build.extend(release.then_some("--release"));
+        let built = shibac(dir.path(), &build);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let binary = dir.path().join(format!("target/shiba/{profile}/app"));
+        assert!(!symbol_listing(&binary).contains("APP_PRIVATE"));
+        fs::remove_file(&main).expect("no main");
+        for (kind, library) in [("cdylib", shared), ("staticlib", "libapp.a")] {
+            let mut build = vec!["build", "--lib-type", kind];
+            build.extend(release.then_some("--release"));
+            // Each edit comes to the ones before: a value, the function that a static points at,
+            // that function, and the attribute.
+            let marked = "#[unsafe_no_mangle]\nstatic APP_EXTRA";
+            let mut text = source.to_string();
+            for (old, new, code) in [
+                ("", "", 125),
+                ("APP_PRIVATE: i32 = 1\n", "APP_PRIVATE: i32 = 2\n", 225),
+                ("[five]", "[six]", 226),
+                ("    6\n", "    16\n", 236),
+                ("static APP_EXTRA", marked, 236),
+                (marked, "static APP_EXTRA", 236),
+            ] {
+                text = text.replacen(old, new, 1);
+                fs::write(dir.path().join("src/lib.shiba"), &text).expect("lib");
+                let built = shibac(dir.path(), &build);
+                assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+                let linked = Command::new("cc")
+                    .current_dir(dir.path())
+                    .arg("main.c")
+                    .arg(dir.path().join(format!("target/shiba/{profile}/{library}")))
+                    .args((kind == "staticlib").then_some(&runtime))
+                    .args(["-lpthread", "-lm", "-o", "main.exe"])
+                    .output()
+                    .expect("a C compiler");
+                let said = String::from_utf8_lossy(&linked.stderr);
+                assert!(linked.status.success(), "{kind} {profile} {extra}: {said}");
+                let library = dir.path().join(format!("target/shiba/{profile}/{library}"));
+                // `nm` shows no symbols of a stripped library.
+                let bytes = fs::read(&library).expect("library");
+                let listed = bytes.windows(9).any(|name| name == b"APP_EXTRA");
+                assert_eq!(listed, text.contains(marked), "{kind} {profile} {extra}");
+                let ran = Command::new(dir.path().join("main.exe"))
+                    .status()
+                    .expect("run");
+                assert_eq!(ran.code(), Some(code), "{kind} {profile} {extra}");
+            }
+        }
+    }
+}
+
+/// A static library whose only way in is a table of functions says how a panic unwinds too.
+#[cfg(all(unix, feature = "llvm"))]
+#[test]
+fn a_panic_behind_a_static_of_a_static_library_drops() {
+    let source = r#"use std::panic
+
+struct Loud(&'static str)
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("dropped {}", self.0)
+    }
+}
+
+fn caught() -> i32 {
+    panic::catch_unwind(fn() {
+        let _loud = Loud("one")
+        if true {
+            panic("stop")
+        }
+    }).is_err() as i32
+}
+
+#[unsafe_no_mangle]
+pub static APP_CALLS: [fn() -> i32; 1] = [caught]
+"#;
+    let c =
+        "extern int (*const APP_CALLS[1])(void);\nint main(void) {\n  return APP_CALLS[0]();\n}\n";
+    let runtime = shiba_link::runtime_archive().expect("the runtime archive");
+    for (extra, args) in BACKENDS {
+        let release = args.contains(&"--release");
+        let profile = if release { "release" } else { "debug" };
+        let dir = package("");
+        fs::remove_file(dir.path().join("src/main.shiba")).expect("no main");
+        fs::write(dir.path().join("src/lib.shiba"), source).expect("lib");
+        fs::write(dir.path().join("main.c"), c).expect("c");
+        let manifest = dir.path().join("shiba.toml");
+        let text = fs::read_to_string(&manifest).expect("manifest")
+            + &format!("\n[profile.{profile}]\npanic = \"unwind\"\n{extra}");
+        fs::write(&manifest, text).expect("manifest");
+        let mut build = vec!["build", "--lib-type", "staticlib"];
+        build.extend(release.then_some("--release"));
+        let built = shibac(dir.path(), &build);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let linked = Command::new("cc")
+            .current_dir(dir.path())
+            .args(["main.c", &format!("target/shiba/{profile}/libapp.a")])
+            .arg(&runtime)
+            .args(["-lpthread", "-lm", "-o", "main.exe"])
+            .output()
+            .expect("a C compiler");
+        let said = String::from_utf8_lossy(&linked.stderr);
+        assert!(linked.status.success(), "{profile} {extra}: {said}");
+        let ran = Command::new(dir.path().join("main.exe"))
+            .output()
+            .expect("run");
+        let text = String::from_utf8_lossy(&ran.stdout);
+        assert_eq!(
+            (ran.status.code(), &*text),
+            (Some(1), "dropped one\n"),
+            "{profile} {extra}"
+        );
+    }
+}
+
 /// A linker takes what a C program names from a static library, and what that names: also the
 /// object that says how a panic unwinds. A panic in it drops, on the main thread too, and does
 /// not leave an `extern "c"` function.

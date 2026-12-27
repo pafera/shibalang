@@ -62,6 +62,11 @@ pub struct Options {
     /// Closures whose bodies leave their environment to the caller, so a
     /// `dyn FnOnce` call drops it after the body returns.
     pub kept_closures: FxHashSet<DefId>,
+    /// The statics a library exports, defined whether or not a body names them.
+    pub kept_statics: Vec<DefId>,
+    /// The symbols of those that point at code: foreign code may call it, as an
+    /// exported function.
+    pub calling_statics: Vec<String>,
     /// How many threads an optimized build compiles bodies on.
     pub threads: usize,
     /// Whether `+ - *` panic on overflow (the default). `overflow-checks =
@@ -89,6 +94,8 @@ impl Options {
             speed: false,
             sources: SourceMap::new(),
             kept_closures: FxHashSet::default(),
+            kept_statics: Vec::new(),
+            calling_statics: Vec::new(),
             threads: 1,
             overflow_checks: true,
             target_cpu: None,
@@ -327,6 +334,9 @@ pub fn codegen_package(
     }
     let instances: Vec<&Instance> = instances.iter().collect();
     m.declare(&instances);
+    for &def in &options.kept_statics {
+        m.static_id(def);
+    }
     m.define_all(&instances);
     let object = finish(m, &mut sink).map(|bytes| ObjectFile {
         name: options.package.clone(),
@@ -766,6 +776,8 @@ const TOO_LARGE: &str = "this value is too big for the target architecture";
 pub(crate) struct ModuleCtx<'a, 'pkg> {
     /// [`Options::static_library`].
     static_library: Option<bool>,
+    /// [`Options::calling_statics`].
+    calling_statics: &'a [String],
     pub ctxt: &'a GlobalCtxt<'pkg>,
     pub package: String,
     pub module: ObjectModule,
@@ -852,6 +864,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         let call_conv = config.default_call_conv;
         ModuleCtx {
             static_library: options.static_library,
+            calling_statics: &options.calling_statics,
             ctxt,
             package: options.package.clone(),
             module,
