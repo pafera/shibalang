@@ -1863,6 +1863,11 @@ impl<'a> Cache<'a> {
                     .iter()
                     .any(|name| name.is_empty() || *name == text(one, "version"))
             })
+            // The package that is written names it.
+            .filter(|one| {
+                let plain = |ch: char| ch.is_ascii_alphanumeric() || ".-+".contains(ch);
+                text(one, "version").chars().all(plain)
+            })
             .filter_map(|one| Some((shiba_pkg::Version::parse(text(one, "version"))?, one)))
             .filter(|(version, _)| wanted.as_ref().is_none_or(|wanted| wanted.matches(version)))
             .collect();
@@ -2236,6 +2241,25 @@ pub const NAME: windows_sys::core::PCWSTR = windows_sys::core::w!("a");
         }
         let told = told(&made);
         assert!(!told.iter().any(|one| one.contains("turns on")), "{told:?}");
+    }
+
+    #[test]
+    fn an_odd_version_is_none() {
+        for odd in [
+            "0.61.2+a\\nfn main() {}",
+            "0.61.2-a\\\"b",
+            "0.61.2+a\\u001b",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            project(dir.path(), CODE);
+            put(dir.path(), "rs/Cargo.lock", &LOCK.replace("0.61.2", odd));
+            put_crate(&dir.path().join(CACHED));
+            let made = run(dir.path());
+            assert!(file(&made, "windows_sys/src/lib.shiba").is_none());
+            let told = told(&made);
+            let why = "`Cargo.lock` has no `windows-sys` for it";
+            assert!(told.iter().any(|one| one.contains(why)), "{told:?}");
+        }
     }
 
     #[test]
