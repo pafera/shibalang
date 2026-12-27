@@ -2067,6 +2067,10 @@ fn a_closed_standard_descriptor_is_not_given_to_a_file() {
         "}\n",
     ));
     for release in [&["build"][..], &["build", "--release"]] {
+        // `--release` needs LLVM.
+        if release.len() > 1 && !cfg!(feature = "llvm") {
+            continue;
+        }
         let built = shibac(dir.path(), release);
         assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
         let out = if release.len() > 1 {
