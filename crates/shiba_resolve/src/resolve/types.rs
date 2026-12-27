@@ -334,10 +334,7 @@ impl Resolver<'_> {
             all.extend(self.block_uses.get(at));
         }
         all.retain(|&(name, id, of)| {
-            let value = matches!(
-                self.package.def(id).kind,
-                DefKind::Const | DefKind::Static | DefKind::Fn
-            );
+            let value = super::bodies::is_value(self.package.def(id).kind);
             value && !self.param_hides(ctx, name, of)
         });
         all.into_iter().map(|(name, id, _)| (name, id)).collect()

@@ -112,11 +112,13 @@ impl<'r, 'a> Lowering<'r, 'a> {
                         | DefKind::TypeAlias
                         | DefKind::Const
                         | DefKind::Static
+                        | DefKind::ExternFn
+                        | DefKind::ExternStatic
                         | DefKind::Mod
                 );
                 if named && self.r.visible_to(self.ctx.module, id, false) {
                     self.r.block_uses.push((name, id, self.owner));
-                    if matches!(data.kind, DefKind::Const | DefKind::Static | DefKind::Fn) {
+                    if is_value(data.kind) {
                         if let Some(scope) = self.scopes.last_mut() {
                             scope.insert(name, Binding::Item(id));
                         }
@@ -151,7 +153,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
                 self.r.block_uses.push((name, id, self.owner));
                 // A value it names hides an outer local.
                 let kind = self.r.package.def(id).kind;
-                if matches!(kind, DefKind::Const | DefKind::Static | DefKind::Fn) {
+                if is_value(kind) {
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.insert(name, Binding::Item(id));
                     }
@@ -282,7 +284,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
             match self.r.package.def(id).kind {
                 DefKind::Impl => continue,
                 // A value hides an outer local.
-                DefKind::Const | DefKind::Static | DefKind::Fn => {
+                kind if is_value(kind) => {
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.insert(name, Binding::Item(id));
                     }
@@ -1828,4 +1830,12 @@ impl<'r, 'a> Lowering<'r, 'a> {
         }
         res
     }
+}
+
+/// Whether such an item in a block, or a `use` of it, hides an outer local.
+pub(super) fn is_value(kind: DefKind) -> bool {
+    matches!(
+        kind,
+        DefKind::Const | DefKind::Static | DefKind::Fn | DefKind::ExternFn | DefKind::ExternStatic
+    )
 }

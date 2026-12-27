@@ -1,0 +1,64 @@
+//! stdout:
+//! 5
+//! 6
+//! 7
+//! 8
+//! 9
+// A `use` in a function brings in the functions of a foreign block, by `*` too, and they
+// hide a local of an outer block, as those of a block in it do.
+mod c {
+    pub extern "c" {
+        fn abs(x: i32) -> i32
+        fn labs(x: i64) -> i64
+    }
+}
+
+fn by_glob() -> i32 {
+    use pkg::c::*
+    unsafe {
+        abs(-5)
+    }
+}
+
+fn by_name() -> i64 {
+    use pkg::c::labs
+    unsafe {
+        labs(-6)
+    }
+}
+
+fn main() {
+    println("{}", by_glob())
+    println("{}", by_name())
+    let abs = fn(x: i32) { x }
+    {
+        use pkg::c::abs
+        println(
+            "{}",
+            unsafe {
+                abs(-7)
+            },
+        )
+    }
+    {
+        use pkg::c::*
+        println(
+            "{}",
+            unsafe {
+                abs(-8)
+            },
+        )
+    }
+    {
+        extern "c" {
+            fn abs(x: i32) -> i32
+        }
+        println(
+            "{}",
+            unsafe {
+                abs(-9)
+            },
+        )
+    }
+    let _ = abs(1)
+}
