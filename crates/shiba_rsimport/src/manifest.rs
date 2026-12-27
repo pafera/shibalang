@@ -35,6 +35,8 @@ pub struct DepOut {
     pub features: Vec<String>,
     /// Whether it takes the default features.
     pub defaults: bool,
+    /// Whether only a feature turns it on.
+    pub optional: bool,
     pub dev: bool,
     /// Its key in `Cargo.toml`; none for the package's own library.
     pub cargo: Option<String>,
@@ -86,6 +88,9 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
             }
             if !dep.defaults && dep.known.contains("default") {
                 text.push_str(", default-features = false");
+            }
+            if dep.optional {
+                text.push_str(", optional = true");
             }
             text.push_str(" }\n");
         }
