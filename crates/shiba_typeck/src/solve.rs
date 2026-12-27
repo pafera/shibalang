@@ -4396,7 +4396,10 @@ fn unmet_supertraits(
                     found => found,
                 }
             };
+            // `impl Cb for fn(String)` where `trait Cb: Fn(u64)`: callable, but not with that.
+            let is_other = solver_with.call_differs(&bound, &crate::check::param_env(ctxt, id));
             let endless = match found {
+                Ok(_) if is_other => false,
                 Err(SelectionError::NotImplemented) => false,
                 Err(SelectionError::Overflow) => true,
                 _ => continue,
@@ -4422,10 +4425,14 @@ fn unmet_supertraits(
                     ctxt.tcx().def_name(reference.trait_)
                 )
             } else {
+                let wanted = if is_other {
+                    bound.display(ctxt.tcx()).to_string()
+                } else {
+                    ctxt.tcx().def_name(bound.trait_).to_string()
+                };
                 format!(
-                    "`{}` is not `{}`, which `{}` requires of the types that implement it",
+                    "`{}` is not `{wanted}`, which `{}` requires of the types that implement it",
                     self_ty.display(ctxt.tcx()),
-                    ctxt.tcx().def_name(bound.trait_),
                     ctxt.tcx().def_name(reference.trait_)
                 )
             };

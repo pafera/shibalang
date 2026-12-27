@@ -1,0 +1,26 @@
+// A trait whose types are called with a `u64` is not for a function that takes a `String`.
+trait Call: Fn(u64) {}
+
+impl Call for fn(String) {}
+//~ E0744 4:15
+
+impl Call for fn(u64) {}
+
+trait Make: Fn() -> Vec<u64> {}
+
+impl Make for fn() -> Vec<String> {}
+//~ E0744 11:15
+
+impl<F> Make for Box<F> where F: Fn() -> Vec<u64> {}
+
+fn call<F>(f: F) where F: Call {
+    f(77)
+}
+
+fn show(s: String) {
+    println("{s}")
+}
+
+fn main() {
+    call(show as fn(String))
+}

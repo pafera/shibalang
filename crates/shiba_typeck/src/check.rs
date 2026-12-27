@@ -1134,6 +1134,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         self.match_fn_bounds(true);
         // rustc checks casts before the literal fallback.
         self.open_ref_casts();
+        self.solve_closures_by_impls();
         self.solve_literal_bounds();
         self.solve_literal_copies();
         let mut settled = self.settle_waiting_calls();
@@ -1143,6 +1144,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             self.solve_open_bounds();
             self.solve_open_selves();
             self.bind_associated_obligations();
+            self.solve_closures_by_impls();
             self.solve_literal_bounds();
         }
         self.settle_open_tries();

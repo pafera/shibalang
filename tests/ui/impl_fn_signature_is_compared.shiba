@@ -86,29 +86,58 @@ fn bounded<F>(f: F) where F: Fn(String) {
 //~ E0744 85:5
 }
 
+struct Holder<F>(F) where F: Edit
+
+trait Number {
+    fn number(&self) -> i32
+}
+
+impl<F> Number for F where F: Fn(i32) -> i32 {
+    fn number(&self) -> i32 {
+        self(1)
+    }
+}
+
 fn main() {
     Call::<u64>::call_with(&show, 77)
-//~ E0744 90:5
+//~ E0744 102:5
     Pass::<u64>::pass(&show, 77)
-//~ E0744 92:5
+//~ E0744 104:5
     let pointer: fn(String) = show
     Pass::<u64>::pass(&pointer, 77)
-//~ E0744 95:5
+//~ E0744 107:5
     let boxed: Box<dyn Fn(String)> = Box::new(show)
     Pass::<u64>::pass(&boxed, 77)
-//~ E0744 98:5
+//~ E0744 110:5
     Pass::<u64>::pass(&show_all::<u8>, 77)
-//~ E0744 100:5
+//~ E0744 112:5
     let mut seen = 0
     let mut closure = fn(s: String) { seen += s.len() }
     Change::change(&mut closure)
-//~ E0744 104:5
+//~ E0744 116:5
     Spend::spend(show_second)
-//~ E0744 106:5
+//~ E0744 118:5
     Edit::edit(&read)
-//~ E0744 108:5
+//~ E0744 120:5
     let words = Give::<Vec<String>>::give(&numbers)
-//~ E0744 110:17
+//~ E0744 122:17
     let object: Box<dyn Edit> = Box::new(read)
-//~ E0710 112:33
+//~ E0710 124:33
+    let held = Holder(read)
+//~ E0744 126:16
+    let twice: Box<Box<dyn Fn(String)>> = Box::new(Box::new(show))
+    Call::<u64>::call_with(&twice, 77)
+//~ E0744 129:5
+    // Its parameter is known only from the call below.
+    let later = fn(s) {
+        let _kept = s
+    }
+    Call::<u64>::call_with(&later, 77)
+//~ E0744 135:5
+    later("abc".to_string())
+    // The bound decides what a literal is, but not that it is one.
+    Number::number(&fn(_: i32) { 1.5 })
+//~ E0744 139:5
+    Number::number(&fn(_: i32) { vec![1] })
+//~ E0744 141:5
 }
