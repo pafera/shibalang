@@ -14,6 +14,7 @@ mod builds;
 mod calls;
 mod cargo;
 mod comments;
+mod conditions;
 mod consts;
 mod deps;
 mod derives;
@@ -305,6 +306,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut built,
     );
+    conditions::run(source, &project.packages, &mut expanded, &mut findings);
     derives::run(
         source,
         &mut project,
