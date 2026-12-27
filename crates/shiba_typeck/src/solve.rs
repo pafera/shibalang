@@ -20,6 +20,30 @@ use crate::probe;
 /// `recursion_limit`.
 pub const DEPTH_LIMIT: u32 = 128;
 
+/// How many types `ty` is made of. One that is there twice is looked at once.
+pub fn parts(tcx: &TyCtxt, ty: Ty) -> usize {
+    fn count(tcx: &TyCtxt, ty: Ty, known: &mut FxHashMap<Ty, usize>) -> usize {
+        if let Some(&found) = known.get(&ty) {
+            return found;
+        }
+        let inner = (ty.walk(tcx)).fold(1, |sum: usize, one| {
+            sum.saturating_add(count(tcx, one, known))
+        });
+        known.insert(ty, inner);
+        inner
+    }
+    count(tcx, ty, &mut FxHashMap::default())
+}
+
+/// What is said of an associated type that has no end, or none that is near.
+#[must_use]
+pub fn no_end_message(trait_: Symbol, name: Symbol) -> String {
+    format!(
+        "`{trait_}::{name}` was not found: an impl gives it as the `{name}` of another type, and \
+         so on, for more than {DEPTH_LIMIT} steps"
+    )
+}
+
 /// The traits the language defines, recognised by name until `std` is a package.
 const BUILTIN_TRAITS: [&str; 10] = [
     "Sized", "Copy", "Clone", "Send", "Sync", "Static", "Fn", "FnMut", "FnOnce", "Drop",
@@ -130,6 +154,8 @@ pub struct Solver<'a, 'pkg> {
     expanding: RefCell<Vec<Ty>>,
     /// They have no end: the rest is left as it is.
     endless: Cell<bool>,
+    /// The trait and name of the associated type where that showed.
+    no_end: Cell<Option<(DefId, Symbol)>>,
     /// What the outermost of those calls has replaced so far, and with which bounds: each
     /// binding's arguments name the associated types before it again.
     replaced: RefCell<FxHashMap<Ty, Ty>>,
@@ -183,6 +209,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             overflowed: Cell::new(false),
             expanding: RefCell::default(),
             endless: Cell::new(false),
+            no_end: Cell::new(None),
             replaced: RefCell::default(),
             replaced_with: Cell::new(None),
             cycles: Cell::new(0),
@@ -2202,6 +2229,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let outermost = self.replaced_with.get().is_none();
         if outermost {
             self.endless.set(false);
+            self.no_end.set(None);
             self.replaced_with.set(Some(param_env.as_ptr()));
             if self.depth.get() == 0 {
                 self.overflowed.set(false);
@@ -2248,7 +2276,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 {
                     let mut expanding = self.solver.expanding.borrow_mut();
                     if expanding.len() >= DEPTH_LIMIT as usize {
-                        self.solver.endless.set(true);
+                        self.solver.never_ends(trait_, name);
                     }
                     if self.solver.endless.get() || expanding.contains(&ty) {
                         self.solver.cycles.set(self.solver.cycles.get() + 1);
@@ -2293,7 +2321,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     (self.solver).assoc_type_at(&reference, name.as_str(), own, self.param_env);
                 // Each of the others would end there as well, after as long a search.
                 if self.solver.overflowed.get() {
-                    self.solver.endless.set(true);
+                    self.solver.never_ends(trait_, name);
                 }
                 // An impl that names its own associated type: leave the cycle
                 // to the definition check rather than recursing forever.
@@ -2311,8 +2339,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if outermost {
             self.replaced_with.set(None);
             self.replaced.borrow_mut().clear();
+            // Half of the way would be a longer type, and longer again the next time.
+            if self.endless.get() {
+                return ty;
+            }
         }
         found
+    }
+
+    /// The trait and name of the associated type for which [`Self::normalize`] comes to no end.
+    pub(crate) fn no_end(&self, ty: Ty, param_env: &[TraitRef]) -> Option<(DefId, Symbol)> {
+        self.normalize(ty, param_env);
+        self.no_end.get()
+    }
+
+    fn never_ends(&self, trait_: DefId, name: Symbol) {
+        if !self.endless.replace(true) {
+            self.no_end.set(Some((trait_, name)));
+        }
     }
 
     /// `ty`'s `Deref::Target` when `ty` is a struct or enum other than `Box`

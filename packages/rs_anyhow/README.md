@@ -16,7 +16,7 @@ fn main() {
 }
 ```
 
-It has `Error` (`new`, `msg`, `context`, `chain`), `Result` and `Context`
+It has `Error` (`new`, `msg`, `context`, `chain`, `downcast`), `Result` and `Context`
 (`context`, `with_context`). `?` converts any error into an `Error`. `{}` prints
 the latest context, `{:#}` the whole chain on one line, and `{:?}` the chain on
 lines of its own.
@@ -28,5 +28,5 @@ A macro is a call: `anyhow!("..")` is `Error::msg(format(".."))`, `bail!("..")` 
 Differences from Rust: a context is kept as its text, so `downcast_ref` finds only the
 error under the contexts, and there is no backtrace.
 
-Left out: `downcast` by value, `downcast_mut`, and a `downcast_ref` to a type that is no
+Left out: `downcast_mut`, and a `downcast_ref` to a type that is no
 error, such as the text of `anyhow!`.

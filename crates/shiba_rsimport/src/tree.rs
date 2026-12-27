@@ -413,7 +413,7 @@ fn plain(name: &str) -> String {
     name.strip_prefix("r#").unwrap_or(name).to_string()
 }
 
-fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
+pub fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
     attributes.iter().find_map(|attribute| {
         let syn::Meta::NameValue(pair) = &attribute.meta else {
             return None;
@@ -429,7 +429,7 @@ fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
 }
 
 /// Whether a `#[cfg_attr(.., path = "..")]` is there.
-fn conditional_path(attributes: &[syn::Attribute]) -> bool {
+pub fn conditional_path(attributes: &[syn::Attribute]) -> bool {
     attributes.iter().any(|attribute| {
         let syn::Meta::List(list) = &attribute.meta else {
             return false;
@@ -574,6 +574,11 @@ fn is_test(attribute: &TokenStream) -> bool {
 /// The file `concat!(env!("CARGO_MANIFEST_DIR"), "/a", "/b.txt")` names below that directory,
 /// and the place of the `concat!`.
 pub fn below_manifest(tokens: &TokenStream) -> Option<(String, Range<usize>)> {
+    below("CARGO_MANIFEST_DIR", tokens)
+}
+
+/// [`below_manifest`] for the directory that `variable` names.
+pub fn below(variable: &str, tokens: &TokenStream) -> Option<(String, Range<usize>)> {
     use syn::{parse::Parser, punctuated::Punctuated, Expr, Lit, Token};
     let list = Punctuated::<Expr, Token![,]>::parse_terminated;
     let call = |expr: &Expr, name: &str| match expr {
@@ -592,7 +597,7 @@ pub fn below_manifest(tokens: &TokenStream) -> Option<(String, Range<usize>)> {
     let whole = list.parse2(tokens.clone()).ok()?;
     let parts = call(whole.first().filter(|_| whole.len() == 1)?, "concat")?;
     let mut parts = parts.iter();
-    if text(call(parts.next()?, "env")?.first()?)? != "CARGO_MANIFEST_DIR" {
+    if text(call(parts.next()?, "env")?.first()?)? != variable {
         return None;
     }
     let value = parts.map(text).collect::<Option<String>>()?;

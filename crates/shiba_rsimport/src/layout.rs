@@ -1,6 +1,7 @@
 //! Which shiba packages a Cargo package becomes, and what each file turns into
 //! (docs/design/importer.md §5.2, §5.3).
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
@@ -18,8 +19,8 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, expand, foreign, paths, rules, tauri, turns, Error, Extension,
-    Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
+    behaviour, deps, errors, expand, foreign, paths, rules, sources, tauri, turns, Error,
+    Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -150,6 +151,7 @@ pub fn build(
     let mut files = Files::new(source, &project.packages, &plans, &mut findings);
     let mut seen = BTreeSet::new();
     let (items, roots) = items(source, &project.packages, &plans);
+    files.readers(&project.packages, &plans);
     let mut all: Vec<Crate> = (plans.iter())
         .map(|plan| {
             let package = &project.packages[plan.cargo];
@@ -339,28 +341,28 @@ fn within(source: &Path, findings: &mut [Finding]) {
             visit::visit_trait_item_fn(self, item);
         }
     }
-    let mut files: HashMap<PathBuf, (String, Functions)> = HashMap::new();
+    let mut files: HashMap<PathBuf, (Vec<String>, Functions)> = HashMap::new();
     let mut waits: HashMap<(PathBuf, usize), Vec<String>> = HashMap::new();
     for found in findings.iter_mut().filter(|found| found.line > 0) {
-        let (text, functions) = files.entry(found.file.clone()).or_insert_with(|| {
+        let (lines, functions) = files.entry(found.file.clone()).or_insert_with(|| {
             let mut functions = Functions(Vec::new());
             let text = tree::read(source, &found.file).unwrap_or_default();
             if let Ok(file) = tree::parse(&text, syn::parse_file) {
                 functions.visit_file(&file);
             }
-            (text, functions)
+            (text.lines().map(str::to_string).collect(), functions)
         });
         let around = (functions.0.iter()).rposition(|(_, lines)| lines.contains(&found.line));
         found.within = around.map(|at| {
             let name = &functions.0[at].0;
-            let code = |line: usize| text.lines().nth(line - 1).unwrap_or("").trim();
+            let code = |line: usize| lines.get(line - 1).map_or("", |line| line.trim());
             let own = words(code(found.line));
             let (start, end) = functions.0[at].1.clone().into_inner();
-            let rows = || (text.lines().skip(start - 1).take(end + 1 - start)).collect::<Vec<_>>();
+            let rows = || lines[(start - 1).min(lines.len())..end.min(lines.len())].join("\n");
             Within {
                 name: name.clone(),
                 awaited: (waits.entry((found.file.clone(), at)))
-                    .or_insert_with(|| awaited(&rows().join("\n")))
+                    .or_insert_with(|| awaited(&rows()))
                     .clone(),
                 same: (start..found.line)
                     .filter(|line| words(code(*line)) == own)
@@ -369,7 +371,7 @@ fn within(source: &Path, findings: &mut [Finding]) {
                     .iter()
                     .filter(|(other, _)| other == name)
                     .count(),
-                code: (text.lines().nth(found.line - 1).unwrap_or("").trim()).to_string(),
+                code: code(found.line).to_string(),
             }
         });
     }
@@ -487,10 +489,7 @@ fn from_crates<'a>(
                     names.extend(alias);
                 }
             }
-            for leaf in crate::names::uses(file)
-                .iter()
-                .flat_map(|item| &item.leaves)
-            {
+            for leaf in crate::names::used(file) {
                 if !leaf.glob && leaf.path.iter().any(|part| names.contains(part)) {
                     names.insert(leaf.local().to_string());
                 }
@@ -524,9 +523,7 @@ fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
     }
     let mut items = Items(name, false);
     items.visit_file(file);
-    let mut leaves = crate::names::uses(file)
-        .into_iter()
-        .flat_map(|item| item.leaves);
+    let mut leaves = crate::names::used(file).into_iter();
     items.1
         || leaves.any(|leaf| {
             if leaf.glob {
@@ -1375,6 +1372,14 @@ struct Files<'a> {
     assets: HashMap<PathBuf, PathBuf>,
     /// What strings name, by the package they are in: it is copied.
     named: BTreeSet<(PathBuf, PathBuf)>,
+    /// Each Cargo package's `shiba.toml`, by its `Cargo.toml`; the library's before a program's.
+    manifests: BTreeMap<PathBuf, PathBuf>,
+    /// What [`Files::kept`] found.
+    below: RefCell<HashMap<(PathBuf, PathBuf), (usize, bool)>>,
+    /// The directories they are below.
+    dirs: OnceCell<BTreeSet<PathBuf>>,
+    /// The functions that read the files they are given.
+    readers: sources::Readers,
     /// Lower-case paths in use, since some file systems ignore case.
     taken: BTreeSet<String>,
     /// A parser thread is stuck: parse nothing more, or each would hold a core.
@@ -1390,6 +1395,12 @@ impl<'a> Files<'a> {
     ) -> Files<'a> {
         let mut converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>> = HashMap::new();
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut manifests = BTreeMap::new();
+        for plan in plans {
+            let own = packages[plan.cargo].dir.join("Cargo.toml");
+            let new = plan.dir.join(shiba_pkg::MANIFEST);
+            manifests.entry(own).or_insert(new);
+        }
         let mut taken = BTreeSet::from(["port.md".to_string(), "port-rest.md".to_string()]);
         for plan in plans {
             for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE, BUILD_SCRIPT] {
@@ -1435,6 +1446,10 @@ impl<'a> Files<'a> {
             copied: BTreeSet::new(),
             assets: HashMap::new(),
             named: BTreeSet::new(),
+            manifests,
+            below: RefCell::default(),
+            dirs: OnceCell::new(),
+            readers: sources::Readers::default(),
             taken,
             stuck: false,
         }
@@ -1447,6 +1462,116 @@ impl<'a> Files<'a> {
     fn copy(&mut self, path: PathBuf, contents: Vec<u8>) {
         self.copied.insert(path.clone());
         self.add(path, contents);
+    }
+
+    /// What the source's file or directory `path` is now, for code of the package in `dir`.
+    fn target(&self, dir: &Path, path: &Path) -> Option<sources::Target> {
+        if let Some(places) = self.converted.get(path) {
+            let own = places.iter().find(|(package, _)| package == dir);
+            let (_, new) = own.or_else(|| places.first())?;
+            return Some(sources::Target::File(new.clone()));
+        }
+        if let Some(new) = self.manifests.get(path) {
+            return Some(sources::Target::Manifest(new.clone()));
+        }
+        if path.ends_with("Cargo.toml") && self.source.join(path).is_file() {
+            return Some(sources::Target::NoManifest);
+        }
+        let dirs = self.dirs.get_or_init(|| {
+            let dirs = self
+                .converted
+                .keys()
+                .flat_map(|file| file.ancestors().skip(1));
+            dirs.map(Path::to_path_buf).collect()
+        });
+        (dirs.contains(path)).then_some(sources::Target::Directory)
+    }
+
+    /// How many converted files are still below `dir` in the output, and whether some went or
+    /// others came.
+    fn kept(&self, dir: &sources::Dir) -> (usize, bool) {
+        let key = (dir.old.clone(), dir.new.clone());
+        *(self.below.borrow_mut().entry(key)).or_insert_with(|| {
+            let mut kept = (0, false);
+            for (old, places) in &self.converted {
+                let was = old.starts_with(&dir.old);
+                let is = places.iter().any(|(_, new)| new.starts_with(&dir.new));
+                kept.0 += usize::from(was && is);
+                kept.1 |= was != is;
+            }
+            kept
+        })
+    }
+
+    /// Find the functions that read the files they are given.
+    fn readers(&mut self, packages: &[CargoPackage], plans: &[Plan]) {
+        let mut readers = sources::Readers::default();
+        // The second time, those that call one of the first.
+        for again in [false, true] {
+            if again && readers.is_empty() {
+                break;
+            }
+            for plan in plans {
+                let find = |path: &Path| self.target(&plan.dir, path);
+                for placed in &plan.modules {
+                    let rust = &placed.module.rust;
+                    let Ok(text) = tree::read(self.source, rust) else {
+                        continue;
+                    };
+                    let home = sources::Home {
+                        dir: sources::Dir {
+                            old: packages[plan.cargo].dir.clone(),
+                            new: plan.dir.clone(),
+                        },
+                        find: &find,
+                        kept: &|dir| self.kept(dir),
+
+                        rust,
+                        test: placed.test.is_some(),
+                    };
+                    if let Ok(file) = tree::parse(&text, syn::parse_file) {
+                        readers.add(&text, &file, &home);
+                    }
+                }
+            }
+            readers.settle();
+        }
+        self.readers = readers;
+    }
+
+    /// R46 on `text`; `reads` if it includes a converted file.
+    fn sources(
+        &mut self,
+        plan: &Plan,
+        package: &CargoPackage,
+        (rust, placed): (&Path, &Placed),
+        text: &str,
+        reads: bool,
+        (edits, summary): (&mut Edits, &mut Package),
+    ) {
+        let Ok(file) = tree::parse(text, syn::parse_file) else {
+            return;
+        };
+        let find = |path: &Path| self.target(&plan.dir, path);
+        let home = sources::Home {
+            dir: sources::Dir {
+                old: package.dir.clone(),
+                new: plan.dir.clone(),
+            },
+            find: &find,
+            kept: &|dir| self.kept(dir),
+
+            rust,
+            test: placed.test.is_some(),
+        };
+        let found = sources::rewrite(text, &file, &home, &self.readers, reads, edits);
+        rules::count(&mut summary.rules, sources::RULE, found.names);
+        rules::count(&mut summary.rules, sources::ENDS, found.ends);
+        let check = found.check.into_iter().map(|one| (Kind::Check, one));
+        let searches = found.searches.into_iter().map(|one| (Kind::Search, one));
+        for (kind, (line, what)) in check.chain(searches) {
+            self.findings.push(Finding::new(kind, rust, line, what));
+        }
     }
 
     /// What a crate's stand-in does otherwise, once for each package.
@@ -1590,8 +1715,13 @@ impl<'a> Files<'a> {
             }
             crates.crates.insert(head, dep.package.clone());
         }
+        // Each again: no span is left of the ones before the last.
+        let parsed = |text: &str, file: &Option<syn::File>| {
+            file.as_ref()
+                .and_then(|_| tree::parse(text, syn::parse_file).ok())
+        };
         for (placed, text, file) in &files {
-            if let Some(file) = file {
+            if let Some(file) = &parsed(text, file) {
                 crates.note(placed.walk, &placed.module.path, file);
                 // One in the root is seen in every file.
                 let root = placed.module.path.is_empty();
@@ -1603,8 +1733,8 @@ impl<'a> Files<'a> {
                 crates.add(file, text.parse().unwrap_or_default());
             }
         }
-        for (placed, _, file) in &files {
-            if let Some(file) = file {
+        for (placed, text, file) in &files {
+            if let Some(file) = &parsed(text, file) {
                 let trial = placed.test.is_some()
                     || turns::trial(placed.walk, &placed.module.path, &crates);
                 let found = turns::homes(file, &crates, trial);
@@ -1838,13 +1968,27 @@ impl<'a> Files<'a> {
             self.named(plan, package, rust, *line, value);
         }
         let mut edits = Edits::default();
+        let below = rust.parent().unwrap_or(Path::new(""));
+        let reads = names.includes.iter().any(|include| {
+            let dir = if include.below_package {
+                &package.dir
+            } else {
+                below
+            };
+            let value = include.literal.as_ref().map(|(value, _)| dir.join(value));
+            (value.and_then(|path| paths::normalize(&path)))
+                .is_some_and(|path| self.converted.contains_key(&path))
+        });
         for include in names.includes {
             let what = format!("`{}!`", include.name);
             if include.name == "include" {
+                let hint = (include.literal)
+                    .and_then(|(value, _)| self.outside(rust, &value))
+                    .unwrap_or_default();
                 self.finding(
                     rust,
                     include.line,
-                    format!("{what} pastes code, which shiba cannot"),
+                    format!("{what} pastes code, which shiba cannot{hint}"),
                 );
                 continue;
             }
@@ -1893,11 +2037,41 @@ impl<'a> Files<'a> {
                 }
             }
         }
-        let text = edits.apply(&text).unwrap_or(text);
+        // Last, as it leaves what another edit changes.
+        self.sources(
+            plan,
+            package,
+            (rust, placed),
+            &text,
+            reads,
+            (&mut edits, summary),
+        );
+        let mut lines = edits.lines(&text);
+        let text = edits.apply(&text).unwrap_or_else(|| {
+            let why = "importer bug: two edits overlap, so names of files and crates are left";
+            self.finding(rust, 0, why.to_string());
+            lines = None;
+            text
+        });
+        // Where a line was before the edits.
+        let old = |line: usize| {
+            let known = line.checked_sub(1).zip(lines.as_ref());
+            known
+                .and_then(|(at, lines)| lines.get(at))
+                .copied()
+                .unwrap_or(line)
+        };
         let mut here = known.here(&place);
         here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
         here.test = placed.test.clone().zip(known.library);
         here.apart = placed.test.is_some();
+        here.file = placed.module.out.display().to_string();
+        here.lines = expand::overlaid(&self.source.join(rust))
+            .map_or_else(Vec::new, |file| file.lines.clone());
+        if let Some(lines) = &lines {
+            let first = |line: usize| here.lines.get(line - 1).copied().unwrap_or(line);
+            here.lines = lines.iter().map(|line| first(*line)).collect();
+        }
         here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
         match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
             None => Some(text),
@@ -1919,15 +2093,26 @@ impl<'a> Files<'a> {
                     used.files.insert(rust.clone());
                 }
                 for (line, what) in new.findings {
-                    self.finding(rust, line, what);
+                    self.finding(rust, old(line), what);
                 }
                 for (line, what) in new.differ {
                     self.findings
-                        .push(Finding::new(Kind::Check, rust, line, what));
+                        .push(Finding::new(Kind::Check, rust, old(line), what));
                 }
                 Some(new.text)
             }
         }
+    }
+
+    /// What to name for a file outside the project that `rust` includes.
+    fn outside(&self, rust: &Path, value: &str) -> Option<String> {
+        let file = rust.parent()?.join(value);
+        let real = shiba_pkg::physical(&self.source.join(&file)).ok()?;
+        let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
+        (!known).then(|| {
+            let dir = real.parent().unwrap_or(&real).display();
+            format!("; it is outside the project: `--with {dir}` lets it be read")
+        })
     }
 
     /// Where the file `value` names from `rust` is in the output, copied there

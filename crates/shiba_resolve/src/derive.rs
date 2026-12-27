@@ -9,7 +9,7 @@ use shiba_ast::{
     Attr, AttrArg, Bound, File, GenericParam, Ident, Item, ItemKind, Lit, Mutability, StructKind,
     Type, TypeKind, VariantKind,
 };
-use shiba_diag::{codes, Diagnostic, ErrorSink};
+use shiba_diag::{codes, Diagnostic, ErrorSink, Severity};
 use shiba_lexer::{source_name, tokenize};
 use shiba_parser::parse_file;
 use shiba_span::{FileId, Span};
@@ -54,6 +54,13 @@ struct Json {
     lenient: bool,
     /// Missing or mistyped member fails with exactly this text.
     error: Option<String>,
+}
+
+impl Json {
+    /// Whether the member is never read: `skip`, or std's `write_only`.
+    fn unread(&self) -> bool {
+        self.skip || matches!(&self.with, Some((module, _)) if module == "std::json::write_only")
+    }
 }
 
 /// One serialized view: its name and `(field, member rename, span)` in order.
@@ -640,7 +647,12 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
             let mut generated_sink = ErrorSink::new();
             let tokens = tokenize(id, &source, &mut generated_sink);
             let mut generated = parse_file(id, &source, &tokens, &mut generated_sink);
-            debug_assert!(!generated_sink.has_errors(), "derived source: {source}");
+            // The declaration has already reported a name with the wrong case.
+            debug_assert!(
+                (generated_sink.diagnostics().iter())
+                    .all(|found| found.code == codes::E0001 || found.severity != Severity::Error),
+                "derived source: {source}"
+            );
             let with: Vec<(String, Span)> = target
                 .variants
                 .iter()
@@ -998,8 +1010,8 @@ fn refusal(target: &Target, trait_: &str, asked: &[&str]) -> Option<(shiba_diag:
                 "`other` variant `{}` is not a unit variant",
                 one.name
             )),
-            [_] if target.json.tag.is_some() || target.json.untagged => {
-                Some("`other` needs an externally tagged enum, not `tag` or `untagged`".into())
+            [_] if target.json.content.is_some() || target.json.untagged => {
+                Some("`other` cannot go with `content` or `untagged`".into())
             }
             [_] => None,
             _ => Some("more than one variant is marked `other`".into()),
@@ -1929,8 +1941,8 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
         ));
         return;
     }
-    if field.json.skip {
-        // serde's `skip`: the member is never read.
+    if field.json.unread() {
+        // serde's `skip` and `skip_deserializing`: the member is never read.
         let value =
             own_default(field).unwrap_or_else(|| "std::default::Default::default()".to_string());
         out.line(&format!("let {var} = {value}"));
@@ -2089,7 +2101,7 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
 fn members_read(target: &Target, variant: &VariantRef) -> Vec<String> {
     let mut read = Vec::new();
     for field in &variant.fields {
-        if !field.json.skip && !field.json.flatten {
+        if !field.json.unread() && !field.json.flatten {
             read.push(target.field_name(field));
             read.extend(field.json.aliases.iter().cloned());
         }
@@ -2274,7 +2286,7 @@ fn read_external(out: &mut Out, target: &Target) {
 fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bool) -> Vec<String> {
     let direct = |field: &FieldRef| {
         let json = &field.json;
-        !(json.skip || json.lenient)
+        !(json.unread() || json.lenient)
             && json.error.is_none()
             && json.with.is_none()
             && json.aliases.is_empty()
@@ -2285,7 +2297,7 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
             out.line(&format!(
                 "let mut __json_r{index} = std::option::Option::None"
             ));
-        } else if !field.json.skip {
+        } else if !field.json.unread() {
             kept.push(target.field_name(field));
             kept.extend(field.json.aliases.iter().cloned());
         }
@@ -2394,7 +2406,7 @@ fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
     }
     let mut known: Vec<String> = Vec::new();
     for field in &variant.fields {
-        if field.json.skip {
+        if field.json.unread() {
             continue;
         }
         known.push(target.field_name(field));
@@ -2643,6 +2655,14 @@ fn deserialize_tagged(out: &mut Out, target: &Target, tag: &str) {
         out.line(&format!(
             "return std::result::Result::Ok({})",
             construct(target, variant, &values)
+        ));
+        out.line("}");
+    }
+    if let Some(other) = target.variants.iter().find(|variant| variant.json.other) {
+        out.line("if !std::json::is_fitted() {");
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            path_of(target, other)
         ));
         out.line("}");
     }

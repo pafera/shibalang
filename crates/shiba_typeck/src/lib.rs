@@ -57,8 +57,8 @@ pub use probe::match_ty;
 pub use sized::{frozen, grows, type_size};
 pub use solve::{
     copy_env_tys, copy_params, copy_static_regions, is_copy, is_copy_cx, is_copy_in, may_equal,
-    object_methods, same_trait, BuiltinImpl, CopyCx, ImplSource, SelectionError, Solver,
-    DEPTH_LIMIT,
+    no_end_message, object_methods, parts, same_trait, BuiltinImpl, CopyCx, ImplSource,
+    SelectionError, Solver, DEPTH_LIMIT,
 };
 pub use variances::{Guess, Var, Variances};
 

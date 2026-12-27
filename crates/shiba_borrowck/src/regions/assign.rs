@@ -1,13 +1,13 @@
 //! Assigning an rvalue to a place, walking a body's statements into edges,
 //! and closing the graph over its variables.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
 use shiba_sir::{AggKind, CastKind, Operand, Place, Proj, Rvalue, Stmt, Terminator};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use super::ty::Var;
 use super::{infer, var, Build, STATIC};
@@ -342,32 +342,40 @@ impl Graph {
 }
 
 pub(crate) fn opaque_regions(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<u32>) {
-    if let TyKind::Opaque(_, _, substs) = tcx.kind(ty) {
-        out.extend(substs.region(0).map(var));
+    any_part(tcx, ty, |part| {
+        if let TyKind::Opaque(_, _, substs) = tcx.kind_ref(part) {
+            out.extend(substs.region(0).map(var));
+        }
+        false
+    });
+}
+
+/// Whether `test` holds for `ty` or a type in it. One that is there many times is asked once.
+fn any_part(tcx: &TyCtxt<'_>, ty: Ty, mut test: impl FnMut(Ty) -> bool) -> bool {
+    let mut seen = FxHashSet::default();
+    let mut open = vec![ty];
+    while let Some(ty) = open.pop() {
+        if seen.insert(ty) {
+            if test(ty) {
+                return true;
+            }
+            open.extend(ty.walk(tcx));
+        }
     }
-    for part in ty.walk(tcx) {
-        opaque_regions(tcx, part, out);
-    }
+    false
 }
 
 pub(crate) fn hides_fn(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
-    matches!(tcx.kind_ref(ty), TyKind::FnPtr(..)) || ty.walk(tcx).any(|part| hides_fn(tcx, part))
+    tcx.flags(ty).intersects(TyFlags::FN_PTR)
 }
 
 /// Whether `ty` has any region at all.
 pub(crate) fn hides_any(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
-    match tcx.kind_ref(ty) {
+    any_part(tcx, ty, |part| match tcx.kind_ref(part) {
         TyKind::Ref(..) | TyKind::Dyn(..) | TyKind::FnPtr(..) | TyKind::Param(..) => true,
-        TyKind::Adt(_, substs)
-            if substs
-                .0
-                .iter()
-                .any(|arg| matches!(arg, GenericArg::Region(_))) =>
-        {
-            true
-        }
-        _ => ty.walk(tcx).any(|part| hides_any(tcx, part)),
-    }
+        TyKind::Adt(_, substs) => (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_))),
+        _ => false,
+    })
 }
 
 pub(crate) fn unsizes(tcx: &TyCtxt<'_>, p: Ty, q: Ty) -> bool {

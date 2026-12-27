@@ -779,6 +779,18 @@ impl Store<'_> {
         }
     }
 
+    /// What a file's bodies add is no item of a module of std.
+    fn is_std_item(&self, id: DefId, module: &str, name: &str) -> bool {
+        match self {
+            Store::Shared(_, overlay)
+                if id.index.wrapping_sub(overlay.start) < overlay.defs.len() as u32 =>
+            {
+                false
+            }
+            _ => self.base().is_std_item(id, module, name),
+        }
+    }
+
     fn child_named(&self, id: DefId, name: Symbol, type_ns: bool) -> Option<DefId> {
         match self {
             Store::Own(package) => package.child_named(id, name, type_ns),

@@ -1,0 +1,16 @@
+//! Tests, with the numbers that the crate gives.
+use pkg::UnicodeWidthChar
+use pkg::UnicodeWidthStr
+
+#[test]
+fn text_and_characters_have_widths() {
+    assert_eq("柴犬 dog".width(), 8)
+    assert_eq("a\nb".width(), 3)
+    assert_eq(UnicodeWidthStr::width("…"), 1)
+    assert_eq("…".width_cjk(), 2)
+    assert_eq("e\u{301}".to_string().width(), 1)
+    assert_eq('柴'.width(), Some(2))
+    assert_eq('\n'.width(), None)
+    assert_eq(UnicodeWidthChar::width('\u{301}'), Some(0))
+    assert_eq('…'.width_cjk(), Some(2))
+}

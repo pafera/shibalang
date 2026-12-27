@@ -328,8 +328,8 @@ pub(package) struct ConnectError {
 }
 
 impl ConnectError {
-    pub(package) fn dns(e: io::Error) -> ConnectError {
-        ConnectError { message: "dns error", addr: None, cause: Some(Box::new(e)) }
+    pub(package) fn dns<E>(e: E) -> ConnectError where E: Into<BoxError> {
+        ConnectError { message: "dns error", addr: None, cause: Some(e.into()) }
     }
     /// No connection in the time given.
     pub(package) fn late(addr: SocketAddr) -> ConnectError {

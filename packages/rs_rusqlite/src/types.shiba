@@ -43,7 +43,11 @@ impl FromSqlError {
         match self {
             FromSqlError::InvalidType => Error::InvalidColumnType(index, name, kind)
             FromSqlError::OutOfRange(value) => Error::IntegralValueOutOfRange(index, value)
-            FromSqlError::Other(message) => Error::FromSqlConversionFailure(index, kind, message)
+            FromSqlError::Other(message) => Error::FromSqlConversionFailure(
+                index,
+                kind,
+                message.into(),
+            )
         }
     }
 }
@@ -175,6 +179,20 @@ impl FromSql for usize {
     fn column_result(value: Value) -> Result<usize, FromSqlError> {
         let number = i64::column_result(value)?
         usize::try_from(number).map_err(fn(_) { FromSqlError::OutOfRange(number) })
+    }
+}
+
+/// Panics for a number that an SQLite integer cannot hold; Rust gives an error.
+impl ToSql for u64 {
+    fn to_sql_value(&self) -> Value {
+        Value::Integer(i64::try_from(*self).expect("an integer that SQLite can hold"))
+    }
+}
+
+/// As `u64`.
+impl ToSql for usize {
+    fn to_sql_value(&self) -> Value {
+        (*self as u64).to_sql_value()
     }
 }
 

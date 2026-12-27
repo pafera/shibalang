@@ -41,7 +41,7 @@ fn an_unknown_item_lists_the_modules_items() {
     assert_ne!(code, 0, "{text}");
     assert!(text.contains("has no item `Nope`"), "{text}");
     assert!(text.contains("items: "), "{text}");
-    assert!(text.contains("Object"), "{text}");
+    assert!(text.contains("JsonError"), "{text}");
 }
 
 /// `--item` filters a module, or the whole package, to one item.

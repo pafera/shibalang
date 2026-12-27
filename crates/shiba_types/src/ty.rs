@@ -126,7 +126,7 @@ impl Ty {
 
 /// What a type mentions anywhere inside it, worked out when it is interned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TyFlags(u8);
+pub struct TyFlags(u16);
 
 impl TyFlags {
     pub const EMPTY: TyFlags = TyFlags(0);
@@ -142,6 +142,15 @@ impl TyFlags {
 
     /// The type mentions an associated type that normalization may replace.
     pub const PROJECTION: TyFlags = TyFlags(1 << 5);
+
+    /// A lifetime that is not erased.
+    pub const REGION: TyFlags = TyFlags(1 << 6);
+
+    /// A `fn` type.
+    pub const FN_PTR: TyFlags = TyFlags(1 << 7);
+
+    /// An erased lifetime.
+    pub const ERASED: TyFlags = TyFlags(1 << 8);
 
     /// Whether any flag of `other` is set.
     #[must_use]

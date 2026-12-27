@@ -440,6 +440,27 @@ fn a_name_of_two_globs_is_e0404_where_it_is_used() {
 }
 
 #[test]
+fn a_file_of_two_globs_is_an_error_where_it_is_used() {
+    for (user, wrong) in [
+        ("fn main() {\n    c::f()\n}\n", false),
+        ("fn main() {\n    c::ed::x()\n}\n", true),
+        ("use c::ed\n\nfn main() {\n    ed::x()\n}\n", true),
+        ("use c::*\n\nfn main() {\n    f()\n}\n", false),
+        ("use c::*\n\nfn main() {\n    ed::x()\n}\n", true),
+    ] {
+        let (_, sink) = resolve_sources(&[
+            (&[], user),
+            (&["c"], "pub use pkg::a::*\npub use pkg::b::*\n"),
+            (&["a"], "pub fn f() {\n    ed::x()\n}\n"),
+            (&["a", "ed"], "pub fn x() {}\n"),
+            (&["b"], "pub fn g() {\n    ed::x()\n}\n"),
+            (&["b", "ed"], "pub fn x() {}\n"),
+        ]);
+        assert_eq!(sink.has_errors(), wrong, "{user}{:#?}", sink.diagnostics());
+    }
+}
+
+#[test]
 fn unresolved_import_is_e0405() {
     let (_, sink) = resolve_sources(&[(&[], "use pkg::a::Missing\n")]);
     assert!(has_code(&sink, "E0405"));
@@ -717,6 +738,30 @@ fn bodies_lowered_on_threads_match_one_thread() {
     let foreseen: u32 = files.iter().map(|(_, file)| body_defs(file)).sum();
     assert_eq!(added, foreseen as usize);
     assert!(added > 0);
+}
+
+/// A name that a body's own item or type parameter does not have is an error on a thread too.
+#[test]
+fn threads_report_an_unknown_name_in_a_bodys_own_item() {
+    let files = sources(&[
+        (
+            &["main"],
+            "fn a() {\n    fn b<F>(f: F::Out) {}\n    struct S {}\n    S::none()\n}\n",
+        ),
+        (&["other"], "fn c() {\n    enum E { A }\n    E::B\n}\n"),
+    ]);
+    let lower = |threads| {
+        let (mut package, _) = collect(PkgId(0), files.clone());
+        let (sink, _) = resolve_on(&mut package, &files, &Roots::default(), threads);
+        let found: Vec<String> = (sink.diagnostics().iter())
+            .map(|found| format!("{} {}", found.code, found.message))
+            .collect();
+        found
+    };
+    let one = lower(1);
+    assert!(one.len() >= 2, "{one:?}");
+    assert_eq!(one, lower(4));
+    assert!(THREADED.get(), "the bodies were lowered on threads");
 }
 
 /// std files whose bodies fill their layout ranges, one left out.

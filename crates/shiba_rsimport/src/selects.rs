@@ -2,6 +2,7 @@
 //! is pinned across it as a task of `tokio::task_scope`. What this writes has `async`
 //! blocks and `.await` for R26 to go on from.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -12,8 +13,9 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Stmt, Token};
 
 use crate::behaviour::bare;
+use crate::bound::{self, Bound, Whose};
 use crate::edits::Edits;
-use crate::names::{self, Crate};
+use crate::names::Crate;
 use crate::rules::{arguments, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R27 select";
@@ -24,19 +26,19 @@ const SELECT: &str =
 const TASKS: &str = "kept_tasks";
 
 /// `pattern = work, if when => body`
-struct Branch {
+pub struct Branch {
     pattern: Pat,
-    work: Expr,
+    pub work: Expr,
     when: Option<Expr>,
     arrow: Token![=>],
     /// Where a comma is missing, for another arm to follow.
     open: Option<usize>,
 }
 
-struct Branches {
+pub struct Branches {
     /// The `biased;` before them.
     biased: Option<Range<usize>>,
-    all: Vec<Branch>,
+    pub all: Vec<Branch>,
 }
 
 mod word {
@@ -100,36 +102,27 @@ pub fn rewrite(
     if !crate::futures::stands(crates) {
         return;
     }
-    let tokio =
-        |path: &[String]| path.first().and_then(|head| crates.package(head)) == Some("tokio");
-    let imported = (names::uses(file).iter())
-        .flat_map(|item| &item.leaves)
-        .filter(|leaf| tokio(&leaf.path))
-        .filter_map(|leaf| Some((leaf.local().to_string(), leaf.path.last()?.clone())))
-        .collect();
-    let mut selects = Selects {
-        text,
-        crates,
-        imported,
-        kept: BTreeSet::new(),
-        edits,
-        out,
-    };
+    let mut selects = Selects::new(text, file, crates, edits, out);
     selects.visit_file(file);
+    let unsure = selects.unsure.take();
+    out.differ
+        .extend(unsure.into_iter().map(|(at, _, text)| (at, text)));
 }
 
-struct Selects<'a> {
+pub struct Selects<'a> {
     text: &'a str,
     crates: &'a Crate,
-    /// The names that `use` brings in from `tokio`, and what they are there.
-    imported: std::collections::BTreeMap<String, String>,
+    /// What the names of the file are.
+    bound: Bound<'a>,
+    /// The names that were left since the file has two of them: line, name and what to say.
+    pub unsure: RefCell<BTreeSet<(usize, String, String)>>,
     /// The futures of this function that are tasks of a scope.
     kept: BTreeSet<String>,
     edits: &'a mut Edits,
     out: &'a mut Rewritten,
 }
 
-fn ident(expr: &Expr) -> Option<String> {
+pub fn ident(expr: &Expr) -> Option<String> {
     match bare(expr) {
         Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
         _ => None,
@@ -137,7 +130,7 @@ fn ident(expr: &Expr) -> Option<String> {
 }
 
 /// The name in `&mut name`.
-fn lent(expr: &Expr) -> Option<String> {
+pub fn lent(expr: &Expr) -> Option<String> {
     match bare(expr) {
         Expr::Reference(lent) if lent.mutability.is_some() => ident(&lent.expr),
         _ => None,
@@ -236,21 +229,72 @@ fn leaves(expr: &Expr) -> bool {
     found.0
 }
 
+impl<'a> Selects<'a> {
+    pub fn new(
+        text: &'a str,
+        file: &syn::File,
+        crates: &'a Crate,
+        edits: &'a mut Edits,
+        out: &'a mut Rewritten,
+    ) -> Selects<'a> {
+        Selects {
+            text,
+            crates,
+            bound: Bound::new(file, crates),
+            unsure: RefCell::default(),
+            kept: BTreeSet::new(),
+            edits,
+            out,
+        }
+    }
+}
+
 impl Selects<'_> {
     /// Whether `call` is tokio's macro of that name.
-    fn is(&self, call: &syn::Macro, name: &str) -> bool {
-        let parts: Vec<String> = (call.path.segments.iter())
+    pub fn is(&self, call: &syn::Macro, name: &str) -> bool {
+        call.path.segments.len() < 3 && self.known(&call.path, name, bound::MACRO)
+    }
+
+    /// Whether `path` is that function or type of tokio's.
+    pub fn names(&self, path: &syn::Path, name: &str) -> bool {
+        self.known(path, name, bound::VALUE | bound::TYPE)
+    }
+
+    /// Only where nothing else in the file has the name; else it is left, and told.
+    fn known(&self, path: &syn::Path, name: &str, space: u8) -> bool {
+        let parts: Vec<String> = (path.segments.iter())
             .map(|part| part.ident.to_string())
             .collect();
-        match parts.as_slice() {
-            [only] => self.imported.get(only).is_some_and(|there| there == name),
-            [head, last] => last == name && self.crates.package(head) == Some("tokio"),
-            _ => false,
+        let at = path.span();
+        let whose = |local: &str, space| self.bound.whose(local, space, at.byte_range().start);
+        let whose = match parts.as_slice() {
+            [only] => match whose(only, space) {
+                Whose::Tokio(there) if there != name => Whose::Other,
+                Whose::Unsure if only != name => Whose::Other,
+                whose => whose,
+            },
+            [head, .., last] if last == name => match whose(head, bound::TYPE) {
+                Whose::Other if self.crates.package(head) != Some("tokio") => Whose::Other,
+                Whose::Other if self.bound.is_other(head, bound::TYPE) => Whose::Unsure,
+                Whose::Other => Whose::Tokio(name),
+                whose => whose,
+            },
+            _ => Whose::Other,
+        };
+        if whose == Whose::Unsure {
+            let first = &parts[0];
+            let text = format!(
+                "the file has more than one `{first}`, so this one was not taken for tokio's: \
+                 if it is, write its whole path"
+            );
+            let one = (at.start().line, name.to_string(), text);
+            self.unsure.borrow_mut().insert(one);
         }
+        matches!(whose, Whose::Tokio(_))
     }
 
     /// The branches of a `select!` that this rule can write.
-    fn branches(&self, call: &syn::Macro) -> Option<Branches> {
+    pub fn branches(&self, call: &syn::Macro) -> Option<Branches> {
         if !self.is(call, "select") || !matches!(call.delimiter, syn::MacroDelimiter::Brace(_)) {
             return None;
         }
@@ -429,7 +473,7 @@ impl<'ast> Visit<'ast> for Lends<'_, '_> {
 }
 
 /// The assignments in the arms of a `select!`.
-struct Arms(Vec<syn::Block>);
+pub struct Arms(pub Vec<syn::Block>);
 
 impl Parse for Arms {
     fn parse(input: ParseStream<'_>) -> syn::Result<Arms> {

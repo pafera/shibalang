@@ -89,6 +89,14 @@ impl<'ast> Visit<'ast> for Blocks<'_> {
         self.function(|this| visit::visit_block(this, block));
     }
 
+    /// `1 => const { a() } 2 => ..`: without its braces it needs a comma.
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        visit::visit_arm(self, arm);
+        if arm.comma.is_none() && matches!(&*arm.body, Expr::Const(_)) {
+            self.edits.after(range(&*arm.body).end, ",");
+        }
+    }
+
     /// `'a: { .. }` is a loop that ends in its first round.
     fn visit_expr_block(&mut self, of: &'ast syn::ExprBlock) {
         let Some(label) = &of.label else {
@@ -385,6 +393,10 @@ mod tests {
             (
                 "fn f() -> i32 { const { assert!(A < 4) } let k = 1; k }\n",
                 "fn f() -> i32 { assert(A < 4); \nlet k = 1; k }\n",
+            ),
+            (
+                "fn f(a: i32) -> i32 { match a { 1 => const { g() } _ => const { A + 1 } } }\n",
+                "fn f(a: i32) -> i32 { match a { 1 => g(), _ => { A + 1 }, } }\n",
             ),
             (
                 "fn f() { g!(const { A + 1 }, br\"\\\"); }\n",

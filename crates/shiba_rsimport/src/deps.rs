@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
 use serde::Deserialize;
 use syn::visit::{self, Visit};
 
@@ -258,7 +259,7 @@ pub fn rewrite(
     for path in &written {
         rule.path(path);
     }
-    Externs(&mut rule, false).visit_file(file);
+    Externs(&mut rule, Held::default()).visit_file(file);
 }
 
 /// Each `extern crate name as alias;`, and whether `#[macro_use]` is on it.
@@ -513,7 +514,17 @@ impl Rule<'_> {
             return;
         };
         let whole: Vec<String> = path.parts.iter().map(|(name, _)| name.clone()).collect();
-        let here = whole.len() > 1 && target(self.crates, &whole).is_none();
+        // `libc::stat(..)` is the function, not the type that is `Stat` here.
+        let target = |parts: &[String]| {
+            let upper = |name: &str| name.starts_with(char::is_uppercase);
+            target(self.crates, parts).filter(|new| {
+                !path.applied
+                    || new.taken < parts.len()
+                    || upper(&parts[parts.len() - 1])
+                    || !upper(last(&new.path))
+            })
+        };
+        let here = whole.len() > 1 && target(&whole).is_none();
         if let Some(new) = self.renamed(first).filter(|_| here) {
             self.edits.replace(place.clone(), new);
             self.count("R7 paths");
@@ -528,7 +539,7 @@ impl Rule<'_> {
             parts[0].clone_from(head);
         }
         if parts.len() > 1 {
-            if let Some(target) = target(self.crates, &parts) {
+            if let Some(target) = target(&parts) {
                 if target.macro_ != path.call && target.taken == parts.len() {
                     return;
                 }
@@ -671,7 +682,7 @@ impl Rule<'_> {
                 _ => None,
             };
             if name == "CARGO_MANIFEST_DIR" && word == "env" {
-                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files");
+                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files: where a string names one, compare it");
                 self.out.differ.push((word.span().start().line, text));
             }
             match value {
@@ -708,7 +719,39 @@ fn inside(path: &[String]) -> bool {
 
 /// `extern crate alloc;`, and the attributes and derives of `drop`; whether it
 /// is in an enum's variant.
-struct Externs<'a, 'b>(&'a mut Rule<'b>, bool);
+struct Externs<'a, 'b>(&'a mut Rule<'b>, Held);
+
+fn tokens(attributes: &[syn::Attribute]) -> String {
+    let all = attributes.iter().map(ToTokens::to_token_stream);
+    all.collect::<TokenStream>().to_string()
+}
+
+/// Whether a struct has serde's `default`, or may have it with a `cfg`.
+fn has_default(attributes: &[syn::Attribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        let path = attribute.path();
+        (path.is_ident("serde") || path.is_ident("cfg_attr"))
+            && attribute
+                .meta
+                .to_token_stream()
+                .to_string()
+                .contains("default")
+    })
+}
+
+/// What holds the attribute at hand.
+#[derive(Default)]
+struct Held {
+    variant: bool,
+    /// `struct Id(u8);`, which is its field's JSON.
+    newtype: bool,
+    /// Whether the struct takes a name that it does not read.
+    lax: bool,
+    /// Whether the struct has a `default` for its fields, or a flattened one.
+    defaults: bool,
+    /// A field of such a struct with no function of its own.
+    plain: bool,
+}
 
 impl Externs<'_, '_> {
     /// The crate whose `drop` names what `path` is.
@@ -763,12 +806,37 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
         }
     }
 
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.1.newtype =
+            matches!(&item.fields, syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1);
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
+        }
+        self.1.newtype = false;
+        self.1.lax = !tokens(&item.attrs).contains("deny_unknown_fields");
+        // serde gives a flattened field the member of the name, too.
+        let flat = (item.fields.iter()).any(|field| tokens(&field.attrs).contains("flatten"));
+        self.1.defaults = flat || has_default(&item.attrs);
+        self.visit_generics(&item.generics);
+        self.visit_fields(&item.fields);
+        self.1.lax = false;
+        self.1.defaults = false;
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        let all = tokens(&field.attrs);
+        let own = ["with =", "default =", "flatten", "skip_serializing_if"];
+        self.1.plain = self.1.lax && !own.iter().any(|own| all.contains(own));
+        visit::visit_field(self, field);
+        self.1.plain = false;
+    }
+
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        self.1 = true;
+        self.1.variant = true;
         for attribute in &variant.attrs {
             self.visit_attribute(attribute);
         }
-        self.1 = false;
+        self.1.variant = false;
         self.visit_fields(&variant.fields);
     }
 
@@ -923,9 +991,27 @@ impl Externs<'_, '_> {
         let text = self.0.text;
         let mut new = Vec::new();
         let mut kept = Vec::new();
+        let has = |name: &str| list.iter().any(|option| option.path().is_ident(name));
+        let transparent = self.1.newtype && has("transparent");
         for option in &list {
+            if transparent && option.path().is_ident("transparent") {
+                continue;
+            }
+            // With a struct's `default`, serde takes the field from that; `write_only` cannot.
+            let own = self.1.plain && !self.1.defaults;
+            if own && option.path().is_ident("skip_deserializing") {
+                if !has("default") {
+                    new.push("default".to_string());
+                }
+                new.push("with = \"std::json::write_only\"".to_string());
+                continue;
+            }
+            if self.1.plain && option.path().is_ident("skip_serializing") {
+                new.push("skip_if = \"std::json::always\"".to_string());
+                continue;
+            }
             // `#[json(..)]` renames an enum's variants, not one's fields.
-            let lacks = self.1 && option.path().is_ident("rename_all");
+            let lacks = self.1.variant && option.path().is_ident("rename_all");
             let new_form = json(option, text).or_else(|| self.with(option));
             match new_form.filter(|_| !lacks) {
                 Some(option) => new.push(option),

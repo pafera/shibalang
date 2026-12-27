@@ -2,9 +2,9 @@
 
 use super::{
     collect_expr_locals, AggKind, CastKind, ClosureKind, Const, ConstKind, Count, DefId, DefKind,
-    ExprKind, Folder, GenericArg, HirExpr, HirId, Lit, Local, Lowerer, MethodResolution,
-    Mutability, Operand, Piece, Place, Proj, Region, Res, Rvalue, Spec, Substs, Symbol, Terminator,
-    Ty, TyCtxt, TyKind, UintTy,
+    ExprKind, GenericArg, HirExpr, HirId, Lit, Local, Lowerer, MethodResolution, Mutability,
+    Operand, Piece, Place, Proj, Region, Res, Rvalue, Spec, Substs, Symbol, Terminator, Ty, TyKind,
+    UintTy,
 };
 
 impl Lowerer<'_, '_> {
@@ -1112,13 +1112,9 @@ impl Lowerer<'_, '_> {
 
     /// Whether two types are equal, ignoring lifetimes (`&'static str` is `&str`).
     pub(super) fn same_ty(&self, a: Ty, b: Ty) -> bool {
-        struct Erase;
-        impl Folder for Erase {
-            fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
-                Region::Erased
-            }
-        }
-        a == b || Erase.fold_ty(self.tcx(), a) == Erase.fold_ty(self.tcx(), b)
+        a == b
+            || shiba_types::erase_regions(self.tcx(), a)
+                == shiba_types::erase_regions(self.tcx(), b)
     }
 
     /// Whether a receiver of type `ty` matches the `self` parameter's type. A

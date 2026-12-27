@@ -942,12 +942,6 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 region
             }
         }
-        struct Erase;
-        impl Folder for Erase {
-            fn fold_region(&mut self, _: &TyCtxt, _: Region) -> Region {
-                Region::Erased
-            }
-        }
         let tcx = self.ctxt.tcx();
         let lifetimes = self.ctxt.generics_of(imp).lifetimes.len();
         let args = |regions: &mut dyn Iterator<Item = Region>,
@@ -959,7 +953,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         // The types' own lifetimes are not the header's.
         let plain = args(
             &mut (0..lifetimes as u32).map(Region::Param),
-            &mut types.iter().map(|&ty| Erase.fold_ty(tcx, ty)),
+            &mut types.iter().map(|&ty| shiba_types::erase_regions(tcx, ty)),
         );
         let mut of = Regions::default();
         of.fold_ty(tcx, plain.subst(tcx, header.self_ty));

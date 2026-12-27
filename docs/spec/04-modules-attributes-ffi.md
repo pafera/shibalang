@@ -5,7 +5,7 @@
 - A package's root is `src/lib.shiba` (library) or `src/main.shiba` (program), not both (`E0402`). A program has one root module, and every other file of the package is a module of it, shared as `pkg::…` by `src/main.shiba` and each `[[bin]]` (`src/bin/*.shiba`). To convert a Cargo package with `lib.rs` and `main.rs`, move the library's items into a module.
 - Items are private by default. `pub` exports from the module; `pub(package)` exports within the package only.
 - `use path::to::item` imports an item. `use path::{a, b}` is allowed. Rust's other trees (`{self, B}`, `{B as C}`, nested `a::{b::{c, d}, e}`) are accepted spellings (`W0006`) of one `use` per path. `use path::Trait as _` checks the path and binds nothing (methods need no import).
-- `use path::*` binds every visible item the module defines. An explicit `use` of the same name wins, and using a name that two globs give, or exporting it with `pub use`, is `E0404`. A glob does not bring in the target's own imports, except to a module inside the target: `use pkg::*` in `mod tests` also sees what the file imports, by globs too.
+- `use path::*` binds every visible item the module defines. An explicit `use` of the same name wins, and using a name that two globs give, or exporting it with `pub use`, is `E0404`; a module of a file that two globs export is one only where the name is used. A glob does not bring in the target's own imports, except to a module inside the target: `use pkg::*` in `mod tests` also sees what the file imports, by globs too.
 - `pub use path::to::item` re-exports an item through its module. A private item is not re-exported, and a `pub(package)` one only within the package.
 - Paths start at a root: `std::`, `pkg::` (the current package) or a dependency's name. A name in scope (an item, a `use` binding, a child module) also starts a path. Rust's relative `crate::`, `self::` and `super::` are accepted spellings (`W0006`, §2.1) whose fix writes the absolute path. A `super::` that climbs out of the package is `E0408`.
 
@@ -21,7 +21,7 @@ Closed set:
 
 ```
 #[derive(Trait, ...)]
-#[repr(c)] #[repr(u8)] #[repr(transparent)] #[repr(packed)]
+#[repr(c)] or #[repr(C)]  #[repr(u8)] #[repr(transparent)] #[repr(packed)]
 #[inline] #[inline(never)] #[cold]
 #[test] #[bench] #[ignore(reason = "...")]
 #[cfg(test)]  #[cfg(debug_assertions)]  #[cfg(feature = "x")]
@@ -77,7 +77,8 @@ An unknown attribute is `E0501`.
 - `check = "path"` runs `path(&field)`, a `fn(&T) -> Result<(), String>`, right after the field is read, once `default`, `lenient` and `with` have applied and before later fields are read. `Err(text)` fails with `JsonError::of(text)`, with no `field` prefix. It is for `Deserialize` only. On a variant or struct it is `E0507`.
 - `with = "m"` names a module, resolved like a path written beside the struct. Its `pub fn to_json(value: &T) -> json::Value` and `pub fn from_json(value: &json::Value) -> Result<T, json::JsonError>`, with `T` the field's type, replace the field's own impls. It combines with `rename`, `alias`, `default` and `skip_if_none`.
 - `with = "std::json::via_i64"` reads an integer field through `Value::as_i64` and then `T::try_from`. A float, a non-number or a value past `i64::MAX` fails (with `lenient`: the default). It writes the value as its own number.
-- `other` on one unit variant of an externally tagged enum reads any unknown variant name as that variant, as in serde.
+- `with = "std::json::write_only"` beside `default` writes the field and never reads it, and `skip_if = "std::json::always"` reads it and never writes it: serde's `skip_deserializing` and `skip_serializing`. The field takes its default as with `skip`, and `deny_unknown_fields` refuses the member. The module needs its whole path.
+- `other` on one unit variant of an externally tagged enum, or of one with `tag`, reads any unknown variant name as that variant, as in serde.
 - `flatten` reads as serde's. A flattened field sees only the members that no other field's name or `alias` reads (nor the `tag`). Flattened fields read in declaration order. A struct with no `flatten` of its own, or an externally tagged enum, sees and takes only its members or the first variant it finds. A map, and every other type, sees all that is left.
 - `tag = "t"` writes an enum's variant name as the member `t` among its fields; a tuple variant is `E0505`. With `content = "c"` too, the variant is `{"t": "Name", "c": payload}`, for every shape of variant, and a unit variant has no `c`. Both read as serde's.
 - `std::json::from_value_fitted(value, fit)` is `from_value` where `fit` is asked for another value when one is not what a `bool`, a number, a `String` or an externally tagged enum reads (a `std::json::Wanted` says which). So `"80"` can be read as a `u16`. `None` leaves the error.
@@ -95,7 +96,7 @@ Options that do not go together:
 | `E0505` | `error` beside `lenient`, `skip` or `flatten` |
 | `E0505` | `check` beside `skip` or `flatten` |
 | `E0505` | `with` beside `flatten` or `skip` |
-| `E0505` | `other` on a variant with fields, on two variants, or with `tag`/`untagged` |
+| `E0505` | `other` on a variant with fields, on two variants, or with `content`/`untagged` |
 | `E0505` | `Deserialize` on a tuple struct that does not have exactly one field |
 | `E0505` | a `view` without `Serialize` |
 | `E0507` | in a `view`: an unknown field, a field listed twice, a repeated view name; or a view on an enum |

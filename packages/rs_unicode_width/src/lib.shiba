@@ -1,0 +1,38 @@
+//! The API of the Rust crate `unicode-width`, over the package `unicode_width`.
+use unicode_width::char_width
+use unicode_width::char_width_cjk
+use unicode_width::str_width
+use unicode_width::str_width_cjk
+
+/// How many columns a character takes.
+pub trait UnicodeWidthChar {
+    /// `None` for a control character.
+    fn width(self) -> Option<usize>
+    /// The same, where ambiguous characters take 2.
+    fn width_cjk(self) -> Option<usize>
+}
+
+impl UnicodeWidthChar for char {
+    fn width(self) -> Option<usize> {
+        char_width(self)
+    }
+    fn width_cjk(self) -> Option<usize> {
+        char_width_cjk(self)
+    }
+}
+
+/// How many columns a text takes.
+pub trait UnicodeWidthStr {
+    fn width(&self) -> usize
+    /// The same, where ambiguous characters take 2.
+    fn width_cjk(&self) -> usize
+}
+
+impl UnicodeWidthStr for str {
+    fn width(&self) -> usize {
+        str_width(self)
+    }
+    fn width_cjk(&self) -> usize {
+        str_width_cjk(self)
+    }
+}

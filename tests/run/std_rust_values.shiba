@@ -5,7 +5,7 @@
 //! 2s 0ns 1s true
 //! true false true
 //! 10.0.0.1 true
-//! InvalidData true
+//! UnexpectedEof true
 //! exit: 0
 // Values that compare, clamp and convert as Rust's do.
 use std::io

@@ -12,7 +12,7 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::rules::{arguments, count, range, Rewritten};
 
-const RULE: &str = "R46 path parameters";
+const RULE: &str = "R51 path parameters";
 
 pub fn rewrite(file: &syn::File, crates: &Crate, edits: &mut Edits, out: &mut Rewritten) {
     let mut paths = AsPaths {

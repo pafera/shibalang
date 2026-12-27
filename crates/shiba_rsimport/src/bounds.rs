@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use quote::ToTokens;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{GenericArgument, GenericParam, Token, TypeParamBound};
@@ -25,6 +26,7 @@ pub fn rewrite(
     let mut bounds = Bounds {
         text,
         rows: crates.standing.contains("sqlx"),
+        writers: crates.standing.contains("tracing-subscriber"),
         edits,
         done: 0,
     };
@@ -36,6 +38,8 @@ struct Bounds<'a> {
     text: &'a str,
     /// Whether `rs_sqlx` is there, with traits for what borrows no row.
     rows: bool,
+    /// Whether `rs_tracing_subscriber` is.
+    writers: bool,
     edits: &'a mut Edits,
     done: usize,
 }
@@ -69,6 +73,7 @@ impl Bounds<'_> {
             bounds: &mut Bounds {
                 text: self.text,
                 rows: self.rows,
+                writers: self.writers,
                 edits: self.edits,
                 done: 0,
             },
@@ -108,7 +113,128 @@ impl Bounds<'_> {
     }
 }
 
+impl Bounds<'_> {
+    /// `F: Future` with `F::Output`: here the closure's result needs a name.
+    fn outputs(&mut self, signature: &syn::Signature, block: Option<&syn::Block>) {
+        let text = |tokens: proc_macro2::TokenStream| tokens.to_string();
+        for param in signature.generics.type_params() {
+            let used = format!("{} :: Output", param.ident);
+            let body = block.map_or(String::new(), |block| text(block.to_token_stream()));
+            if !text(signature.to_token_stream()).contains(&used) && !body.contains(&used) {
+                continue;
+            }
+            let rules = signature.generics.where_clause.iter();
+            let rules = rules
+                .flat_map(|rules| &rules.predicates)
+                .filter_map(|rule| match rule {
+                    syn::WherePredicate::Type(rule) => Some(rule),
+                    _ => None,
+                })
+                .filter(|rule| {
+                    matches!(&rule.bounded_ty, syn::Type::Path(ty) if ty.path.is_ident(&param.ident))
+                });
+            let mut bounds = param
+                .bounds
+                .iter()
+                .chain(rules.flat_map(|rule| &rule.bounds));
+            let future = bounds.find_map(|bound| match bound {
+                TypeParamBound::Trait(bound) => (bound.path.segments.last())
+                    .filter(|last| last.ident == "Future" && last.arguments.is_none()),
+                _ => None,
+            });
+            let new = format!("{}Output", param.ident);
+            if future.is_none() || self.text.contains(&new) {
+                continue;
+            }
+            let future = future.map_or(0, |last| range(last).end);
+            self.edits.after(future, format!("<Output = {new}>"));
+            let end = range(&signature.generics.gt_token).start;
+            let comma = signature.generics.params.trailing_punct();
+            let start = if comma { "" } else { ", " };
+            self.edits.before(end, format!("{start}{new}"));
+            struct Uses<'a>(&'a syn::Ident, Vec<Range<usize>>);
+            impl<'ast> Visit<'ast> for Uses<'_> {
+                fn visit_path(&mut self, path: &'ast syn::Path) {
+                    let mut parts = path.segments.iter();
+                    if parts.next().is_some_and(|head| head.ident == *self.0)
+                        && parts.next().is_some_and(|last| last.ident == "Output")
+                    {
+                        self.1.push(range(path));
+                    }
+                    visit::visit_path(self, path);
+                }
+            }
+            let mut uses = Uses(&param.ident, Vec::new());
+            uses.visit_signature(signature);
+            if let Some(block) = block {
+                uses.visit_block(block);
+            }
+            for place in uses.1 {
+                self.edits.replace(place, new.clone());
+            }
+            self.done += 1;
+        }
+    }
+
+    /// `impl<'a> MakeWriter<'a> for T`: the trait has no lifetime here.
+    fn writer(&mut self, item: &syn::ItemImpl) {
+        let Some(implemented) = item.trait_.as_ref().filter(|_| self.writers) else {
+            return;
+        };
+        let Some(last) = (implemented.0.segments.last()).filter(|last| last.ident == "MakeWriter")
+        else {
+            return;
+        };
+        let syn::PathArguments::AngleBracketed(given) = &last.arguments else {
+            return;
+        };
+        let (Some(GenericArgument::Lifetime(name)), 1) = (given.args.first(), given.args.len())
+        else {
+            return;
+        };
+        struct Places<'a>(&'a syn::Lifetime, Vec<Range<usize>>, usize);
+        impl<'ast> Visit<'ast> for Places<'_> {
+            fn visit_receiver(&mut self, own: &'ast syn::Receiver) {
+                if let syn::ReceiverKind::Reference(_, Some(place), _) = &own.kind {
+                    if place == self.0 {
+                        self.1.push(range(place));
+                    }
+                }
+            }
+            fn visit_lifetime(&mut self, name: &'ast syn::Lifetime) {
+                self.2 += usize::from(name == self.0);
+            }
+        }
+        let mut places = Places(name, Vec::new(), 0);
+        for inner in &item.items {
+            places.visit_impl_item(inner);
+        }
+        // What the writer borrows needs the lifetime.
+        if places.2 > 0 || item.generics.params.len() > 1 {
+            return;
+        }
+        if name.ident != "_" {
+            self.edits.replace(range(&item.generics), "");
+        }
+        self.edits.replace(range(given), "");
+        for place in places.1 {
+            self.cut(place);
+        }
+        self.done += 1;
+    }
+}
+
 impl<'ast> Visit<'ast> for Bounds<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.outputs(&item.sig, Some(&item.block));
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.outputs(&item.sig, Some(&item.block));
+        visit::visit_impl_item_fn(self, item);
+    }
+
     fn visit_trait_bound(&mut self, bound: &'ast syn::TraitBound) {
         visit::visit_trait_bound(self, bound);
         if let Some(lifetimes) = &bound.lifetimes {
@@ -192,6 +318,7 @@ impl<'ast> Visit<'ast> for Bounds<'_> {
     }
 
     fn visit_item_impl(&mut self, of: &'ast syn::ItemImpl) {
+        self.writer(of);
         match &of.trait_ {
             Some(implemented) if of.items.is_empty() && is_unpin(&implemented.0) => {
                 self.edits.replace(range(of), "");

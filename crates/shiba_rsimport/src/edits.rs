@@ -1,6 +1,9 @@
 //! Edits by byte offset in one text.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+
+use crate::expand::moved;
 
 /// The edits of one pass over a file.
 #[derive(Debug, Default)]
@@ -48,6 +51,34 @@ impl Edits {
         self.0.iter().any(|edit| edit.start <= at && at < edit.end)
     }
 
+    pub fn taken(&self) -> Taken {
+        let mut taken = Taken::default();
+        for edit in &self.0 {
+            taken.add(&(edit.start..edit.end));
+        }
+        taken
+    }
+
+    /// The line of `text` that each line is from, once every edit is made; `None` if they
+    /// stay as they are.
+    pub fn lines(&self, text: &str) -> Option<Vec<usize>> {
+        let breaks = |text: &str| text.matches('\n').count();
+        let same = |edit: &Edit| {
+            text.get(edit.start..edit.end)
+                .is_none_or(|old| breaks(old) == breaks(&edit.text))
+        };
+        if self.0.iter().all(same) {
+            return None;
+        }
+        let mut edits = self.0.clone();
+        edits.sort_by_key(|edit| (edit.start, edit.order));
+        let spans: Vec<_> = (edits.into_iter())
+            .map(|edit| (edit.start..edit.end, edit.text))
+            .collect();
+        let lines: Vec<usize> = (1..=breaks(text) + 1).collect();
+        Some(moved(text, &lines, &spans))
+    }
+
     /// Those that are not in one of `gone`.
     pub fn outside(&self, gone: &[Range<usize>]) -> Edits {
         let is_in = |edit: &Edit| {
@@ -80,9 +111,42 @@ impl Edits {
     }
 }
 
+/// Places that are edited, by where they start.
+#[derive(Debug, Default)]
+pub struct Taken(BTreeMap<usize, usize>);
+
+impl Taken {
+    pub fn add(&mut self, range: &Range<usize>) {
+        let end = self.0.entry(range.start).or_default();
+        *end = range.end.max(*end);
+    }
+
+    /// Whether none of them has a part of `range`, or is a place inside it.
+    pub fn is_free(&self, range: &Range<usize>) -> bool {
+        let mut inside = self.0.range(range.start..range.end);
+        let before = self.0.range(..range.start).next_back();
+        !inside.any(|(&start, &end)| start > range.start || end > range.start)
+            && before.is_none_or(|(_, &end)| end <= range.start)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Edits;
+
+    #[test]
+    fn a_place_is_free_beside_an_edit_and_not_around_one() {
+        let mut edits = Edits::default();
+        edits.replace(4..6, "");
+        edits.before(8, "(");
+        let taken = edits.taken();
+        for free in [0..4, 6..8, 8..9] {
+            assert!(taken.is_free(&free), "{free:?}");
+        }
+        for not in [3..5, 5..6, 4..6, 0..9, 7..9] {
+            assert!(!taken.is_free(&not), "{not:?}");
+        }
+    }
 
     #[test]
     fn edits_apply_in_order_whatever_order_they_came_in() {

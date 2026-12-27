@@ -1,0 +1,175 @@
+//! stdout:
+//! 1 2 3 4
+//! exit: 0
+// Each step of these doubles a type or makes it four times as large, with what its parts share
+// kept once: dozens of steps are quick, and the end has none of it.
+trait Pow {
+    type Out
+}
+
+struct Z
+
+struct S<N>(N)
+
+struct Pair<N, A>(N, A)
+
+impl<A> Pow for Pair<Z, A> {
+    type Out = u8
+}
+
+impl<N, A> Pow for Pair<S<N>, A> where Pair<N, (A, A, A, A)>: Pow {
+    type Out = <Pair<N, (A, A, A, A)> as Pow>::Out
+}
+
+struct Held { value: <Pair<S<S<S<S<S<S<S<S<S<S<Z>>>>>>>>>>, u8> as Pow>::Out }
+
+static KEPT: Option<<Pair<S<S<S<S<S<S<S<S<S<S<Z>>>>>>>>>>, u8> as Pow>::Out> = Some(2)
+
+struct Step<const N: usize>
+
+struct Of<N, A>(N, A)
+
+impl<A> Pow for Of<Step<0>, A> {
+    type Out = u8
+}
+
+impl<A> Pow for Of<Step<1>, A> {
+    type Out = <Of<Step<0>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<2>, A> {
+    type Out = <Of<Step<1>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<3>, A> {
+    type Out = <Of<Step<2>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<4>, A> {
+    type Out = <Of<Step<3>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<5>, A> {
+    type Out = <Of<Step<4>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<6>, A> {
+    type Out = <Of<Step<5>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<7>, A> {
+    type Out = <Of<Step<6>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<8>, A> {
+    type Out = <Of<Step<7>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<9>, A> {
+    type Out = <Of<Step<8>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<10>, A> {
+    type Out = <Of<Step<9>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<11>, A> {
+    type Out = <Of<Step<10>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<12>, A> {
+    type Out = <Of<Step<11>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<13>, A> {
+    type Out = <Of<Step<12>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<14>, A> {
+    type Out = <Of<Step<13>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<15>, A> {
+    type Out = <Of<Step<14>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<16>, A> {
+    type Out = <Of<Step<15>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<17>, A> {
+    type Out = <Of<Step<16>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<18>, A> {
+    type Out = <Of<Step<17>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<19>, A> {
+    type Out = <Of<Step<18>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<20>, A> {
+    type Out = <Of<Step<19>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<21>, A> {
+    type Out = <Of<Step<20>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<22>, A> {
+    type Out = <Of<Step<21>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<23>, A> {
+    type Out = <Of<Step<22>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<24>, A> {
+    type Out = <Of<Step<23>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<25>, A> {
+    type Out = <Of<Step<24>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<26>, A> {
+    type Out = <Of<Step<25>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<27>, A> {
+    type Out = <Of<Step<26>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<28>, A> {
+    type Out = <Of<Step<27>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<29>, A> {
+    type Out = <Of<Step<28>, (A, A)> as Pow>::Out
+}
+
+impl<A> Pow for Of<Step<30>, A> {
+    type Out = <Of<Step<29>, (A, A)> as Pow>::Out
+}
+
+fn given(
+    value: <Pair<
+        S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<Z>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>,
+        u8,
+    > as Pow>::Out,
+) -> u8 {
+    value
+}
+
+fn made() -> <Pair<
+    S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<S<Z>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>,
+    u8,
+> as Pow>::Out {
+    4
+}
+
+fn main() {
+    let held = Held { value: 1 }
+    println("{} {} {} {}", held.value, KEPT.unwrap_or(0), given(3), made())
+}

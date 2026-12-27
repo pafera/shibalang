@@ -221,6 +221,9 @@ fn variance_in(
 
 /// The regions of `ty` in order, a `fn`'s own excluded.
 pub(super) fn regions_of(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
+    if !(tcx.flags(ty)).intersects(TyFlags::REGION | TyFlags::ERASED) {
+        return;
+    }
     match tcx.kind_ref(ty) {
         TyKind::Ref(region, _, inner) => {
             out.push(*region);
@@ -569,6 +572,11 @@ pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
     struct Erase(u32);
     impl shiba_types::Folder for Erase {
         fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            // Nothing to erase.
+            let flags = TyFlags::REGION | TyFlags::PROJECTION;
+            if !tcx.flags(ty).intersects(flags) {
+                return ty;
+            }
             let (inside, own) = match tcx.kind_ref(ty) {
                 TyKind::FnPtr(..) => (true, None),
                 TyKind::Dyn(refs, _, region) => {

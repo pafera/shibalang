@@ -302,10 +302,10 @@ fn check(fixture: &Path) {
     }
 }
 
-/// A bound without an end once kept the check busy for ever: with a limit of its own, the test
+/// A type without an end once kept the check busy for ever: with a limit of its own, the test
 /// says so before the runner stops it.
 #[test]
-fn a_bound_without_an_end_is_reported_soon() {
+fn a_type_without_an_end_is_reported_soon() {
     if crate::pool::filtered() {
         return;
     }
@@ -313,12 +313,13 @@ fn a_bound_without_an_end_is_reported_soon() {
     std::thread::spawn(move || {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui");
         check(&dir.join("supertrait_binding_doubled.shiba"));
+        check(&dir.join("impl_type_without_end.shiba"));
         let _ = done.send(());
     });
     // It takes well under a second alone.
     match wait.recv_timeout(std::time::Duration::from_mins(1)) {
         Ok(()) => {}
-        Err(why) => panic!("supertrait_binding_doubled.shiba: {why}"),
+        Err(why) => panic!("no answer: {why}"),
     }
 }
 

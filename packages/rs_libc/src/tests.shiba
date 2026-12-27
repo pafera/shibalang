@@ -63,3 +63,67 @@ fn clocks_advance() {
         assert(passed > 0, format("clock {clock}: {passed}"))
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_is_told_and_locked() {
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("file")
+    std::fs::write(&path, "hello").unwrap()
+    let name = std::ffi::CString::new(path.as_str()).unwrap()
+    let known = std::fs::metadata(&path).unwrap()
+    unsafe {
+        let first = pkg::open(name.as_ptr(), pkg::O_RDONLY | pkg::O_CLOEXEC | pkg::O_NOFOLLOW)
+        let second = pkg::open(name.as_ptr(), pkg::O_RDONLY)
+        assert(first > 2 && second > 2)
+        let mut told: pkg::Stat = std::mem::zeroed()
+        assert_eq(pkg::fstat(first, &mut told), 0)
+        assert_eq(told.st_size, 5)
+        assert_eq(told.st_ino, known.ino())
+        assert_eq(told.st_dev as u64, known.dev())
+        assert_eq(told.st_mode as u32 & 0o777, known.mode() & 0o777)
+        assert_eq(told.st_mtime, known.mtime())
+        assert_eq(told.st_mtime_nsec, known.mtime_nsec())
+        assert_eq(told.st_nlink as u64, known.nlink())
+        assert_eq(told.st_uid, known.uid())
+        assert_eq(pkg::flock(first, pkg::LOCK_EX | pkg::LOCK_NB), 0)
+        assert_eq(pkg::flock(second, pkg::LOCK_EX | pkg::LOCK_NB), -1)
+        assert_eq(std::io::Error::last_os_error().raw_os_error(), Some(pkg::EWOULDBLOCK))
+        assert_eq(pkg::close(first), 0)
+        assert_eq(pkg::flock(second, pkg::LOCK_EX | pkg::LOCK_NB), 0)
+        assert_eq(pkg::close(second), 0)
+        assert_eq(pkg::open(name.as_ptr(), pkg::O_RDONLY | pkg::O_DIRECTORY), -1)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_and_its_copy_carry_bytes() {
+    let mut ends = [0i32; 2]
+    let mut got = [0u8; 4]
+    unsafe {
+        assert_eq(pkg::pipe(ends.as_mut_ptr()), 0)
+        let copy = pkg::dup(ends[1])
+        assert_eq(pkg::close(ends[1]), 0)
+        assert_eq(pkg::write(copy, b"abc".as_ptr(), 3), 3)
+        assert_eq(pkg::close(copy), 0)
+        assert_eq(pkg::read(ends[0], got.as_mut_ptr(), 4), 3)
+        assert_eq(pkg::read(ends[0], got.as_mut_ptr(), 4), 0)
+        assert_eq(pkg::isatty(ends[0]), 0)
+        assert_eq(pkg::close(ends[0]), 0)
+    }
+    assert_eq(&got[..3], b"abc")
+}
+
+#[cfg(unix)]
+#[test]
+fn limits_are_read_and_set() {
+    let mut limit = pkg::Rlimit { rlim_cur: 0, rlim_max: 0 }
+    unsafe {
+        assert_eq(pkg::getrlimit(pkg::RLIMIT_CORE, &mut limit), 0)
+        assert(limit.rlim_cur <= limit.rlim_max)
+        assert_eq(pkg::setrlimit(pkg::RLIMIT_CORE, &limit), 0)
+        assert_eq(pkg::getrlimit(pkg::RLIMIT_NOFILE, &mut limit), 0)
+    }
+    assert(limit.rlim_cur > 2)
+}

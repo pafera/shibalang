@@ -37,7 +37,6 @@ trait Size {
     fn whole(&self) -> usize {
         self.base() + 100
     }
-
     #[unsafe_no_mangle]
     fn base(&self) -> usize
 }
@@ -73,6 +72,12 @@ fn main() {
     println("{} {}", calls[0](), calls[1]())
     println("{} {}", size(1u8), size(1u64))
     println("{} {}", Pair(1u8).wide(), Pair(1u32).wide())
-    println("{} {}", unsafe { plain_names_five() }, five() + 1)
+    println(
+        "{} {}",
+        unsafe {
+            plain_names_five()
+        },
+        five() + 1,
+    )
     println("{} {} {} {}", A.whole(), B.whole(), A.base(), B.base())
 }

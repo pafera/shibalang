@@ -180,6 +180,9 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
         }
         if data.kind == DefKind::AssocType {
             if let Some(value) = ctxt.type_of(item) {
+                if !check_assoc_ends(ctxt, id, item, value, sink) {
+                    continue;
+                }
                 check_assoc_sized(ctxt, id, wanted, value, data.span, sink);
                 let what = format!("`type {}: …`", data.name);
                 check_assoc_bounds(ctxt, id, reference, wanted, value, &what, data.span, sink);
@@ -247,6 +250,30 @@ fn has_default(ctxt: &GlobalCtxt<'_>, item: DefId) -> bool {
         }
         _ => true,
     }
+}
+
+/// `E0723` when the impl gives its `type Name` as that of another type, which an impl gives
+/// as that of a further one, and so on, too far to follow (rustc E0275). Whether it has an end.
+fn check_assoc_ends(
+    ctxt: &GlobalCtxt<'_>,
+    id: DefId,
+    item: DefId,
+    value: Ty,
+    sink: &mut ErrorSink,
+) -> bool {
+    if !(ctxt.tcx().flags(value)).intersects(shiba_types::TyFlags::PROJECTION) {
+        return true;
+    }
+    let infcx = InferCtxt::new(ctxt.tcx());
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
+    let Some((trait_, name)) = solver.no_end(value, &crate::check::param_env(ctxt, id)) else {
+        return true;
+    };
+    let message = crate::solve::no_end_message(ctxt.pkg().def(trait_).name, name);
+    let span = ctxt.pkg().def(item).span;
+    sink.emit(Diagnostic::error(codes::E0723, span, message));
+    false
 }
 
 /// `E0744` when the trait's `type Name` is implicitly `Sized` and the
@@ -829,10 +856,22 @@ impl Folder for Erase {
     }
 
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        let ty = shiba_types::fold_ty(self, tcx, ty);
+        // Nothing to erase.
+        let flags = TyFlags::REGION | TyFlags::PROJECTION;
+        if !tcx.flags(ty).intersects(flags) {
+            return ty;
+        }
+        // A type that has a part many times is long to look through.
+        tcx.erased(ty, || Self::fold_new(tcx, ty))
+    }
+}
+
+impl Erase {
+    fn fold_new(tcx: &TyCtxt, ty: Ty) -> Ty {
+        let ty = fold_ty(&mut Erase, tcx, ty);
         // An `impl Trait` is written with its lifetimes or without, a trait method's too.
         let types = |mut substs: Substs| {
-            (substs.0).retain(|arg| matches!(arg, shiba_types::GenericArg::Ty(_)));
+            (substs.0).retain(|arg| matches!(arg, GenericArg::Ty(_)));
             substs
         };
         match tcx.kind(ty) {

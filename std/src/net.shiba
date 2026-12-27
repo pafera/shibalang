@@ -1135,6 +1135,12 @@ fn count_result(count: isize) -> Result<usize, io::Error> {
 /// A TCP socket listening for connections.
 pub struct TcpListener { fd: i32 }
 
+impl io::AsFd for TcpListener {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
 impl Debug for TcpListener {
     fn fmt(&self, f: &mut Formatter) {
         match self.local_addr() {
@@ -1451,6 +1457,12 @@ pub enum Shutdown {
 /// A connected TCP socket.
 #[derive(Debug)]
 pub struct TcpStream { fd: i32 }
+
+impl io::AsFd for TcpStream {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
 
 impl TcpStream {
     /// Connect to `addr`, trying each address it names: a `host:port` string,
@@ -1915,6 +1927,12 @@ impl Drop for TcpStream {
 
 /// A UDP socket.
 pub struct UdpSocket { fd: i32 }
+
+impl io::AsFd for UdpSocket {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
 
 impl Debug for UdpSocket {
     fn fmt(&self, f: &mut Formatter) {

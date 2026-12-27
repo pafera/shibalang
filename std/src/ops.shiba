@@ -498,6 +498,26 @@ pub trait DerefMut: Deref {
     fn deref_mut(&mut self) -> &mut Self::Target
 }
 
+impl<T> Deref for &T where T: ?Sized {
+    type Target = T
+    fn deref(&self) -> &T {
+        *self
+    }
+}
+
+impl<T> Deref for &mut T where T: ?Sized {
+    type Target = T
+    fn deref(&self) -> &T {
+        *self
+    }
+}
+
+impl<T> DerefMut for &mut T where T: ?Sized {
+    fn deref_mut(&mut self) -> &mut T {
+        *self
+    }
+}
+
 /// A value that can be called once, written `FnOnce(A, B) -> R`.
 pub trait FnOnce<Args, Output> {}
 

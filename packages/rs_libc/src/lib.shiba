@@ -1,4 +1,4 @@
-//! The process, user and clock calls of the Rust crate `libc`, on Linux and
+//! The process, user, file and clock calls of the Rust crate `libc`, on Linux and
 //! macOS.
 //!
 //! `shibac import` points a program's `libc::` paths here. A type starts with
@@ -21,19 +21,403 @@ pub struct Timespec {
     pub tv_nsec: i64
 }
 
+pub type CInt = i32
+
+pub type CUint = u32
+
+pub type CLong = i64
+
+pub type CUlong = u64
+
+pub type CDouble = f64
+
+/// A byte of a C string, as `CString::as_ptr` points at here.
+pub type CChar = u8
+
+pub type CVoid = u8
+
+pub type SizeT = usize
+
+pub type SsizeT = isize
+
+pub type OffT = i64
+
+pub type InoT = u64
+
+#[cfg(target_os = "macos")]
+pub type DevT = i32
+
+#[cfg(not(target_os = "macos"))]
+pub type DevT = u64
+
+#[cfg(target_os = "macos")]
+pub type ModeT = u16
+
+#[cfg(not(target_os = "macos"))]
+pub type ModeT = u32
+
+pub type RlimT = u64
+
+/// The type of `RLIMIT_CPU` and the like.
+#[cfg(target_os = "macos")]
+pub type RlimitResourceT = i32
+
+#[cfg(not(target_os = "macos"))]
+pub type RlimitResourceT = u32
+
+/// A limit of the process: the one in force, and the most it may be set to.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rlimit {
+    pub rlim_cur: u64
+    pub rlim_max: u64
+}
+
+/// What `fstat` tells of a file.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Stat {
+    pub st_dev: i32
+    pub st_mode: u16
+    pub st_nlink: u16
+    pub st_ino: u64
+    pub st_uid: u32
+    pub st_gid: u32
+    pub st_rdev: i32
+    pub st_atime: i64
+    pub st_atime_nsec: i64
+    pub st_mtime: i64
+    pub st_mtime_nsec: i64
+    pub st_ctime: i64
+    pub st_ctime_nsec: i64
+    pub st_birthtime: i64
+    pub st_birthtime_nsec: i64
+    pub st_size: i64
+    pub st_blocks: i64
+    pub st_blksize: i32
+    pub st_flags: u32
+    pub st_gen: u32
+    pub st_lspare: i32
+    pub st_qspare: [i64; 2]
+}
+
+/// What `fstat` tells of a file.
+#[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Stat {
+    pub st_dev: u64
+    pub st_ino: u64
+    pub st_nlink: u64
+    pub st_mode: u32
+    pub st_uid: u32
+    pub st_gid: u32
+    padding: i32
+    pub st_rdev: u64
+    pub st_size: i64
+    pub st_blksize: i64
+    pub st_blocks: i64
+    pub st_atime: i64
+    pub st_atime_nsec: i64
+    pub st_mtime: i64
+    pub st_mtime_nsec: i64
+    pub st_ctime: i64
+    pub st_ctime_nsec: i64
+    unused: [i64; 3]
+}
+
+/// What `fstat` tells of a file.
+#[cfg(all(not(target_os = "macos"), not(target_arch = "x86_64")))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Stat {
+    pub st_dev: u64
+    pub st_ino: u64
+    pub st_mode: u32
+    pub st_nlink: u32
+    pub st_uid: u32
+    pub st_gid: u32
+    pub st_rdev: u64
+    padding: u64
+    pub st_size: i64
+    pub st_blksize: i32
+    padding_two: i32
+    pub st_blocks: i64
+    pub st_atime: i64
+    pub st_atime_nsec: i64
+    pub st_mtime: i64
+    pub st_mtime_nsec: i64
+    pub st_ctime: i64
+    pub st_ctime_nsec: i64
+    unused: [i32; 2]
+}
+
 pub const SIGHUP: i32 = 1
 
 pub const SIGINT: i32 = 2
 
 pub const SIGQUIT: i32 = 3
 
+pub const SIGABRT: i32 = 6
+
 pub const SIGKILL: i32 = 9
+
+pub const SIGSEGV: i32 = 11
+
+pub const SIGPIPE: i32 = 13
+
+pub const SIGALRM: i32 = 14
 
 pub const SIGTERM: i32 = 15
 
+#[cfg(target_os = "macos")]
+pub const SIGUSR1: i32 = 30
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGUSR1: i32 = 10
+
+#[cfg(target_os = "macos")]
+pub const SIGUSR2: i32 = 31
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGUSR2: i32 = 12
+
+#[cfg(target_os = "macos")]
+pub const SIGCHLD: i32 = 20
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGCHLD: i32 = 17
+
+#[cfg(target_os = "macos")]
+pub const SIGCONT: i32 = 19
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGCONT: i32 = 18
+
+#[cfg(target_os = "macos")]
+pub const SIGSTOP: i32 = 17
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGSTOP: i32 = 19
+
+#[cfg(target_os = "macos")]
+pub const SIGTSTP: i32 = 18
+
+#[cfg(not(target_os = "macos"))]
+pub const SIGTSTP: i32 = 20
+
+pub const SIGTTIN: i32 = 21
+
+pub const SIGTTOU: i32 = 22
+
+pub const SIGWINCH: i32 = 28
+
 pub const EPERM: i32 = 1
 
+pub const ENOENT: i32 = 2
+
 pub const ESRCH: i32 = 3
+
+pub const EINTR: i32 = 4
+
+pub const EIO: i32 = 5
+
+pub const EBADF: i32 = 9
+
+pub const ECHILD: i32 = 10
+
+#[cfg(target_os = "macos")]
+pub const EAGAIN: i32 = 35
+
+#[cfg(not(target_os = "macos"))]
+pub const EAGAIN: i32 = 11
+
+#[cfg(target_os = "macos")]
+pub const EWOULDBLOCK: i32 = 35
+
+#[cfg(not(target_os = "macos"))]
+pub const EWOULDBLOCK: i32 = 11
+
+pub const ENOMEM: i32 = 12
+
+pub const EACCES: i32 = 13
+
+pub const EBUSY: i32 = 16
+
+pub const EEXIST: i32 = 17
+
+pub const EXDEV: i32 = 18
+
+pub const ENOTDIR: i32 = 20
+
+pub const EISDIR: i32 = 21
+
+pub const EINVAL: i32 = 22
+
+pub const EMFILE: i32 = 24
+
+pub const ENOTTY: i32 = 25
+
+pub const ETXTBSY: i32 = 26
+
+pub const EFBIG: i32 = 27
+
+pub const ENOSPC: i32 = 28
+
+pub const EROFS: i32 = 30
+
+pub const EPIPE: i32 = 32
+
+#[cfg(target_os = "macos")]
+pub const ELOOP: i32 = 62
+
+#[cfg(not(target_os = "macos"))]
+pub const ELOOP: i32 = 40
+
+#[cfg(target_os = "macos")]
+pub const ENAMETOOLONG: i32 = 63
+
+#[cfg(not(target_os = "macos"))]
+pub const ENAMETOOLONG: i32 = 36
+
+#[cfg(target_os = "macos")]
+pub const ENOTEMPTY: i32 = 66
+
+#[cfg(not(target_os = "macos"))]
+pub const ENOTEMPTY: i32 = 39
+
+#[cfg(target_os = "macos")]
+pub const ENOSYS: i32 = 78
+
+#[cfg(not(target_os = "macos"))]
+pub const ENOSYS: i32 = 38
+
+#[cfg(target_os = "macos")]
+pub const ENOTSUP: i32 = 45
+
+#[cfg(not(target_os = "macos"))]
+pub const ENOTSUP: i32 = 95
+
+pub const STDIN_FILENO: i32 = 0
+
+pub const STDOUT_FILENO: i32 = 1
+
+pub const STDERR_FILENO: i32 = 2
+
+pub const LOCK_SH: i32 = 1
+
+pub const LOCK_EX: i32 = 2
+
+pub const LOCK_NB: i32 = 4
+
+pub const LOCK_UN: i32 = 8
+
+pub const WNOHANG: i32 = 1
+
+pub const WUNTRACED: i32 = 2
+
+pub const O_RDONLY: i32 = 0
+
+pub const O_WRONLY: i32 = 1
+
+pub const O_RDWR: i32 = 2
+
+#[cfg(target_os = "macos")]
+pub const O_NONBLOCK: i32 = 4
+
+#[cfg(not(target_os = "macos"))]
+pub const O_NONBLOCK: i32 = 2048
+
+#[cfg(target_os = "macos")]
+pub const O_APPEND: i32 = 8
+
+#[cfg(not(target_os = "macos"))]
+pub const O_APPEND: i32 = 1024
+
+#[cfg(target_os = "macos")]
+pub const O_CREAT: i32 = 512
+
+#[cfg(not(target_os = "macos"))]
+pub const O_CREAT: i32 = 64
+
+#[cfg(target_os = "macos")]
+pub const O_TRUNC: i32 = 1024
+
+#[cfg(not(target_os = "macos"))]
+pub const O_TRUNC: i32 = 512
+
+#[cfg(target_os = "macos")]
+pub const O_EXCL: i32 = 2048
+
+#[cfg(not(target_os = "macos"))]
+pub const O_EXCL: i32 = 128
+
+#[cfg(target_os = "macos")]
+pub const O_CLOEXEC: i32 = 16777216
+
+#[cfg(not(target_os = "macos"))]
+pub const O_CLOEXEC: i32 = 524288
+
+#[cfg(target_os = "macos")]
+pub const O_NOFOLLOW: i32 = 256
+
+#[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+pub const O_NOFOLLOW: i32 = 131072
+
+#[cfg(all(not(target_os = "macos"), not(target_arch = "x86_64")))]
+pub const O_NOFOLLOW: i32 = 32768
+
+#[cfg(target_os = "macos")]
+pub const O_DIRECTORY: i32 = 1048576
+
+#[cfg(all(not(target_os = "macos"), target_arch = "x86_64"))]
+pub const O_DIRECTORY: i32 = 65536
+
+#[cfg(all(not(target_os = "macos"), not(target_arch = "x86_64")))]
+pub const O_DIRECTORY: i32 = 16384
+
+pub const RLIMIT_CPU: RlimitResourceT = 0
+
+pub const RLIMIT_FSIZE: RlimitResourceT = 1
+
+pub const RLIMIT_DATA: RlimitResourceT = 2
+
+pub const RLIMIT_STACK: RlimitResourceT = 3
+
+pub const RLIMIT_CORE: RlimitResourceT = 4
+
+pub const RLIMIT_RSS: RlimitResourceT = 5
+
+#[cfg(target_os = "macos")]
+pub const RLIMIT_AS: RlimitResourceT = 5
+
+#[cfg(not(target_os = "macos"))]
+pub const RLIMIT_AS: RlimitResourceT = 9
+
+#[cfg(target_os = "macos")]
+pub const RLIMIT_NPROC: RlimitResourceT = 7
+
+#[cfg(not(target_os = "macos"))]
+pub const RLIMIT_NPROC: RlimitResourceT = 6
+
+#[cfg(target_os = "macos")]
+pub const RLIMIT_NOFILE: RlimitResourceT = 8
+
+#[cfg(not(target_os = "macos"))]
+pub const RLIMIT_NOFILE: RlimitResourceT = 7
+
+#[cfg(target_os = "macos")]
+pub const RLIMIT_MEMLOCK: RlimitResourceT = 6
+
+#[cfg(not(target_os = "macos"))]
+pub const RLIMIT_MEMLOCK: RlimitResourceT = 8
+
+#[cfg(target_os = "macos")]
+pub const RLIM_INFINITY: u64 = 9223372036854775807
+
+#[cfg(not(target_os = "macos"))]
+pub const RLIM_INFINITY: u64 = 18446744073709551615
 
 pub const CLOCK_REALTIME: i32 = 0
 
@@ -70,4 +454,47 @@ pub extern "c" {
     fn getgid() -> u32
     fn getegid() -> u32
     fn clock_gettime(clock: i32, time: *mut Timespec) -> i32
+    fn close(fd: i32) -> i32
+    fn dup(fd: i32) -> i32
+    fn dup2(from: i32, to: i32) -> i32
+    fn pipe(ends: *mut i32) -> i32
+    fn isatty(fd: i32) -> i32
+    fn flock(fd: i32, operation: i32) -> i32
+    fn read(fd: i32, into: *mut u8, count: usize) -> isize
+    fn write(fd: i32, from: *const u8, count: usize) -> isize
+    fn fsync(fd: i32) -> i32
+    /// Without `O_CREAT`, which takes a mode: shiba has no functions of any number of arguments.
+    fn open(path: *const u8, flags: i32) -> i32
+    /// As `open`.
+    fn openat(directory: i32, path: *const u8, flags: i32) -> i32
+    fn getrlimit(resource: RlimitResourceT, limit: *mut Rlimit) -> i32
+    fn setrlimit(resource: RlimitResourceT, limit: *const Rlimit) -> i32
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32
+    fn tcgetpgrp(fd: i32) -> i32
+    fn tcsetpgrp(fd: i32, group: i32) -> i32
+    fn getloadavg(into: *mut f64, count: i32) -> i32
+    fn umask(mask: ModeT) -> ModeT
+}
+
+// The plain names are of an older layout on Intel.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub extern "c" {
+    #[export(name = "stat$INODE64")]
+    fn stat(path: *const u8, into: *mut Stat) -> i32
+    #[export(name = "lstat$INODE64")]
+    fn lstat(path: *const u8, into: *mut Stat) -> i32
+    #[export(name = "fstat$INODE64")]
+    fn fstat(fd: i32, into: *mut Stat) -> i32
+}
+
+#[cfg(all(not(target_os = "windows"), not(all(target_os = "macos", target_arch = "x86_64"))))]
+pub extern "c" {
+    fn stat(path: *const u8, into: *mut Stat) -> i32
+    fn lstat(path: *const u8, into: *mut Stat) -> i32
+    fn fstat(fd: i32, into: *mut Stat) -> i32
+}
+
+#[cfg(target_os = "macos")]
+pub extern "c" {
+    fn clonefile(from: *const u8, to: *const u8, flags: u32) -> i32
 }

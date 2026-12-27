@@ -24,9 +24,7 @@ use shiba_typeck::{
     ClosureKind, ConstValue, CopyCx, Count, GlobalCtxt, InferCtxt, MethodResolution, Piece, Solver,
     Spec, TypeckResults,
 };
-use shiba_types::{
-    Folder, GenericArg, IntTy, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, UintTy,
-};
+use shiba_types::{GenericArg, IntTy, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, UintTy};
 
 use crate::body::{
     AggKind, BasicBlock, BinOp, BlockId, Body, CastKind, Const, ConstKind, Local, LocalDecl,

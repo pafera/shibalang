@@ -95,8 +95,8 @@ pub(super) struct Build<'a, 'pkg> {
     endless: bool,
     /// The associated types that `normalize` is replacing, each met in the last.
     expanding: Vec<Ty>,
-    /// The trait and name of the one that set `endless`.
-    no_end: Option<(DefId, shiba_ast::Symbol)>,
+    /// The one that set `endless`.
+    no_end: Option<NoEnd>,
     named: u32,
     opaque: Option<DefId>,
     /// The one type, with its regions, behind each `impl Trait` the body
@@ -154,8 +154,17 @@ struct Given {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Gap {
     span: Span,
-    /// The trait and name of an associated type that is bound to a type with itself in it.
-    no_end: Option<(DefId, shiba_ast::Symbol)>,
+    /// An associated type that is a type with itself in it.
+    no_end: Option<NoEnd>,
+}
+
+/// The associated type `name` of `trait_`, which has no end.
+#[derive(Clone, Copy, PartialEq)]
+struct NoEnd {
+    trait_: DefId,
+    name: shiba_ast::Symbol,
+    /// A bound says what it is, not an impl.
+    bound: bool,
 }
 
 /// One report per body, at each maximal span the checker could not
@@ -184,17 +193,25 @@ pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_dia
     });
     maximal
         .map(|gap| {
-            if let Some((trait_, name)) = gap.no_end {
+            if let Some(NoEnd {
+                trait_,
+                name,
+                bound,
+            }) = gap.no_end
+            {
                 let trait_ = tcx.def_name(trait_);
-                return shiba_diag::Diagnostic::error(
-                    shiba_diag::codes::E0723,
-                    gap.span,
-                    format!("the bound `{trait_}<{name} = ..>` has no end: the type in it contains `{name}` again"),
-                )
-                .with_extra(
-                    "note",
-                    format!("replacing `{trait_}::{name}` by what the bound says never stops"),
+                if !bound {
+                    let text = shiba_typeck::no_end_message(trait_, name);
+                    return shiba_diag::Diagnostic::error(shiba_diag::codes::E0723, gap.span, text);
+                }
+                let text = format!(
+                    "the bound `{trait_}<{name} = ..>` has no end: the type in it contains \
+                     `{name}` again"
                 );
+                let note =
+                    format!("replacing `{trait_}::{name}` by what the bound says never stops");
+                return shiba_diag::Diagnostic::error(shiba_diag::codes::E0723, gap.span, text)
+                    .with_extra("note", note);
             }
             shiba_diag::Diagnostic::error(
                 shiba_diag::codes::E0805,

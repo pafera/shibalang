@@ -1241,6 +1241,12 @@ impl Drop for Command {
 /// The parent's end of a child's standard input.
 pub struct ChildStdin { fd: i32 }
 
+impl io::AsFd for ChildStdin {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
+
 impl Debug for ChildStdin {
     fn fmt(&self, f: &mut Formatter) {
         f.write_str("ChildStdin { .. }")
@@ -1276,6 +1282,12 @@ impl Drop for ChildStdin {
 
 /// The parent's end of a child's standard output.
 pub struct ChildStdout { fd: i32 }
+
+impl io::AsFd for ChildStdout {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
 
 impl Debug for ChildStdout {
     fn fmt(&self, f: &mut Formatter) {
@@ -1330,6 +1342,12 @@ impl Drop for ChildStdout {
 
 /// The parent's end of a child's standard error.
 pub struct ChildStderr { fd: i32 }
+
+impl io::AsFd for ChildStderr {
+    fn raw_fd(&self) -> i32 {
+        self.fd
+    }
+}
 
 impl Debug for ChildStderr {
     fn fmt(&self, f: &mut Formatter) {
