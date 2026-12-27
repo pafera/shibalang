@@ -2803,14 +2803,18 @@ impl Session {
             && !((self.only_checks() || shiba_link::is_host(&self.options.target))
                 && self.options.target.to_string() == "x86_64-pc-windows-msvc")
         {
-            self.sink.emit(Diagnostic::error(
-                codes::E1017,
-                Span::dummy(),
+            let target = &self.options.target;
+            let why = if target.to_string() == "x86_64-pc-windows-msvc" {
                 format!(
-                    "`{}` is not supported yet: programs for Windows are built for `x86_64-pc-windows-msvc`, on a Windows host only; `shibac check` accepts that target on any host",
-                    self.options.target
-                ),
-            ));
+                    "this system cannot build for `{target}`: programs for Windows are built on x86_64 Windows; `shibac check` works here"
+                )
+            } else {
+                format!(
+                    "`{target}` is not supported yet: the only target for Windows is `x86_64-pc-windows-msvc`"
+                )
+            };
+            self.sink
+                .emit(Diagnostic::error(codes::E1017, Span::dummy(), why));
             return Err(self.aborted());
         }
         // `build.shiba` runs before anything else, so a link directive it

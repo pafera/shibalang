@@ -213,15 +213,13 @@ impl Session {
         Ok(())
     }
 
-    /// What tells clang the target. A build runs the target's compiler anyway, so that one
-    /// says where its headers are; a check runs none.
+    /// What tells clang the target. Only a build runs the target's compiler.
     fn header_target(&self) -> Vec<String> {
-        let target = &self.options.target;
-        let mut args = shiba_link::header_args(target);
-        if !self.only_checks() && args.iter().any(|arg| arg == "-nostdlibinc") {
-            args.extend(shiba_link::compiler_header_dirs(target));
+        if self.only_checks() {
+            shiba_link::header_args(&self.options.target)
+        } else {
+            shiba_link::build_header_args(&self.options.target)
         }
-        args
     }
 
     /// Why clang could not read a header; and for another system, what names its headers.

@@ -182,11 +182,12 @@ fn a_long_has_the_size_of_the_target() {
 }
 
 /// Each system, and processors where `char` or `long` differs.
-const TARGETS: [&str; 7] = [
+const TARGETS: [&str; 8] = [
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
     "riscv64-linux-gnu",
+    "loongarch64-unknown-linux-gnu",
     "armv7-unknown-linux-gnueabihf",
     "aarch64-apple-darwin",
     "wasm32-wasip1",
@@ -325,6 +326,100 @@ fn a_header_of_the_target_is_named_or_missing() {
     }
     let (ok, text) = check(None);
     assert!(!ok, "a check without it gave an old answer: {text}");
+}
+
+/// A build for another target asks its compiler for the headers, and asks again when another
+/// compiler is named: an unchanged package kept what the first one said.
+#[test]
+fn a_build_reads_the_headers_of_the_targets_compiler() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    fs::write(
+        dir.join("c/v.h"),
+        "#include <string.h>\n#include <limits.h>\nTT there(void);\nenum { MOST = PATH_MAX };\n",
+    )
+    .expect("header");
+    let main = |int: &str| {
+        format!(
+            "import c \"v.h\" as v\n\nfn main() {{\n    let n: {int} = unsafe {{ v::there() }}\n    \
+             println(\"{{n}} {{}}\", v::MOST)\n}}\n"
+        )
+    };
+    // Not this machine's, whose compiler is not asked.
+    let (target, its) = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        ("x86_64-unknown-linux-gnu", "x86_64-linux-gnu")
+    } else {
+        ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu")
+    };
+    let compiler = |name: &str, int: &str| {
+        let root = tmp.path().join(name);
+        let (own, libc) = (root.join("own"), root.join("libc"));
+        fs::create_dir_all(&own).expect("mkdir");
+        fs::create_dir_all(&libc).expect("mkdir");
+        // As gcc's does: with clang's before it, the guard hides the library's.
+        let limits = "#ifndef _GCC_LIMITS_H_\n#include_next <limits.h>\n#endif\n";
+        fs::write(own.join("limits.h"), limits).expect("limits.h");
+        fs::write(libc.join("limits.h"), "#define PATH_MAX 4096\n").expect("limits.h");
+        fs::write(libc.join("stdio.h"), "").expect("stdio.h");
+        fs::write(libc.join("string.h"), format!("typedef {int} TT;\n")).expect("string.h");
+        let said = format!(
+            "Target: {its}\n#include <...> search starts here:\n {}\n {}\n\
+             End of search list.\n",
+            own.display(),
+            libc.display()
+        );
+        fs::write(root.join("said"), said).expect("said");
+        let said = root.join("said").display().to_string();
+        let (file, text) = if cfg!(windows) {
+            ("cc.cmd", format!("@type \"{said}\" 1>&2\r\n"))
+        } else {
+            ("cc", format!("#!/bin/sh\ncat '{said}' >&2\n"))
+        };
+        let path = root.join(file);
+        fs::write(&path, text).expect("cc");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        path.display().to_string()
+    };
+    let (one, two) = (compiler("one", "int"), compiler("two", "long long"));
+    if one.contains(' ') {
+        return;
+    }
+    let build = |cc: &str| {
+        let output = crate::shibac_cmd()
+            .current_dir(&dir)
+            .args([
+                "build",
+                "--no-daemon",
+                "--emit",
+                "object",
+                "--target",
+                target,
+            ])
+            .env(target_variable(target), cc)
+            .output()
+            .expect("run shibac");
+        let text = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
+        (output.status.success(), text)
+    };
+    fs::write(dir.join("src/main.shiba"), main("i32")).expect("main");
+    for _ in 0..2 {
+        let (ok, text) = build(&one);
+        assert!(ok, "{text}");
+    }
+    let (ok, text) = build(&two);
+    assert!(
+        !ok && text.contains("i64"),
+        "the first one's headers: {text}"
+    );
+    fs::write(dir.join("src/main.shiba"), main("i64")).expect("main");
+    let (ok, text) = build(&two);
+    assert!(ok, "{text}");
 }
 
 /// The sources of a C dependency compile at once, not one by one.
