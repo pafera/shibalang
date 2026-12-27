@@ -171,6 +171,8 @@
 //! true 6 1
 //! -- boxed array
 //! true 6 1
+//! -- arrays of tuples
+//! true 9 1
 //! -- tuple
 //! drop 1
 //! drop 2
@@ -392,6 +394,12 @@
 //! drop 6
 //! drop 7
 //! true
+//! -- arrays
+//! got false
+//! true 6 1
+//! -- boxed array
+//! got false
+//! true 6 1
 //! -- arrays of tuples
 //! got false
 //! now true
@@ -440,6 +448,15 @@
 //! drop 6
 //! drop 7
 //! true
+//! -- arrays
+//! got true
+//! true 3 1
+//! -- boxed array
+//! got true
+//! true 3 1
+//! -- arrays of tuples
+//! got true
+//! true 5 1
 //! -- tuple
 //! got 2
 //! drop 2
@@ -531,9 +548,456 @@
 //! drop 6
 //! drop 7
 //! true
+//! -- second
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! -- two_apart
+//! drop 4
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 4
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 4
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 4
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 4
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! true
+//! -- middle
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 4
+//! drop 5
+//! drop 1
+//! true
+//! -- in_a_struct
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! end
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! end
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! end
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! end
+//! drop 1
+//! drop 2
+//! drop 3
+//! false
+//! -- boxed
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! false
+//! -- in_an_enum
+//! drop 2
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! -- in_an_option
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! in
+//! drop 1
+//! drop 2
+//! drop 3
+//! true
+//! in
+//! drop 1
+//! end
+//! drop 2
+//! drop 3
+//! true
+//! in
+//! drop 1
+//! end
+//! drop 2
+//! drop 3
+//! true
+//! in
+//! drop 1
+//! end
+//! drop 2
+//! drop 3
+//! false
+//! -- of_options
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 4
+//! drop 1
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 4
+//! drop 1
+//! false
+//! in
+//! drop 3
+//! drop 4
+//! drop 1
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 4
+//! drop 1
+//! true
+//! -- in_a_loop
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! turn
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! turn
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! turn
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! turn
+//! drop 2
+//! drop 3
+//! drop 1
+//! turn
+//! drop 5
+//! drop 6
+//! drop 4
+//! true
+//! -- parameter
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! end
+//! drop 2
+//! drop 3
+//! drop 1
+//! false
+//! -- matched
+//! drop 3
+//! drop 1
+//! drop 4
+//! drop 2
+//! true
+//! m
+//! drop 3
+//! drop 1
+//! drop 4
+//! drop 2
+//! true
+//! m
+//! drop 3
+//! drop 1
+//! end
+//! drop 4
+//! drop 2
+//! true
+//! m
+//! drop 3
+//! drop 1
+//! drop 4
+//! drop 2
+//! true
+//! m
+//! drop 3
+//! drop 1
+//! end
+//! drop 4
+//! drop 2
+//! true
+//! -- of_enums
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 5
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! drop 5
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 5
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! in
+//! drop 2
+//! end
+//! drop 5
+//! drop 3
+//! drop 1
+//! drop 4
+//! true
+//! -- in_a_tuple
+//! drop 3
+//! drop 1
+//! drop 2
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 1
+//! drop 2
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 1
+//! drop 2
+//! true
+//! in
+//! drop 3
+//! drop 1
+//! drop 2
+//! true
+//! in
+//! drop 3
+//! end
+//! drop 1
+//! drop 2
+//! false
+//! -- of_boxes
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! end
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! end
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! end
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! end
+//! drop 3
+//! drop 4
+//! drop 1
+//! drop 2
+//! true
+//! -- captured
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! c
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! c
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! c
+//! drop 2
+//! drop 3
+//! drop 1
+//! true
+//! c
+//! drop 2
+//! drop 3
+//! drop 1
+//! end
+//! false
 //! exit: 0
 // An assignment drops the old value's parts once, also when one of their destructors panics
-// and a part inside a part may have been moved out.
+// and a part inside a part may have been moved out. So does the end of a scope.
 use std::cell::Cell
 use std::panic
 use std::rc::Rc
@@ -676,6 +1140,163 @@ fn run<F>(name: &str, f: F) where F: FnOnce() {
     println("{}", panic::catch(f).is_err())
 }
 
+// What is left of a partly moved array is dropped once, in the order rustc drops it.
+struct Held {
+    a: [D; 2]
+    b: D
+}
+
+enum E {
+    A([D; 3], D)
+    B(D)
+    N
+}
+
+fn boom(at: i32, n: i32) {
+    if at == n {
+        panic("body")
+    }
+}
+
+fn second(at: i32) {
+    let v = [d(1, at), d(2, at), d(3, at), d(4, at)]
+    let [_, a, ..] = v
+    boom(at, 0)
+    println("end")
+}
+
+fn two_apart(at: i32) {
+    let v = [d(1, at), d(2, at), d(3, at), d(4, at), d(5, at)]
+    let [_, a, _, b, _] = v
+    boom(at, 0)
+    println("end")
+}
+
+fn middle(at: i32) {
+    let v = [d(1, at), d(2, at), d(3, at), d(4, at), d(5, at)]
+    let [_, r @ .., _] = v
+    boom(at, 0)
+    println("end")
+}
+
+fn in_a_struct(at: i32) {
+    let v = Held { a: [d(1, at), d(2, at)], b: d(3, at) }
+    let Held { a: [x, _], .. } = v
+    boom(at, 0)
+    println("end")
+}
+
+fn boxed_whole(at: i32) {
+    let v = Box::new([d(1, at), d(2, at), d(3, at)])
+    let [_, a, _] = *v
+    boom(at, 0)
+    println("end")
+}
+
+fn in_an_enum(at: i32) {
+    let v = E::A([d(1, at), d(2, at), d(3, at)], d(4, at))
+    if let E::A([_, a, _], _) = v {
+        boom(at, 0)
+        println("in")
+    }
+    println("end")
+}
+
+fn in_an_option(at: i32) {
+    let v = Some([d(1, at), d(2, at), d(3, at)])
+    if let Some([a, ..]) = v {
+        boom(at, 0)
+        println("in")
+    }
+    println("end")
+}
+
+fn of_options(at: i32) {
+    let v = [Some(d(1, at)), None, Some(d(3, at)), Some(d(4, at))]
+    if let [_, _, Some(a), _] = v {
+        boom(at, 0)
+        println("in")
+    }
+    println("end")
+}
+
+fn in_a_loop(at: i32) {
+    for i in 0..2 {
+        let v = [d(1 + i * 3, at), d(2 + i * 3, at), d(3 + i * 3, at)]
+        let [_, a, _] = v
+        boom(at, 0)
+        println("turn")
+    }
+    println("end")
+}
+
+fn take(v: [D; 3], at: i32) {
+    let [_, a, _] = v
+    boom(at, 0)
+    println("end")
+}
+
+fn parameter(at: i32) {
+    take([d(1, at), d(2, at), d(3, at)], at)
+}
+
+fn matched(at: i32) {
+    let v = [d(1, at), d(2, at), d(3, at), d(4, at)]
+    match v {
+        [a, _, b, _] if at != 9 => {
+            boom(at, 0)
+            println("m")
+        }
+        _ => {}
+    }
+    println("end")
+}
+
+fn of_enums(at: i32) {
+    let v = [E::A([d(1, at), d(2, at), d(3, at)], d(4, at)), E::B(d(5, at)), E::N]
+    if let [E::A([_, a, _], _), _, _] = v {
+        boom(at, 0)
+        println("in")
+    }
+    println("end")
+}
+
+fn in_a_tuple(at: i32) {
+    let v = Some((d(1, at), [d(2, at), d(3, at)]))
+    if let Some((_, [_, a])) = v {
+        boom(at, 0)
+        println("in")
+    }
+    println("end")
+}
+
+fn of_boxes(at: i32) {
+    let v = [Box::new((d(1, at), d(2, at))), Box::new((d(3, at), d(4, at)))]
+    let [_, b] = v
+    let (x, _) = *b
+    boom(at, 0)
+    println("end")
+}
+
+fn captured(at: i32) {
+    let v = [d(1, at), d(2, at), d(3, at)]
+    let c = move fn() {
+        let [_, a, _] = v
+        boom(at, 0)
+        println("c")
+    }
+    c()
+    println("end")
+}
+
+// `f` with the destructor of each value panicking in turn, and with the body panicking (0).
+fn each(name: &str, f: fn(i32)) {
+    println("-- {name}")
+    for at in 0..5 {
+        println("{}", panic::catch(fn() { f(at) }).is_err())
+    }
+}
+
 fn main() {
     for take in [false, true] {
         for at in 0..5 {
@@ -685,15 +1306,25 @@ fn main() {
             run("enums", fn() { enums(take, at) })
             run("a field", fn() { a_field(take, at) })
             if at < 3 {
-                // The rest of an array that is dropped by its elements still leaks.
-                if !take || at == 0 {
-                    counted("arrays", fn(n) { arrays(take, at, n) })
-                    counted("boxed array", fn(n) { boxed_array(take, at, n) })
-                }
-                if at < 2 {
-                    counted("arrays of tuples", fn(n) { arrays_of_tuples(take, at, n) })
-                }
+                counted("arrays", fn(n) { arrays(take, at, n) })
+                counted("boxed array", fn(n) { boxed_array(take, at, n) })
+                counted("arrays of tuples", fn(n) { arrays_of_tuples(take, at, n) })
             }
         }
     }
+    each("second", second)
+    each("two_apart", two_apart)
+    each("middle", middle)
+    each("in_a_struct", in_a_struct)
+    each("boxed", boxed_whole)
+    each("in_an_enum", in_an_enum)
+    each("in_an_option", in_an_option)
+    each("of_options", of_options)
+    each("in_a_loop", in_a_loop)
+    each("parameter", parameter)
+    each("matched", matched)
+    each("of_enums", of_enums)
+    each("in_a_tuple", in_a_tuple)
+    each("of_boxes", of_boxes)
+    each("captured", captured)
 }
