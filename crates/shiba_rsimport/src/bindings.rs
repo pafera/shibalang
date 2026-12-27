@@ -2218,6 +2218,27 @@ pub const NAME: windows_sys::core::PCWSTR = windows_sys::core::w!("a");
     }
 
     #[test]
+    fn features_name_only_what_has_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let code =
+            "pub fn code() -> u32 { unsafe { windows_sys::Win32::Foundation::GetLastError() } }\n";
+        project(dir.path(), "fn main() { app::code(); }\n");
+        put(dir.path(), "rs/src/lib.rs", code);
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\
+            [features]\nfast = []\nio = [\"windows-sys/Win32_System_IO\", \"fast\"]\n\
+            [target.\"cfg(windows)\".dependencies]\nwindows-sys = \"0.61\"\n";
+        put(dir.path(), "rs/Cargo.toml", manifest);
+        put_crate(&dir.path().join(CACHED));
+        let made = run(dir.path());
+        let text = file(&made, "app/shiba.toml").unwrap();
+        for wanted in ["windows_sys = {", "\"fast\" = []", "\"io\" = [\"fast\"]"] {
+            assert!(text.contains(wanted), "no `{wanted}` in {text}");
+        }
+        let told = told(&made);
+        assert!(!told.iter().any(|one| one.contains("turns on")), "{told:?}");
+    }
+
+    #[test]
     fn what_has_no_form_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let code = "use windows_sys::Win32::System::IO::{NAME, OVERLAPPED, OVERLAPPED_0, TIGHT, TakeIt, Missing};\n\

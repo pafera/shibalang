@@ -514,6 +514,9 @@ pub fn build(
         }
         for (head, name) in used {
             let from = options.dest.join(&plan.dir);
+            let dep = (package.deps.iter())
+                .find(|dep| dep.package == bindings::CRATE && self::head(dep) == head);
+            let cargo = dep.map_or_else(|| head.clone(), |dep| dep.key.clone());
             summary
                 .provided
                 .insert(bindings::CRATE.to_string(), name.clone());
@@ -524,7 +527,7 @@ pub fn build(
                 features: Vec::new(),
                 defaults: true,
                 dev: false,
-                cargo: None,
+                cargo: Some(cargo),
                 stands: false,
                 known: BTreeSet::new(),
             });
@@ -1492,6 +1495,10 @@ fn features(
     findings: &mut Vec<Finding>,
 ) -> Vec<(String, Vec<String>)> {
     let own = deps.iter().find(|dep| dep.cargo.is_none());
+    let is_bindings = |key: &str| {
+        let mut all = package.deps.iter();
+        all.any(|dep| dep.key == key && dep.package == bindings::CRATE)
+    };
     let mut out = Vec::new();
     for (name, on) in &package.features {
         let mut new = Vec::new();
@@ -1504,8 +1511,9 @@ fn features(
             let to = (deps.iter()).find(|to| to.cargo.as_deref() == Some(dep));
             if let Some(to) = to.filter(|to| to.known.contains(feature)) {
                 new.push(format!("{}/{feature}", to.key));
-            // A crate that a package stands in for has all it has.
-            } else if to.is_none_or(|to| !to.stands) {
+            // A crate that a package stands in for has all it has, and of
+            // `windows-sys` there is what is used.
+            } else if to.is_none_or(|to| !to.stands) && !is_bindings(dep) {
                 let text = format!("feature `{name}` no longer turns on `{other}`");
                 let found = Finding::new(Kind::Manifest, &package.dir.join("Cargo.toml"), 0, text);
                 if !findings.contains(&found) {
