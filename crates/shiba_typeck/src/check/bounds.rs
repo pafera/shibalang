@@ -1122,6 +1122,102 @@ impl Checker<'_, '_> {
         false
     }
 
+    /// Let the impl a closure is passed for say what is open in its signature: where
+    /// `impl<F: Fn() -> Vec<u16>> Make for F` is the one, `|| vec![1, 2]` gives a `Vec<u16>`.
+    pub(super) fn solve_closures_by_impls(&mut self) {
+        let tcx = self.tcx();
+        let is_open = |ty: &Ty| self.infcx.resolve(*ty).has_infer(tcx);
+        let sigs = self.results.closure_sigs.values();
+        if !sigs
+            .into_iter()
+            .any(|(inputs, output)| inputs.iter().any(is_open) || is_open(output))
+        {
+            return;
+        }
+        let mut asked = std::collections::HashSet::new();
+        let passed: Vec<TraitRef> = (self.obligations.iter())
+            .map(|(obligation, _, _, _)| obligation.clone())
+            .filter(|obligation| !self.is_fn_family(obligation.trait_))
+            .collect();
+        for obligation in passed {
+            let mut waiting = vec![obligation];
+            // An impl may ask for more and more.
+            for _ in 0..128 {
+                let Some(obligation) = waiting.pop() else {
+                    break;
+                };
+                let obligation = self.normalize_trait(&obligation);
+                let mut types = std::iter::once(obligation.self_ty).chain(obligation.substs.tys());
+                if !types.any(|ty| self.mentions_closure(ty)) || !asked.insert(obligation.clone()) {
+                    continue;
+                }
+                if self.is_fn_family(obligation.trait_) {
+                    self.take_signature(&obligation);
+                    continue;
+                }
+                let selected = self.solver().select(&obligation, &self.param_env);
+                if let Ok(crate::ImplSource::Impl(id, substs)) = selected {
+                    let solver = self.solver();
+                    let bounds = self.ctxt.predicates_of(id).iter().rev();
+                    waiting.extend(bounds.map(|bound| solver.substitute(bound, &substs)));
+                }
+            }
+        }
+    }
+
+    fn mentions_closure(&self, ty: Ty) -> bool {
+        let tcx = self.tcx();
+        let mut stack = vec![self.infcx.resolve(ty)];
+        while let Some(ty) = stack.pop() {
+            if matches!(tcx.kind_ref(ty), TyKind::Closure(..)) {
+                return true;
+            }
+            stack.extend(ty.walk(tcx));
+        }
+        false
+    }
+
+    /// Unify what is open in a closure's signature with the `Fn` bound `wanted` of it.
+    fn take_signature(&mut self, wanted: &TraitRef) {
+        let tcx = self.tcx();
+        let mut callee = self.infcx.resolve(wanted.self_ty);
+        let id = loop {
+            let inner = match tcx.kind(callee) {
+                TyKind::Closure(id, _) => break id,
+                TyKind::Ref(_, _, inner) => Some(inner),
+                TyKind::Adt(id, substs) if probe::is_box(self.ctxt, id) => substs.ty(0),
+                _ => None,
+            };
+            let Some(inner) = inner else {
+                return;
+            };
+            callee = self.infcx.resolve(inner);
+        };
+        let Some((mut have, output)) = self.results.closure_sigs.get(&id).cloned() else {
+            return;
+        };
+        let mut args = wanted.substs.tys();
+        let (Some(inputs), Some(result)) = (args.next(), args.next()) else {
+            return;
+        };
+        let mut want = match tcx.kind(self.infcx.resolve(inputs)) {
+            TyKind::Tuple(items) => items,
+            TyKind::Unit => Vec::new(),
+            _ => return,
+        };
+        if want.len() != have.len() {
+            return;
+        }
+        have.push(output);
+        want.push(result);
+        for (have, want) in have.into_iter().zip(want) {
+            let (have, want) = (self.normalize(have), self.normalize(want));
+            if have.has_infer(tcx) && !want.has_error(tcx) && self.could_unify(have, want) {
+                self.infcx.unify(have, want);
+            }
+        }
+    }
+
     /// Before literals take their defaults, let a where-clause decide them:
     /// `v.extend(vec![1, 2])` on a `Vec<i32>` makes the literals `i32`
     /// through the one impl `Vec<{integer}>` has for `IntoVec`.

@@ -1,0 +1,143 @@
+//! stdout:
+//! 5
+//! 3
+//! -1
+//! 1
+//! [1, 2]
+//! [2, 3]
+//! [0, 2, 4]
+//! 5
+//! 0
+//! 2.5
+//! 7
+//! mut ref mut
+//! 6 7
+// The impl a closure is passed for says what its literals and open parameters are.
+trait Number {
+    fn number(&self) -> i32
+}
+
+impl<F> Number for F where F: Fn(i32) -> i32 {
+    fn number(&self) -> i32 {
+        self(4)
+    }
+}
+
+trait List {
+    fn list(&self) -> Vec<u16>
+}
+
+impl<F> List for F where F: Fn() -> Vec<u16> {
+    fn list(&self) -> Vec<u16> {
+        self()
+    }
+}
+
+trait Byte {
+    fn byte(&self) -> u8
+}
+
+impl<F> Byte for F where F: Fn() -> u8 {
+    fn byte(&self) -> u8 {
+        self()
+    }
+}
+
+trait Real {
+    fn real(&self) -> f32
+}
+
+impl<F> Real for F where F: Fn(f32) -> f32 {
+    fn real(&self) -> f32 {
+        self(2.0)
+    }
+}
+
+// One impl further away.
+trait Twice {
+    fn twice(&self) -> i32
+}
+
+impl<F> Twice for F where F: Number {
+    fn twice(&self) -> i32 {
+        self.number() + 1
+    }
+}
+
+// Which impl it is follows from the parameter alone.
+trait Take<M> {
+    fn take(&self) -> &'static str
+}
+
+struct ByMut
+
+struct ByRef
+
+impl<F> Take<ByMut> for F where F: Fn(&mut Vec<u8>) {
+    fn take(&self) -> &'static str {
+        self(&mut Vec::new())
+        "mut"
+    }
+}
+
+impl<F> Take<ByRef> for F where F: Fn(&Vec<u8>) {
+    fn take(&self) -> &'static str {
+        self(&Vec::new())
+        "ref"
+    }
+}
+
+fn number<T>(t: T) -> i32 where T: Number {
+    t.number()
+}
+
+fn list<T>(t: T) -> Vec<u16> where T: List {
+    t.list()
+}
+
+fn byte<T>(t: T) -> u8 where T: Byte {
+    t.byte()
+}
+
+fn real<T>(t: T) -> f32 where T: Real {
+    t.real()
+}
+
+fn twice<T>(t: T) -> i32 where T: Twice {
+    t.twice()
+}
+
+fn take<M, T>(t: T) -> &'static str where T: Take<M> {
+    t.take()
+}
+
+fn main() {
+    println("{}", number(fn(x) { x + 1 }))
+    println("{}", number(fn(_: i32) { 1 + 2 }))
+    println("{}", number(fn(_: i32) { -1 }))
+    println(
+        "{}",
+        number(
+            fn(x: i32) {
+                match x {
+                    4 => 1
+                    _ => unreachable()
+                }
+            },
+        ),
+    )
+    println("{:?}", list(fn() { vec![1, 2] }))
+    println("{:?}", list(fn() { vec![1, 2].into_iter().map(fn(x) { x + 1 }).collect::<Vec<_>>() }))
+    println("{:?}", list(fn() { (0..3).map(fn(x) { x * 2 }).collect::<Vec<_>>() }))
+    println("{}", byte(fn() { 5 }))
+    println("{}", byte(fn() { Default::default() }))
+    println("{}", real(fn(x) { x + 0.5 }))
+    println("{}", twice(fn(x) { x + 2 }))
+    println(
+        "{} {} {}",
+        take(fn(v: &mut Vec<u8>) { v.push(1) }),
+        take(fn(_v: &Vec<u8>) { () }),
+        take(fn(v: &mut Vec<u8>) { v.clear() }),
+    )
+    println("{} {}", number(Box::new(fn(x) { x + 2 })), number(&fn(x) { x + 3 }))
+}

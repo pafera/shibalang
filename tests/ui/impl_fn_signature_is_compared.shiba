@@ -1,0 +1,143 @@
+// An impl for what is called with a `u64` is none for a function that takes something else.
+trait Call<A> {
+    fn call_with(&self, a: A)
+}
+
+impl<F> Call<u64> for F where F: Fn(u64) {
+    fn call_with(&self, a: u64) {
+        self(a)
+    }
+}
+
+// The bound is one impl further away.
+trait Pass<A> {
+    fn pass(&self, a: A)
+}
+
+impl<F, A> Pass<A> for F where F: Call<A> {
+    fn pass(&self, a: A) {
+        self.call_with(a)
+    }
+}
+
+trait Change {
+    fn change(&mut self)
+}
+
+impl<F> Change for F where F: FnMut(u64) {
+    fn change(&mut self) {
+        self(1)
+    }
+}
+
+trait Spend {
+    fn spend(self)
+}
+
+impl<F> Spend for F where F: FnOnce(u8, u64) {
+    fn spend(self) {
+        self(1, 2)
+    }
+}
+
+trait Edit {
+    fn edit(&self)
+}
+
+impl<F> Edit for F where F: Fn(&mut u64) {
+    fn edit(&self) {
+        let mut n = 1
+        self(&mut n)
+    }
+}
+
+trait Give<R> {
+    fn give(&self) -> R
+}
+
+impl<F> Give<Vec<String>> for F where F: Fn() -> Vec<String> {
+    fn give(&self) -> Vec<String> {
+        self()
+    }
+}
+
+fn show(s: String) {
+    println("{s}")
+}
+
+fn show_second(n: u8, s: String) {
+    println("{n}{s}")
+}
+
+fn show_all<T>(all: Vec<T>) where T: Debug {
+    println("{all:?}")
+}
+
+fn read(n: &u64) {
+    println("{n}")
+}
+
+fn numbers() -> Vec<u64> {
+    vec![7, 8]
+}
+
+fn bounded<F>(f: F) where F: Fn(String) {
+    Call::<u64>::call_with(&f, 77)
+//~ E0744 85:5
+}
+
+struct Holder<F>(F) where F: Edit
+
+trait Number {
+    fn number(&self) -> i32
+}
+
+impl<F> Number for F where F: Fn(i32) -> i32 {
+    fn number(&self) -> i32 {
+        self(1)
+    }
+}
+
+fn main() {
+    Call::<u64>::call_with(&show, 77)
+//~ E0744 102:5
+    Pass::<u64>::pass(&show, 77)
+//~ E0744 104:5
+    let pointer: fn(String) = show
+    Pass::<u64>::pass(&pointer, 77)
+//~ E0744 107:5
+    let boxed: Box<dyn Fn(String)> = Box::new(show)
+    Pass::<u64>::pass(&boxed, 77)
+//~ E0744 110:5
+    Pass::<u64>::pass(&show_all::<u8>, 77)
+//~ E0744 112:5
+    let mut seen = 0
+    let mut closure = fn(s: String) { seen += s.len() }
+    Change::change(&mut closure)
+//~ E0744 116:5
+    Spend::spend(show_second)
+//~ E0744 118:5
+    Edit::edit(&read)
+//~ E0744 120:5
+    let words = Give::<Vec<String>>::give(&numbers)
+//~ E0744 122:17
+    let object: Box<dyn Edit> = Box::new(read)
+//~ E0710 124:33
+    let held = Holder(read)
+//~ E0744 126:16
+    let twice: Box<Box<dyn Fn(String)>> = Box::new(Box::new(show))
+    Call::<u64>::call_with(&twice, 77)
+//~ E0744 129:5
+    // Its parameter is known only from the call below.
+    let later = fn(s) {
+        let _kept = s
+    }
+    Call::<u64>::call_with(&later, 77)
+//~ E0744 135:5
+    later("abc".to_string())
+    // The bound decides what a literal is, but not that it is one.
+    Number::number(&fn(_: i32) { 1.5 })
+//~ E0744 139:5
+    Number::number(&fn(_: i32) { vec![1] })
+//~ E0744 141:5
+}
