@@ -470,6 +470,8 @@ fn a_module_named_like_a_dependency_has_its_warnings() {
     let (code, out, _) = shibac(dir.path(), &["check", "--json", "--no-daemon"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(diagnostics(&out).0, ["W0008 as_truncating"], "{out}");
+    // Windows separates with a backslash, which JSON doubles.
+    let out = out.replace(r"\\", "/");
     assert!(out.contains("src/digest.shiba"), "{out}");
     assert!(!out.contains("dep/src/lib.shiba"), "{out}");
 }
