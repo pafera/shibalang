@@ -2647,8 +2647,9 @@ fn a_dll_and_a_static_library_of_one_package_both_link() {
             "clang",
             &[
                 "c.c",
-                // The runtime uses the C library's DLL.
-                "-fms-runtime-lib=dll",
+                // The runtime uses the C library's DLL; `-fms-runtime-lib` does not reach a link.
+                "-Wl,-nodefaultlib:libcmt",
+                "-Wl,-defaultlib:msvcrt",
                 "app.lib",
                 runtime,
                 "-lntdll",
