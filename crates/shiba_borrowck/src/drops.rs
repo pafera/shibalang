@@ -1007,10 +1007,9 @@ impl Planner<'_, '_> {
         }
     }
 
-    /// When `path` may be partly moved and is a struct or tuple: each field
-    /// that needs a drop, with its own path if it has one. Otherwise none: an
-    /// enum's payload, an array's element or a box's contents left behind by
-    /// a partial move leak, which is safe.
+    /// When `path` may be partly moved and is a struct, tuple or array: each field
+    /// or element that needs a drop, with its own path if it has one. Otherwise none
+    /// (an enum's payload has its own flags).
     fn unwind_children(&self, path: MovePathIndex) -> Vec<(Place, Option<MovePathIndex>)> {
         let partly = self
             .paths
@@ -1040,14 +1039,41 @@ impl Planner<'_, '_> {
             TyKind::Tuple(items) => items.len(),
             _ => 0,
         };
-        (0..count)
-            .map(|i| place.field(i as u32))
+        let parts: Vec<Place> = match self.elements(&place, ty) {
+            Some(elements) => elements,
+            None => (0..count).map(|i| place.field(i as u32)).collect(),
+        };
+        (parts.into_iter())
             .filter(|field| needs_drop(self.ctxt, field.ty(self.body, self.ctxt)))
             .map(|field| {
                 let path = self.paths.path_of(&field);
                 (field, path)
             })
             .collect()
+    }
+
+    /// The elements of `place`, if its type `ty` is an array, in the order a panic drops
+    /// them: as rustc, the runs between those a move takes or breaks into, the last first.
+    fn elements(&self, place: &Place, ty: Ty) -> Option<Vec<Place>> {
+        let tcx = self.ctxt.tcx();
+        let TyKind::Array(_, len) = tcx.kind(ty) else {
+            return None;
+        };
+        let len = tcx.const_value(len).unwrap_or(0);
+        let mut runs: Vec<Vec<Place>> = vec![Vec::new()];
+        for index in 0..len {
+            let element = place.const_index(index);
+            let broken = self.paths.path_of(&element).is_some_and(|path| {
+                self.moved[path.index()]
+                    || (self.paths.descendants(path)).any(|below| self.moved[below.index()])
+            });
+            if broken {
+                runs.extend([vec![element], Vec::new()]);
+            } else if let Some(run) = runs.last_mut() {
+                run.push(element);
+            }
+        }
+        Some(runs.into_iter().rev().flatten().collect())
     }
 
     /// The frame's unwind table, in drop order: locals as their scopes end, those
@@ -1193,7 +1219,7 @@ impl Planner<'_, '_> {
 
     /// The parts of an enum field that get their own payload flag: the field
     /// itself, or, when a move takes a part of it, its droppable tuple or
-    /// struct fields, recursively, so that move clears only its own flag.
+    /// struct fields or array elements, recursively, so that move clears only its own flag.
     fn payload_units(&self, field: Place, out: &mut Vec<Place>) {
         let partly = self.paths.path_of(&field).is_some_and(|path| {
             self.paths
@@ -1201,22 +1227,23 @@ impl Planner<'_, '_> {
                 .any(|below| self.moved[below.index()])
         });
         let ty = field.ty(self.body, self.ctxt);
-        let count = match self.ctxt.tcx().kind(ty) {
+        let fields = |count: usize| (0..count).map(|i| field.field(i as u32)).collect();
+        let parts: Option<Vec<Place>> = match self.ctxt.tcx().kind(ty) {
             _ if !partly => None,
-            TyKind::Tuple(items) => Some(items.len()),
+            TyKind::Array(..) => self.elements(&field, ty),
+            TyKind::Tuple(items) => Some(fields(items.len())),
             TyKind::Adt(def, _) if !has_drop_impl(self.ctxt, def) => self
                 .ctxt
                 .adt_def(def)
                 .filter(|adt| matches!(adt.kind, AdtKind::Struct(..)))
-                .map(|adt| adt.variants[0].fields.len()),
+                .map(|adt| fields(adt.variants[0].fields.len())),
             _ => None,
         };
-        let Some(count) = count else {
+        let Some(parts) = parts else {
             out.push(field);
             return;
         };
-        for index in 0..count {
-            let part = field.field(index as u32);
+        for part in parts {
             if needs_drop(self.ctxt, part.ty(self.body, self.ctxt)) {
                 self.payload_units(part, out);
             }
@@ -1714,7 +1741,7 @@ impl Rewriter<'_, '_> {
         self.blocks[self.cur].push(set, span);
         // The table drops what is left under `flag` alone, so a part that may be partly
         // moved is all there or in parts, never both: from here on in parts. An enum's
-        // actions see to its own flag, and an array has no parts in the table.
+        // actions see to its own flag.
         let path = self.dest_paths.get(&(index, position)).cloned();
         if let Some(path) = &path {
             let mut inner: Vec<usize> = (self.intact.iter())
@@ -1723,11 +1750,7 @@ impl Rewriter<'_, '_> {
                     place.local == path.local
                         && place.proj.len() > path.proj.len()
                         && place.proj.starts_with(&path.proj)
-                        && {
-                            let ty = place.ty(self.body, self.ctxt);
-                            let array = matches!(self.ctxt.tcx().kind_ref(ty), TyKind::Array(..));
-                            !array && !is_enum(self.ctxt, ty)
-                        }
+                        && !is_enum(self.ctxt, place.ty(self.body, self.ctxt))
                 })
                 .map(|(_, &whole)| whole)
                 .collect();
