@@ -1,0 +1,44 @@
+// A constant or static may not borrow a value with a cell in it, as rustc's E0492.
+
+use std::cell::Cell
+use std::sync::Mutex
+use std::sync::atomic::AtomicI32
+
+struct Hold { c: Cell<i32> }
+struct Lent { r: &'static [AtomicI32] }
+struct Of<T>(T)
+
+const CELLS: &[Cell<i32>] = &[Cell::new(1)] //~ E0729 11:29
+const SOME: &[Option<Cell<i32>>] = &[None, Some(Cell::new(1))] //~ E0729 12:36
+const NESTED: &[&[Cell<i32>]] = &[&[Cell::new(1)]] //~ E0729 13:35
+const HELD: &[Hold] = &[Hold { c: Cell::new(1) }] //~ E0729 14:23
+const PAIR: (u8, &[Cell<i32>]) = (1, &[Cell::new(1)]) //~ E0729 15:38
+const OPTION: Option<&[AtomicI32]> = Some(&[AtomicI32::new(1)]) //~ E0729 16:43
+const FIELD: Lent = Lent { r: &[AtomicI32::new(1)] } //~ E0729 17:31
+const BLOCK: &[Cell<i32>] = { &[Cell::new(1)] } //~ E0729 18:31
+const CLOSURE: (&[Cell<i32>], fn(i32) -> i32) = (&[Cell::new(1)], fn(x) { x }) //~ E0729 19:50
+const ONE: &AtomicI32 = &AtomicI32::new(1) //~ E0729 20:25
+
+static ATOMICS: &[AtomicI32] = &[AtomicI32::new(1)] //~ E0729 22:32
+static LOCKS: &[Mutex<i32>] = &[Mutex::new(1)] //~ E0729 23:31
+
+impl Hold {
+    const OWN: &'static [Cell<i32>] = &[Cell::new(1)] //~ E0729 26:39
+}
+
+trait Held {
+    const GIVEN: &'static [Cell<i32>] = &[Cell::new(1)] //~ E0729 30:41
+}
+
+impl<T> Of<T> {
+    const NONE: &'static [Option<Cell<T>>] = &[None]
+}
+
+// Without a cell in the value.
+const EMPTY: &[Option<Cell<i32>>] = &[None]
+const LISTS: &[Vec<i32>] = &[Vec::new()]
+const TEXTS: Option<&[String]> = Some(&[String::new()])
+
+fn main() {
+    println("{} {} {}", EMPTY.len(), LISTS.len(), Of::<i32>::NONE.len())
+}
