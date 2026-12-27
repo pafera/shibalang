@@ -233,6 +233,7 @@ pub fn typeck_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> (TypeckResults, ErrorSi
     record_hidden(ctxt, def, &results, &mut sink);
     if sink.error_count() == 0 {
         check_const_value(ctxt, def, &mut sink);
+        crate::const_cells::check(ctxt, def, &results, &mut sink);
         crate::consts::check_arith(ctxt, def, &results, &mut sink);
         if crate::interp::is_const_fn(ctxt, def) {
             crate::interp::check_const_fn(ctxt, def, &results, &mut sink);

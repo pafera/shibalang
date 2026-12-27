@@ -8,6 +8,7 @@
 mod adt_where;
 mod binding;
 mod check;
+mod const_cells;
 mod consts;
 mod derives;
 mod discr;
