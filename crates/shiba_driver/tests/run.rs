@@ -205,9 +205,20 @@ const MAX_WASM_SKIP: usize = 152;
 /// the gate is for. With `//! panic: unwind` such a fixture is checked.
 const KNOWN_LEAKS: &[&str] = &["thread_scope_reraise.shiba", "thread_pool_panic.shiba"];
 
+/// Fixtures that leak on purpose, which `LeakSanitizer` sees and `leaks` does not:
+/// `Box::leak`, `mem::forget`, and `Panic::downcast_ref::<&str>`, which leaks the text.
+const MEANT_LEAKS: &[&str] = &[
+    "borrows_through_a_box.shiba",
+    "const_ranges.shiba",
+    "nll_cursor.shiba",
+    "panic_catch_seam_fn.shiba",
+    "panic_message_static_str.shiba",
+    "unwind_containers.shiba",
+];
+
 /// With `SHIBA_LEAKS=1`: a fixture that exits must have freed every block it
 /// allocated. A program that aborts reports nothing. macOS uses `leaks`; others
-/// use LeakSanitizer, which needs `SHIBA_SANITIZE=1`. Both scan
+/// use `LeakSanitizer`, which needs `SHIBA_SANITIZE=1`. Both scan
 /// conservatively: they can miss a leak, never invent one.
 fn leak_check(name: &str, program: &Path, args: &[String], env: &[(String, String)]) {
     if KNOWN_LEAKS.contains(&name) {
@@ -218,13 +229,17 @@ fn leak_check(name: &str, program: &Path, args: &[String], env: &[(String, Strin
             std::env::var_os("SHIBA_SANITIZE").is_some(),
             "SHIBA_LEAKS needs SHIBA_SANITIZE=1 here"
         );
+        if MEANT_LEAKS.contains(&name) {
+            return;
+        }
         let mut command = Command::new(program);
         command
             .args(args)
             .env("SHIBA_MALLOC", "system")
             .envs(env.iter().map(|(name, value)| (name, value)))
             .env("ASAN_OPTIONS", "detect_leaks=1:allocator_may_return_null=1");
-        let report = run_bounded(name, command, fixture_timeout(), None);
+        // `huge_local` holds 3 GB, and the sanitizer's shadow comes on top.
+        let report = run_bounded(name, command, fixture_timeout(), Some(8));
         let stderr = String::from_utf8_lossy(&report.stderr);
         assert!(!stderr.contains("LeakSanitizer"), "{name}: {stderr}");
         return;
