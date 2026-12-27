@@ -120,7 +120,14 @@ pub fn run(
                         code(&plain(&slashed(dir)), 300)
                     )
                 }));
-                let _links = Relinked::to(&copy, source, dest, &imported.links, &mut notes)?;
+                let own = apart(
+                    &copy,
+                    source,
+                    &imported.links,
+                    &at.join("linked"),
+                    &mut notes,
+                );
+                let _links = Relinked::to(&own, source, dest, &imported.links, &mut notes)?;
                 let run = Run {
                     source,
                     dest,
@@ -234,7 +241,82 @@ fn remove(dir: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(dir)
 }
 
-/// While it lives, the links in the new project lead to the copy: what a test writes there
+/// The directory that the links in the new project lead below while the tests run: `to`, which
+/// looks like the `copy` of the project and has directories of its own where a link leads.
+/// So neither the Rust nor the shiba tests see what the others write there.
+fn apart(
+    copy: &Path,
+    source: &Path,
+    links: &[(PathBuf, PathBuf)],
+    to: &Path,
+    notes: &mut Vec<String>,
+) -> PathBuf {
+    let below = links
+        .iter()
+        .filter_map(|(_, to)| to.strip_prefix(source).ok());
+    let below: BTreeSet<&Path> = below.filter(|dir| copy.join(dir).is_dir()).collect();
+    if below.is_empty() {
+        return copy.to_path_buf();
+    }
+    match again(copy, &below, to) {
+        Ok(()) => to.to_path_buf(),
+        Err(why) => {
+            let _ = remove(to);
+            notes.push(format!(
+                "The Rust and the shiba tests share the directories that are links, so one may \
+                 see what the other wrote: a second copy failed: {}",
+                plain(&why)
+            ));
+            copy.to_path_buf()
+        }
+    }
+}
+
+/// Copy the directories `below` the `copy` to `to`, with links to all that is beside them.
+fn again(copy: &Path, below: &BTreeSet<&Path>, to: &Path) -> Result<(), String> {
+    let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
+    let mut whole: Vec<(PathBuf, PathBuf)> =
+        (below.iter().map(|dir| (copy.join(dir), to.join(dir)))).collect();
+    let dirs = whole.clone();
+    // Any other link in them leads to the one copy there is.
+    whole.push((copy.to_path_buf(), copy.to_path_buf()));
+    let mut room = Room {
+        own: to.to_path_buf(),
+        small: false,
+        link: None,
+        git: false,
+        files: 0,
+        bytes: 0,
+    };
+    for (from, to) in dirs {
+        // One in another is there with that.
+        if !to.exists() {
+            fs::create_dir_all(&to).map_err(|why| show(&to, why))?;
+            duplicate(&from, &to, &mut whole, &mut room)?;
+        }
+    }
+    let above: BTreeSet<&Path> = below
+        .iter()
+        .flat_map(|dir| dir.ancestors().skip(1))
+        .collect();
+    for dir in above {
+        // Within another of them.
+        if below.iter().any(|one| dir.starts_with(one)) {
+            continue;
+        }
+        let from = copy.join(dir);
+        for entry in fs::read_dir(&from).map_err(|why| show(&from, why))? {
+            let entry = entry.map_err(|why| show(&from, why))?;
+            let new = to.join(dir).join(entry.file_name());
+            if fs::symlink_metadata(&new).is_err() {
+                link(&entry.path(), &new).map_err(|why| show(&new, why))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// While it lives, the links in the new project lead to a copy: what a test writes there
 /// does not change the project.
 struct Relinked<'a> {
     dest: &'a Path,

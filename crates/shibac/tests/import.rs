@@ -2321,11 +2321,12 @@ fn import_links_a_directory_that_is_too_large_to_copy() {
 #[cfg(unix)]
 #[test]
 fn import_runs_no_test_on_the_project_through_a_link() {
-    let test = "use std::fs;\n#[test]\nfn cleans() {\n    let dir = \"data/\";\n    fs::remove_file(format!(\"{dir}old\")).unwrap();\n    fs::write(format!(\"{dir}new\"), \"x\").unwrap();\n    fs::write(format!(\"{dir}old\"), \"y\").unwrap();\n}\n";
+    let test = "use std::fs;\n#[test]\nfn cleans() {\n    let dir = \"data/\";\n    assert!(fs::metadata(format!(\"{dir}new\")).is_err());\n    assert_eq!(fs::read_to_string(format!(\"{dir}../Cargo.toml.txt\")).unwrap(), \"beside\");\n    fs::remove_file(format!(\"{dir}old\")).unwrap();\n    fs::write(format!(\"{dir}new\"), \"x\").unwrap();\n    fs::write(format!(\"{dir}old\"), \"y\").unwrap();\n}\n";
     // What is built is not in the copy, and so no link: the tests still run.
     let more = "\n#[test]\nfn built() {\n    let _ = std::path::Path::new(\"target/debug\");\n    let _ = \"cache/\";\n}\n#[test]\nfn replaces() {\n    let _ = fs::remove_file(\"other/\".trim_end_matches('/'));\n    let _ = fs::create_dir(\"other\");\n}\n";
     let files = [
         ("rs/data/old", "old"),
+        ("rs/Cargo.toml.txt", "beside"),
         ("rs/target/debug/a", ""),
         ("rs/cache/CACHEDIR.TAG", ""),
         ("rs/other/a", ""),
@@ -2427,4 +2428,37 @@ fn import_shares_no_module_that_a_test_changes() {
         "{:?}",
         out.keys()
     );
+}
+
+/// Two large directories whose names differ in case only: one link, as some disks have room for
+/// one, and a line for the other, also where that is a link in the project.
+#[cfg(unix)]
+#[test]
+fn import_links_one_of_two_names_that_differ_in_case() {
+    let main = "fn main() {\n    for name in [\"assets/big/\", \"ASSETS/big/\"] {\n        println!(\"{}\", std::fs::metadata(name).is_ok());\n    }\n}\n";
+    for linked in [false, true] {
+        let dir = tree(&[APP, ("rs/src/main.rs", main), ("rs/assets/big/a", "")]);
+        let rust = dir.path().join("rs");
+        let large = |name: &str| {
+            let big = rust.join(name).join("big");
+            fs::create_dir_all(&big).expect("mkdir");
+            let made = fs::File::create(big.join("large"));
+            (made.and_then(|big| big.set_len(40 << 20))).expect("create");
+        };
+        large("assets");
+        // Whether they are two directories here.
+        let two = !rust.join("ASSETS").exists();
+        if two && linked {
+            std::os::unix::fs::symlink("assets", rust.join("ASSETS")).expect("link");
+        } else if two {
+            large("ASSETS");
+        }
+        let args = ["import", "rs", "out", "--no-check", "--json"];
+        let (code, json, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let found = findings(&json["data"]);
+        let lines = |what: &str| found.iter().filter(|one| one.contains(what)).count();
+        assert_eq!(lines("is a link to"), if two { 1 } else { 2 }, "{found:#?}");
+        assert_eq!(lines("copy or link"), usize::from(two), "{found:#?}");
+    }
 }

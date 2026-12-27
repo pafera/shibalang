@@ -1464,6 +1464,22 @@ fn lower(path: &Path) -> String {
     path.to_string_lossy().to_lowercase().replace('ſ', "s")
 }
 
+/// Whether `path` is `dir` or below it where a file system ignores case.
+fn below_any_case(path: &Path, dir: &Path) -> bool {
+    Path::new(&lower(path)).starts_with(lower(dir))
+}
+
+/// Whether each name in `path` is there in `root` as it is spelled.
+fn listed(root: &Path, path: &Path) -> bool {
+    path.ancestors().all(|path| {
+        path.file_name().is_none_or(|name| {
+            let dir = root.join(path.parent().unwrap_or(Path::new("")));
+            let mut all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            all.any(|entry| entry.file_name() == name)
+        })
+    })
+}
+
 /// The files of the output, and what is where.
 struct Files<'a> {
     source: &'a Path,
@@ -2114,8 +2130,15 @@ impl<'a> Files<'a> {
                 src,
             } = large;
             let whole = self.source.join(&path);
-            let near = |other: &Path| other.starts_with(&place) || place.starts_with(other);
-            let done = made.iter().any(|(there, _)| *there == place);
+            let near =
+                |other: &Path| below_any_case(other, &place) || below_any_case(&place, other);
+            let below =
+                |other: &Path| below_any_case(other, &place) && !below_any_case(&place, other);
+            // Another spelling of its name, where the file system takes any.
+            let other = !listed(self.source, &path);
+            let done = made.iter().any(|(there, _)| {
+                *there == place || other && below_any_case(there, &place) && !below(there)
+            });
             // What is built there is no asset, and no copy of the project has it.
             let built = (path.components()).any(|part| {
                 ["target", "node_modules"]
@@ -2129,15 +2152,14 @@ impl<'a> Files<'a> {
                 && whole.is_dir()
                 && !self.out.keys().any(|out| near(out))
                 && !made.iter().any(|(there, _)| near(there))
-                && !self.converted.keys().any(|file| file.starts_with(&path))
+                && !self
+                    .converted
+                    .keys()
+                    .any(|file| below_any_case(file, &path))
                 && stays(&whole, &paths::real_root(self.source, &path));
-            let part = self
-                .out
-                .keys()
-                .any(|out| out.starts_with(&place) && *out != place)
-                || made
-                    .iter()
-                    .any(|(there, _)| there.starts_with(&place) && *there != place);
+            let part = |there: &Path| below(there) && (other || there.starts_with(&place));
+            let part =
+                self.out.keys().any(|out| part(out)) || made.iter().any(|(there, _)| part(there));
             let (value, path, place_) = (value, paths::slashed(&path), paths::slashed(&place));
             let text = if done || fits {
                 format!(
@@ -2689,7 +2711,19 @@ impl<'a> Files<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{awaited, package_name};
+    use std::path::Path;
+
+    use super::{awaited, below_any_case, package_name};
+
+    #[test]
+    fn names_that_differ_in_case_are_one_place() {
+        let is = |path: &str, dir: &str| below_any_case(Path::new(path), Path::new(dir));
+        assert!(
+            is("ASSETS/BIG/deep", "assets/big/deep") && is("assets/big/deep", "ASSETS/BIG/deep")
+        );
+        assert!(is("assets/Big/deep/a.txt", "Assets/big") && is("a\u{17f}sets/x", "assets"));
+        assert!(!is("assets/bigger", "assets/big") && !is("assets", "ASSETS/big"));
+    }
 
     #[test]
     fn calls_that_are_awaited() {
