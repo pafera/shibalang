@@ -6,11 +6,12 @@
 
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{Read, Write};
+use std::hash::BuildHasher;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::incremental::Key;
 
@@ -20,8 +21,15 @@ pub(crate) static PUBLISHED: AtomicUsize = AtomicUsize::new(0);
 
 const MAGIC: &[u8; 8] = b"SHOBJ\x01\0\0";
 const HEADER: usize = 8 + 8 + 32;
-/// Eviction runs once per this many builds that used the store.
-const EVERY: u32 = 16;
+/// The directories the entries are in, by the first byte of the key. Each may hold 1/256 of
+/// the limit: to look at all of a full store, with hundreds of thousands of files, takes a
+/// minute.
+const SHARDS: u64 = 256;
+/// A build in this many that use the store looks at directories that it may not have added to:
+/// at so many, and at one more for each that held too much, for so long.
+const EVERY: u64 = 8;
+const LOOKS: u32 = 4;
+const SHRINK: Duration = Duration::from_millis(100);
 
 /// `$SHIBA_SHARED_CACHE`; unset, the per-user default beside the C cache when
 /// `default_on` (the CLI's `Options::shared_store`, never a library
@@ -63,7 +71,7 @@ fn cap() -> u64 {
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(4096);
-    mb << 20
+    mb.saturating_mul(1 << 20)
 }
 
 /// What `read` finds of the binary this process runs. On Linux that holds after
@@ -156,6 +164,12 @@ pub(crate) fn fetch(dir: &Path, key: Key) -> Option<Vec<u8>> {
 
 /// Adds `bytes` under `key`, unless a whole-looking entry is there.
 pub(crate) fn publish(dir: &Path, key: Key, bytes: &[u8]) {
+    publish_within(dir, key, bytes, cap() / SHARDS);
+}
+
+/// [`publish`], where a directory may hold `share` bytes. It then evicts from the directory
+/// as often as an eighth of that was added: whoever adds much looks often.
+fn publish_within(dir: &Path, key: Key, bytes: &[u8], share: u64) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = entry(dir, key);
     let size = (HEADER + bytes.len()) as u64;
@@ -185,59 +199,79 @@ pub(crate) fn publish(dir: &Path, key: Key, bytes: &[u8]) {
         && fs::rename(&temp, &path).is_ok();
     if written {
         PUBLISHED.fetch_add(1, Ordering::Relaxed);
+        if random() % (share / 8).max(1) < size {
+            evict(parent, share);
+        }
     } else {
         let _ = fs::remove_file(&temp);
     }
 }
 
-/// Counts a build that used the store and, every [`EVERY`]th, evicts.
-pub(crate) fn used(dir: &Path) {
-    let count = dir.join(".builds");
-    let seen = fs::read_to_string(&count)
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .unwrap_or(0)
-        + 1;
-    if seen < EVERY {
-        let _ = fs::write(&count, seen.to_string());
-        return;
-    }
-    let _ = fs::write(&count, "0");
-    evict(dir, cap());
+fn random() -> u64 {
+    std::hash::RandomState::new().hash_one(0_u8)
 }
 
-/// Deletes the least recently used entries until the store holds 90% of
-/// `cap`, and temp files older than an hour.
-pub(crate) fn evict(dir: &Path, cap: u64) {
+/// After a build that used the store: one in [`EVERY`] evicts from some directories, which
+/// finds what [`publish`] does not, such as temp files, and a limit that is lower than it was.
+pub(crate) fn used(dir: &Path) {
+    let draw = random();
+    if draw.is_multiple_of(EVERY) {
+        shrink(dir, draw / EVERY % SHARDS, cap() / SHARDS, SHRINK);
+    }
+}
+
+/// Evicts from [`LOOKS`] directories, the one at `first` and the next ones, and from one more
+/// for each that held a quarter more than its `share`, until `time` is over.
+fn shrink(dir: &Path, first: u64, share: u64, time: Duration) {
+    let start = Instant::now();
+    let mut looks = LOOKS;
+    for at in first..first + SHARDS {
+        let held = evict(&dir.join(format!("{:02x}", at % SHARDS)), share);
+        if held <= share.saturating_add(share / 4) {
+            looks -= 1;
+        }
+        if looks == 0 || start.elapsed() > time {
+            return;
+        }
+    }
+}
+
+/// Deletes the least recently used entries of a `shard` that holds more than `share` bytes,
+/// until it holds 90% of them or one entry, which may be larger, and temp files older than an
+/// hour. What it held.
+fn evict(shard: &Path, share: u64) -> u64 {
     let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let now = SystemTime::now();
-    for shard in fs::read_dir(dir).into_iter().flatten().flatten() {
-        for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
-            let Ok(meta) = file.metadata() else { continue };
-            let path = file.path();
-            let used = meta.modified().unwrap_or(now);
-            if path.extension().is_some_and(|ext| ext == "tmp") {
-                if now.duration_since(used).unwrap_or_default() > Duration::from_hours(1) {
-                    let _ = fs::remove_file(&path);
-                }
-            } else if meta.is_file() {
-                entries.push((path, meta.len(), used));
+    for file in fs::read_dir(shard).into_iter().flatten().flatten() {
+        let Ok(meta) = file.metadata() else { continue };
+        let path = file.path();
+        let used = meta.modified().unwrap_or(now);
+        if path.extension().is_some_and(|ext| ext == "tmp") {
+            if now.duration_since(used).unwrap_or_default() > Duration::from_hours(1) {
+                let _ = fs::remove_file(&path);
             }
+        } else if meta.is_file() {
+            entries.push((path, meta.len(), used));
         }
     }
-    let mut total: u64 = entries.iter().map(|(_, len, _)| len).sum();
-    if total <= cap {
-        return;
+    let held: u64 = entries.iter().map(|(_, len, _)| len).sum();
+    if held <= share {
+        return held;
     }
     entries.sort_by_key(|(_, _, used)| *used);
+    entries.pop();
+    let mut left = held;
     for (path, len, _) in entries {
-        if total <= cap / 10 * 9 {
+        if left <= share / 10 * 9 {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
-            total -= len;
+        // One that is gone was deleted by another process that evicts here.
+        let gone = |error: &std::io::Error| error.kind() == ErrorKind::NotFound;
+        if fs::remove_file(&path).map_or_else(|error| gone(&error), |()| true) {
+            left -= len;
         }
     }
+    held
 }
 
 #[cfg(test)]
@@ -300,21 +334,70 @@ mod tests {
         );
     }
 
+    fn size_of(shard: &Path) -> u64 {
+        let files = fs::read_dir(shard).expect("shard").flatten();
+        files.map(|file| file.metadata().expect("file").len()).sum()
+    }
+
+    /// Two that add to one directory, where all goes, keep it near its share.
+    #[test]
+    fn what_is_added_stays_near_the_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let share = 32 * (HEADER as u64 + 100);
+        let add = |from: u16| {
+            for at in from..from + 200 {
+                let mut key = [7; 32];
+                key[30..].copy_from_slice(&at.to_le_bytes());
+                publish_within(dir.path(), Key(key), &[0; 100], share);
+            }
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| add(0));
+            add(200);
+        });
+        let held = size_of(&dir.path().join("07"));
+        assert!(held > share / 2 && held < share * 4, "{held} of {share}");
+    }
+
+    #[test]
+    fn a_store_far_over_its_limit_shrinks_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for first in 0..8 {
+            for last in 0..10 {
+                let mut key = [first; 32];
+                key[31] = last;
+                publish_within(dir.path(), Key(key), &[0; 100], u64::MAX);
+            }
+        }
+        let share = 2 * (HEADER as u64 + 100);
+        shrink(dir.path(), 0, share, Duration::MAX);
+        for at in 0..8 {
+            assert!(size_of(&dir.path().join(format!("0{at}"))) <= share);
+        }
+    }
+
     #[test]
     fn eviction_removes_the_least_recently_used_first() {
         let dir = std::env::temp_dir().join(format!("shiba-store-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let (old, new) = (Key([1; 32]), Key([2; 32]));
-        publish(&dir, old, &[0; 100]);
-        publish(&dir, new, &[0; 100]);
+        let mut second = [1; 32];
+        second[31] = 2;
+        let (old, new) = (Key([1; 32]), Key(second));
+        publish_within(&dir, old, &[0; 100], u64::MAX);
+        publish_within(&dir, new, &[0; 100], u64::MAX);
         let past = SystemTime::now() - Duration::from_secs(100);
         fs::File::options()
             .append(true)
             .open(entry(&dir, old))
             .and_then(|file| file.set_modified(past))
             .expect("age");
-        evict(&dir, 200);
+        let shard = dir.join("01");
+        evict(&shard, 1000);
+        assert!(entry(&dir, old).exists());
+        evict(&shard, 200);
         assert!(!entry(&dir, old).exists() && entry(&dir, new).exists());
+        evict(&shard, 1);
+        assert!(entry(&dir, new).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }
