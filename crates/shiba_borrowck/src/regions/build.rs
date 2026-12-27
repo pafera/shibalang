@@ -424,6 +424,11 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             binding.bound.self_ty = types.subst(tcx, binding.bound.self_ty);
             binding.value = types.subst(tcx, put(binding.value, false));
         }
+        // `impl PartialEq` is `PartialEq` of the type itself, with the regions it captured.
+        if !regions.is_empty() {
+            let own = tcx.intern(TyKind::Opaque(def, index, substs.clone()));
+            bounds.reveal(tcx, own, own);
+        }
         bounds
     }
 

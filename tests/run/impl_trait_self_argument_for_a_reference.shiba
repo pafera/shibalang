@@ -1,0 +1,50 @@
+//! A trait's `impl PartialEq`, given by an impl for a type that holds lifetimes, is
+//! compared with itself only.
+//! stdout:
+//! true false true false true
+trait Make {
+    fn make(&self) -> impl PartialEq
+}
+
+struct Name<'a>(&'a str)
+
+impl Make for &'static str {
+    fn make(&self) -> impl PartialEq {
+        "x"
+    }
+}
+
+impl<'a> Make for &'a i32 {
+    fn make(&self) -> impl PartialEq {
+        **self > 1
+    }
+}
+
+impl<'a> Make for Name<'a> {
+    fn make(&self) -> impl PartialEq {
+        self.0
+    }
+}
+
+impl Make for (&'static str, u8) {
+    fn make(&self) -> impl PartialEq {
+        self.1
+    }
+}
+
+fn same<T>(a: &T, b: &T) -> bool where T: Make {
+    a.make() == b.make()
+}
+
+fn free<'a>(text: &&'a str) -> impl PartialEq {
+    text.len()
+}
+
+fn main() {
+    let owned = String::from("abc")
+    print("{} ", same(&"a", &"b"))
+    print("{} ", same(&&1, &&2))
+    print("{} ", same(&Name(&owned), &Name("abc")))
+    print("{} ", same(&("a", 1), &("a", 2)))
+    println("{}", free(&owned.as_str()) == free(&"xyz"))
+}
