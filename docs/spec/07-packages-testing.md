@@ -97,7 +97,7 @@ A `[dependencies]` key is a package name (`[a-z][a-z0-9_]*`); any other key is `
 - A dependency may have the same name as a top module of the root (`src/audio` beside a dependency `audio`). The bare name is the dependency, and the root's module is `pkg::<name>`. A `use` binding of that name at the root still shadows the dependency.
 - A dependency's name that is `std`, `pkg`, a top-level module of `std` or another package's name is `E1012`.
 
-`[features]` names the package's features and what each turns on. A build has `default` on unless `--no-default-features`, plus every `--features` name (one the table does not define is a usage error) and, transitively, what those turn on. `default` is only the name of that list: `cfg(feature = "default")` is always false. `#[cfg(feature = "…")]` asks about that set. A name that a feature lists must be defined (`E1004`). `dep/feature` names a feature of the dependency `dep`.
+`[features]` names the package's features and what each turns on. A build has `default` on unless `--no-default-features`, plus every `--features` name (one the table does not define is a usage error) and, transitively, what those turn on. `cfg(feature = "default")` is true when that list is on, as in Cargo. `#[cfg(feature = "…")]` asks about that set. A name that a feature lists must be defined (`E1004`). `dep/feature` names a feature of the dependency `dep`.
 
 Each package has its own features, as in Cargo. `#[cfg(feature = "…")]` in a dependency asks about that dependency's set only:
 
@@ -106,7 +106,25 @@ Each package has its own features, as in Cargo. `#[cfg(feature = "…")]` in a d
 - A feature that the dependency does not define is `E1004`.
 - `--features` and `--no-default-features` are for the package being built, and `--features` takes no `dep/feature`. A feature of the same name in a dependency stays as it is.
 
-A dependency has no `optional` key: it is always part of the build.
+**Optional dependencies** work as in Cargo. A dependency with `optional = true` is part of a build only when a feature turns it on:
+
+```toml
+[dependencies]
+png = { version = "1", optional = true }
+gzip = { version = "2", optional = true }
+
+[features]
+images = ["dep:png"]                          # turns `png` on
+small = ["gzip/best"]                         # turns `gzip` on, with its feature `best`
+fast = ["gzip?/fast"]                         # asks for `fast` only if `gzip` is on
+```
+
+- An optional dependency is also a feature of its own name, unless a feature list names it with `dep:`. Above, `--features gzip` works and `--features png` is a usage error. `gzip/best` turns that feature on too.
+- One that is off is not compiled. Its `build.shiba` does not run, and its C libraries are not built or linked. Code that uses it goes behind `#[cfg(feature = "…")]`. Without that, its name is unknown (`E0405`, `E0409`), and a note says which feature turns it on.
+- `?` looks only at the package's own entry: it does not matter that another package uses the same dependency.
+- It is `E1004` when `dep:name` or `name?/feature` names no optional dependency, when a list names a dependency's own feature that `dep:` took away, and when no feature turns an optional dependency on.
+- A dev-dependency cannot be optional (`E1002`). `build.shiba` sees no dependency, and `[dependencies.c]` entries have `feature` instead.
+- `shibac tree` shows the dependencies that are on; it takes `--features` too.
 
 Each `[[bin]]` is one more executable. Its `path` is that program's root module in place of `src/main.shiba`. The default is, as in Cargo, `src/main.shiba` for the package's own name, then `src/bin/<name>.shiba`, then `src/bin/<name>/main.shiba`. The package's other modules are shared as `pkg::…`, and a `[[bin]]` file is a module of no other program.
 
@@ -135,7 +153,7 @@ A dependency's `[dependencies.c]` entries (under its features, with paths relati
   - A partial version spans what it leaves out, as in Cargo: `0` is `<1.0.0`, `0.0` is `<0.1.0`, `~1` and `=1` are `>=1.0.0, <2.0.0`, `=1.2` is `>=1.2.0, <1.3.0`, `>1` is `>=2.0.0`, `>1.2` is `>=1.3.0` and `<=1.2` is `<1.3.0`.
   - Build metadata (`+…`) is ignored, so `1.0.0+b-5` is the release 1.0.0. A pre-release version matches only a requirement that names a pre-release.
 - **Versions.** A build has one version per semver-compatible range (the major, or the minor for `0.x`). Every requirement on a package is collected first, and each range gets the highest version that satisfies every requirement allowing a version in it (`left = "1"` and `left = "<1.2"` both take 1.1.x). When none does it is `E1007`. Two majors of one package may be used together. A `path` package anywhere in the graph stands in for the registry's package of the same name when its version satisfies the requirement, unless the requirement allows more than one major or names a registry. Each package's index is fetched once per resolve.
-- **Lockfile.** `shiba.lock` is always written and always used; `--locked` fails if it would change. `shibac update [name]` resolves `name` (or every dependency) against the registry again, ignores what the lock pinned, and writes the lock. `shiba.lock` and `shiba.toml` are replaced through a new file in the same directory, and keep the old mode. A symlink or non-regular file there is refused. A shiba home that `shibac` creates is `0700` whatever the umask.
+- **Lockfile.** `shiba.lock` is always written and always used; `--locked` fails if it would change. It is the same whatever features are on: it has every optional dependency that a feature of the root can turn on, itself or through another package. So `shibac` reads the manifests of those that are off too, and fetches them. `shibac update [name]` resolves `name` (or every dependency) against the registry again, ignores what the lock pinned, and writes the lock. `shiba.lock` and `shiba.toml` are replaced through a new file in the same directory, and keep the old mode. A symlink or non-regular file there is refused. A shiba home that `shibac` creates is `0700` whatever the umask.
 - **Features** only add, and are unified across the graph.
 - **Names.** Every package is compiled under its own name. The consumer reaches a dependency's items as `<name>::…`. Inside that package `pkg::` is the package itself, and `pub(package)` means the package the item is in.
   - Two packages may each have a module of the same name (`codec::base64` and `argon2::base64`).

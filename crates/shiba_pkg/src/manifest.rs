@@ -1,6 +1,6 @@
 //! `shiba.toml`: what a package says about itself (SPEC §12).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::semver::{Version, VersionReq};
@@ -21,8 +21,11 @@ pub struct Manifest {
     /// The names of the features the package defines.
     pub features: Vec<String>,
     /// Each feature with the features it turns on; `default` is the set a
-    /// build starts from.
+    /// build starts from. An optional dependency that no list names with
+    /// `dep:` is a feature too, as in Cargo.
     pub feature_sets: BTreeMap<String, Vec<String>>,
+    /// The names of the dependencies marked `optional = true`.
+    pub optional: Vec<String>,
     /// The `[[bin]]` entries: the extra programs the package builds.
     pub bins: Vec<BinTarget>,
     /// The overrides a profile may carry.
@@ -62,8 +65,49 @@ pub struct Dependency {
     /// Whether this package asks for the dependency's `default` features:
     /// `default-features = false` does not.
     pub default_features: bool,
+    /// Whether only a feature turns it on.
+    pub optional: bool,
     /// The dependency's key in the manifest.
     pub span: Span,
+}
+
+/// One entry of a feature's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turn<'a> {
+    /// `name`: a feature of the package.
+    Feature(&'a str),
+    /// `dep:name`: an optional dependency.
+    Dep(&'a str),
+    /// `dep/feature`, or `dep?/feature` when `weak`: a dependency's feature.
+    In {
+        dep: &'a str,
+        feature: &'a str,
+        weak: bool,
+    },
+}
+
+impl Turn<'_> {
+    pub(crate) fn of(text: &str) -> Turn<'_> {
+        match text.split_once('/') {
+            Some((dep, feature)) => Turn::In {
+                dep: dep.strip_suffix('?').unwrap_or(dep),
+                feature,
+                weak: dep.ends_with('?'),
+            },
+            None => (text.strip_prefix("dep:")).map_or(Turn::Feature(text), Turn::Dep),
+        }
+    }
+}
+
+/// What a set of features turns on in one package.
+#[derive(Debug, Default)]
+pub(crate) struct Closure<'a> {
+    /// The features, with `default`.
+    pub on: Vec<String>,
+    /// The optional dependencies.
+    pub deps: BTreeSet<&'a str>,
+    /// Features of dependencies, as (dependency, feature).
+    pub others: Vec<(&'a str, &'a str)>,
 }
 
 impl Dependency {
@@ -223,20 +267,18 @@ impl Manifest {
         requested: &[String],
         no_default: bool,
     ) -> Result<Vec<String>, String> {
-        let (mut on, _) = self.feature_closure(requested, no_default)?;
-        on.retain(|name| name != "default");
+        let mut on = self.feature_closure(requested, no_default)?.on;
         on.sort();
         Ok(on)
     }
 
-    /// [`Manifest::enabled_features`] with `default` itself, and each
-    /// `dep/feature` they turn on.
-    #[allow(clippy::type_complexity)]
+    /// [`Manifest::enabled_features`] with the optional
+    /// dependencies they turn on and each `dep/feature`.
     pub(crate) fn feature_closure(
         &self,
         requested: &[String],
         no_default: bool,
-    ) -> Result<(Vec<String>, Vec<(&str, &str)>), String> {
+    ) -> Result<Closure<'_>, String> {
         let mut pending: Vec<&str> = Vec::new();
         if !no_default && self.feature_sets.contains_key("default") {
             pending.push("default");
@@ -247,21 +289,50 @@ impl Manifest {
             }
             pending.push(name);
         }
-        let mut on: Vec<String> = Vec::new();
-        let mut others = Vec::new();
+        let mut found = Closure::default();
         while let Some(name) = pending.pop() {
-            if on.iter().any(|known| known == name) {
+            if found.on.iter().any(|known| known == name) {
                 continue;
             }
-            on.push(name.to_string());
+            found.on.push(name.to_string());
             for implied in self.feature_sets.get(name).into_iter().flatten() {
-                match implied.split_once('/') {
-                    Some(other) => others.push(other),
-                    None => pending.push(implied),
+                match Turn::of(implied) {
+                    Turn::Feature(name) => pending.push(name),
+                    Turn::Dep(dep) => {
+                        found.deps.insert(dep);
+                    }
+                    Turn::In { dep, feature, weak } => {
+                        found.others.push((dep, feature));
+                        if !weak && self.is_optional(dep) {
+                            found.deps.insert(dep);
+                            // And the feature of its name, as in Cargo.
+                            pending.extend(self.feature_sets.contains_key(dep).then_some(dep));
+                        }
+                    }
                 }
             }
         }
-        Ok((on, others))
+        Ok(found)
+    }
+
+    pub(crate) fn is_optional(&self, dep: &str) -> bool {
+        self.optional.iter().any(|name| name == dep)
+    }
+
+    /// The features that turn the optional dependency `dep` on themselves.
+    #[must_use]
+    pub fn features_with(&self, dep: &str) -> Vec<&str> {
+        let turns = |other: &String| match Turn::of(other) {
+            Turn::Dep(name) => name == dep,
+            Turn::In {
+                dep: name, weak, ..
+            } => name == dep && !weak,
+            Turn::Feature(_) => false,
+        };
+        (self.feature_sets.iter())
+            .filter(|(_, list)| list.iter().any(turns))
+            .map(|(name, _)| name.as_str())
+            .collect()
     }
 
     /// The C libraries a build with `features` on links.
@@ -336,10 +407,11 @@ impl Manifest {
         let mut go_deps = Vec::new();
         let mut zig_deps = Vec::new();
         let mut rust_deps = Vec::new();
-        let mut entries: Vec<(String, toml::Value)> = raw.dependencies.into_iter().collect();
-        entries.extend(raw.dev_dependencies);
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
-        for (name, value) in entries {
+        let entries = raw.dependencies.into_iter().map(|entry| (entry, false));
+        let dev = raw.dev_dependencies.into_iter().map(|entry| (entry, true));
+        let mut entries: Vec<((String, toml::Value), bool)> = entries.chain(dev).collect();
+        entries.sort_by(|left, right| left.0 .0.cmp(&right.0 .0));
+        for ((name, value), dev) in entries {
             // `[dependencies.c]`, `.go` and `.zig` are tables of foreign
             // libraries, not packages.
             if matches!(name.as_str(), "c" | "go" | "zig" | "rust") {
@@ -396,6 +468,19 @@ impl Manifest {
                 RawDep::Detailed(detail) => detail.default_features.unwrap_or(true),
                 RawDep::Version(_) => true,
             };
+            let optional =
+                matches!(&raw_dep, RawDep::Detailed(detail) if detail.optional == Some(true));
+            if optional && dev {
+                sink.emit(Diagnostic::error(
+                    codes::E1002,
+                    span,
+                    format!(
+                        "the dev-dependency `{name}` cannot be optional; move it to \
+                         `[dependencies]`, or remove `optional`"
+                    ),
+                ));
+                continue;
+            }
             if let Some(bad) = package.as_ref().filter(|package| !is_valid_name(package)) {
                 sink.emit(Diagnostic::error(
                     codes::E1004,
@@ -410,6 +495,7 @@ impl Manifest {
                     package,
                     spec,
                     default_features,
+                    optional,
                     span,
                 });
             }
@@ -547,39 +633,15 @@ impl Manifest {
             });
         }
         profiles.sort_by(|left, right| left.name.cmp(&right.name));
-        // A feature turns on features of this package, or of a dependency:
-        // whether that one defines `dep/feature` is seen in `resolve`.
-        for (name, implied) in &raw.features {
-            if name.is_empty() || name.contains('/') {
-                sink.emit(Diagnostic::error(
-                    codes::E1004,
-                    find_quoted(text, id, name),
-                    format!("`{name}` is not a feature name: it is empty or has a `/`"),
-                ));
-            }
-            for other in implied {
-                if let Some((dep, _)) = other.split_once('/') {
-                    if !dependencies.iter().any(|known| known.name == dep) {
-                        sink.emit(Diagnostic::error(
-                            codes::E1004,
-                            find_quoted(text, id, other),
-                            format!(
-                                "feature `{name}` turns on `{other}`, but `[dependencies]` has no `{dep}`"
-                            ),
-                        ));
-                    }
-                } else if !raw.features.contains_key(other) {
-                    sink.emit(Diagnostic::error(
-                        codes::E1004,
-                        find_quoted(text, id, other),
-                        format!("feature `{name}` turns on `{other}`, which `[features]` does not define"),
-                    ));
-                }
-            }
-        }
+        let optional: BTreeSet<String> = (dependencies.iter())
+            .filter(|dep| dep.optional)
+            .map(|dep| dep.name.clone())
+            .collect();
+        let feature_sets =
+            feature_sets(raw.features, &dependencies, &optional, text, id, &mut sink);
         for dep in &c_deps {
             if let Some(feature) = &dep.feature {
-                if !raw.features.contains_key(feature) {
+                if !feature_sets.contains_key(feature) {
                     sink.emit(Diagnostic::error(
                         codes::E1004,
                         find_quoted(text, id, feature),
@@ -639,8 +701,9 @@ impl Manifest {
                 shibac,
             },
             dependencies,
-            features: raw.features.keys().cloned().collect(),
-            feature_sets: raw.features,
+            features: feature_sets.keys().cloned().collect(),
+            feature_sets,
+            optional: optional.into_iter().collect(),
             bins,
             profiles,
             lints,
@@ -654,6 +717,101 @@ impl Manifest {
         }
         (Some(manifest), sink)
     }
+}
+
+/// `[features]`, checked, with a feature for each optional dependency that no
+/// list names with `dep:`. Whether a dependency defines `dep/feature` is seen
+/// in `resolve`.
+fn feature_sets(
+    raw: BTreeMap<String, Vec<String>>,
+    dependencies: &[Dependency],
+    optional: &BTreeSet<String>,
+    text: &str,
+    id: FileId,
+    sink: &mut ErrorSink,
+) -> BTreeMap<String, Vec<String>> {
+    let named: BTreeSet<&str> = (raw.values().flatten())
+        .filter_map(|other| match Turn::of(other) {
+            Turn::Dep(dep) => Some(dep),
+            _ => None,
+        })
+        .collect();
+    let mut sets = raw.clone();
+    for dep in optional {
+        if !named.contains(dep.as_str()) && !raw.contains_key(dep) {
+            sets.insert(dep.clone(), vec![format!("dep:{dep}")]);
+        }
+    }
+    let mut refuse = |at: &str, message: String| {
+        sink.emit(Diagnostic::error(
+            codes::E1004,
+            find_quoted(text, id, at),
+            message,
+        ));
+    };
+    for (name, implied) in &raw {
+        if name.is_empty() || name.contains('/') {
+            refuse(
+                name,
+                format!("`{name}` is not a feature name: it is empty or has a `/`"),
+            );
+        } else if name.starts_with("dep:") {
+            refuse(
+                name,
+                format!("`{name}` is not a feature name: `dep:` names a dependency in a list"),
+            );
+        }
+        for other in implied {
+            let turns = format!("feature `{name}` turns on `{other}`");
+            let known = |dep: &str| dependencies.iter().any(|known| known.name == dep);
+            let why = match Turn::of(other) {
+                Turn::Dep(dep) if !known(dep) => {
+                    format!("{turns}, but `[dependencies]` has no `{dep}`")
+                }
+                Turn::Dep(dep) if !optional.contains(dep) => format!(
+                    "{turns}, but the dependency `{dep}` is not optional: it is always on; \
+                     remove the entry, or add `optional = true` to `{dep}`"
+                ),
+                Turn::Dep(_) => continue,
+                Turn::In { dep, feature, .. } if dep.starts_with("dep:") => {
+                    let dep = &dep["dep:".len()..];
+                    format!(
+                        "{turns}, which has both `dep:` and `/`: write `{dep}/{feature}`, or \
+                         `dep:{dep}` and `{dep}/{feature}`"
+                    )
+                }
+                Turn::In { dep, .. } if !known(dep) => {
+                    format!("{turns}, but `[dependencies]` has no `{dep}`")
+                }
+                Turn::In { dep, feature, weak } if weak && !optional.contains(dep) => format!(
+                    "{turns}, but the dependency `{dep}` is not optional: write `{dep}/{feature}`"
+                ),
+                Turn::In { .. } => continue,
+                Turn::Feature(other) if sets.contains_key(other) => continue,
+                Turn::Feature(other) if optional.contains(other) => format!(
+                    "{turns}, which is no feature, since a list names `dep:{other}`: write `dep:{other}`"
+                ),
+                Turn::Feature(_) => format!("{turns}, which `[features]` does not define"),
+            };
+            refuse(other, why);
+        }
+    }
+    for dep in optional {
+        let turns = |other: &String| match Turn::of(other) {
+            Turn::Dep(name) | Turn::In { dep: name, .. } => name == dep,
+            Turn::Feature(_) => false,
+        };
+        if !sets.values().flatten().any(turns) {
+            refuse(
+                dep,
+                format!(
+                    "no feature turns on the optional dependency `{dep}`: the feature `{dep}` \
+                     is another one; add `dep:{dep}` to a list in `[features]`"
+                ),
+            );
+        }
+    }
+    sets
 }
 
 /// The top-level modules of `std`, which no dependency may be named.
@@ -792,6 +950,7 @@ fn dependency(name: &str, raw: RawDep, span: Span, sink: &mut ErrorSink) -> Opti
         features,
         package: _,
         default_features: _,
+        optional: _,
     } = detail;
     if git.is_some() && path.is_some() {
         sink.emit(Diagnostic::error(
@@ -1243,6 +1402,8 @@ struct RawDepDetail {
     features: Vec<String>,
     #[serde(default, rename = "default-features", alias = "default_features")]
     default_features: Option<bool>,
+    #[serde(default)]
+    optional: Option<bool>,
     #[serde(default)]
     package: Option<String>,
 }

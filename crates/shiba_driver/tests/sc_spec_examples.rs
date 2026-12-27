@@ -149,6 +149,7 @@ const EXAMPLES: &[Example] = &[
     // §12
     Example { first: "mypkg/", kind: Kind::Text },
     Example { first: "[package]", kind: Kind::Text },
+    Example { first: "[dependencies]", kind: Kind::Text },
     // §12.4
     Example { first: "shiba:link-lib=m", kind: Kind::Text },
     // §13: `add` and `parse` are the reader's; `main` runs both tests.

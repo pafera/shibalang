@@ -1566,3 +1566,42 @@ fn lsp_rename_and_inlay_hint_survive_bad_documents() {
     );
     exit(client);
 }
+
+/// The editor sees the dependencies that `default` turns on, also after a change of it.
+#[test]
+fn lsp_knows_which_optional_dependencies_are_on() {
+    let text = "fn main() {\n    b::b()\n}\n";
+    let (dir, uri) = package(text);
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    write(
+        "b/shiba.toml",
+        "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
+    );
+    write("b/src/lib.shiba", "pub fn b() {}\n");
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+               [dependencies]\nb = { path = \"b\", optional = true }\n";
+    write("shiba.toml", app);
+    let mut client = Client::start(dir.path());
+    let found = client.open(&uri, text);
+    assert_eq!(found[0]["code"], "E0409", "{found:?}");
+    let said = found[0].to_string();
+    assert!(said.contains("the feature `b` turns it on"), "{said}");
+    write(
+        "shiba.toml",
+        &format!("{app}\n[features]\ndefault = [\"b\"]\n"),
+    );
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": format!("{text}\n")}]
+        }),
+    );
+    let found = client.diagnostics(&uri);
+    assert!(found.is_empty(), "{found:?}");
+    exit(client);
+}
