@@ -487,7 +487,7 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
 }
 
 /// Whether shiba knows every predicate of `meta`, or a later rule rewrites it.
-fn is_known(meta: &syn::Meta) -> bool {
+pub fn is_known(meta: &syn::Meta) -> bool {
     const KNOWN: [&str; 19] = [
         "debug_assertions",
         "doc",
@@ -555,7 +555,7 @@ fn starts_paused(attribute: &syn::Attribute) -> bool {
     })
 }
 
-fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
+pub fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
     let path = attribute.path();
     is_idle(path) || (path.is_ident("cfg_attr") && is_idle_condition(attribute))
 }
@@ -687,7 +687,7 @@ fn is_linked(attribute: &syn::Attribute) -> bool {
             })
 }
 
-fn attributes(item: &syn::Item) -> &[syn::Attribute] {
+pub fn attributes(item: &syn::Item) -> &[syn::Attribute] {
     match item {
         syn::Item::Const(item) => &item.attrs,
         syn::Item::Enum(item) => &item.attrs,
