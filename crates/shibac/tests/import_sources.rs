@@ -1103,21 +1103,104 @@ fn main() {
     }
     deep.push_str("    println!(\"{}\", Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(a8).exists());\n}\n");
     let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", &deep)]);
-    let started = std::time::Instant::now();
     let args = ["import", "rs", "out", "--no-check", "--json"];
     let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
     has(&findings(&json["data"]), "src/main.rs:4 ");
-    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    // It takes a quarter of a second, or without its limits practically for ever.
+    assert!(used() < 60, "{} s of processor time", used());
 
-    let names: String = (0..1500).map(|n| format!("\"n{n}.rs\", ")).collect();
-    let reads = "    seen += usize::from(there(TABLE[seen]));\n".repeat(1500);
-    let table = format!("use std::path::Path;\nstatic TABLE: [&str; 1501] = [{names}\"main.rs\"];\nfn there(name: &str) -> bool {{\n    Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(name).exists()\n}}\nfn main() {{\n    let mut seen = 0;\n{reads}    println!(\"{{seen}}\");\n}}\n");
+    let names: String = (0..2000).map(|n| format!("\"n{n}.rs\", ")).collect();
+    let reads = "    seen += usize::from(there(TABLE[seen]));\n".repeat(150);
+    let table = format!("use std::path::Path;\nstatic TABLE: [&str; 2001] = [{names}\"main.rs\"];\nfn there(name: &str) -> bool {{\n    Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(name).exists()\n}}\nfn main() {{\n    let mut seen = 0;\n{reads}    println!(\"{{seen}}\");\n}}\n");
     let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", &table)]);
-    let started = std::time::Instant::now();
     let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
     let found = findings(&json["data"]);
+    // That it stopped, on a machine of any speed.
     has(&found, "src/main.rs:1 has more strings and names than");
-    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+    assert!(used() < 60, "{} s of processor time", used());
+}
+
+/// The processor time of the programs that this test started, in seconds: a busy machine does not
+/// change it. Each test is a process of its own.
+#[cfg(unix)]
+fn used() -> i64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: it is given room for one `rusage`, whose every byte may be zero.
+    let usage = unsafe {
+        assert_eq!(
+            libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()),
+            0
+        );
+        usage.assume_init()
+    };
+    usage.ru_utime.tv_sec + usage.ru_stime.tv_sec
+}
+
+#[cfg(not(unix))]
+fn used() -> i64 {
+    0
+}
+
+/// The tests of a program that reads each row of a table, and those rows in the output.
+fn rows(count: usize, list: &str, name: impl Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
+    let rows: String = (0..count)
+        .map(|row| match row % 4 {
+            0 => ("src", "lib.rs"),
+            1 => ("src/net", "mod.rs"),
+            2 => ("fixtures", "lib.rs"),
+            _ => ("other", "mod.rs"),
+        })
+        .map(|(dir, file)| format!("    (\"{dir}\", {}),\n", name(file)))
+        .collect();
+    let reads = "        seen += usize::from(root.join(dir).join(name).exists());\n".repeat(10);
+    let list = list.replace("ROWS", &rows);
+    let test = format!("use std::path::Path;\n#[test]\nfn all() {{\n    let root = Path::new(env!(\"CARGO_MANIFEST_DIR\"));\n    let mut seen = 0;\n    let table = {list};\n    for (dir, name) in table.iter() {{\n{reads}    }}\n    assert!(seen > 0);\n}}\n");
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", "pub mod net;\n"),
+        ("rs/src/net/mod.rs", "pub fn port() -> u16 { 80 }\n"),
+        ("rs/tests/all.rs", &test),
+    ]);
+    let (data, files) = import(&dir);
+    let rows = files["src/all_tests.shiba"].lines();
+    let rows = rows.filter(|line| line.trim_start().starts_with("(\""));
+    (
+        findings(&data),
+        rows.map(|row| row.trim().to_string()).collect(),
+    )
+}
+
+/// Every row of a long table is judged by itself, as those of a short one are.
+#[test]
+fn a_long_table_is_judged_by_its_rows() {
+    let plain = |name: &str| format!("\"{name}\"");
+    let either = |name: &str| format!("if cfg!(unix) {{ \"{name}\" }} else {{ \"none\" }}");
+    let list = "[\nROWS]";
+    for (list, counts) in [(list, &[512][..]), ("vec![\nROWS]", &[600])] {
+        let (_, short) = rows(4, list, plain);
+        assert_eq!(short.len(), 4, "{short:?}");
+        assert!(short[0].contains("lib.shiba"), "{short:?}");
+        assert!(
+            short[2].contains("lib.rs") && short[3].contains("mod.rs"),
+            "{short:?}"
+        );
+        for &count in counts {
+            let (found, long) = rows(count, list, plain);
+            assert_eq!(long.len(), count);
+            for (at, row) in long.iter().enumerate() {
+                assert_eq!(*row, short[at % 4], "row {at} of {count} in {list}");
+            }
+            // The third row, and the last like it.
+            for row in [2, (count - 3) / 4 * 4 + 2] {
+                has(&found, &format!("tests/all.rs:{} a string names", row + 7));
+            }
+        }
+    }
+    let (_, short) = rows(4, list, either);
+    let (_, long) = rows(60, list, either);
+    for (at, row) in long.iter().enumerate() {
+        assert_eq!(*row, short[at % 4], "row {at}");
+    }
 }

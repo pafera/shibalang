@@ -3,11 +3,12 @@
 //! A string is changed only where it is followed from a directory of the project to a call that
 //! reads it. Any other that names a converted file may be data, so it is left and reported.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
@@ -582,6 +583,9 @@ enum Source {
 struct Name {
     scope: Range<usize>,
     source: Source,
+    /// Where the list of a [`Source::Each`] is, and its elements if they are written out. Kept:
+    /// each row of a long table asks for them.
+    list: OnceCell<(usize, Option<Rc<[Expr]>>)>,
 }
 
 struct Function {
@@ -765,8 +769,12 @@ struct Code<'a> {
     spare: Cell<usize>,
     /// Which parts of the tuples in which lists, by where they are, the value is made of.
     parts: RefCell<BTreeSet<(usize, usize)>>,
+    /// The elements of each list, by where it opens: many loops may go over one table.
+    lists: RefCell<HashMap<usize, Rc<[Expr]>>>,
     /// The only element that counts now in the list at a place.
     row: Cell<Option<(usize, usize)>>,
+    /// That list has no such element.
+    past: Cell<bool>,
     /// There was more than that, or than [`STEPS`].
     cut: Cell<bool>,
     functions: Vec<Function>,
@@ -1470,17 +1478,18 @@ impl<'a> Code<'a> {
             return all;
         };
         let mut rows = Vec::new();
-        for row in 0..MANY {
+        self.past.set(false);
+        // Each row takes a step at least. With too many, the caller does not use what is found.
+        for row in 0.. {
             self.row.set(Some((list, row)));
             let more = self.values(expr, at, home, 1);
-            // Past the last one.
-            if self.row.get().is_none() {
-                return rows;
+            if self.past.get() || self.steps.get() > STEPS {
+                break;
             }
             rows.extend(more);
         }
         self.row.set(None);
-        all
+        rows
     }
 
     /// What `block` gives at its end.
@@ -1653,7 +1662,12 @@ impl<'a> Code<'a> {
 
     /// What the name is at `at`: the last one that came before and is still known.
     fn named(&self, name: &str, at: usize, home: &Home<'_>, deep: usize) -> Vec<Value> {
-        let Some(Name { source, scope }) = self.meant(name, at) else {
+        let Some(Name {
+            source,
+            scope,
+            list: kept,
+        }) = self.meant(name, at)
+        else {
             return vec![Value::Unknown];
         };
         match source {
@@ -1662,17 +1676,20 @@ impl<'a> Code<'a> {
                 self.values(list, scope.start.saturating_sub(1), home, deep + 1)
             }
             Source::Each(list, Some(part)) => {
-                let place = list.span().byte_range().start;
-                let Some(mut list) = self.elements(list, scope.start.saturating_sub(1), 0) else {
+                let (place, list) = kept.get_or_init(|| {
+                    let all = self.elements(list, scope.start.saturating_sub(1), 0);
+                    (list.span().byte_range().start, all)
+                });
+                let Some(mut list) = list.as_deref() else {
                     return vec![Value::Unknown];
                 };
-                self.parts.borrow_mut().insert((place, *part));
-                if let Some((_, row)) = self.row.get().filter(|(at, _)| *at == place) {
-                    if row >= list.len() {
-                        self.row.set(None);
+                self.parts.borrow_mut().insert((*place, *part));
+                if let Some((_, row)) = self.row.get().filter(|(at, _)| at == place) {
+                    let Some(one) = list.get(row) else {
+                        self.past.set(true);
                         return Vec::new();
-                    }
-                    list = vec![list.swap_remove(row)];
+                    };
+                    list = std::slice::from_ref(one);
                 }
                 let parts = list.iter().map(|one| match bare(one) {
                     Expr::Tuple(tuple) => tuple.elems.iter().nth(*part),
@@ -1700,16 +1717,30 @@ impl<'a> Code<'a> {
     }
 
     /// The elements of a list that is written out.
-    fn elements(&self, list: &Expr, at: usize, deep: usize) -> Option<Vec<Expr>> {
+    fn elements(&self, list: &Expr, at: usize, deep: usize) -> Option<Rc<[Expr]>> {
         if deep > DEEP {
             return None;
         }
+        let kept = |open: proc_macro2::Span, all: &dyn Fn() -> Rc<[Expr]>| {
+            let mut lists = self.lists.borrow_mut();
+            Some(
+                (lists.entry(open.byte_range().start))
+                    .or_insert_with(all)
+                    .clone(),
+            )
+        };
         match bare(list) {
-            Expr::Array(list) => Some(list.elems.iter().cloned().collect()),
+            Expr::Array(list) => kept(list.bracket_token.span.open(), &|| {
+                list.elems.iter().cloned().collect()
+            }),
             Expr::MethodCall(call) if SAME.contains(&call.method.to_string().as_str()) => {
                 self.elements(&call.receiver, at, deep + 1)
             }
-            Expr::Macro(call) if call.mac.path.is_ident("vec") => Some(arguments(&call.mac)),
+            Expr::Macro(call) if call.mac.path.is_ident("vec") => {
+                kept(call.mac.delimiter.span().open(), &|| {
+                    arguments(&call.mac).into()
+                })
+            }
             Expr::Path(path) => {
                 let name = path.path.get_ident()?.to_string();
                 let known = self.meant(&name, at)?;
@@ -1726,7 +1757,11 @@ impl<'a> Code<'a> {
 
     fn name(&mut self, name: String, start: usize, source: Source) {
         let scope = start..self.scope.end.max(start);
-        (self.names.entry(name).or_default()).push(Name { scope, source });
+        (self.names.entry(name).or_default()).push(Name {
+            scope,
+            source,
+            list: OnceCell::new(),
+        });
     }
 
     /// The names of `pattern`, known from `start` on.
