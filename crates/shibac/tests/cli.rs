@@ -2047,6 +2047,47 @@ fn shared_exports(shared: &Path) -> String {
     String::from_utf8_lossy(&symbols.stdout).into_owned()
 }
 
+/// A program that starts with a closed standard descriptor has `/dev/null` there: a file it
+/// opens does not take the number, and what it prints does not go into that file.
+#[cfg(unix)]
+#[test]
+fn a_closed_standard_descriptor_is_not_given_to_a_file() {
+    let dir = package(concat!(
+        "use std::fs::File\n",
+        "use std::io::{Read, Write}\n",
+        "use std::os::fd::AsRawFd\n\n",
+        "fn main() {\n",
+        "    let mut file = File::create(\"file.txt\").unwrap()\n",
+        "    file.write_all(b\"file\").unwrap()\n",
+        "    println(\"lost\")\n",
+        "    eprintln(\"lost\")\n",
+        "    let mut input = String::new()\n",
+        "    std::io::stdin().read_to_string(&mut input).unwrap()\n",
+        "    std::process::exit(if file.as_raw_fd() > 2 && input.is_empty() { 7 } else { 1 })\n",
+        "}\n",
+    ));
+    for release in [&["build"][..], &["build", "--release"]] {
+        let built = shibac(dir.path(), release);
+        assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+        let out = if release.len() > 1 {
+            "release"
+        } else {
+            "debug"
+        };
+        for closed in ["<&- >&- 2>&-", "<&-", "</dev/null >&-", "</dev/null 2>&-"] {
+            let run = format!("exec target/shiba/{out}/app {closed}");
+            let ran = Command::new("sh")
+                .args(["-c", &run])
+                .current_dir(dir.path())
+                .status()
+                .expect("start it");
+            assert_eq!(ran.code(), Some(7), "{run}");
+            let file = fs::read_to_string(dir.path().join("file.txt")).expect("the file");
+            assert_eq!(file, "file", "{run}");
+        }
+    }
+}
+
 /// A Windows DLL exports only what its link lists; an `#[unsafe_no_mangle]`
 /// function (Rust's `#[no_mangle]`) must be there though nothing calls it.
 #[test]
