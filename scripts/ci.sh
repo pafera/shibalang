@@ -347,6 +347,7 @@ run_job() { # run_job <job>
         python3 tests/probes/const/run.py target/release/shibac &&
         python3 tests/probes/idiom/run.py target/release/shibac &&
         python3 scripts/dropgen.py --shibac target/release/shibac --modes dev,relcl &&
+        python3 scripts/traitgen.py --shibac target/release/shibac --seeds 0-99 &&
         if git rev-parse --verify --quiet origin/main >/dev/null; then sh scripts/markers.sh origin/main; fi
       ;;
     portcheck)
