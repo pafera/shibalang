@@ -494,6 +494,14 @@ impl Macros {
             let there: Vec<&&&Macro> = (within.iter())
                 .filter(|m| module(&m.file) == path.first().map(String::as_str))
                 .collect();
+            if !own && !there.is_empty() && self.crates(file).len() > 1 {
+                let picks = self.crates(file).iter().map(|&number| {
+                    let mut there = there.iter().filter(|m| self.is_in(m, number));
+                    let first = there.next().map(|m| ***m);
+                    (number, first.filter(|_| there.next().is_none()))
+                });
+                return Some(self.agreed(picks.collect()));
+            }
             return match (within.as_slice(), there.as_slice()) {
                 ([only], _) if own => Some(Ok(only)),
                 (_, [only]) => Some(Ok(only)),
@@ -2546,6 +2554,39 @@ mod tests {
         };
         assert_eq!(twice(1), wanted);
         assert_eq!(twice(2), None);
+    }
+
+    #[test]
+    fn a_module_of_that_name_may_be_another_in_each_crate() {
+        let call = "use crate::inner;\nfn c() -> i32 { inner::m!() }";
+        let inner = "macro_rules! m { () => { 1 }; }\npub(crate) use m;\n";
+        let a = "mod common;\n#[path = \"x/inner.rs\"]\nmod inner;\n";
+        let get = |b: &str| {
+            let roots = [
+                ("tests/a.rs", a),
+                ("tests/b.rs", b),
+                ("tests/x/inner.rs", inner),
+            ];
+            shared(("tests/common/mod.rs", call), &roots)
+        };
+        let own = "mod common;\nmod inner {\n    macro_rules! m { () => { 2 }; }\n    pub(crate) use m;\n}\n";
+        assert_eq!(get(own), None);
+        assert!(get(a).is_some_and(|text| text.ends_with("fn c() -> i32 { 1 }")));
+    }
+
+    #[test]
+    fn many_crates_may_share_a_file() {
+        let names: Vec<String> = (0..200).map(|at| format!("tests/t{at}.rs")).collect();
+        let root = "macro_rules! m { () => { 1 }; }\nmod common;\n";
+        let mut roots: Vec<_> = names.iter().map(|name| (name.as_str(), root)).collect();
+        let call = ("tests/common/mod.rs", "fn c() -> i32 { m!() }");
+        assert_eq!(
+            shared(call, &roots),
+            Some("fn c() -> i32 { 1 }".to_string())
+        );
+        let last = root.replace('1', "2");
+        roots[199].1 = &last;
+        assert_eq!(shared(call, &roots), None);
     }
 
     #[test]

@@ -50,7 +50,7 @@ pub struct Scopes {
     pub items: HashSet<String>,
 }
 
-/// How often a file may be in a module tree.
+/// How often a file may be in the module tree of one crate.
 const OFTEN: usize = 64;
 
 pub type Texts<'a> = HashMap<&'a Path, &'a str>;
@@ -187,10 +187,12 @@ impl Scopes {
             crates.push(number);
         }
         let views = self.seen.entry(file.to_path_buf()).or_default();
-        if views.len() >= OFTEN {
+        let times = views.iter().filter(|(one, _)| *one == number).count();
+        if times >= OFTEN {
             // What it has here is not known.
-            views.push((number, Vec::new()));
-            views.truncate(OFTEN + 1);
+            if times == OFTEN {
+                views.push((number, Vec::new()));
+            }
             return;
         }
         let Ok(parsed) = tree::parse(text, syn::parse_file) else {
