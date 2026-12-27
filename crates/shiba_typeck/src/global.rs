@@ -374,6 +374,8 @@ pub struct GlobalCtxt<'pkg> {
     variances: Mutex<FxHashMap<DefId, Variances>>,
     /// Whether each type names every borrow it can hold ([`Self::names_borrows`]).
     names_borrows: Mutex<FxHashMap<DefId, bool>>,
+    /// What [`crate::method_regions::invariant`] found of each type.
+    invariant: RwLock<FxHashMap<DefId, bool>>,
     /// Each trait's impls as written, for lowering, which comes before `trait_impls`.
     written_impls: OnceLock<FxHashMap<DefId, Vec<DefId>>>,
     /// The consts and fns of the inherent impls by name, for lowering too.
@@ -609,6 +611,7 @@ impl Detached {
             pointer_size,
             variances: Mutex::default(),
             names_borrows: Mutex::default(),
+            invariant: RwLock::default(),
             written_impls: OnceLock::new(),
             written_items: OnceLock::new(),
             headers: Mutex::default(),
@@ -1037,6 +1040,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             pointer_size: 8,
             variances: Mutex::default(),
             names_borrows: Mutex::default(),
+            invariant: RwLock::default(),
             written_impls: OnceLock::new(),
             written_items: OnceLock::new(),
             headers: Mutex::default(),
@@ -1076,6 +1080,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             pointer_size,
             variances: _,
             names_borrows: _,
+            invariant: _,
             written_impls: _,
             written_items: _,
             headers: _,
@@ -1858,6 +1863,24 @@ impl<'pkg> GlobalCtxt<'pkg> {
             map.insert(def, names);
             names
         })
+    }
+
+    /// `compute`d once for each type; the second of what it gives is whether to keep it.
+    pub(crate) fn invariant(&self, def: DefId, compute: impl FnOnce() -> (bool, bool)) -> bool {
+        let known = self
+            .invariant
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&known) = known.get(&def) {
+            return known;
+        }
+        drop(known);
+        let (is, keep) = compute();
+        if keep {
+            let mut map = (self.invariant.write()).unwrap_or_else(PoisonError::into_inner);
+            map.insert(def, is);
+        }
+        is
     }
 
     /// Every inherent impl block of an ADT, in source order.

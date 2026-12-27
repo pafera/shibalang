@@ -2,8 +2,8 @@
 
 use super::{
     ast, codes, edit_distance, fold_name, hir, is_relative, relative_spelling, same_case_class,
-    std_modules, Ctx, DefId, DefKind, Diagnostic, Fix, FxHashMap, ImplHead, ModulePath, Res,
-    Resolver, Span, Symbol,
+    std_modules, Ctx, DefId, DefKind, Diagnostic, Fix, FxHashMap, FxHashSet, ImplHead, ModulePath,
+    Res, Resolver, Span, Symbol,
 };
 
 impl Resolver<'_> {
@@ -233,6 +233,7 @@ impl Resolver<'_> {
                 matches!(head, ImplHead::Def(id) if self.package.def(*id).kind == DefKind::TypeParam)
             })
             .flat_map(|(_, impls)| impls.iter());
+        let mut seen = FxHashSet::default();
         let mut traits = Vec::new();
         for &imp in self.impls.get(&head).into_iter().flatten().chain(blanket) {
             let Some(hir::ItemKind::Impl(decl)) = self.package.item(imp) else {
@@ -245,9 +246,12 @@ impl Resolver<'_> {
                 continue;
             };
             let trait_ = reference.trait_;
+            // A type has many impls of one trait (`From<..>`).
+            if !seen.insert(trait_) {
+                continue;
+            }
             let declared = self.child(trait_, name);
-            if traits.contains(&trait_)
-                || !declared.is_some_and(|item| self.package.def(item).kind == kind)
+            if !declared.is_some_and(|item| self.package.def(item).kind == kind)
                 || !(around == Some(trait_) || self.trait_in_scope(module, trait_))
             {
                 continue;
@@ -393,29 +397,27 @@ impl Resolver<'_> {
         found.or_else(|| self.default_item(impls, name))
     }
 
+    /// The bounds of the parameter `param` itself in the `where` clauses lowered so far.
+    fn where_bounds(&self, param: DefId) -> impl Iterator<Item = &hir::WhereBound> {
+        // Only the item with the parameter and the items right inside it can name it.
+        let owner = self.package.def(param).parent;
+        let inside = owner.map_or(&[][..], |owner| self.package.children(owner));
+        (owner.into_iter().chain(inside.iter().copied()))
+            .filter_map(|id| match self.package.item(id) {
+                Some(hir::ItemKind::Impl(decl)) => Some(&decl.where_),
+                Some(hir::ItemKind::Fn(sig) | hir::ItemKind::ExternFn(sig)) => Some(&sig.where_),
+                _ => None,
+            })
+            .flatten()
+            .filter(move |bound| bound.param == param && bound.proj.is_none())
+    }
+
     /// The traits `param`'s bounds name that have a `kind` item `name`
     /// (rustc E0034 for `T::S` with `T: A + B`).
     pub(super) fn bound_traits(&self, param: DefId, name: Symbol, kind: DefKind) -> Vec<DefId> {
         let pending = (self.pending_bounds.iter()).filter(|b| b.param == param && b.proj.is_none());
         let mut bounds: Vec<&hir::WhereBound> = pending.collect();
-        for (id, data) in self.package.iter_defs() {
-            if !matches!(
-                data.kind,
-                DefKind::Impl | DefKind::Fn | DefKind::AssocFn | DefKind::ExternFn
-            ) {
-                continue;
-            }
-            let where_ = match self.package.item(id) {
-                Some(hir::ItemKind::Impl(decl)) => &decl.where_,
-                Some(hir::ItemKind::Fn(sig) | hir::ItemKind::ExternFn(sig)) => &sig.where_,
-                _ => continue,
-            };
-            bounds.extend(
-                where_
-                    .iter()
-                    .filter(|b| b.param == param && b.proj.is_none()),
-            );
-        }
+        bounds.extend(self.where_bounds(param));
         let mut traits = Vec::new();
         let mut pending: Vec<DefId> = (bounds.into_iter().flat_map(|bound| &bound.traits))
             .map(|reference| reference.trait_)
@@ -757,30 +759,13 @@ impl Resolver<'_> {
                 }
             }
         }
-        for (id, data) in self.package.iter_defs() {
-            // The kind first: it is cheaper than the item lookup.
-            if !matches!(
-                data.kind,
-                DefKind::Impl | DefKind::Fn | DefKind::AssocFn | DefKind::ExternFn
-            ) {
-                continue;
-            }
-            let where_ = match self.package.item(id) {
-                Some(hir::ItemKind::Impl(decl)) => &decl.where_,
-                Some(hir::ItemKind::Fn(sig) | hir::ItemKind::ExternFn(sig)) => &sig.where_,
-                _ => continue,
-            };
-            for bound in where_ {
-                if bound.param != param || bound.proj.is_some() {
-                    continue;
-                }
-                for reference in &bound.traits {
-                    if let Some(found) = self
-                        .child(reference.trait_, name)
-                        .or_else(|| self.supertrait_item(reference.trait_, name, 0))
-                    {
-                        return Some(found);
-                    }
+        for bound in self.where_bounds(param) {
+            for reference in &bound.traits {
+                if let Some(found) = self
+                    .child(reference.trait_, name)
+                    .or_else(|| self.supertrait_item(reference.trait_, name, 0))
+                {
+                    return Some(found);
                 }
             }
         }

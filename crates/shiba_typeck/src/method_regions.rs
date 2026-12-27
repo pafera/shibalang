@@ -243,6 +243,12 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
     /// type, where it is the other way round.
     fn relate(&mut self, want: Ty, have: Ty, flip: bool) {
         let tcx = self.ctxt.tcx();
+        // Without a lifetime in both there is nothing to compare; most types have none.
+        let any =
+            TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::ERASED | TyFlags::DYN | TyFlags::FN_PTR;
+        if !(tcx.flags(want).intersects(any) && tcx.flags(have).intersects(any)) {
+            return;
+        }
         match (tcx.kind(want), tcx.kind(have)) {
             (TyKind::Ref(x, m, a), TyKind::Ref(y, _, b)) => {
                 self.region(x, y, flip, false);
@@ -559,6 +565,11 @@ pub const OWNS_POINTEE: &[(&str, &str)] = &[
 /// a `fn` type or a `dyn`: its arguments' lifetimes then neither shrink nor
 /// grow (a `Vec<&'static T>` is also a `Vec<&'a T>`, a `Cell` is not).
 pub fn invariant(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
+    ctxt.invariant(id, || find_invariant(ctxt, id))
+}
+
+/// [`invariant`], and whether it stays so: not when a type it reaches is not lowered yet.
+fn find_invariant(ctxt: &GlobalCtxt<'_>, id: DefId) -> (bool, bool) {
     let tcx = ctxt.tcx();
     let mut seen = FxHashSet::default();
     let mut stack = vec![id];
@@ -570,7 +581,7 @@ pub fn invariant(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
         if crate::export::in_std(ctxt, id) {
             let name = name.as_str();
             if INVARIANT_BY_NAME.iter().any(|part| name.contains(part)) {
-                return true;
+                return (true, true);
             }
             // A std type not listed above is judged by its fields like
             // any other, so one that holds a raw pointer is invariant.
@@ -579,7 +590,7 @@ pub fn invariant(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
             }
         }
         let Some(adt) = ctxt.adt_def(id) else {
-            return true;
+            return (true, false);
         };
         let mut types: Vec<Ty> = adt
             .variants
@@ -588,15 +599,17 @@ pub fn invariant(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
             .collect();
         while let Some(ty) = types.pop() {
             match tcx.kind(ty) {
-                TyKind::Ref(_, m, _) | TyKind::Ptr(m, _) if m.is_mut() => return true,
-                TyKind::FnPtr(..) | TyKind::Dyn(..) | TyKind::Projection { .. } => return true,
+                TyKind::Ref(_, m, _) | TyKind::Ptr(m, _) if m.is_mut() => return (true, true),
+                TyKind::FnPtr(..) | TyKind::Dyn(..) | TyKind::Projection { .. } => {
+                    return (true, true)
+                }
                 TyKind::Adt(inner, _) => stack.push(inner),
                 _ => {}
             }
             types.extend(ty.walk(tcx));
         }
     }
-    false
+    (false, true)
 }
 
 /// Marks what a `fn` type binds.
