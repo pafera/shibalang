@@ -19,8 +19,8 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, elses, errors, expand, foreign, paths, rules, sources, sums, tauri, turns,
-    Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
+    behaviour, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums, tauri,
+    turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -361,6 +361,8 @@ pub fn build(
         });
     }
     out.hangs = files.stuck;
+    files.copies();
+    out.links = files.links();
     let extensions = files.extensions;
     out.files = files
         .out
@@ -1303,6 +1305,8 @@ fn features(
 /// The most that a string's directory may hold to be copied.
 const MOST_BYTES: u64 = 32 << 20;
 const MOST_FILES: usize = 4000;
+/// The most that one it is linked to may hold.
+const MOST_SEEN: usize = 1_000_000;
 
 /// Whether a file's name is one that private keys have.
 fn is_key(file: &Path) -> bool {
@@ -1497,8 +1501,47 @@ struct Files<'a> {
     readers: sources::Readers,
     /// Lower-case paths in use, since some file systems ignore case.
     taken: BTreeSet<String>,
+    /// The directories that are too large to copy.
+    large: Vec<Large>,
     /// A parser thread is stuck: parse nothing more, or each would hold a core.
     stuck: bool,
+}
+
+/// A directory that code names, with more in it than is copied.
+struct Large {
+    path: PathBuf,
+    /// Where the new package looks for it.
+    place: PathBuf,
+    /// That is among the package's sources.
+    src: bool,
+    rust: PathBuf,
+    line: usize,
+    value: String,
+}
+
+/// Whether nothing in the directory `whole`, itself included, is a link that leaves `root`.
+fn stays(whole: &Path, root: &Path) -> bool {
+    let inside = |path: &Path| shiba_pkg::physical(path).is_ok_and(|real| real.starts_with(root));
+    let mut pending = vec![whole.to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        if !inside(&dir) {
+            return false;
+        }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            seen += 1;
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            if kind.is_symlink() && !inside(&entry.path()) || seen > MOST_SEEN {
+                return false;
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    true
 }
 
 impl<'a> Files<'a> {
@@ -1532,23 +1575,6 @@ impl<'a> Files<'a> {
             }
         }
         moved.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
-        let mut twice: Vec<&PathBuf> = converted
-            .iter()
-            .filter(|(_, places)| places.len() > 1)
-            .map(|(rust, _)| rust)
-            .collect();
-        twice.sort();
-        for rust in twice {
-            findings.push(Finding::new(
-                Kind::Check,
-                rust,
-                0,
-                format!(
-                    "is a module of {} crates, so it was copied into each: keep them the same",
-                    converted[rust].len()
-                ),
-            ));
-        }
         Files {
             source,
             findings,
@@ -1569,6 +1595,7 @@ impl<'a> Files<'a> {
             dirs: OnceCell::new(),
             readers: sources::Readers::default(),
             taken,
+            large: Vec::new(),
             stuck: false,
         }
     }
@@ -1624,6 +1651,9 @@ impl<'a> Files<'a> {
     /// Find the functions that read the files they are given.
     fn readers(&mut self, packages: &[CargoPackage], plans: &[Plan]) {
         let mut readers = sources::Readers::default();
+        for lib in packages.iter().filter_map(|package| package.lib.as_ref()) {
+            readers.library(lib.name.replace('-', "_"), lib.path.clone());
+        }
         // The second time, those that call one of the first.
         for again in [false, true] {
             if again && readers.is_empty() {
@@ -1910,6 +1940,7 @@ impl<'a> Files<'a> {
         summary: &mut Package,
     ) {
         let mut inlined: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+        let mut texts = BTreeMap::new();
         // A child comes after its parent, so it is ready first this way.
         for (at, placed) in plan.modules.iter().enumerate().rev() {
             let rust = &placed.module.rust;
@@ -1941,9 +1972,190 @@ impl<'a> Files<'a> {
                 inlined.entry(parent).or_default().push((place.nth, text));
                 continue;
             }
-            let text = self.finish(rust, text, summary);
-            self.add(plan.dir.join(&placed.module.out), text.into_bytes());
+            texts.insert(at, text);
         }
+        let shared = self.share(plan, package, &mut texts, summary);
+        for (at, text) in texts.into_iter().rev() {
+            let module = &plan.modules[at].module;
+            let text = self.finish(&module.rust, text, summary);
+            let out = shared.moved.get(&at).map_or(&module.out, |(out, _)| out);
+            self.add(plan.dir.join(out), text.into_bytes());
+        }
+    }
+
+    /// Modules that several tests have, in the texts of `plan`, by the number of their module.
+    fn share(
+        &mut self,
+        plan: &Plan,
+        package: &CargoPackage,
+        texts: &mut BTreeMap<usize, String>,
+        summary: &mut Package,
+    ) -> shared::Shared {
+        let all = (plan.modules.iter().enumerate()).filter_map(|(at, placed)| {
+            let one = shared::One {
+                rust: &placed.module.rust,
+                out: &placed.module.out,
+                test: placed.test.as_deref()?,
+                path: &placed.module.path,
+                inlined: placed.module.inline.is_some(),
+            };
+            Some((at, one))
+        });
+        // Any other thing of that name is left alone, whatever it is.
+        let mut words: BTreeSet<String> = (package.deps.iter())
+            .flat_map(|dep| [&dep.key, &dep.package])
+            .map(|name| name.replace('-', "_"))
+            .collect();
+        for text in texts.values() {
+            let all = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+            words.extend(
+                all.filter(|word| word.ends_with("_tests"))
+                    .map(String::from),
+            );
+        }
+        let known = |name: &str| {
+            let out = Path::new("src").join(name);
+            words.contains(name)
+                || (plan.modules.iter()).any(|placed| {
+                    let module = &placed.module;
+                    module.out == out.with_extension("shiba")
+                        || module.out.starts_with(&out)
+                        || module.path.iter().any(|part| part == name)
+                })
+        };
+        // As it is on the disk: an expanded one is the same for every test.
+        let macros = |rust: &Path| {
+            let text = std::fs::read(self.source.join(rust)).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            (["macro_rules", "macro_use", "#![cfg"].iter()).any(|word| text.contains(word))
+        };
+        let shared = shared::find(&all.collect(), texts, &known, &macros);
+        if shared.count == 0 {
+            return shared;
+        }
+        *summary.rules.entry(shared::RULE).or_default() += shared.count;
+        summary.files -= shared.gone.len();
+        let place = |out: &Path| -> Option<PathBuf> {
+            let new = shared.instead.get(out.strip_prefix(&plan.dir).ok()?)?;
+            Some(plan.dir.join(new))
+        };
+        for at in &shared.gone {
+            let module = &plan.modules[*at].module;
+            let lines =
+                tree::read(self.source, &module.rust).map_or(0, |text| text.lines().count());
+            summary.lines -= lines.min(summary.lines);
+            let out = plan.dir.join(&module.out);
+            summary.sources.retain(|source| source.out != out);
+        }
+        for (at, (_, path)) in &shared.moved {
+            let out = plan.dir.join(&plan.modules[*at].module.out);
+            for source in (summary.sources.iter_mut()).filter(|source| source.out == out) {
+                source.path.clone_from(path);
+            }
+        }
+        for source in &mut summary.sources {
+            if let Some(new) = place(&source.out) {
+                source.out = new;
+            }
+            let uses = std::mem::take(&mut source.uses);
+            source.uses = (uses.into_iter())
+                .map(|out| place(&out).unwrap_or(out))
+                .filter(|out| *out != source.out)
+                .collect();
+        }
+        for places in self.converted.values_mut() {
+            for (_, out) in places.iter_mut() {
+                if let Some(new) = place(out) {
+                    *out = new;
+                }
+            }
+            places.dedup();
+        }
+        // What each copy gave is one finding now.
+        let files: BTreeSet<&PathBuf> = (shared.moved.keys())
+            .map(|at| &plan.modules[*at].module.rust)
+            .collect();
+        let mut seen: Vec<Finding> = Vec::new();
+        self.findings.retain(|found| {
+            let again = files.contains(&found.file) && seen.contains(found);
+            if files.contains(&found.file) && !again {
+                seen.push(found.clone());
+            }
+            !again
+        });
+        shared
+    }
+
+    /// Report the files that are in the output more than once.
+    fn copies(&mut self) {
+        let mut twice: Vec<(&PathBuf, usize)> = (self.converted.iter())
+            .filter(|(_, places)| places.len() > 1)
+            .map(|(rust, places)| (rust, places.len()))
+            .collect();
+        twice.sort();
+        for (rust, times) in twice {
+            let text = format!(
+                "is a module of {times} crates, so it was copied into each: keep them the same"
+            );
+            (self.findings).push(Finding::new(Kind::Check, rust, 0, text));
+        }
+    }
+
+    /// Put a link where a directory is too large to copy, or say that one is needed.
+    fn links(&mut self) -> Vec<(PathBuf, PathBuf)> {
+        let mut made: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for large in std::mem::take(&mut self.large) {
+            let Large {
+                path,
+                place,
+                rust,
+                line,
+                value,
+                src,
+            } = large;
+            let whole = self.source.join(&path);
+            let near = |other: &Path| other.starts_with(&place) || place.starts_with(other);
+            let done = made.iter().any(|(there, _)| *there == place);
+            // What is built there is no asset, and no copy of the project has it.
+            let built = (path.components()).any(|part| {
+                ["target", "node_modules"]
+                    .iter()
+                    .any(|name| part.as_os_str() == *name)
+            });
+            let fits = cfg!(unix)
+                && !built
+                && paths::root(&path) == Path::new("")
+                && !src
+                && whole.is_dir()
+                && !self.out.keys().any(|out| near(out))
+                && !made.iter().any(|(there, _)| near(there))
+                && !self.converted.keys().any(|file| file.starts_with(&path))
+                && stays(&whole, &paths::real_root(self.source, &path));
+            let part = self
+                .out
+                .keys()
+                .any(|out| out.starts_with(&place) && *out != place)
+                || made
+                    .iter()
+                    .any(|(there, _)| there.starts_with(&place) && *there != place);
+            let (value, path, place_) = (value, paths::slashed(&path), paths::slashed(&place));
+            let text = if done || fits {
+                format!(
+                    "`{value}` is too much to copy, so `{place_}` is a link to `{path}` in the \
+                     Rust project, its hidden files too: what a program or a test writes there \
+                     changes that project, and a copy of the new one needs the files"
+                )
+            } else if part {
+                format!("`{value}` is too much to copy, and only a part of it is there: copy the rest of `{path}` to `{place_}` if the program reads it there")
+            } else {
+                format!("`{value}` is too much to copy: copy or link `{path}` to `{place_}` if the program reads it there")
+            };
+            (self.findings).push(Finding::new(Kind::Check, &rust, line, text));
+            if fits && !done {
+                made.push((place, whole));
+            }
+        }
+        made
     }
 
     /// Compare how both languages read `text`, then format it.
@@ -2421,13 +2633,16 @@ impl<'a> Files<'a> {
                 files.push(at);
             }
             if size > MOST_BYTES || files.len() + pending.len() > MOST_FILES {
-                let text = format!(
-                    "`{value}` is too much to copy: copy or link `{}` to `{}` if the program reads it there",
-                    paths::slashed(&path),
-                    paths::slashed(&place(&path).unwrap_or_default())
-                );
-                let found = Finding::new(Kind::Check, rust, line, text);
-                self.findings.push(found);
+                if let Some(place) = place(&path) {
+                    self.large.push(Large {
+                        src: place.starts_with(plan.dir.join("src")),
+                        path,
+                        place,
+                        rust: rust.to_path_buf(),
+                        line,
+                        value: value.to_string(),
+                    });
+                }
                 return;
             }
         }

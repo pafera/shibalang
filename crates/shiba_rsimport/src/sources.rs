@@ -27,6 +27,7 @@ const LEFT: &str = "a string names a Rust file, and was left: source files are `
 const MANIFEST: &str = "reads `shiba.toml` now, where `Cargo.toml` was: its keys differ, and `-` \
                         in the package's name is `_`";
 const NO_MANIFEST: &str = "reads the workspace's `Cargo.toml`, which has no counterpart";
+const LOCK: &str = "names `Cargo.lock`, which has no counterpart: `shiba.lock` has another form";
 const LEFT_END: &str = "looks for files that end in `rs`, and was left: if they are the project's \
                         own, they end in `shiba` now";
 const GONE: &str = "names a directory with Rust files that are elsewhere now";
@@ -91,6 +92,7 @@ struct Read {
     /// The directory it is joined to, if any.
     from: Option<Dir>,
     walks: bool,
+    unsure: bool,
 }
 
 /// The functions of the project that read what they are given, by [`Function::key`].
@@ -101,10 +103,14 @@ pub struct Readers {
     defined: HashMap<String, BTreeSet<PathBuf>>,
     /// The files that have a word in them, for those that are a function's name.
     words: HashMap<String, BTreeSet<PathBuf>>,
-    /// By a function's name, the words in the functions of that name.
-    uses: HashMap<String, BTreeSet<String>>,
-    /// The functions that go to another directory, where a relative path may start.
-    moving: BTreeSet<String>,
+    /// The files of the libraries, by the name that code calls them.
+    libraries: HashMap<String, PathBuf>,
+    /// The words in the functions of a name, and the type that a call has to name too.
+    uses: HashMap<Moving, BTreeSet<String>>,
+    /// Other names for what has a name: `use a::B as C;` and `type C = B;`.
+    aliases: BTreeMap<String, BTreeSet<String>>,
+    /// Those of them that go to another directory, where a relative path may start.
+    moving: BTreeSet<Moving>,
     /// The files that a file has as modules, and whether that is for tests only.
     modules: Vec<(PathBuf, PathBuf, bool)>,
     /// The files that are test code because of the module they are.
@@ -127,6 +133,9 @@ impl Readers {
             let all = self.uses.entry(function.clone()).or_default();
             all.extend(words.iter().cloned());
         }
+        for (name, other) in code.aliases.drain(..) {
+            self.aliases.entry(name).or_default().insert(other);
+        }
         self.modules.append(&mut code.apart);
         code.stays = !self.moves(&code);
         let own = code.readers(home, self);
@@ -136,22 +145,48 @@ impl Readers {
         self.reads.extend(own);
     }
 
+    /// `name` and all that may stand for it.
+    fn called<'n>(&'n self, name: &'n String) -> BTreeSet<&'n String> {
+        let mut all = BTreeSet::from([name]);
+        let mut next = vec![name];
+        while let Some(name) = next.pop() {
+            for other in self.aliases.get(name).into_iter().flatten() {
+                if all.insert(other) {
+                    next.push(other);
+                }
+            }
+        }
+        all
+    }
+
+    pub fn library(&mut self, name: String, file: PathBuf) {
+        self.libraries.insert(name, file);
+    }
+
     /// Once all files are there: find what goes on from one to another.
     pub fn settle(&mut self) {
-        let mut users: HashMap<&str, Vec<&String>> = HashMap::new();
+        let mut users: HashMap<&str, Vec<&Moving>> = HashMap::new();
         for (function, words) in &self.uses {
             for word in words {
                 users.entry(word).or_default().push(function);
             }
         }
-        let mut next = vec!["set_current_dir"];
-        while let Some(name) = next.pop() {
-            for &user in users.get(name).into_iter().flatten() {
-                if self.moving.insert(user.clone()) {
-                    next.push(user);
+        let start = ("set_current_dir".to_string(), None);
+        let mut next = vec![&start];
+        let mut moving = BTreeSet::new();
+        while let Some((name, owner)) = next.pop() {
+            let owners = owner.as_ref().map(|owner| self.called(owner));
+            for name in self.called(name) {
+                for &user in users.get(&**name).into_iter().flatten() {
+                    let words = &self.uses[user];
+                    let names = |all: &BTreeSet<_>| all.iter().any(|one| words.contains(*one));
+                    if owners.as_ref().is_none_or(names) && moving.insert(user.clone()) {
+                        next.push(user);
+                    }
                 }
             }
         }
+        self.moving.append(&mut moving);
         // A file is one more only for tests if nothing else has it.
         let mut by: BTreeMap<&PathBuf, Vec<(&PathBuf, bool)>> = BTreeMap::new();
         for (parent, file, test) in &self.modules {
@@ -176,7 +211,13 @@ impl Readers {
     /// Whether the code may go to another directory, itself or by a function of the project.
     fn moves(&self, code: &Code<'_>) -> bool {
         code.words.contains_key("set_current_dir")
-            || self.moving.iter().any(|name| code.words.contains_key(name))
+            || (self.moving.iter()).any(|(name, owner)| {
+                let named = |name: &String| {
+                    code.words.contains_key(name)
+                        || (self.called(name).into_iter()).any(|one| code.words.contains_key(one))
+                };
+                named(name) && owner.as_ref().is_none_or(named)
+            })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -193,6 +234,9 @@ impl Readers {
         let known = call.module.as_ref().is_none_or(|module| {
             matches!(&**module, "crate" | "super" | "self")
                 || files.first().is_some_and(|file| {
+                    if let Some(library) = self.libraries.get(module) {
+                        return library == file;
+                    }
                     let stem = file.file_stem().filter(|stem| *stem != "mod");
                     let stem = stem.or_else(|| file.parent().and_then(Path::file_name));
                     stem == Some(OsStr::new(module))
@@ -235,6 +279,7 @@ pub fn rewrite(
     let own = code.readers(home, readers);
     // By the literal's place. `None` where two reads want it to be different.
     let mut new: BTreeMap<usize, (Literal, Option<String>)> = BTreeMap::new();
+    let mut unsure = Vec::new();
     for sink in code.sinks(&own, readers) {
         for value in code.values(&sink.expr, sink.at, home, 0) {
             let place = code.based(value, sink.from.as_ref(), home);
@@ -247,6 +292,10 @@ pub fn rewrite(
             };
             let line = literal.line;
             let to = match (home.find)(&at.old) {
+                Some(Target::File(_) | Target::Manifest(_)) if sink.unsure => {
+                    unsure.push((literal.range, line));
+                    continue;
+                }
                 Some(Target::File(to)) => to,
                 Some(Target::Manifest(to)) => {
                     found.check.push((line, MANIFEST));
@@ -297,6 +346,9 @@ pub fn rewrite(
             found.check.push((literal.line, READS));
         }
     }
+    // Another call may have been sure of it.
+    let left = unsure.iter().filter(|(range, _)| done.is_free(range));
+    (found.check).extend(left.map(|(_, line)| (*line, LEFT)));
     let known = code.known();
     let mut walks = code.walks(&own, readers, home);
     walks.above = known.above(walks.by.keys().copied());
@@ -352,7 +404,9 @@ pub fn rewrite(
         if value.contains("://") {
             continue;
         }
-        if test && matches!(value.as_str(), "rs" | ".rs" | "*.rs") {
+        if test && last == "Cargo.lock" {
+            found.check.push((line, LOCK));
+        } else if test && matches!(value.as_str(), "rs" | ".rs" | "*.rs") {
             found.check.push((line, LEFT_END));
         } else if named(&value) || test && (last == "Cargo.toml" || names_rust(&value)) {
             found.check.push((line, LEFT));
@@ -491,6 +545,27 @@ struct Call {
     module: Option<String>,
     given: Vec<Expr>,
     at: usize,
+    /// Something nearer may have the name.
+    unsure: bool,
+}
+
+/// A call by a path, as it is written.
+struct Called {
+    parts: Vec<String>,
+    /// The type of the `impl` around it.
+    owner: Option<String>,
+    /// How many modules with a body here are around it.
+    depth: usize,
+    given: Vec<Expr>,
+    at: usize,
+}
+
+/// What a name in the file is.
+enum Binding<'a> {
+    Import(&'a Vec<String>),
+    /// A function or closure of the file.
+    Here,
+    Variable,
 }
 
 /// Which functions of the file call which.
@@ -532,6 +607,8 @@ struct Sink {
     at: usize,
     from: Option<Dir>,
     walks: bool,
+    /// It may be given to something else of that name: good for a finding, not for a change.
+    unsure: bool,
     /// The function of the file it is given to, where that reads it.
     through: Option<String>,
 }
@@ -604,6 +681,12 @@ impl Change {
     }
 }
 
+/// A function by its name and the type it belongs to.
+type Moving = (String, Option<String>);
+
+/// The path a `use` gives a name, and the block where it does.
+type Import = (Vec<String>, Range<usize>);
+
 /// What one file does with paths.
 #[derive(Default)]
 struct Code<'a> {
@@ -613,6 +696,18 @@ struct Code<'a> {
     reads: Vec<Sink>,
     /// The project's functions it may call, with the arguments.
     calls: Vec<Call>,
+    paths: Vec<Called>,
+    /// What `use` gives a name to, by that name: the path, and where it holds.
+    imports: HashMap<String, Vec<Import>>,
+    /// Where a name is that of a function or closure here.
+    bound: HashMap<String, Vec<Range<usize>>>,
+    /// The modules with a body here, and where a `use super::*` holds.
+    bodies: Vec<Range<usize>>,
+    outward: Vec<Range<usize>>,
+    /// Where any other `*` that is not std's holds.
+    globs: Vec<Range<usize>>,
+    /// As [`Readers::aliases`]: a name and another for it.
+    aliases: Vec<(String, String)>,
     ends: Vec<End>,
     /// The lines that look for Rust syntax.
     searches: Vec<(usize, usize)>,
@@ -633,7 +728,7 @@ struct Code<'a> {
     depth: usize,
     /// As [`Readers::modules`] and [`Readers::uses`].
     apart: Vec<(PathBuf, PathBuf, bool)>,
-    uses: Vec<(String, BTreeSet<String>)>,
+    uses: Vec<(Moving, BTreeSet<String>)>,
     rust: PathBuf,
     /// How often each identifier is there.
     words: HashMap<String, usize>,
@@ -708,12 +803,78 @@ impl<'a> Code<'a> {
         words(text.parse().unwrap_or_default(), &mut code.words);
         code.parent = code.words.contains_key("include");
         code.visit_file(file);
-        // A module with a body here is no other file's.
-        for call in &mut code.calls {
-            let here = |module: &String| module == "self" || code.modules.contains(module);
-            call.module = call.module.take().filter(|module| !here(module));
+        for call in std::mem::take(&mut code.paths) {
+            let call = code.call(call);
+            code.calls.extend(call);
         }
         code
+    }
+
+    /// The function that `call` is of, once every `use` is known.
+    fn call(&self, call: Called) -> Option<Call> {
+        let mut parts = call.parts;
+        let (binding, hidden) = self.binding(parts.first()?, call.at, parts.len() == 1);
+        // What a variable holds is not known, but it may well be the function of its name.
+        let unsure = hidden || matches!(binding, Some(Binding::Variable));
+        if let Some(Binding::Import(path)) = binding {
+            parts.splice(..1, path.iter().cloned());
+        }
+        let name = parts.pop()?;
+        let typed = |name: &String| name.starts_with(|ch: char| ch.is_ascii_uppercase());
+        let key = match parts.pop_if(|part| typed(part)) {
+            Some(owner) if owner == "Self" => format!("{}::{name}", call.owner?),
+            Some(owner) => format!("{owner}::{name}"),
+            None => name,
+        };
+        // A module with a body here is no other file's.
+        let above = parts.iter().all(|one| one == "super") && parts.len() <= call.depth;
+        let root = parts == ["crate"]
+            && (self.rust.file_name()).is_some_and(|name| name == "lib.rs" || name == "main.rs");
+        let here =
+            |module: &String| above || root || module == "self" || self.modules.contains(module);
+        Some(Call {
+            key,
+            module: parts.pop().filter(|module| !here(module)),
+            given: call.given,
+            at: call.at,
+            unsure,
+        })
+    }
+
+    /// What the name that a path starts with is at `at`. `alone` if it is the whole path:
+    /// only then it may be a function or a variable. And whether a `*` further in may give the
+    /// name too, and would hide it.
+    fn binding(&self, name: &str, at: usize, alone: bool) -> (Option<Binding<'_>>, bool) {
+        let around = |scope: &&Range<usize>| scope.contains(&at);
+        let mut bodies: Vec<_> = self.bodies.iter().filter(around).collect();
+        bodies.sort_by_key(|body| std::cmp::Reverse(body.start));
+        let mut starts = bodies.iter().map(|body| body.start).chain([0]);
+        // A module does not see what the one around it has, but by `use super::*`.
+        let mut end = usize::MAX;
+        loop {
+            let Some(start) = starts.next() else {
+                return (None, false);
+            };
+            let near =
+                |scope: &Range<usize>| scope.contains(&at) && (start..end).contains(&scope.start);
+            let imports = self.imports.get(name).into_iter().flatten();
+            let imports = (imports.filter(|(_, scope)| near(scope)))
+                .map(|(path, scope)| (scope.start, Binding::Import(path)));
+            let bound = self.bound.get(name).filter(|_| alone).into_iter().flatten();
+            let bound = (bound.filter(|scope| near(scope))).map(|one| (one.start, Binding::Here));
+            let names = self.names.get(name).filter(|_| alone).into_iter().flatten();
+            let names = (names.filter(|one| near(&one.scope)))
+                .map(|one| (one.scope.start, Binding::Variable));
+            let inner = imports.chain(bound).chain(names);
+            if let Some((start, found)) = inner.max_by_key(|(start, _)| *start) {
+                let hidden = |scope: &Range<usize>| scope.contains(&at) && scope.start > start;
+                return (Some(found), self.globs.iter().any(hidden));
+            }
+            if !self.outward.iter().any(near) {
+                return (None, false);
+            }
+            end = start;
+        }
     }
 
     fn is_test(&self, at: usize) -> bool {
@@ -755,6 +916,7 @@ impl<'a> Code<'a> {
                         index,
                         from,
                         walks: sink.walks,
+                        unsure: sink.unsure,
                     };
                     let known = own.entry(name.clone()).or_default();
                     if !twice.contains(name) && !known.contains(&read) {
@@ -801,6 +963,7 @@ impl<'a> Code<'a> {
                         at: *at,
                         from: read.from.clone(),
                         walks: read.walks,
+                        unsure: call.unsure || read.unsure,
                         through: here.then(|| name.clone()),
                     });
                 }
@@ -840,8 +1003,12 @@ impl<'a> Code<'a> {
                     None => Origin::Elsewhere,
                 },
             });
+            let mut from: Vec<Origin> = from.collect();
+            if sink.unsure {
+                from.push(Origin::Elsewhere);
+            }
             Walk {
-                from: from.collect(),
+                from,
                 by: self.around(sink.at),
                 through: sink.through,
                 at: sink.at,
@@ -1283,6 +1450,15 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// `name` may stand for each name in `whole`.
+    fn alias(&mut self, name: &syn::Ident, whole: &syn::Type) {
+        let mut inside = HashMap::new();
+        words(quote::ToTokens::to_token_stream(whole), &mut inside);
+        let name = name.to_string();
+        let others = inside.into_keys().filter(|one| *one != name);
+        (self.aliases).extend(others.map(|one| (one, name.clone())));
+    }
+
     fn within(&mut self, scope: Range<usize>, visit: impl FnOnce(&mut Self)) {
         let old = std::mem::replace(&mut self.scope, scope);
         visit(self);
@@ -1313,7 +1489,13 @@ impl<'a> Code<'a> {
             (Some((owner, _)), None) => format!("{owner}::{name}"),
             (None, _) => name.clone(),
         };
-        self.uses.push((name.clone(), inside.into_keys().collect()));
+        // `Guard::new` is called by both names, a method or a trait's function by one.
+        let typed = (owner.as_ref())
+            .filter(|(_, of_trait)| signature.receiver().is_none() && !of_trait)
+            .map(|(owner, _)| owner.clone());
+        let mut inside: BTreeSet<String> = inside.into_keys().collect();
+        inside.extend(owner.iter().map(|(owner, _)| owner.clone()));
+        self.uses.push(((name.clone(), typed), inside));
         let of_trait = owner.as_ref().is_some_and(|(_, of_trait)| *of_trait);
         let seen = public;
         let public = public && !self.is_test(body.start) || of_trait;
@@ -1345,6 +1527,7 @@ impl<'a> Code<'a> {
             expr: expr.clone(),
             from: None,
             walks,
+            unsure: false,
             through: None,
         });
     }
@@ -1489,6 +1672,7 @@ impl<'a> Code<'a> {
                 module: None,
                 given: call.args.iter().cloned().collect(),
                 at: call.span().byte_range().start,
+                unsure: false,
             });
         }
     }
@@ -1511,7 +1695,10 @@ impl<'a> Code<'a> {
         // The patterns are after the value.
         let comma =
             |token: &TokenTree| matches!(token, TokenTree::Punct(mark) if mark.as_char() == ',');
-        let tokens: Vec<TokenTree> = tokens.into_iter().skip_while(|one| !comma(one)).collect();
+        let tokens = tokens.into_iter().skip_while(|one| !comma(one));
+        // A guard is code, too.
+        let guard = |token: &TokenTree| matches!(token, TokenTree::Ident(word) if word == "if");
+        let tokens: Vec<TokenTree> = tokens.take_while(|one| !guard(one)).collect();
         for pair in tokens.windows(2) {
             if let [TokenTree::Ident(word), TokenTree::Group(group)] = pair {
                 if word == "Some" {
@@ -1625,12 +1812,11 @@ fn extension(expr: &Expr) -> Option<usize> {
         return None;
     };
     let name = called(&call.func);
-    let name = name.last()?.as_str();
+    let name: Vec<&str> = name.iter().map(String::as_str).collect();
     let inner = call.args.first().filter(|_| call.args.len() == 1)?;
-    match name {
-        "Some" => extension(inner).map(|some| some + 1),
-        // `OsStr::new("rs")`
-        "new" | "from" => extension(inner),
+    match name[..] {
+        [.., "Some"] => extension(inner).map(|some| some + 1),
+        [.., "OsStr" | "OsString" | "String" | "Cow", "new" | "from"] => extension(inner),
         _ => None,
     }
 }
@@ -1698,6 +1884,8 @@ impl<'ast> Visit<'ast> for Code<'_> {
         if item.attrs.iter().any(tests) {
             self.tests.push(item.span().byte_range());
         }
+        let bound = self.bound.entry(item.sig.ident.to_string());
+        bound.or_default().push(self.scope.clone());
         self.function(public, &item.sig, &item.block);
     }
 
@@ -1764,6 +1952,7 @@ impl<'ast> Visit<'ast> for Code<'_> {
             return;
         }
         self.modules.insert(item.ident.to_string());
+        self.bodies.push(whole.clone());
         self.depth += 1;
         self.within(whole, |code| visit::visit_item_mod(code, item));
         self.depth -= 1;
@@ -1805,6 +1994,8 @@ impl<'ast> Visit<'ast> for Code<'_> {
                 body: body.clone(),
                 gives: None,
             });
+            let bound = self.bound.entry(name.ident.to_string());
+            (bound.or_default()).push(end..self.scope.end.max(end));
             self.within(body.clone(), |code| {
                 for (index, one) in closure.inputs.iter().enumerate() {
                     code.pattern(one, body.start, &Source::Param(number, index));
@@ -1975,40 +2166,74 @@ impl<'ast> Visit<'ast> for Code<'_> {
                 _ => {}
             }
         }
-        let typed = |name: &str| name.starts_with(|ch: char| ch.is_ascii_uppercase());
-        let (key, before) = match &parts[..] {
-            [before @ .., "Self", name] => (
-                (self.inside.as_ref()).map(|(owner, _)| format!("{owner}::{name}")),
-                before,
-            ),
-            [before @ .., owner, name] if typed(owner) => {
-                (Some(format!("{owner}::{name}")), before)
-            }
-            [before @ .., name] => (Some((*name).to_string()), before),
-            [] => (None, &[][..]),
-        };
-        let above = before.iter().all(|one| *one == "super") && before.len() <= self.depth;
-        let root = before == ["crate"]
-            && (self.rust.file_name()).is_some_and(|name| name == "lib.rs" || name == "main.rs");
-        if let Some(key) = key {
-            self.calls.push(Call {
-                key,
-                module: before
-                    .last()
-                    .filter(|_| !above && !root)
-                    .map(|one| (*one).to_string()),
-                given: call.args.iter().cloned().collect(),
-                at: call.span().byte_range().start,
-            });
-        }
+        self.paths.push(Called {
+            parts: name,
+            owner: self.inside.as_ref().map(|(owner, _)| owner.clone()),
+            depth: self.depth,
+            given: call.args.iter().cloned().collect(),
+            at: call.span().byte_range().start,
+        });
         visit::visit_expr_call(self, call);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let mut pending = vec![(Vec::new(), &item.tree)];
+        while let Some((mut path, tree)) = pending.pop() {
+            let (last, name) = match tree {
+                syn::UseTree::Path(one) => {
+                    path.push(one.ident.to_string());
+                    pending.push((path, &one.tree));
+                    continue;
+                }
+                syn::UseTree::Group(all) => {
+                    pending.extend(all.items.iter().map(|one| (path.clone(), one)));
+                    continue;
+                }
+                syn::UseTree::Glob(_) => {
+                    if path == ["super"] {
+                        self.outward.push(self.scope.clone());
+                    } else if path.first().is_none_or(|first| first != "std") {
+                        self.globs.push(self.scope.clone());
+                    }
+                    continue;
+                }
+                syn::UseTree::Name(one) => (one.ident.to_string(), one.ident.to_string()),
+                syn::UseTree::Rename(one) => (one.ident.to_string(), one.rename.to_string()),
+            };
+            // `use a::b::{self}` is `b`.
+            if last != "self" {
+                path.push(last);
+            }
+            let name = if name == "self" {
+                path.last().cloned()
+            } else {
+                Some(name)
+            };
+            if let (Some(name), Some(last)) = (&name, path.last()) {
+                if name != last && name != "_" {
+                    self.aliases.push((last.clone(), name.clone()));
+                }
+            }
+            if let Some(name) = name.filter(|_| path.len() > 1) {
+                let all = self.imports.entry(name).or_default();
+                all.push((path, self.scope.clone()));
+            }
+        }
+    }
+
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        self.alias(&item.ident, &item.ty);
+    }
+
+    fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+        self.alias(&item.ident, &item.ty);
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
         if let Some(name) = &item.ident {
             let mut inside = HashMap::new();
             words(item.mac.tokens.clone(), &mut inside);
-            (self.uses).push((name.to_string(), inside.into_keys().collect()));
+            (self.uses).push(((name.to_string(), None), inside.into_keys().collect()));
         }
         visit::visit_item_macro(self, item);
     }

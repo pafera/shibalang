@@ -314,6 +314,7 @@ fn import_copies_only_reachable_files() {
         ("rs/.env", "KEY=1"),
         ("rs/build.rs", "fn main() {}\n"),
         ("rs/examples/ex.rs", "fn main() {}\n"),
+        ("rs/benches/speed.rs", "fn main() {}\n"),
         ("secret.txt", "no"),
         ("far/Cargo.toml", "[package]\nname = \"far\"\nversion = \"0.1.0\"\n"),
         ("far/src/lib.rs", ""),
@@ -354,6 +355,7 @@ fn import_copies_only_reachable_files() {
     has(&found, "`far` is at `../far`, outside the project");
     has(&found, "build.rs:0 build script, 1 lines");
     has(&found, "examples/ex.rs:0 example");
+    has(&found, "benches/speed.rs:0 bench");
 }
 
 /// What a test reads at run time goes where the new package looks for it.
@@ -398,7 +400,6 @@ fn import_copies_what_a_string_names() {
             ".key",
             "m.rs",
             "secret.txt",
-            "big/a",
             "hosts",
             "x/shiba.toml",
         ]
@@ -408,6 +409,10 @@ fn import_copies_what_a_string_names() {
     assert_eq!(files.keys().find(extra), None);
     let found = findings(&data);
     has(&found, "`../big/` is too much to copy");
+    // Not a copy: a link to it, where the system has them.
+    let big = std::fs::symlink_metadata(dir.path().join("out/big"));
+    assert_eq!(big.is_ok_and(|kind| kind.is_symlink()), cfg!(unix));
+    assert_eq!(files.contains_key("big/a"), cfg!(unix));
     has(&found, "`web/x/tls.PEM` may hold a private key");
     let tested = shibac(&dir.path().join("out/app"), &["test"]);
     assert_eq!(tested.0, 0, "{tested:?}");
@@ -2206,5 +2211,220 @@ fn import_says_what_it_cannot_copy_or_hide() {
     assert!(
         why.contains("too much to copy outside the project"),
         "{all}"
+    );
+}
+
+/// `mod common;` of several tests is one module here, unless a copy would be another thing.
+#[test]
+fn import_puts_a_module_that_tests_share_in_once() {
+    let common = "pub mod disk;\npub struct Case {\n    pub name: String,\n}\nimpl Case {\n    pub fn new(name: &str) -> Case {\n        Case { name: disk::clean(name) }\n    }\n}\npub fn two() -> i32 {\n    app::one() + 1\n}\n";
+    let disk = "use super::two;\npub fn clean(name: &str) -> String {\n    format!(\"{name}{}\", two())\n}\n";
+    let api = "//! The API.\n#![allow(dead_code)]\nmod common;\n#[path = \"inner/deep.rs\"]\nmod deep;\nuse common::{two, Case};\n#[test]\nfn makes() {\n    assert_eq!(Case::new(\"a\").name, \"a2\");\n    assert_eq!(two() + crate::common::two(), 4);\n    assert_eq!(deep::three(), 3);\n}\n";
+    let deep = "pub fn three() -> i32 {\n    super::common::two() + crate::common::disk::clean(\"\").len() as i32\n}\n";
+    let web = "mod common;\n#[test]\nfn makes() {\n    assert_eq!(common::disk::clean(\"b\"), \"b2\");\n}\n";
+    // Each test counts from 1.
+    let counts = "mod counter;\n#[test]\nfn first() {\n    assert_eq!(counter::next(), 1);\n}\n";
+    let counter = "use std::sync::atomic::{AtomicUsize, Ordering};\nstatic LAST: AtomicUsize = AtomicUsize::new(0);\npub fn next() -> usize {\n    LAST.fetch_add(1, Ordering::SeqCst) + 1\n}\n";
+    let own = "mod user;\nfn name() -> &'static str {\n    \"NAME\"\n}\n#[test]\nfn named() {\n    assert_eq!(user::hello(), \"hello NAME\");\n}\n";
+    let dir = tree(&[
+        APP,
+        ("rs/src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n"),
+        ("rs/tests/api.rs", api),
+        ("rs/tests/inner/deep.rs", deep),
+        ("rs/tests/web.rs", web),
+        ("rs/tests/x.rs", &own.replace("NAME", "x")),
+        ("rs/tests/y.rs", &own.replace("NAME", "y")),
+        (
+            "rs/tests/user/mod.rs",
+            "pub fn hello() -> String {\n    format!(\"hello {}\", super::name())\n}\n",
+        ),
+        ("rs/tests/common/mod.rs", common),
+        ("rs/tests/common/disk.rs", disk),
+        ("rs/tests/m.rs", counts),
+        ("rs/tests/n.rs", counts),
+        ("rs/tests/counter/mod.rs", counter),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&str> = (files.keys().map(String::as_str))
+        .filter(|name| name.contains("common") || name.contains("user"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "src/common_tests/disk.shiba",
+            "src/common_tests/mod.shiba",
+            "src/x_tests/user/mod.shiba",
+            "src/y_tests/user/mod.shiba",
+        ]
+    );
+    let found = findings(&data);
+    has(&found, "tests/user/mod.rs:0 is a module of 2 crates");
+    has(&found, "tests/counter/mod.rs:0 is a module of 2 crates");
+    assert!(
+        !found.iter().any(|one| one.contains("common")),
+        "{found:#?}"
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.contains("6 passed"), "{all}");
+}
+
+/// What is too large to copy is a link to the project, but none that leads out of it, and
+/// nothing is written through one.
+#[cfg(unix)]
+#[test]
+fn import_links_a_directory_that_is_too_large_to_copy() {
+    let large = "a".repeat((32 << 20) + 1);
+    let main = "use std::fs;\nconst CSS: &str = include_str!(\"../mixed/a.css\");\nfn main() {\n    for name in [\"public/\", \"mixed/\", \"leaves/\", \"src/data\"] {\n        println!(\"{name} {}\", fs::metadata(name).is_ok());\n    }\n    println!(\"{} {}\", CSS.len(), fs::read_to_string([\"public\", \"index.html\"].join(\"/\")).unwrap());\n}\n";
+    let dir = tree(&[
+        APP,
+        ("rs/src/main.rs", main),
+        ("rs/public/index.html", "hello"),
+        ("rs/public/big", &large),
+        ("rs/mixed/a.css", "a{}"),
+        ("rs/mixed/big", &large),
+        ("rs/leaves/big", &large),
+        ("rs/src/data/big", &large),
+        ("secret/key.txt", "KEY"),
+    ]);
+    let link = dir.path().join("rs/leaves/out");
+    std::os::unix::fs::symlink(dir.path().join("secret"), link).expect("link");
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(
+        &found,
+        "`public/` is too much to copy, so `public` is a link to `public`",
+    );
+    let whole = ": copy or link";
+    for (name, how) in [
+        ("mixed/", ", and only a part of it is there: copy the rest"),
+        ("leaves/", whole),
+        ("src/data", whole),
+    ] {
+        has(&found, &format!("`{name}` is too much to copy{how}"));
+        let place = dir.path().join("out").join(name.trim_end_matches('/'));
+        let kind = std::fs::symlink_metadata(place);
+        assert!(!kind.is_ok_and(|kind| kind.is_symlink()), "{name}");
+    }
+    let to = std::fs::read_link(dir.path().join("out/public")).expect("a link");
+    let own = dir.path().join("rs/public").canonicalize().expect("path");
+    assert_eq!(to, own);
+    let ran = shibac(&dir.path().join("out"), &["run"]);
+    assert!(
+        ran.2.contains("public/ true") && ran.2.contains("3 hello"),
+        "{ran:?}"
+    );
+}
+
+/// What a test writes through such a link does not reach the project while the import runs it.
+#[cfg(unix)]
+#[test]
+fn import_runs_no_test_on_the_project_through_a_link() {
+    let test = "use std::fs;\n#[test]\nfn cleans() {\n    let dir = \"data/\";\n    fs::remove_file(format!(\"{dir}old\")).unwrap();\n    fs::write(format!(\"{dir}new\"), \"x\").unwrap();\n    fs::write(format!(\"{dir}old\"), \"y\").unwrap();\n}\n";
+    // What is built is not in the copy, and so no link: the tests still run.
+    let more = "\n#[test]\nfn built() {\n    let _ = std::path::Path::new(\"target/debug\");\n    let _ = \"cache/\";\n}\n#[test]\nfn replaces() {\n    let _ = fs::remove_file(\"other/\".trim_end_matches('/'));\n    let _ = fs::create_dir(\"other\");\n}\n";
+    let files = [
+        ("rs/data/old", "old"),
+        ("rs/target/debug/a", ""),
+        ("rs/cache/CACHEDIR.TAG", ""),
+        ("rs/other/a", ""),
+    ];
+    let dir = library(&format!("{test}{more}"), &files);
+    for name in ["data", "target/debug", "cache", "other"] {
+        let big = dir.path().join("rs").join(name).join("big");
+        // Takes no room on the disk.
+        let made = fs::File::create(big).and_then(|big| big.set_len(40 << 20));
+        made.expect("create");
+    }
+    let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let tests = &json["data"]["tests"];
+    assert_eq!(counts(tests), [3, 3, 0, 0, 0], "{all}");
+    let notes = tests["notes"].to_string();
+    assert!(notes.contains("without the link `cache`"), "{notes}");
+    assert!(notes.contains("where the link `other` was"), "{notes}");
+    assert!(!dir.path().join("out/target/debug").is_symlink());
+    assert!(dir.path().join("rs/other/a").exists());
+    let data = dir.path().join("rs/data");
+    assert_eq!(fs::read_to_string(data.join("old")).expect("read"), "old");
+    assert!(!data.join("new").exists());
+    let to = fs::read_link(dir.path().join("out/data")).expect("a link");
+    assert_eq!(to, data.canonicalize().expect("path"));
+}
+
+/// A module stays a copy for each test where one is, or may be, another thing in each.
+#[test]
+fn import_shares_no_module_that_a_test_changes() {
+    let base = "pub struct Ctx(pub i32);\npub trait Named {\n    fn name(&self) -> i32;\n}\npub fn two() -> i32 {\n    2\n}\n";
+    let drops = "mod drops;\nuse std::sync::atomic::{AtomicI32, Ordering};\nstatic LAST: AtomicI32 = AtomicI32::new(0);\nimpl Drop for drops::Ctx {\n    fn drop(&mut self) {\n        LAST.store(self.0, Ordering::SeqCst);\n    }\n}\n#[test]\nfn dropped() {\n    drop(drops::Ctx(3));\n    assert_eq!(LAST.load(Ordering::SeqCst), 3);\n}\n";
+    let blanket = "mod blanket;\nuse blanket::Named;\nimpl<T: Into<i32> + Copy> Named for T {\n    fn name(&self) -> i32 {\n        (*self).into() + N\n    }\n}\n#[test]\nfn named() {\n    assert_eq!(1i32.name() + blanket::two(), 3 + N);\n}\n";
+    let nested = "mod nested;\nfn helper() -> i32 {\n    N\n}\n#[test]\nfn helps() {\n    assert_eq!(nested::inner::get() + helper(), 2 * N);\n}\n";
+    let twice = "mod twice;\nfn twice() -> i32 {\n    twice::two() * 2\n}\n#[test]\nfn four() {\n    assert_eq!(twice(), 4);\n}\n";
+    let raw = "mod r#match;\n#[test]\nfn raw() {\n    assert_eq!(r#match::two(), 2);\n}\n";
+    // Its own type is no reason, nor is an attribute with a bracket in a comment, and a name
+    // that the library has is not taken.
+    let shared = "//! A test.\n#![allow(\n    dead_code, // [0]]\n)]\nmod common;\nuse common::Named;\nstruct Mine;\nimpl Named for Mine {\n    fn name(&self) -> i32 {\n        N\n    }\n}\n#[test]\nfn mine() {\n    let common = common::two();\n    assert_eq!(Mine.name() + common + common::two(), 4 + N);\n    assert_eq!(app::common_tests(), 9);\n}\n";
+    let mut files = vec![
+        (
+            "rs/Cargo.toml".to_string(),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".to_string(),
+        ),
+        (
+            "rs/src/lib.rs".to_string(),
+            "pub fn helper() -> i32 {\n    9\n}\npub use crate::helper as common_tests;\n"
+                .to_string(),
+        ),
+        (
+            "rs/tests/nested/mod.rs".to_string(),
+            "pub mod inner;\n".to_string(),
+        ),
+        (
+            "rs/tests/nested/inner.rs".to_string(),
+            "use super::{super::helper};\npub fn get() -> i32 {\n    helper()\n}\n".to_string(),
+        ),
+    ];
+    for name in ["drops", "blanket", "twice", "match", "common"] {
+        files.push((format!("rs/tests/{name}/mod.rs"), base.to_string()));
+    }
+    for (name, text) in [
+        ("drops", drops),
+        ("blanket", blanket),
+        ("nested", nested),
+        ("twice", twice),
+        ("match", raw),
+        ("common", shared),
+    ] {
+        for number in ["1", "2"] {
+            let text = text
+                .replace('N', number)
+                .replace(&format!("{number}amed"), "Named");
+            files.push((format!("rs/tests/{name}_{number}.rs"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (&**name, &**text))
+        .collect();
+    let dir = tree(&files);
+    let (data, out) = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert!(all.contains("12 passed; 0 failed"), "{all}");
+    let found = findings(&data);
+    for name in ["drops", "blanket", "nested", "twice", "match"] {
+        has(
+            &found,
+            &format!("tests/{name}/mod.rs:0 is a module of 2 crates"),
+        );
+    }
+    assert!(
+        !found.iter().any(|one| one.contains("tests/common/mod.rs")),
+        "{found:#?}"
+    );
+    assert!(
+        out.contains_key("src/shared_common_tests/mod.shiba"),
+        "{:?}",
+        out.keys()
     );
 }

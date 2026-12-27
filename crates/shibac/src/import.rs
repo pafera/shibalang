@@ -212,6 +212,15 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
             made => made.map_err(|why| failure(&path, why))?,
         }
     }
+    // Last, so nothing is written through one.
+    #[cfg(unix)]
+    for (place, to) in &imported.links {
+        let path = staging.join(place);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+        }
+        std::os::unix::fs::symlink(to, &path).map_err(|why| failure(&path, why))?;
+    }
     // The importer makes none, so it is a file of the project under some name for it.
     for package in &imported.packages {
         let script = package.dir.join(shiba_driver::BUILD_SCRIPT);

@@ -17,7 +17,7 @@ use crate::global::{GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
 use crate::lower::OwnLifetimes;
 use crate::method_regions::{Mark, Regions};
-use crate::solve::Solver;
+use crate::solve::{SelectionError, Solver};
 
 /// Check every trait impl of the package `scope` visits.
 pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
@@ -370,19 +370,23 @@ fn check_bounds(
                     .collect(),
             ),
         };
-        if matches!(
-            solver.select(&obligation, &param_env),
-            Err(crate::solve::SelectionError::NotImplemented)
-        ) {
-            let message = format!(
-                "`{}` does not implement `{}`, which {what} in `{}` requires",
-                value.display(tcx),
-                obligation.display(tcx),
-                pkg.def(reference.trait_).name,
-            );
-            sink.emit(Diagnostic::error(codes::E0744, span, message));
-            return;
-        }
+        let (code, message) = match solver.select(&obligation, &param_env) {
+            Err(SelectionError::NotImplemented) => (
+                codes::E0744,
+                format!(
+                    "`{}` does not implement `{}`, which {what} in `{}` requires",
+                    value.display(tcx),
+                    obligation.display(tcx),
+                    pkg.def(reference.trait_).name,
+                ),
+            ),
+            Err(SelectionError::Overflow) => {
+                (codes::E0723, crate::solve::endless_bound(ctxt, &obligation))
+            }
+            _ => continue,
+        };
+        sink.emit(Diagnostic::error(code, span, message));
+        return;
     }
     // `Iterator<Item = u32>`: the value's `Item` is `u32`.
     for binding in bindings {
@@ -680,7 +684,7 @@ fn check_where(
         }
         if matches!(
             solver.select(&obligation, &env),
-            Err(crate::solve::SelectionError::NotImplemented)
+            Err(SelectionError::NotImplemented)
         ) {
             let message = format!(
                 "`{}` has the bound `{}: {}`, which the trait's `{}` does not",

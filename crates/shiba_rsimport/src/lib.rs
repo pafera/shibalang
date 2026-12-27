@@ -45,6 +45,7 @@ mod rusqlite;
 mod scopes;
 mod selects;
 mod serdes;
+mod shared;
 mod sources;
 mod spells;
 mod sqlx;
@@ -110,6 +111,8 @@ pub struct Options {
 pub struct Imported {
     pub packages: Vec<Package>,
     pub files: Vec<OutFile>,
+    /// Links to directories of the project, which are too large to copy: where, and to what.
+    pub links: Vec<(PathBuf, PathBuf)>,
     pub findings: Vec<Finding>,
     /// Methods the project gives to types it does not define: a finding each,
     /// if that type has a method of that name in shiba.
