@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -110,6 +110,10 @@ pub struct Readers {
     defined: HashMap<String, BTreeSet<PathBuf>>,
     /// The files that have a word in them, for those that are a function's name.
     words: HashMap<String, BTreeSet<PathBuf>>,
+    /// The files by their names, and whether a program here may read them: it knows where they
+    /// are.
+    files: HashMap<OsString, BTreeSet<PathBuf>>,
+    own: bool,
     /// The files of the libraries, by the name that code calls them.
     libraries: HashMap<String, PathBuf>,
     /// The words in the functions of a name, and the type that a call has to name too.
@@ -144,6 +148,11 @@ impl Readers {
             self.aliases.entry(name).or_default().insert(other);
         }
         self.modules.append(&mut code.apart);
+        if let Some(name) = home.rust.file_name() {
+            let files = self.files.entry(name.to_os_string()).or_default();
+            files.insert(home.rust.to_path_buf());
+        }
+        self.own |= code.own;
         code.stays = !self.moves(&code);
         let own = code.readers(home, self);
         for one in &code.functions {
@@ -251,6 +260,24 @@ impl Readers {
         });
         let reads = self.reads.get(&call.key).filter(|_| known);
         reads.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a word of `value` is, or ends the path of, a converted file. One with a hole may
+    /// be.
+    fn ends(&self, value: &str) -> bool {
+        let apart = |ch: char| ch.is_whitespace() || ",;:|\"'`()[]<>=".contains(ch);
+        (value.split(apart).filter(|word| names_rust(word))).any(|word| {
+            let name = word.rsplit(['/', '\\']).next().unwrap_or("");
+            if name.contains(['{', '}', '*']) || name == ".rs" {
+                return true;
+            }
+            let parts = word.split(['/', '\\']);
+            let parts: PathBuf = parts
+                .filter(|part| !matches!(*part, "" | "." | ".."))
+                .collect();
+            let files = parts.file_name().and_then(|name| self.files.get(name));
+            files.is_some_and(|files| files.iter().any(|file| file.ends_with(&parts)))
+        })
     }
 
     /// Whether another file may call `function`: it has the name, and can see it.
@@ -443,14 +470,19 @@ pub fn rewrite(
         // Any program may have these for its own work, but a test is about its project.
         let test = code.is_test(range.start);
         let last = value.rsplit(['/', '\\']).next().unwrap_or("");
-        if value.contains("://") {
+        let shown = code.shown.contains(&range.start);
+        let told = |end: &End| end.span.contains(&range.start);
+        if value.contains("://") || is_end(&value) && code.ends.iter().any(told) {
             continue;
         }
         if test && last == "Cargo.lock" {
             found.check.push((line, LOCK));
-        } else if test && matches!(value.as_str(), "rs" | ".rs" | "*.rs") {
+        } else if (test || readers.own && !shown) && is_end(&value) {
             found.check.push((line, LEFT_END));
-        } else if named(&value) || test && (last == "Cargo.toml" || names_rust(&value)) {
+        } else if named(&value)
+            || test && (last == "Cargo.toml" || names_rust(&value))
+            || readers.own && !shown && readers.ends(&value)
+        {
             found.check.push((line, LEFT));
         }
     }
@@ -509,6 +541,10 @@ fn names_rust(text: &str) -> bool {
         let rest = text[at + end.len()..].chars().next();
         !rest.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') && !text[..at].ends_with("docs")
     })
+}
+
+fn is_end(text: &str) -> bool {
+    matches!(text, "rs" | ".rs" | "*.rs")
 }
 
 /// How often each identifier is in `tokens`.
@@ -817,6 +853,10 @@ struct Code<'a> {
     rust: PathBuf,
     /// How often each identifier is there.
     words: HashMap<String, usize>,
+    /// A program here asks where its source is, or names a directory of it.
+    own: bool,
+    /// The strings that are only printed.
+    shown: BTreeSet<usize>,
 }
 
 /// How far a value is followed.
@@ -858,6 +898,22 @@ const SAME: [&str; 24] = [
     "unwrap_or_default",
     "as_slice",
 ];
+/// Macros that write their arguments for a reader.
+const PRINTS: [&str; 13] = [
+    "debug",
+    "eprint",
+    "eprintln",
+    "error",
+    "info",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "trace",
+    "unimplemented",
+    "unreachable",
+    "warn",
+];
 /// Methods that read the file or directory a path names.
 const READING: [&str; 7] = [
     "exists",
@@ -895,6 +951,27 @@ impl<'a> Code<'a> {
         words(text.parse().unwrap_or_default(), &mut code.words);
         code.parent = code.words.contains_key("include");
         code.visit_file(file);
+        let mut literals = Vec::new();
+        strings(text.parse().unwrap_or_default(), &mut literals);
+        // It may read what is in a directory of the project in a way that is not followed.
+        let directory = |value: &str| {
+            // `src/{name}.rs` names one too.
+            let (value, hole) = value.split_once('{').map_or((value, ""), |(dir, hole)| {
+                (dir.rsplit_once('/').map_or("", |(dir, _)| dir), hole)
+            });
+            let value = value.trim_matches('/');
+            ((hole.is_empty() || names_rust(hole))
+                && !value.is_empty()
+                && !value.contains(char::is_whitespace))
+                && [home.dir.old.as_path(), Path::new("")]
+                    .into_iter()
+                    .filter_map(|dir| paths::normalize(&dir.join(value)))
+                    .filter(|dir| dir != &home.dir.old && !dir.as_os_str().is_empty())
+                    .any(|dir| matches!((home.find)(&dir), Some(Target::Directory)))
+        };
+        code.own |= literals.iter().any(|(value, place, _)| {
+            (value == "CARGO_MANIFEST_DIR" || directory(value)) && !code.is_test(place.start)
+        });
         for call in std::mem::take(&mut code.paths) {
             let call = code.call(call);
             code.calls.extend(call);
@@ -1782,6 +1859,12 @@ impl<'a> Code<'a> {
             Pat::Tuple(tuple) => {
                 for (part, one) in tuple.elems.iter().enumerate() {
                     let source = match source {
+                        Source::Each(list, None) if numbered(list).is_some() => {
+                            match numbered(list).filter(|_| part == 1) {
+                                Some(list) => Source::Each(list.clone(), None),
+                                None => Source::Unknown,
+                            }
+                        }
                         Source::Each(list, None) => Source::Each(list.clone(), Some(part)),
                         Source::Is(whole) | Source::Loose(whole) => Source::Loose(whole.clone()),
                         _ => Source::Unknown,
@@ -1831,9 +1914,12 @@ impl<'a> Code<'a> {
         let given: Vec<&Pat> = given.collect();
         let mut inside = HashMap::new();
         words(quote::ToTokens::to_token_stream(block), &mut inside);
+        // Of several ends, the system picks one.
+        let several = inside.contains_key("cfg")
+            && (quote::ToTokens::to_token_stream(block).to_string()).contains("# [cfg");
         let gives = match block.stmts.last() {
             // It may give another before its end.
-            _ if inside.contains_key("return") => None,
+            _ if inside.contains_key("return") || several => None,
             Some(Stmt::Expr(expr, None)) if signature.inputs.is_empty() => Some(expr.clone()),
             _ => None,
         };
@@ -2035,6 +2121,33 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// Note the strings that `expr` gives as they are.
+    fn show(&mut self, expr: &Expr) {
+        let mut next = vec![expr];
+        let end = |block: &'_ syn::Block| match block.stmts.last() {
+            Some(Stmt::Expr(expr, None)) => Some(expr.clone()),
+            _ => None,
+        };
+        let mut ends = Vec::new();
+        while let Some(one) = next.pop() {
+            match bare(one) {
+                Expr::Lit(one) => {
+                    self.shown.insert(one.span().byte_range().start);
+                }
+                Expr::If(one) => {
+                    ends.extend(end(&one.then_branch));
+                    next.extend(one.else_branch.as_ref().map(|(_, other)| &**other));
+                }
+                Expr::Block(one) => ends.extend(end(&one.block)),
+                Expr::Match(one) => next.extend(one.arms.iter().map(|arm| &*arm.body)),
+                _ => {}
+            }
+        }
+        for one in &ends {
+            self.show(one);
+        }
+    }
+
     /// A pattern `"rs"` at `range`.
     fn end_pattern(&mut self, range: Range<usize>, line: usize) {
         self.ends.push(End {
@@ -2068,6 +2181,14 @@ impl<'a> Code<'a> {
                 }
             }
         }
+    }
+}
+
+/// The list that `enumerate` numbers in `expr`.
+fn numbered(expr: &Expr) -> Option<&Expr> {
+    match bare(expr) {
+        Expr::MethodCall(call) if call.method == "enumerate" => Some(&call.receiver),
+        _ => None,
     }
 }
 
@@ -2326,11 +2447,24 @@ impl<'ast> Visit<'ast> for Code<'_> {
     }
 
     fn visit_expr_assign(&mut self, one: &'ast syn::ExprAssign) {
-        if let Expr::Path(path) = &*one.left {
-            if let Some(name) = path.path.get_ident() {
-                let at = one.span().byte_range().start;
-                let given = self.given.entry(name.to_string()).or_default();
-                given.push((at, (*one.right).clone()));
+        let at = one.span().byte_range().start;
+        let mut next = vec![(&*one.left, &*one.right)];
+        while let Some((left, right)) = next.pop() {
+            match (left, bare(right)) {
+                (Expr::Path(path), _) => {
+                    if let Some(name) = path.path.get_ident() {
+                        let given = self.given.entry(name.to_string()).or_default();
+                        given.push((at, right.clone()));
+                    }
+                }
+                (Expr::Tuple(left), Expr::Tuple(right))
+                    if left.elems.len() == right.elems.len() =>
+                {
+                    next.extend(left.elems.iter().zip(&right.elems));
+                }
+                (Expr::Tuple(left), _) => next.extend(left.elems.iter().map(|one| (one, right))),
+                (Expr::Array(left), _) => next.extend(left.elems.iter().map(|one| (one, right))),
+                _ => {}
             }
         }
         visit::visit_expr_assign(self, one);
@@ -2661,11 +2795,16 @@ impl<'ast> Visit<'ast> for Code<'_> {
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        self.own |= call.path.is_ident("file") && !self.is_test(call.span().byte_range().start);
+        let last = call.path.segments.last();
+        let prints = last.is_some_and(|last| PRINTS.iter().any(|name| last.ident == name));
         for one in arguments(call) {
+            if prints {
+                self.show(&one);
+            }
             // What is parsed here lives as long as this call only.
             Code::visit_expr(self, &one);
         }
-        let last = call.path.segments.last();
         if last.is_some_and(|last| last.ident == "matches" || last.ident == "assert_matches") {
             self.alternative(call.tokens.clone());
         }
