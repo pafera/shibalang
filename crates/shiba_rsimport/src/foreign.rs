@@ -495,7 +495,9 @@ impl<'ast> Visit<'ast> for Foreign {
             .map(range);
         let words = block.unsafety.as_ref().map(range);
         let start = words.map_or(range(&block.abi).start, |word| word.start);
-        let head: Vec<_> = outer.chain([start..range(&block.abi).end]).collect();
+        let head: Vec<_> = outer
+            .chain(std::iter::once(start..range(&block.abi).end))
+            .collect();
         for two in block.items.windows(2) {
             let [before, after] = two else { continue };
             if let (Some(old), Some(new)) = (visibility(before), visibility(after)) {
