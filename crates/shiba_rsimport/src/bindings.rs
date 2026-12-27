@@ -2,17 +2,19 @@
 //! uses of it becomes a shiba package. Its source is read where Cargo keeps it, as data that
 //! nobody has checked.
 
-use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{Expr, GenericArgument, Lit, Meta, PathArguments, ReturnType, Type};
 
 use crate::edits::Edits;
+use crate::held::{Cell, RefCell};
 use crate::names::{self, Crate, Leaf};
 use crate::rules::{count, range, Rewritten};
 use crate::{consts, foreign, tree};
@@ -67,16 +69,27 @@ type Items = BTreeMap<String, Vec<Item>>;
 type Place = (Vec<String>, String);
 
 /// The new names of a module's items, by the old ones.
-type Names = Rc<BTreeMap<String, String>>;
+type Names = Arc<BTreeMap<String, String>>;
+
+/// What a library's modules declare, `None` for one that is not there.
+type Read = BTreeMap<(u64, Vec<String>), Option<Rc<Items>>>;
+
+static LIBRARIES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The modules read, by library. Syntax trees cannot leave their thread.
+    static MODULES: std::cell::RefCell<Read> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
 
 /// The source of one version, and what is used of it.
 pub struct Library {
     pub version: String,
     dir: PathBuf,
     /// The package that is written.
-    package: OnceCell<String>,
+    package: OnceLock<String>,
     left: Cell<u64>,
-    modules: RefCell<BTreeMap<Vec<String>, Option<Rc<Items>>>>,
+    /// Its number in [`MODULES`].
+    id: u64,
     refused: RefCell<BTreeMap<Place, Option<String>>>,
     used: RefCell<BTreeSet<Place>>,
     /// Whether something was used since this was last asked.
@@ -107,9 +120,9 @@ impl Library {
         Library {
             version: version.to_string(),
             dir,
-            package: OnceCell::new(),
+            package: OnceLock::new(),
             left: Cell::new(WHOLE),
-            modules: RefCell::default(),
+            id: LIBRARIES.fetch_add(1, Ordering::Relaxed),
             refused: RefCell::default(),
             used: RefCell::default(),
             touched: Cell::new(false),
@@ -148,13 +161,12 @@ impl Library {
 
     /// What the module at `path` declares; `None` if there is none.
     fn module(&self, path: &[String]) -> Option<Rc<Items>> {
-        if let Some(found) = self.modules.borrow().get(path) {
-            return found.clone();
+        let key = (self.id, path.to_vec());
+        if let Some(found) = MODULES.with_borrow(|modules| modules.get(&key).cloned()) {
+            return found;
         }
         let found = self.read(path).map(Rc::new);
-        self.modules
-            .borrow_mut()
-            .insert(path.to_vec(), found.clone());
+        MODULES.with_borrow_mut(|modules| modules.insert(key, found.clone()));
         found
     }
 
@@ -305,7 +317,7 @@ impl Library {
                 }
                 found.insert(old.clone(), free);
             }
-            let found = Rc::new(found);
+            let found = Arc::new(found);
             let mut names = self.names.borrow_mut();
             names.insert(place.0.clone(), found.clone());
             found
@@ -1381,7 +1393,7 @@ impl<'a> Known<'a> {
     }
 
     /// The source of the crate, if `via` calls it `head`.
-    fn library(&self, via: &[String], head: &str) -> Option<&'a Rc<Library>> {
+    fn library(&self, via: &[String], head: &str) -> Option<&'a Arc<Library>> {
         let crates = self.package(via)?;
         (crates.package(head)).filter(|package| *package == CRATE)?;
         crates.bindings.get(head)
@@ -1797,7 +1809,7 @@ pub struct Cache<'a> {
     source: &'a Path,
     home: Option<&'a Path>,
     lock: toml::Table,
-    found: BTreeMap<String, Result<Rc<Library>, String>>,
+    found: BTreeMap<String, Result<Arc<Library>, String>>,
 }
 
 impl<'a> Cache<'a> {
@@ -1811,14 +1823,14 @@ impl<'a> Cache<'a> {
     }
 
     /// The crate as `package` uses it, by its lock file; else why it was not read.
-    pub fn library(&mut self, package: &str, wanted: Option<&str>) -> Result<Rc<Library>, String> {
+    pub fn library(&mut self, package: &str, wanted: Option<&str>) -> Result<Arc<Library>, String> {
         let (version, origin) = self.locked(package, wanted)?;
         if let Some(found) = self.found.get(&version) {
             return found.clone();
         }
         let found = self
             .place(&version, &origin)
-            .map(|dir| Rc::new(Library::new(&version, dir)))
+            .map(|dir| Arc::new(Library::new(&version, dir)))
             .ok_or_else(|| {
                 format!(
                     "Cargo has no copy of `{CRATE}` {version}: run `cargo fetch` and import again"
@@ -1961,8 +1973,8 @@ impl<'a> Cache<'a> {
     }
 
     /// Name the package of each version that was read, none as one of `taken`.
-    pub fn name(&self, taken: &BTreeSet<String>) -> Vec<Rc<Library>> {
-        let found: Vec<Rc<Library>> = self.found.values().flatten().cloned().collect();
+    pub fn name(&self, taken: &BTreeSet<String>) -> Vec<Arc<Library>> {
+        let found: Vec<Arc<Library>> = self.found.values().flatten().cloned().collect();
         for library in &found {
             let mut name = CRATE.replace('-', "_");
             if found.len() > 1 {

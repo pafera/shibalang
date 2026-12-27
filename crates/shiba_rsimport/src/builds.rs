@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use proc_macro2::{TokenStream, TokenTree};
 use shiba_diag::progress;
@@ -63,7 +63,7 @@ pub fn run(
     source: &Path,
     packages: &[CargoPackage],
     builder: Option<Builder>,
-    files: &mut HashMap<PathBuf, Rc<Expanded>>,
+    files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
 ) {
     for package in packages {
@@ -237,7 +237,7 @@ pub fn run(
                     lines,
                     html: 0,
                 };
-                files.insert(whole, Rc::new(expanded));
+                files.insert(whole, Arc::new(expanded));
             }
         }
     }

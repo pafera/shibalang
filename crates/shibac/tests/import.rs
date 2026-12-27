@@ -2462,3 +2462,62 @@ fn import_links_one_of_two_names_that_differ_in_case() {
         assert_eq!(lines("copy or link"), usize::from(two), "{found:#?}");
     }
 }
+
+/// Threads convert the files of a large project: each result is the one of a small project,
+/// and the findings have the order of the files.
+#[test]
+fn import_of_many_files_does_not_depend_on_threads() {
+    let module = |at: usize| {
+        format!(
+            "use crate::m0::LIMIT;\n\npub fn f{at}(x: u32) -> u32 {{\n    let v = vec![x; {at}];\n    asm!(\"nop\");\n    v.len() as u32 + LIMIT\n}}\n"
+        )
+    };
+    let project = |count: usize| {
+        let mut files = vec![APP];
+        let mut main: String = (0..count).map(|at| format!("mod m{at};\n")).collect();
+        main.push_str("\nfn main() {}\n");
+        let mut texts = vec![("rs/src/main.rs".to_string(), main)];
+        for at in 0..count {
+            let limit = if at == 0 {
+                "pub const LIMIT: u32 = 7;\n\n"
+            } else {
+                ""
+            };
+            texts.push((
+                format!("rs/src/m{at}.rs"),
+                format!("{limit}{}", module(at)).replace(
+                    if at == 0 {
+                        "use crate::m0::LIMIT;\n\n"
+                    } else {
+                        "\0"
+                    },
+                    "",
+                ),
+            ));
+        }
+        files.extend(
+            texts
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        import(&tree(&files))
+    };
+    let (few, small) = project(20);
+    let (many, large) = project(120);
+    for at in 0..20 {
+        let name = format!("src/m{at}.shiba");
+        assert_eq!(small[&name], large[&name]);
+    }
+    for at in 0..120 {
+        let text = &large[&format!("src/m{at}.shiba")];
+        assert!(text.contains(&format!("pub fn f{at}(")), "{text}");
+    }
+    let of_few = |data: &Value| -> Vec<String> {
+        (every_finding(data).into_iter())
+            .filter(|found| (0..20).any(|at| found.starts_with(&format!("src/m{at}.rs:"))))
+            .collect()
+    };
+    assert!(of_few(&few).len() >= 20, "{few}");
+    assert_eq!(of_few(&few), of_few(&many));
+    assert_eq!(every_finding(&many), every_finding(&project(120).0));
+}

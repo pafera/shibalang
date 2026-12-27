@@ -40,8 +40,16 @@ pub struct Context {
     pub bin: RefCell<Option<shiba_pkg::BinTarget>>,
     /// A check also records each own body's digest (`fix`).
     pub digests: std::cell::Cell<bool>,
+    /// What those digests hold, by body.
+    pub facts: std::sync::Arc<shiba_driver::DigestCache>,
     /// Ask the check where each name is defined.
     pub names: std::cell::Cell<bool>,
+    /// The bodies of dependencies are not checked: another check of this command does.
+    pub trusts: std::cell::Cell<bool>,
+    /// Nor are sizes: a later check does.
+    pub unsized_: std::cell::Cell<bool>,
+    /// The last check looked for types that are too big, so the next one will.
+    pub wide: std::cell::Cell<bool>,
     /// Whether this command has already synced `shiba.lock`. `check`
     /// runs a plain pass and then a `cfg(test)` one, and the second must not
     /// hash every path dependency again.
@@ -268,7 +276,11 @@ impl Context {
             script: None,
             bin: RefCell::new(None),
             digests: std::cell::Cell::new(false),
+            facts: std::sync::Arc::default(),
             names: std::cell::Cell::new(false),
+            trusts: std::cell::Cell::new(false),
+            unsized_: std::cell::Cell::new(false),
+            wide: std::cell::Cell::new(false),
             synced: std::cell::Cell::new(false),
             parses: RefCell::new(None),
             filtered: std::cell::Cell::new(false),
@@ -408,7 +420,11 @@ impl Context {
             script: self.script.clone(),
             bin: RefCell::new(bin),
             digests: std::cell::Cell::new(self.digests.get()),
+            facts: self.facts.clone(),
             names: std::cell::Cell::new(self.names.get()),
+            trusts: std::cell::Cell::new(self.trusts.get()),
+            unsized_: std::cell::Cell::new(self.unsized_.get()),
+            wide: std::cell::Cell::new(self.wide.get()),
             synced: std::cell::Cell::new(self.synced.get()),
             parses: RefCell::new(self.parses.borrow().clone()),
             filtered: std::cell::Cell::new(self.filtered.get()),
@@ -867,6 +883,12 @@ impl Context {
         }
     }
 
+    /// One check with `cfg(test)` on, which also has all other code: right for a
+    /// package with no code for `cfg(not(test))`.
+    pub fn check_all_code(&self) -> Report {
+        self.compile_cfg(Emit::Check, usize::MAX, false, true)
+    }
+
     fn compile_with(&self, emit: Emit, error_limit: usize, last: bool) -> Report {
         self.compile_cfg(emit, error_limit, last, false)
     }
@@ -912,10 +934,18 @@ impl Context {
             session.skip_teardown();
         }
         if self.digests.get() {
-            session.want_digests();
+            session.want_digests(Some(self.facts.clone()));
+        }
+        if self.trusts.get() {
+            session.trust_deps();
+        }
+        if self.unsized_.get() {
+            session.skip_sizes();
+        } else if self.wide.get() && !self.digests.get() {
+            session.keep_bodies();
         }
         if self.names.get() {
-            session.enable_index();
+            session.enable_own_index();
         }
         shiba_driver::mark("session (manifest read)");
         let mut report = Report::new();
@@ -970,6 +1000,10 @@ impl Context {
             }
         }
         shiba_driver::mark("compile_package");
+        // A result of an earlier check does not say, so it may be.
+        let stats = session.incremental_stats();
+        let again = stats.replayed || stats.fast_path;
+        self.wide.set(session.found_wide() || again);
         report.diagnostics = session.diagnostics().to_vec();
         report.replayed = session.replayed_warnings();
         report.sources = session.sources().clone();

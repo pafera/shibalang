@@ -446,3 +446,49 @@ fn a_test_only_files_warning_names_its_own_file() {
         "{out}"
     );
 }
+
+/// `src/digest.shiba` is the package's own, also beside a dependency of that name.
+#[test]
+fn a_module_named_like_a_dependency_has_its_warnings() {
+    let dir = package("mod digest\n\nfn main() {\n    println(\"{}\", digest::low(300))\n}\n");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    let low = "pub fn low(n: i64) -> u8 {\n    n as u8\n}\n";
+    write("src/digest.shiba", low);
+    write("dep/src/lib.shiba", low);
+    write(
+        "dep/shiba.toml",
+        "[package]\nname = \"digest\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "shiba.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndigest = { path = \"dep\" }\n",
+    );
+    let (code, out, _) = shibac(dir.path(), &["check", "--json", "--no-daemon"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(diagnostics(&out).0, ["W0008 as_truncating"], "{out}");
+    assert!(out.contains("src/digest.shiba"), "{out}");
+    assert!(!out.contains("dep/src/lib.shiba"), "{out}");
+}
+
+#[test]
+fn a_fix_still_reports_what_only_the_sizes_show() {
+    for (body, code) in [
+        (
+            "fn big() -> usize {\n    let n: usize = std::mem::size_of::<[u64; 2305843009213693952]>();\n    n\n}\n\nfn main() {\n    println!(\"{}\", big());\n}\n",
+            "E1021",
+        ),
+        (
+            "struct A<const N: usize>\n\nimpl<const N: usize> A<N> {\n    const C: usize = 10 / N\n}\n\nfn main() {\n    println!(\"{}\", A::<0>::C);\n}\n",
+            "E0729",
+        ),
+    ] {
+        let dir = package(body);
+        let (exit, out, err) = shibac(dir.path(), &["fix", "--json", "--no-daemon"]);
+        assert_eq!(exit, 1, "{out}{err}");
+        assert!(out.contains(code), "{out}");
+    }
+}

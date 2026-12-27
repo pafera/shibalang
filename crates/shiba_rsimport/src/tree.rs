@@ -1,6 +1,7 @@
 //! The files a crate root reaches through `mod name;`, and what their tokens
 //! name: included files and the crate's own paths.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -63,8 +64,18 @@ pub fn read(source: &Path, file: &Path) -> Result<String, String> {
 /// Parse `text`, first dropping the spans earlier files left in the thread.
 /// No span of an earlier file may be used after this.
 pub fn parse<T>(text: &str, parse: impl FnOnce(&str) -> T) -> T {
+    PARSED.set(PARSED.get() + 1);
     proc_macro2::extra::invalidate_current_thread_spans();
     parse(text)
+}
+
+thread_local! {
+    static PARSED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread has called [`parse`]: the spans of a file last until the next.
+pub fn parsed() -> u64 {
+    PARSED.get()
 }
 
 /// Every module `root` reaches, itself first.

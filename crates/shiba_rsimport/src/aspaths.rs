@@ -340,7 +340,11 @@ mod tests {
         let from = |parts: &[&str]| {
             let path = parts.iter().map(ToString::to_string).collect();
             Crate {
-                imported: [("Path".to_string(), BTreeSet::from([path]))].into(),
+                imported: std::collections::BTreeMap::from([(
+                    "Path".to_string(),
+                    BTreeSet::from([path]),
+                )])
+                .into(),
                 ..Crate::default()
             }
         };

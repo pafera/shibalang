@@ -99,6 +99,12 @@ impl Items {
         self.outs.insert(place, out);
     }
 
+    /// Forget what was looked up, so that no file's result depends on another's.
+    pub fn forget(&self) {
+        self.modules.borrow_mut().clear();
+        self.constants.borrow_mut().clear();
+    }
+
     /// What a file's names lead to: the crate each imported one is from, and
     /// the shiba files of the modules it names.
     pub fn links(

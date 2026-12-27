@@ -377,9 +377,29 @@ fn absorb(report: &mut Report, other: &Report) {
     }
 }
 
+/// Whether `text` may have code that is not there in tests: a `not(..)` with `test` in it.
+pub fn lacks_code(text: &str) -> bool {
+    text.split("not(").skip(1).any(|rest| {
+        let mut depth = 1;
+        let end = rest.find(|ch| {
+            depth += i32::from(ch == '(') - i32::from(ch == ')');
+            depth == 0
+        });
+        rest[..end.unwrap_or(rest.len())].contains("test")
+    })
+}
+
 /// [`fix`] for the program `ctx.bin` selects.
 fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: bool) -> Report {
+    let once = import
+        && ctx.root_files().is_ok_and(|source| {
+            let read = |file: &Path| std::fs::read_to_string(file);
+            (source.files.iter()).all(|file| read(&file.path).is_ok_and(|text| !lacks_code(&text)))
+        });
     let check = |ctx: &Context| {
+        if once {
+            return ctx.check_all_code();
+        }
         let mut report = ctx.compile_limited(Emit::Check, usize::MAX);
         ctx.add_test_diagnostics(&mut report);
         report

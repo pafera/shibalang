@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use shiba_diag::progress;
 use syn::punctuated::Punctuated;
@@ -88,7 +88,7 @@ pub fn run(
     source: &Path,
     project: &mut Project,
     runner: Option<Runner>,
-    files: &mut HashMap<PathBuf, Rc<Expanded>>,
+    files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
 ) {
     let mut gone: Vec<PathBuf> = Vec::new();
@@ -206,7 +206,7 @@ fn unimport(
     packages: &[CargoPackage],
     own: &Path,
     found: &Found,
-    files: &mut HashMap<PathBuf, Rc<Expanded>>,
+    files: &mut HashMap<PathBuf, Arc<Expanded>>,
 ) {
     let mut texts = texts(source, packages, own, files);
     // A trait of the same name is imported by the same path.
@@ -233,7 +233,7 @@ fn unimport(
             let lines = moved(&text, &lines, &spans);
             files.insert(
                 source.join(&file),
-                Rc::new(Expanded {
+                Arc::new(Expanded {
                     text: new,
                     lines,
                     html: 0,
@@ -271,7 +271,7 @@ fn texts(
     source: &Path,
     packages: &[CargoPackage],
     own: &Path,
-    files: &HashMap<PathBuf, Rc<Expanded>>,
+    files: &HashMap<PathBuf, Arc<Expanded>>,
 ) -> Vec<(PathBuf, String, Vec<usize>, usize)> {
     let mut out = Vec::new();
     let others = (packages.iter().enumerate()).filter(|(_, package)| package.dir != own);
@@ -359,7 +359,7 @@ fn uses(
     packages: &[CargoPackage],
     own: &Path,
     found: &Found,
-    files: &HashMap<PathBuf, Rc<Expanded>>,
+    files: &HashMap<PathBuf, Arc<Expanded>>,
 ) -> Vec<FileUses> {
     let mut out = Vec::new();
     let texts = texts(source, packages, own, files);
@@ -572,7 +572,7 @@ impl FileUses {
         self,
         source: &Path,
         made: &mut impl Iterator<Item = Written>,
-        files: &mut HashMap<PathBuf, Rc<Expanded>>,
+        files: &mut HashMap<PathBuf, Arc<Expanded>>,
         findings: &mut Vec<Finding>,
     ) -> bool {
         let mut spans: Spans = Vec::new();
@@ -628,7 +628,7 @@ impl FileUses {
         }
         files.insert(
             source.join(&self.file),
-            Rc::new(Expanded {
+            Arc::new(Expanded {
                 text,
                 lines,
                 html: 0,

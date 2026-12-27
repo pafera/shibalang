@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::parse::{ParseStream, Parser};
@@ -78,17 +79,27 @@ pub struct Expanded {
 }
 
 thread_local! {
-    static OVERLAY: RefCell<HashMap<PathBuf, Rc<Expanded>>> = RefCell::default();
+    static OVERLAY: RefCell<HashMap<PathBuf, Arc<Expanded>>> = RefCell::default();
 }
 
 /// While this lives, `tree::read` gives the expanded text of the files.
 pub struct Overlay(());
 
 impl Overlay {
-    pub fn new(files: HashMap<PathBuf, Rc<Expanded>>) -> Overlay {
+    pub fn new(files: HashMap<PathBuf, Arc<Expanded>>) -> Overlay {
         OVERLAY.with(|overlay| *overlay.borrow_mut() = files);
         Overlay(())
     }
+}
+
+/// The files of this thread's overlay, for another's.
+pub fn overlay() -> HashMap<PathBuf, Arc<Expanded>> {
+    OVERLAY.with(|overlay| overlay.borrow().clone())
+}
+
+/// Gives this thread such files for as long as it lives.
+pub fn overlay_thread(files: HashMap<PathBuf, Arc<Expanded>>) {
+    OVERLAY.with(|overlay| *overlay.borrow_mut() = files);
 }
 
 impl Drop for Overlay {
@@ -98,7 +109,7 @@ impl Drop for Overlay {
 }
 
 /// `file` as it was expanded, by its whole path.
-pub fn overlaid(file: &Path) -> Option<Rc<Expanded>> {
+pub fn overlaid(file: &Path) -> Option<Arc<Expanded>> {
     OVERLAY.with(|overlay| overlay.borrow().get(file).cloned())
 }
 
@@ -107,7 +118,7 @@ pub fn expand(
     source: &Path,
     packages: &[CargoPackage],
     findings: &mut Vec<Finding>,
-) -> HashMap<PathBuf, Rc<Expanded>> {
+) -> HashMap<PathBuf, Arc<Expanded>> {
     let mut crates = Vec::new();
     for package in packages {
         let texts: Vec<(PathBuf, String)> = files_of(source, &package.dir)
@@ -143,7 +154,7 @@ pub fn expand(
     for (at, (_, texts)) in crates.iter().enumerate() {
         for (file, text) in texts {
             if let Some(expanded) = macros.file(at, file, text, findings) {
-                changed.insert(source.join(file), Rc::new(expanded));
+                changed.insert(source.join(file), Arc::new(expanded));
             }
         }
     }

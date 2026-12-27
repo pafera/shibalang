@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -1195,7 +1196,7 @@ pub fn run(
     source: &Path,
     packages: &[CargoPackage],
     bundled: &[PathBuf],
-    files: &mut HashMap<PathBuf, Rc<Expanded>>,
+    files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
 ) {
     if layout::stand_in(CRATE, bundled).is_none() {
@@ -1284,7 +1285,7 @@ pub fn run(
         }
         if changed {
             let (text, lines, html) = (file.text, file.lines, file.count);
-            files.insert(place, Rc::new(Expanded { text, lines, html }));
+            files.insert(place, Arc::new(Expanded { text, lines, html }));
         }
     }
 }

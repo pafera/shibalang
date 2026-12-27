@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use shiba_diag::{progress, Severity};
+use shiba_diag::{codes, progress, Severity};
 use shiba_driver::Emit;
 use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
 use shiba_span::FileId;
@@ -128,7 +128,7 @@ pub fn check(
                 // Of its own: two threads may not build one dependency's script.
                 let mut own = own.clone();
                 own.target_dir = Some(target.join(at.to_string()));
-                let mut checked = guarded(&|| check_one(dest, imported, package, &own));
+                let mut checked = guarded(&|| check_one(dest, imported, package, &own, false));
                 checked.fixes = fixes[at];
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -175,14 +175,27 @@ fn first_message(report: Report) -> Checked {
 fn fixed(root: &Path, globals: &Globals) -> Checked {
     match Context::load_at(globals.clone(), root.to_path_buf()) {
         Ok(ctx) => Checked {
-            fixes: tools::fix_import(&ctx).data["fixes"].as_u64().unwrap_or(0),
+            fixes: {
+                // The step after it checks them.
+                ctx.trusts.set(true);
+                ctx.unsized_.set(true);
+                tools::fix_import(&ctx).data["fixes"].as_u64().unwrap_or(0)
+            },
             ..Checked::default()
         },
         Err(report) => first_message(report),
     }
 }
 
-fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Globals) -> Checked {
+/// `sizes`: look for types that are too big in the check without the tests too, which else
+/// leaves that to the one with them.
+fn check_one(
+    dest: &Path,
+    imported: &Imported,
+    package: &Package,
+    globals: &Globals,
+    sizes: bool,
+) -> Checked {
     let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
         Ok(ctx) => ctx,
         Err(report) => return first_message(report),
@@ -198,11 +211,15 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
     };
     let mut all = BTreeSet::new();
     let several = programs.len() > 1;
-    let has_tests = (package.sources.iter()).any(|source| {
-        std::fs::read_to_string(dest.join(&source.out))
-            .is_ok_and(|text| shiba_driver::holds_test_code(&text))
-    });
+    let (mut has_tests, mut lacks) = (false, false);
+    for source in &package.sources {
+        let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+        has_tests |= shiba_driver::holds_test_code(&text);
+        lacks |= tools::lacks_code(&text);
+    }
     *ctx.parses.borrow_mut() = has_tests.then(shiba_driver::ParseCache::new);
+    let later = has_tests && !lacks && !sizes;
+    ctx.unsized_.set(later);
     for program in programs.iter().cloned() {
         let name = program.as_ref().map_or_else(
             || ctx.root_package().manifest.package.name.clone(),
@@ -237,6 +254,11 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
         }
         out.programs.push((name, count));
         all.extend(found);
+        // The next program has the same dependencies. Whether a type is too big is said by the
+        // bodies of all.
+        if !report.has_errors() && !ctx.wide.get() {
+            ctx.trusts.set(true);
+        }
     }
     if out.programs.iter().all(|(_, count)| count.is_err()) {
         out.failed = (out.programs.first()).and_then(|(_, count)| count.clone().err());
@@ -245,6 +267,8 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
     if !several {
         out.programs.clear();
     }
+    ctx.unsized_.set(false);
+    let mut big = false;
     if clean && has_tests {
         out.calls.clear();
         let mut known = true;
@@ -262,7 +286,13 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
             settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
             let found = problems(dest, &ctx, &report);
             known &= !found.is_empty() || !report.has_errors();
+            big |= (report.diagnostics.iter())
+                .any(|diag| diag.code == codes::E1021 || diag.code == codes::E0729);
             all.extend(found);
+        }
+        if later && big {
+            // They may be of more than the tests.
+            return check_one(dest, imported, package, globals, true);
         }
         out.in_tests = known.then_some(all.len());
     } else if clean {

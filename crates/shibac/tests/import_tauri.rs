@@ -204,3 +204,29 @@ fn commands_and_files_of_a_tauri_program() {
         "{port}"
     );
 }
+
+#[test]
+fn a_front_end_outside_is_found_from_every_thread() {
+    let mut files = vec![
+        ("rs/Cargo.toml".to_string(), "[package]\nname = \"app\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[dependencies]\ntauri = \"2\"\n".to_string()),
+        ("rs/tauri.conf.json".to_string(), "{\"build\": {\"frontendDist\": \"../dist\"}}\n".to_string()),
+        ("dist/index.html".to_string(), "<p>\n".to_string()),
+    ];
+    let mut main: String = (0..60).map(|at| format!("mod m{at};\n")).collect();
+    main.push_str("fn main() {\n    tauri::Builder::default()\n        .run(tauri::generate_context!())\n        .expect(\"run\");\n}\n");
+    files.push(("rs/src/main.rs".to_string(), main));
+    files.extend((0..60).map(|at| (format!("rs/src/m{at}.rs"), format!("pub fn f{at}() {{}}\n"))));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let dir = tree(&files);
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["import", "--no-check", "--with", "dist", "rs", "out"])
+        .output()
+        .expect("run shibac");
+    assert!(output.status.success(), "{output:?}");
+    let main = std::fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("main");
+    assert!(main.contains("index.html"), "{main}");
+}

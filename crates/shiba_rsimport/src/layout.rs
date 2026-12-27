@@ -4,7 +4,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use quote::ToTokens;
 use shiba_diag::progress;
@@ -12,12 +12,13 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
-use crate::consts::{Items, Outcome, Place};
+use crate::consts::{Items, Outcome};
 use crate::edits::Edits;
 use crate::manifest::{self, DepOut, ManifestOut};
 use crate::maud;
 use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
+use crate::pool::Pool;
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
@@ -180,7 +181,7 @@ fn declared(
     plans: &[Plan],
     packages: &[CargoPackage],
     findings: &mut Vec<Finding>,
-) -> Vec<Rc<bindings::Library>> {
+) -> Vec<Arc<bindings::Library>> {
     let mut cache = bindings::Cache::new(source, options.cargo_home.as_deref());
     for (crates, plan) in all.iter_mut().zip(plans) {
         let package = &packages[plan.cargo];
@@ -237,8 +238,8 @@ fn others(all: &mut [Crate], plans: &[Plan], packages: &[CargoPackage]) {
         all: &[Crate],
         uses: &Uses,
         above: &mut Vec<usize>,
-        done: &mut BTreeMap<usize, Option<Rc<Crate>>>,
-    ) -> Option<Rc<Crate>> {
+        done: &mut BTreeMap<usize, Option<Arc<Crate>>>,
+    ) -> Option<Arc<Crate>> {
         if let Some(known) = done.get(&at) {
             return known.clone();
         }
@@ -247,14 +248,14 @@ fn others(all: &mut [Crate], plans: &[Plan], packages: &[CargoPackage]) {
             return None;
         }
         above.push(at);
-        let others: BTreeMap<String, Rc<Crate>> = (uses[at].iter())
+        let others: BTreeMap<String, Arc<Crate>> = (uses[at].iter())
             .filter_map(|(head, of)| Some((head.clone(), give(*of, all, uses, above, done)?)))
             .collect();
         above.pop();
         let has = !all[at].bindings.is_empty() || !others.is_empty();
         let one = has.then(|| {
-            Rc::new(Crate {
-                others,
+            Arc::new(Crate {
+                others: others.into(),
                 ..all[at].clone()
             })
         });
@@ -378,10 +379,43 @@ pub fn build(
         ));
     }
 
+    let modules: usize = plans.iter().map(|plan| plan.modules.len()).sum();
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let threads = if modules < FEW {
+        0
+    } else {
+        threads.min(MOST_THREADS)
+    };
+    let (overlay, roots) = (expand::overlay(), paths::roots());
+    let make = || {
+        // What is read of a file must be the same on every thread.
+        expand::overlay_thread(overlay.clone());
+        paths::open_thread(roots.clone());
+        items(source, &project.packages, &plans).0
+    };
+    std::thread::scope(|scope| {
+        let pool = Pool::new(scope, threads, make);
+        convert(source, project, options, findings, &plans, &pool)
+    })
+}
+
+/// Fewer files than this are converted one after the other.
+const FEW: usize = 48;
+/// Each thread reads the whole project's items.
+const MOST_THREADS: usize = 8;
+
+fn convert<'env>(
+    source: &Path,
+    project: &'env Project,
+    options: &Options,
+    mut findings: Vec<Finding>,
+    plans: &'env [Plan],
+    pool: &Pool<'env, Items>,
+) -> Result<Imported, Error> {
     let profiles = manifest::profiles(&project.profiles, &mut findings);
     let tests = manifest::library_profiles(&project.profiles);
     let mut out = Imported::default();
-    let mut files = Files::new(source, &project.packages, &plans, &mut findings);
+    let mut files = Files::new(source, &project.packages, plans, &mut findings);
     let mut seen = BTreeSet::new();
     files.words = (plans.iter().flat_map(|plan| &plan.modules))
         .filter_map(|placed| tree::read(source, &placed.module.rust).ok())
@@ -395,8 +429,8 @@ pub fn build(
             table.and_then(|table| table.get("panic")?.as_str()) == Some("abort")
         });
     files.pastes = project.editions.1;
-    let (items, roots) = items(source, &project.packages, &plans);
-    files.readers(&project.packages, &plans);
+    let (items, roots) = items(source, &project.packages, plans);
+    files.readers(&project.packages, plans);
     let mut all: Vec<Crate> = (plans.iter())
         .map(|plan| {
             let package = &project.packages[plan.cargo];
@@ -407,11 +441,11 @@ pub fn build(
         source,
         options,
         &mut all,
-        &plans,
+        plans,
         &project.packages,
         files.findings,
     );
-    foreign_names(&mut all, &plans, &project.packages, files.findings);
+    foreign_names(&mut all, plans, &project.packages, files.findings);
     let modules = plans.iter().map(|plan| plan.modules.len()).sum();
     progress::step(crate::CONVERTING, "files", modules, modules);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
@@ -439,7 +473,7 @@ pub fn build(
         if seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
-        crates.asyncs.clone_from(&items.asyncs);
+        crates.asyncs = items.asyncs.clone().into();
         let any = |wanted: &dyn Fn(&str) -> bool| files.words.iter().any(|text| wanted(text));
         let deps = || project.packages.iter().flat_map(|one| &one.deps);
         // Code of the user's that is not read.
@@ -465,13 +499,13 @@ pub fn build(
         crates.compares = unread || any(&|text| text.contains("PartialEq<"));
         let in_json = crates.drops && any(&|text| text.contains("json!"));
         crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
-        crates.wires.clone_from(&items.wires);
+        crates.wires = items.wires.clone().into();
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
             .map(|(head, package)| (head.clone(), package.clone()))
             .collect();
         let names = Names {
-            crates,
+            crates: Arc::new(crates),
             items: &items,
             roots: &roots[at],
             library: (plan.modules.first())
@@ -479,7 +513,7 @@ pub fn build(
                 .and_then(|first| roots[at].get(&first.walk).copied()),
         };
         let before = files.findings.len();
-        files.modules(plan, package, &names, &mut summary);
+        files.modules((plan, package), &names, pool, &mut summary);
         // Its `main` may be another file's, brought in by a `use`.
         let is_program = !plan.library || !plan.bins.is_empty();
         if is_program
@@ -712,18 +746,12 @@ fn within(source: &Path, findings: &mut [Finding]) {
 
 /// What a package's rules know of names.
 struct Names<'a> {
-    crates: Crate,
+    crates: Arc<Crate>,
     items: &'a Items,
     /// By walk, the number of its crate root.
     roots: &'a HashMap<usize, usize>,
     /// The library's crate root.
     library: Option<usize>,
-}
-
-impl Names<'_> {
-    fn here(&self, place: &Place) -> Here<'_> {
-        Here::new(&self.items.functions, place.clone())
-    }
 }
 
 /// The constants of the whole project, and each plan's crate roots by walk.
@@ -1788,6 +1816,205 @@ fn stays(whole: &Path, root: &Path) -> bool {
     true
 }
 
+/// What converting a file needs that threads share.
+#[derive(Clone)]
+struct Look<'a> {
+    source: PathBuf,
+    pastes: bool,
+    checked: bool,
+    unwinds: bool,
+    plan: &'a Plan,
+    package: &'a CargoPackage,
+    crates: Arc<Crate>,
+    /// As in [`Names`].
+    roots: HashMap<usize, usize>,
+    library: Option<usize>,
+}
+
+/// A file after the rules that need nothing of the new project.
+struct First {
+    text: String,
+    lines: usize,
+    counts: rules::Counts,
+    findings: Vec<Finding>,
+    /// Whether its `thiserror` derives were rewritten.
+    replaced: bool,
+    /// The crate and the name of each use of one.
+    sites: Vec<(String, String)>,
+    extensions: Vec<Extension>,
+    source: Source,
+    /// `None` if the text does not lex.
+    words: Option<tree::Names>,
+    /// The crates as the module sees them, if it hides some.
+    seen: Option<Crate>,
+}
+
+/// A file whose names of files and crates are those of the new project.
+struct Edited {
+    text: String,
+    /// The line that each one was.
+    lines: Option<Vec<usize>>,
+    lexes: bool,
+}
+
+/// What the rules made of a file.
+struct Last {
+    text: String,
+    lines: Option<Vec<usize>>,
+    new: Option<Result<rules::Rewritten, &'static str>>,
+}
+
+impl Look<'_> {
+    fn expanded(&self, rust: &Path) -> Option<Arc<expand::Expanded>> {
+        expand::overlaid(&self.source.join(rust))
+    }
+
+    /// `None` when the file cannot be read.
+    fn first(&self, placed: &Placed, items: &Items) -> Option<First> {
+        items.forget();
+        let rust = &placed.module.rust;
+        let (plan, package) = (self.plan, self.package);
+        let mut counts = rules::Counts::new();
+        let mut findings = Vec::new();
+        let text = tree::read(&self.source, rust).ok()?;
+        let lines = text.lines().count();
+        let html = self.expanded(rust).map_or(0, |file| file.html);
+        rules::count(&mut counts, maud::RULE, html);
+        let (seen, unsure) = (tree::parse(&text, syn::parse_file).ok())
+            .filter(|_| package.edition >= 2018)
+            .map_or((None, Vec::new()), |file| {
+                (self.crates).seen_from(placed.walk, &placed.module.path, &file)
+            });
+        for written in crate::names::paths(text.parse().unwrap_or_default(), &[]) {
+            let head = &written.parts[0].0;
+            if unsure.contains(head) && written.parts.len() > 1 {
+                let what = format!("`{head}::` is taken for the module `{head}` of the project: if it is the crate, give the module another name in the Rust code");
+                findings.push(Finding::new(Kind::Check, rust, written.line, what));
+            }
+        }
+        let crates = seen.as_ref().unwrap_or(&self.crates);
+        let replaced = errors::replaced(&text, crates);
+        let sites = (deps::sites(&text, crates).into_iter())
+            .filter(|(package, ..)| !(replaced && package == errors::CRATE))
+            .map(|(package, item, _)| (package, item))
+            .collect();
+        let held = (!self.pastes)
+            .then(|| elses::held(&text, crates, package.edition, &mut counts))
+            .flatten();
+        let text = held.unwrap_or(text);
+        let place = (self.roots[&placed.walk], placed.module.path.clone());
+        let (differ, extended) = behaviour::find(
+            &text,
+            crates,
+            Here::new(&items.functions, place.clone()),
+            package.edition,
+        );
+        let mut sums = Vec::new();
+        if let Ok(file) = tree::parse(&text, syn::parse_file) {
+            sums = sums::find(&file, crates, self.checked);
+            if placed.module.path.is_empty() && self.unwinds {
+                let main = file.items.iter().find_map(|item| match item {
+                    syn::Item::Fn(item) if item.sig.ident == "main" => Some(&item.sig.ident),
+                    _ => None,
+                });
+                sums.extend(main.map(|name| (name.span().start().line, EXIT.to_string())));
+            }
+        }
+        for (line, what) in differ.into_iter().chain(sums) {
+            findings.push(Finding::new(Kind::Check, rust, line, what));
+        }
+        let mut extensions = Vec::new();
+        for (ty, method, own, line) in extended {
+            let text = format!("`{own}::{method}` on `{ty}`: `{ty}` has its own `{method}`, which a call by name takes");
+            extensions.push(Extension {
+                ty,
+                method,
+                finding: Finding::new(Kind::Check, rust, line, text),
+            });
+        }
+        let own = plan.dir.join(&placed.module.out);
+        let (names, mut uses) = items.links(&text, &place, crates);
+        uses.remove(&own);
+        let source = Source {
+            rust: rust.clone(),
+            out: own,
+            inlined: placed.module.inline.is_some(),
+            root: plan.modules[placed.walk].module.rust.clone(),
+            path: placed
+                .test
+                .iter()
+                .chain(&placed.module.path)
+                .cloned()
+                .collect(),
+            names,
+            uses,
+        };
+        let text = if package.edition < 2021 {
+            rules::plain_messages(&text).unwrap_or(text)
+        } else {
+            text
+        };
+        let context = tauri::context(&text, crates, &self.source, &package.dir, rust);
+        let text = context.map_or(text, |new| {
+            for (line, what) in new.findings {
+                findings.push(Finding::new(Kind::NotConverted, rust, line, what));
+            }
+            for (line, what) in new.differ {
+                findings.push(Finding::new(Kind::Check, rust, line, what));
+            }
+            new.text
+        });
+        let mut done = Outcome::default();
+        let text = items.rewrite(&text, &place, &mut done).unwrap_or(text);
+        for (rule, times) in done.counts {
+            *counts.entry(rule).or_default() += times;
+        }
+        for (line, what) in done.findings {
+            findings.push(Finding::new(Kind::NotConverted, rust, line, what));
+        }
+        Some(First {
+            words: tree::names(&text),
+            text,
+            lines,
+            counts,
+            findings,
+            replaced,
+            sites,
+            extensions,
+            source,
+            seen,
+        })
+    }
+
+    fn last(&self, placed: &Placed, edited: Edited, seen: Option<Crate>, items: &Items) -> Last {
+        let Edited { text, lines, lexes } = edited;
+        if !lexes {
+            return Last {
+                text,
+                lines,
+                new: None,
+            };
+        }
+        let crates = seen.as_ref().unwrap_or(&self.crates);
+        let place = (self.roots[&placed.walk], placed.module.path.clone());
+        let mut here = Here::new(&items.functions, place);
+        here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
+        here.test = placed.test.clone().zip(self.library);
+        here.apart = placed.test.is_some();
+        here.file = placed.module.out.display().to_string();
+        here.lines =
+            (self.expanded(&placed.module.rust)).map_or_else(Vec::new, |file| file.lines.clone());
+        if let Some(lines) = &lines {
+            let first = |line: usize| here.lines.get(line - 1).copied().unwrap_or(line);
+            here.lines = lines.iter().map(|line| first(*line)).collect();
+        }
+        here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
+        let path = module_path(self.plan, placed, self.package);
+        let new = rules::rewrite_in(&text, crates, &here, &path);
+        Last { text, lines, new }
+    }
+}
+
 impl<'a> Files<'a> {
     fn new(
         source: &'a Path,
@@ -2166,8 +2393,9 @@ impl<'a> Files<'a> {
                 // One in the root is seen in every file.
                 let root = placed.module.path.is_empty();
                 for (name, alias, _) in deps::extern_crates(file).into_iter().filter(|_| root) {
-                    if let (Some(alias), Some(package)) = (alias, crates.crates.get(&name)) {
-                        crates.crates.insert(alias, package.clone());
+                    if let (Some(alias), Some(package)) = (alias, crates.crates.get(&name).cloned())
+                    {
+                        crates.crates.insert(alias, package);
                     }
                 }
                 crates.add(file, text.parse().unwrap_or_default());
@@ -2185,23 +2413,20 @@ impl<'a> Files<'a> {
     }
 
     /// Convert the modules of `plan`, putting inlined ones into their parents.
-    fn modules(
+    fn modules<'env>(
         &mut self,
-        plan: &Plan,
-        package: &CargoPackage,
+        (plan, package): (&'env Plan, &'env CargoPackage),
         names: &Names<'_>,
+        pool: &Pool<'env, Items>,
         summary: &mut Package,
     ) {
         let mut inlined: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
         let mut texts = BTreeMap::new();
         // A child comes after its parent, so it is ready first this way.
-        for (at, placed) in plan.modules.iter().enumerate().rev() {
+        let all = self.converted(plan, package, names, pool, summary);
+        for ((at, placed), text) in plan.modules.iter().enumerate().rev().zip(all) {
             let rust = &placed.module.rust;
-            let _item = progress::item(rust.display(), 1);
-            let Some(mut text) = self.module(plan, placed, package, names, summary) else {
-                // Already reported by the walk.
-                let bytes = std::fs::read(self.source.join(rust)).unwrap_or_default();
-                self.add(plan.dir.join(&placed.module.out), bytes);
+            let Some(mut text) = text else {
                 continue;
             };
             if let Some(children) = inlined.remove(&at) {
@@ -2480,125 +2705,139 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// One module's text, rewritten. `None` when it cannot be read.
-    fn module(
+    /// The texts of the modules of `plan`, the last first; `None` for one that cannot be read.
+    /// Threads do what needs nothing but the file; what they find is put in the files' order.
+    fn converted<'env>(
         &mut self,
-        plan: &Plan,
-        placed: &Placed,
-        package: &CargoPackage,
+        plan: &'env Plan,
+        package: &'env CargoPackage,
         known: &Names<'_>,
+        pool: &Pool<'env, Items>,
         summary: &mut Package,
-    ) -> Option<String> {
+    ) -> Vec<Option<String>> {
+        // What is read of such a crate is limited, and told by the order of its uses.
+        let alone = !(known.crates.bindings.is_empty() && known.crates.others.is_empty());
+        let look = Look {
+            source: self.source.to_path_buf(),
+            pastes: self.pastes,
+            checked: self.checked,
+            unwinds: self.unwinds,
+            plan,
+            package,
+            crates: Arc::clone(&known.crates),
+            roots: known.roots.clone(),
+            library: known.library,
+        };
+        let one = look.clone();
+        let placed: Vec<&'env Placed> = plan.modules.iter().rev().collect();
+        let firsts = pool.map(placed, known.items, false, move |placed, items| {
+            one.first(placed, items)
+        });
+        let mut parts = Vec::new();
+        for (placed, first) in plan.modules.iter().rev().zip(firsts) {
+            let before = self.findings.len();
+            let part = if let Some(mut first) = first {
+                let seen = first.seen.take();
+                let edited = self.edited((plan, package), placed, first, summary);
+                Some((edited, seen))
+            } else {
+                // Already reported by the walk.
+                let rust = self.source.join(&placed.module.rust);
+                let bytes = std::fs::read(rust).unwrap_or_default();
+                self.add(plan.dir.join(&placed.module.out), bytes);
+                None
+            };
+            parts.push((placed, part, self.findings.split_off(before)));
+        }
+        let lasts = pool.map(
+            parts,
+            known.items,
+            alone,
+            move |(placed, part, found), items| {
+                let _item = progress::item(placed.module.rust.display(), 1);
+                let last = part.map(|(edited, seen)| look.last(placed, edited, seen, items));
+                (placed, last, found)
+            },
+        );
+        (lasts.into_iter())
+            .map(|(placed, last, found)| {
+                self.findings.extend(found);
+                Some(self.merge(&placed.module.rust, last?, summary))
+            })
+            .collect()
+    }
+
+    /// Take over what the rules did to `rust`.
+    fn merge(&mut self, rust: &Path, last: Last, summary: &mut Package) -> String {
+        let Last { text, lines, new } = last;
+        // Where a line was before the edits.
+        let old = |line: usize| {
+            let known = line.checked_sub(1).zip(lines.as_ref());
+            known
+                .and_then(|(at, lines)| lines.get(at))
+                .copied()
+                .unwrap_or(line)
+        };
+        match new {
+            None => text,
+            Some(Err(why)) => {
+                let why = format!("importer bug: left as it was, since {why}");
+                self.finding(rust, 0, why);
+                text
+            }
+            Some(Ok(new)) => {
+                for (rule, times) in new.counts {
+                    *summary.rules.entry(rule).or_default() += times;
+                }
+                for ((package, name), times) in new.dropped {
+                    let used = summary.crates.entry(package).or_default();
+                    *used.dropped.entry(name).or_default() += times;
+                    used.files.insert(rust.to_path_buf());
+                }
+                for (line, what) in new.findings {
+                    self.finding(rust, old(line), what);
+                }
+                for (line, what) in new.differ {
+                    self.findings
+                        .push(Finding::new(Kind::Check, rust, old(line), what));
+                }
+                new.text
+            }
+        }
+    }
+
+    /// The text of a module with its files and crates renamed.
+    fn edited(
+        &mut self,
+        (plan, package): (&Plan, &CargoPackage),
+        placed: &Placed,
+        first: First,
+        summary: &mut Package,
+    ) -> Edited {
         let rust = &placed.module.rust;
         let out = plan.dir.join(&placed.module.out);
-        let text = tree::read(self.source, rust).ok()?;
-        summary.lines += text.lines().count();
-        let html = expand::overlaid(&self.source.join(rust)).map_or(0, |file| file.html);
-        rules::count(&mut summary.rules, maud::RULE, html);
-        let (seen, unsure) = (tree::parse(&text, syn::parse_file).ok())
-            .filter(|_| package.edition >= 2018)
-            .map_or((None, Vec::new()), |file| {
-                known
-                    .crates
-                    .seen_from(placed.walk, &placed.module.path, &file)
-            });
-        for written in crate::names::paths(text.parse().unwrap_or_default(), &[]) {
-            let head = &written.parts[0].0;
-            if unsure.contains(head) && written.parts.len() > 1 {
-                let what = format!("`{head}::` is taken for the module `{head}` of the project: if it is the crate, give the module another name in the Rust code");
-                self.findings
-                    .push(Finding::new(Kind::Check, rust, written.line, what));
-            }
+        summary.lines += first.lines;
+        for (rule, times) in first.counts {
+            *summary.rules.entry(rule).or_default() += times;
         }
-        let crates = seen.as_ref().unwrap_or(&known.crates);
-        let replaced = errors::replaced(&text, crates);
-        if replaced {
+        if first.replaced {
             self.derived.insert(package.name.clone());
         }
-        for (package, item, _) in deps::sites(&text, crates) {
-            if replaced && package == errors::CRATE {
-                continue;
-            }
+        for (package, item) in first.sites {
             let used = summary.crates.entry(package).or_default();
             *used.items.entry(item).or_default() += 1;
             used.files.insert(rust.clone());
         }
-        let held = (!self.pastes)
-            .then(|| elses::held(&text, crates, package.edition, &mut summary.rules))
-            .flatten();
-        let text = held.unwrap_or(text);
-        let place = (known.roots[&placed.walk], placed.module.path.clone());
-        let (differ, extended) =
-            behaviour::find(&text, crates, known.here(&place), package.edition);
-        let mut sums = Vec::new();
-        if let Ok(file) = tree::parse(&text, syn::parse_file) {
-            sums = sums::find(&file, crates, self.checked);
-            if placed.module.path.is_empty() && self.unwinds {
-                let main = file.items.iter().find_map(|item| match item {
-                    syn::Item::Fn(item) if item.sig.ident == "main" => Some(&item.sig.ident),
-                    _ => None,
-                });
-                sums.extend(main.map(|name| (name.span().start().line, EXIT.to_string())));
-            }
-        }
-        for (line, what) in differ.into_iter().chain(sums) {
-            self.findings
-                .push(Finding::new(Kind::Check, rust, line, what));
-        }
-        for (ty, method, own, line) in extended {
-            let text = format!("`{own}::{method}` on `{ty}`: `{ty}` has its own `{method}`, which a call by name takes");
-            self.extensions.push(Extension {
-                ty,
-                method,
-                finding: Finding::new(Kind::Check, rust, line, text),
-            });
-        }
-        let own = plan.dir.join(&placed.module.out);
-        let (names, mut uses) = known.items.links(&text, &place, crates);
-        uses.remove(&own);
-        summary.sources.push(Source {
-            rust: rust.clone(),
-            out: own,
-            inlined: placed.module.inline.is_some(),
-            root: plan.modules[placed.walk].module.rust.clone(),
-            path: placed
-                .test
-                .iter()
-                .chain(&placed.module.path)
-                .cloned()
-                .collect(),
-            names,
-            uses,
-        });
-        let text = if package.edition < 2021 {
-            rules::plain_messages(&text).unwrap_or(text)
-        } else {
-            text
-        };
-        let context = tauri::context(&text, crates, self.source, &package.dir, rust);
-        let text = context.map_or(text, |new| {
-            for (line, what) in new.findings {
-                self.finding(rust, line, what);
-            }
-            for (line, what) in new.differ {
-                let found = Finding::new(Kind::Check, rust, line, what);
-                self.findings.push(found);
-            }
-            new.text
-        });
-        let mut done = Outcome::default();
-        let text = known
-            .items
-            .rewrite(&text, &place, &mut done)
-            .unwrap_or(text);
-        for (rule, times) in done.counts {
-            *summary.rules.entry(rule).or_default() += times;
-        }
-        for (line, what) in done.findings {
-            self.finding(rust, line, what);
-        }
-        let Some(names) = tree::names(&text) else {
-            return Some(text);
+        self.findings.extend(first.findings);
+        self.extensions.extend(first.extensions);
+        summary.sources.push(first.source);
+        let text = first.text;
+        let Some(names) = first.words else {
+            return Edited {
+                text,
+                lines: None,
+                lexes: false,
+            };
         };
         summary.tests += names.tests;
         for (value, line) in &names.paths {
@@ -2690,54 +2929,10 @@ impl<'a> Files<'a> {
             lines = None;
             text
         });
-        // Where a line was before the edits.
-        let old = |line: usize| {
-            let known = line.checked_sub(1).zip(lines.as_ref());
-            known
-                .and_then(|(at, lines)| lines.get(at))
-                .copied()
-                .unwrap_or(line)
-        };
-        let mut here = known.here(&place);
-        here.program &= placed.test.is_none() && !placed.module.out.ends_with("src/lib.shiba");
-        here.test = placed.test.clone().zip(known.library);
-        here.apart = placed.test.is_some();
-        here.file = placed.module.out.display().to_string();
-        here.lines = expand::overlaid(&self.source.join(rust))
-            .map_or_else(Vec::new, |file| file.lines.clone());
-        if let Some(lines) = &lines {
-            let first = |line: usize| here.lines.get(line - 1).copied().unwrap_or(line);
-            here.lines = lines.iter().map(|line| first(*line)).collect();
-        }
-        here.trial = here.apart || turns::trial(placed.walk, &placed.module.path, crates);
-        match rules::rewrite_in(&text, crates, &here, &module_path(plan, placed, package)) {
-            None => Some(text),
-            Some(Err(why)) => {
-                self.finding(
-                    rust,
-                    0,
-                    format!("importer bug: left as it was, since {why}"),
-                );
-                Some(text)
-            }
-            Some(Ok(new)) => {
-                for (rule, times) in new.counts {
-                    *summary.rules.entry(rule).or_default() += times;
-                }
-                for ((package, name), times) in new.dropped {
-                    let used = summary.crates.entry(package).or_default();
-                    *used.dropped.entry(name).or_default() += times;
-                    used.files.insert(rust.clone());
-                }
-                for (line, what) in new.findings {
-                    self.finding(rust, old(line), what);
-                }
-                for (line, what) in new.differ {
-                    self.findings
-                        .push(Finding::new(Kind::Check, rust, old(line), what));
-                }
-                Some(new.text)
-            }
+        Edited {
+            text,
+            lines,
+            lexes: true,
         }
     }
 

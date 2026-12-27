@@ -15,8 +15,8 @@ pub struct Outside {
     pub out: PathBuf,
 }
 
-#[derive(Default)]
-struct Roots {
+#[derive(Clone, Default)]
+pub struct Roots {
     source: PathBuf,
     outside: Vec<Outside>,
 }
@@ -34,6 +34,16 @@ impl Open {
         ROOTS.with(|roots| *roots.borrow_mut() = Roots { source, outside });
         Open(())
     }
+}
+
+/// The directories of this thread, for another's.
+pub fn roots() -> Roots {
+    ROOTS.with(|roots| roots.borrow().clone())
+}
+
+/// Lets this thread read `roots` for as long as it lives.
+pub fn open_thread(roots: Roots) {
+    ROOTS.with(|own| *own.borrow_mut() = roots);
 }
 
 impl Drop for Open {

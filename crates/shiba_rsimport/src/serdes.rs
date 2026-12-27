@@ -1370,7 +1370,7 @@ mod tests {
         }
         crates.beside.insert("serde".into());
         let file = syn::parse_file(rust).expect("Rust");
-        crates.wires = super::wires(&file);
+        crates.wires = super::wires(&file).into();
         crates.add(&file, rust.parse().expect("tokens"));
         let made = crate::rules::rewrite(rust, &crates);
         made.expect("Rust").expect(rust)

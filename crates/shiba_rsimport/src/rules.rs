@@ -114,23 +114,28 @@ pub fn rewrite_in(
         // The rules before it know what a lock is.
         &|text, file, edits, out| turns::rewrite(text, file, crates, here, module, edits, out),
     ];
+    let mut file = tree::parse(&text, syn::parse_file).ok()?;
+    let mut parsed = tree::parsed();
     for pass in passes {
-        let Ok(file) = tree::parse(&text, syn::parse_file) else {
-            return (!out.text.is_empty()).then_some(Err("the rewritten text is not Rust"));
-        };
         let mut edits = Edits::default();
         pass(&text, &file, &mut edits, &mut out);
-        if !edits.is_empty() {
+        let edited = !edits.is_empty();
+        if edited {
             match edits.apply(&text) {
                 Some(new) => text = new,
                 None => return Some(Err("two edits overlap")),
             }
         }
-        out.text.clone_from(&text);
+        // A pass that parses something ends the spans of `file`.
+        if edited || tree::parsed() != parsed {
+            match tree::parse(&text, syn::parse_file) {
+                Ok(new) => file = new,
+                Err(_) => return Some(Err("the rewritten text is not Rust")),
+            }
+            parsed = tree::parsed();
+        }
     }
-    if tree::parse(&out.text, syn::parse_file).is_err() {
-        return Some(Err("the rewritten text is not Rust"));
-    }
+    out.text = text;
     Some(Ok(out))
 }
 

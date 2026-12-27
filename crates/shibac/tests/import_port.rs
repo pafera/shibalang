@@ -654,3 +654,37 @@ fn a_call_is_told_by_the_crate_and_module_it_goes_to() {
         ],
     );
 }
+
+#[test]
+fn a_type_too_big_in_a_dependency_is_no_program_without_errors() {
+    let a = manifest("a", "");
+    let b = manifest("b", "[dependencies]\na = { path = \"../a\" }\n");
+    let big = "pub fn f<T>() -> usize {\n    std::mem::size_of::<[T; 2305843009213693952]>()\n}\n";
+    let calls = "fn main() {\n    println!(\"{}\", a::f::<u64>());\n}\n";
+    let tested = format!("{calls}\n#[test]\nfn t() {{}}\n");
+    let two = [
+        ("rs/b/src/bin/one.rs", "fn main() {}\n"),
+        ("rs/b/src/bin/two.rs", calls),
+    ];
+    for (own, wanted) in [
+        (
+            &[("rs/b/src/main.rs", tested.as_str())][..],
+            "| 6 | 1 | not known: ",
+        ),
+        (&two[..], "`two` not known"),
+    ] {
+        let mut files = vec![
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            ),
+            ("rs/a/Cargo.toml", a.as_str()),
+            ("rs/a/src/lib.rs", big),
+            ("rs/b/Cargo.toml", b.as_str()),
+        ];
+        files.extend(own);
+        let (_, files) = import(&tree(&files));
+        let state = section(&files["PORT.md"], "State").to_string();
+        assert!(state.contains(wanted), "{wanted}: {state}");
+    }
+}

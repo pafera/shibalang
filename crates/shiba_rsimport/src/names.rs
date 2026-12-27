@@ -9,6 +9,7 @@ use syn::visit::{self, Visit};
 
 use crate::behaviour::Asyncs;
 use crate::consts::Place;
+use crate::held::Shared;
 use crate::locks::{self, Scope};
 use crate::rules::range;
 
@@ -318,77 +319,77 @@ pub struct Crate {
     /// The package's directory as its program names it: one whose parents have names too.
     pub home: String,
     /// The name each outside crate has in the code, and its Cargo package.
-    pub crates: BTreeMap<String, String>,
+    pub crates: Shared<BTreeMap<String, String>>,
     /// The outside crates that need another name: shiba keeps theirs.
-    pub renamed: BTreeMap<String, String>,
+    pub renamed: Shared<BTreeMap<String, String>>,
     /// The project's own crates that a used shiba package's needs leave no name: their new one.
-    pub given: BTreeMap<String, String>,
+    pub given: Shared<BTreeMap<String, String>>,
     /// The source of the crates that only declare things, by the name the code uses.
-    pub bindings: BTreeMap<String, std::rc::Rc<crate::bindings::Library>>,
+    pub bindings: Shared<BTreeMap<String, std::sync::Arc<crate::bindings::Library>>>,
     /// The packages of the project that have such crates, by the name the code uses.
-    pub others: BTreeMap<String, std::rc::Rc<Crate>>,
+    pub others: Shared<BTreeMap<String, std::sync::Arc<Crate>>>,
     /// The Cargo packages that a bundled package stands in for.
-    pub standing: BTreeSet<String>,
+    pub standing: Shared<BTreeSet<String>>,
     /// Those that `std` stands in for, and a bundled package for the rest.
-    pub beside: BTreeSet<String>,
+    pub beside: Shared<BTreeSet<String>>,
     /// The functions that a `serialize_with` or `deserialize_with` of the
     /// project names.
-    pub wires: BTreeSet<String>,
+    pub wires: Shared<BTreeSet<String>>,
     /// Whether it has a `serialize` or `deserialize` that is not of `serde`.
     pub serdes: bool,
     /// The functions and methods of its own.
-    pub functions: BTreeSet<String>,
+    pub functions: Shared<BTreeSet<String>>,
     /// Those that take `self`.
-    pub methods: BTreeSet<String>,
+    pub methods: Shared<BTreeSet<String>>,
     /// The types with a `Deref`.
-    pub derefs: BTreeSet<String>,
+    pub derefs: Shared<BTreeSet<String>>,
     /// The types with each method in an `impl` of their own.
-    pub having: BTreeMap<String, BTreeSet<String>>,
+    pub having: Shared<BTreeMap<String, BTreeSet<String>>>,
     /// The types with each method of a trait.
-    pub through: BTreeMap<String, BTreeSet<String>>,
+    pub through: Shared<BTreeMap<String, BTreeSet<String>>>,
     /// Every name a path of the crate starts with, or a `use` brings in.
-    pub heads: BTreeSet<String>,
+    pub heads: Shared<BTreeSet<String>>,
     /// The types, traits, modules and aliases it defines.
-    pub defined: BTreeSet<String>,
+    pub defined: Shared<BTreeSet<String>>,
     /// The length of each constant array of a type, as `Type::NAME`; `None` if two differ.
-    pub lengths: BTreeMap<String, Option<usize>>,
+    pub lengths: Shared<BTreeMap<String, Option<usize>>>,
     /// The variants of its enums.
-    pub variants: BTreeSet<String>,
+    pub variants: Shared<BTreeSet<String>>,
     /// Where each name brought in by `use` comes from.
-    pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
+    pub imported: Shared<BTreeMap<String, BTreeSet<Vec<String>>>>,
     /// The paths of `use path::*`.
-    pub globs: BTreeSet<Vec<String>>,
+    pub globs: Shared<BTreeSet<Vec<String>>>,
     /// The words of the type or first value of each static, function, parameter
     /// and local, and of each field by `.name` (`Type.0`): one set for each declaration.
-    pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
+    pub typed: Shared<BTreeMap<String, Vec<BTreeSet<String>>>>,
     /// What each field, by `.name` or `Type.0`, and each static is.
-    pub outers: BTreeMap<String, Vec<Held>>,
+    pub outers: Shared<BTreeMap<String, Vec<Held>>>,
     /// What each function gives.
-    pub gives: BTreeMap<String, Vec<Held>>,
+    pub gives: Shared<BTreeMap<String, Vec<Held>>>,
     /// What each module holds, by its crate root and path.
-    pub levels: BTreeMap<Place, Level>,
+    pub levels: Shared<BTreeMap<Place, Level>>,
     /// The modules that are there for tests only.
-    pub trials: BTreeSet<Place>,
+    pub trials: Shared<BTreeSet<Place>>,
     /// Where the locks are that its tests take turns with.
-    pub turns: BTreeSet<String>,
+    pub turns: Shared<BTreeSet<String>>,
     /// Whether it names a lock.
     pub locks: bool,
     /// Whether a `use ..::*` is of a crate with locks of its own.
     pub starred: bool,
     /// The words of what each function returns.
-    pub returns: BTreeMap<String, Vec<BTreeSet<String>>>,
+    pub returns: Shared<BTreeMap<String, Vec<BTreeSet<String>>>>,
     /// The functions that are `async`, of the whole project.
-    pub asyncs: Asyncs,
+    pub asyncs: Shared<Asyncs>,
     /// The words of what each `type` alias stands for.
-    pub aliases: BTreeMap<String, BTreeSet<String>>,
+    pub aliases: Shared<BTreeMap<String, BTreeSet<String>>>,
     /// The last name of each type with an `impl From<S>`, and `S` as written.
-    pub froms: BTreeSet<(String, String)>,
+    pub froms: Shared<BTreeSet<(String, String)>>,
     /// The foreign functions with upper case that other files may name.
-    pub foreign: BTreeSet<String>,
+    pub foreign: Shared<BTreeSet<String>>,
     /// What else has a name with upper case: functions with a body, locals, constants.
-    pub bodies: BTreeSet<String>,
+    pub bodies: Shared<BTreeSet<String>>,
     /// Every word of the code.
-    pub words: BTreeSet<String>,
+    pub words: Shared<BTreeSet<String>>,
 }
 
 struct Lengths<'a>(&'a mut BTreeMap<String, Option<usize>>);
