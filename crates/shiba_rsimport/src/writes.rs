@@ -70,10 +70,14 @@ const PARTS: [&str; 8] = [
 ];
 
 /// Types of `std` and of common crates whose drop only frees memory, but for what is in them.
-const HARMLESS: [&str; 73] = [
+const HARMLESS: [&str; 85] = [
     "AtomicBool",
+    "AtomicI16",
     "AtomicI32",
     "AtomicI64",
+    "AtomicI8",
+    "AtomicIsize",
+    "AtomicU16",
     "AtomicU32",
     "AtomicU64",
     "AtomicU8",
@@ -83,14 +87,16 @@ const HARMLESS: [&str; 73] = [
     "BigUint",
     "BinaryHeap",
     "Bytes",
+    "CString",
     "CompactString",
     "Cow",
-    "CString",
     "Date",
     "DateTime",
     "Decimal",
     "Error",
     "FixedOffset",
+    "FxHashMap",
+    "FxHashSet",
     "HeaderMap",
     "HeaderName",
     "HeaderValue",
@@ -100,6 +106,8 @@ const HARMLESS: [&str; 73] = [
     "IpNet",
     "Ipv4Addr",
     "Ipv6Addr",
+    "LazyCell",
+    "LazyLock",
     "Local",
     "Map",
     "Method",
@@ -112,10 +120,12 @@ const HARMLESS: [&str; 73] = [
     "NonZeroU64",
     "NonZeroUsize",
     "Number",
+    "ObjectId",
     "OffsetDateTime",
     "OnceCell",
     "OnceLock",
     "OrderedFloat",
+    "Ordering",
     "OsString",
     "ParseBoolError",
     "ParseFloatError",
@@ -129,12 +139,14 @@ const HARMLESS: [&str; 73] = [
     "Result",
     "Reverse",
     "RwLock",
+    "SecretString",
     "SmallVec",
     "SmolStr",
     "SocketAddr",
     "StatusCode",
     "SystemTime",
     "TimeDelta",
+    "Tz",
     "Ulid",
     "Uri",
     "Url",
@@ -147,7 +159,7 @@ const HARMLESS: [&str; 73] = [
 ];
 
 /// What is known of a type that has no declaration here.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub enum Of {
     /// It may be any.
     Any,
@@ -178,7 +190,7 @@ pub struct Writes {
     pub parts: BTreeSet<String>,
     /// A macro, or another name for the trait, may make more of them.
     pub hidden: bool,
-    /// The project has a trait or an associated type `Value`.
+    /// The project has a trait `Value`.
     pub is_value: bool,
     /// What the operators of the project give, and whether a macro may make more of them.
     pub given: BTreeSet<String>,

@@ -398,7 +398,12 @@ pub fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) 
             if let Some(last) = path.segments.last() {
                 let name = last.ident.to_string();
                 let name = (self.0.filter(|_| name == "Self")).map_or(name, str::to_string);
+                // It has none of what it names.
+                let is_phantom = name == "PhantomData";
                 self.1.insert(name);
+                if is_phantom {
+                    return;
+                }
             }
             visit::visit_path(self, path);
         }

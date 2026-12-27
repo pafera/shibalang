@@ -77,19 +77,23 @@ const OWN: [&str; 5] = ["Drop", "Weak", "strong_count", "try_unwrap", "weak_coun
 
 /// Whether `text` may read how many owners an `Arc` has.
 fn counts(text: &str) -> bool {
-    const COUNTS: [&str; 6] = [
+    const COUNTS: [&str; 7] = [
         "Weak",
+        "downgrade",
         "make_mut",
         "strong_count",
         "try_unwrap",
         "unwrap_or_clone",
         "weak_count",
     ];
+    // `Arc::<u8>::get_mut(..)` may be on any line.
     let taking = [
         "Arc::get_mut",
         "Rc::get_mut",
         "Arc::into_inner",
         "Rc::into_inner",
+        "Arc::<",
+        "Rc::<",
     ];
     has(text, &COUNTS) || taking.iter().any(|one| text.contains(one))
 }
