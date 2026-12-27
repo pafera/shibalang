@@ -4,6 +4,10 @@
 options. This page covers what the commands share. SPEC §11.3 describes each
 command in full.
 
+## Kept test results
+
+`shibac import --run-tests` keeps the results of Rust tests that all pass, and a later import of the same sources does not run them again. Tests that depend on the time, the network or the machine need `--fresh-tests` ([design](design/importer.md#57-compare-the-tests)).
+
 ## Shared options
 
 | Option | Effect |

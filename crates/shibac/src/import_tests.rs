@@ -16,6 +16,7 @@ use shiba_pkg::physical;
 use shiba_rsimport::{Imported, Package, Source};
 
 use crate::harness::{interrupted, outlive_signals, outlive_signals_end, spawn_output, Ran};
+use crate::import_kept::{self as keep, Kept, Seen};
 use crate::port::{code, dir_name, slashed, Checked};
 
 /// The limit of a test, unless `SHIBA_TEST_TIMEOUT_SECS` gives one.
@@ -55,6 +56,8 @@ struct Program {
 }
 
 type Variables = BTreeMap<String, String>;
+/// Each name, and whether it is ignored.
+type Tests = Vec<(String, bool)>;
 
 /// How a test fails without cargo's variables, and which of them it needs, if known.
 struct Needs {
@@ -97,6 +100,7 @@ pub fn run(
     imported: &Imported,
     checked: &[Checked],
     std: Option<&Path>,
+    fresh: bool,
 ) -> Results {
     // A signal ends what runs first, then this.
     outlive_signals();
@@ -111,7 +115,41 @@ pub fn run(
                     (!dir.starts_with(source)).then_some(dir)
                 };
                 let outside: Vec<PathBuf> = imported.packages.iter().filter_map(near).collect();
-                let (copy, git) = copied(source, false, with, &outside, &at.join("src"))?;
+                let ready: Vec<bool> = (imported.packages.iter().zip(checked))
+                    .map(|(package, checked)| clean(checked) && inside(package))
+                    .collect();
+                let cache = keep::dir();
+                let key = || {
+                    cache.as_ref()?;
+                    // Never made.
+                    let to = at.join("read");
+                    let seen = Some(Seen::new(&to));
+                    let (.., seen) = walked(source, false, with, &outside, &to, seen).ok()?;
+                    keep::key(seen?, source, imported, &ready, cargo_home().as_deref())
+                };
+                let before = key();
+                let mut kept = None;
+                if let (Some(dir), Some(key)) = (&cache, &before) {
+                    if fresh {
+                        keep::forget(dir, key);
+                    } else {
+                        kept = keep::load(dir, key);
+                    }
+                }
+                // The shiba tests need the copy only for links.
+                let needed =
+                    !imported.links.is_empty() || kept.as_ref().is_none_or(Kept::needs_copy);
+                let (copy, git) = if needed {
+                    copied(source, false, with, &outside, &at.join("src"))?
+                } else {
+                    (at.join("src"), false)
+                };
+                let kept = kept.and_then(|mut kept| kept.restore(&at).then_some(kept));
+                let (copy, git) = if kept.is_none() && !needed {
+                    copied(source, false, with, &outside, &at.join("src"))?
+                } else {
+                    (copy, git)
+                };
                 let (mut above, mut bad) = (Vec::new(), Vec::new());
                 for dir in [&at, dest.parent().unwrap_or(dest)] {
                     let fits = std::env::join_paths([dir]).is_ok();
@@ -143,9 +181,31 @@ pub fn run(
                     copy,
                     git,
                     above: std::env::join_paths(above).map_err(|why| why.to_string())?,
-                    at,
+                    at: at.clone(),
+                    kept,
                 };
-                let mut results = run.compare(checked, &mut notes);
+                let (mut results, record) = run.compare(checked, &mut notes);
+                // Not if something changed meanwhile.
+                if let (Some(dir), Some(before), Some(record)) = (&cache, &before, record) {
+                    if !interrupted() && key().as_ref() == Some(before) {
+                        let _ = keep::store(dir, before, &record);
+                    }
+                }
+                results.data["kept"] = Value::Null;
+                if let Some(kept) = &run.kept {
+                    let date = keep::date(kept.made);
+                    results.lines.insert(
+                        1,
+                        format!(
+                            "- The Rust results were kept from an earlier run of the same \
+                             sources, on {date} (UTC): `--fresh-tests` runs them again."
+                        ),
+                    );
+                    results.summary.push_str(&format!(
+                        "; Rust results kept from {date} (`--fresh-tests` runs them again)"
+                    ));
+                    results.data["kept"] = date.into();
+                }
                 for (place, _) in &imported.links {
                     let at = dest.join(place);
                     if at.exists() && !at.is_symlink() {
@@ -291,6 +351,7 @@ fn again(copy: &Path, below: &BTreeSet<&Path>, to: &Path) -> Result<(), String> 
         git: false,
         files: 0,
         bytes: 0,
+        seen: None,
     };
     for (from, to) in dirs {
         // One in another is there with that.
@@ -388,19 +449,33 @@ struct Run<'a> {
     git: bool,
     /// For `CEILING`.
     above: std::ffi::OsString,
+    /// The Rust results of an earlier run, which then does not run again.
+    kept: Option<Kept>,
+}
+
+/// Whether the check found nothing wrong in a package.
+fn clean(checked: &Checked) -> bool {
+    checked.failed.is_none()
+        && checked.errors.is_empty()
+        && checked.programs.iter().all(|(_, count)| count.is_ok())
+}
+
+/// Whether it is of the project: `..` leads to a directory of `--with`.
+fn inside(package: &Package) -> bool {
+    package.rust.components().next() != Some(Component::ParentDir)
 }
 
 impl Run<'_> {
-    fn compare(&self, checked: &[Checked], notes: &mut Vec<String>) -> Results {
+    /// Also returns the Rust results, where they can be kept.
+    fn compare(&self, checked: &[Checked], notes: &mut Vec<String>) -> (Results, Option<Kept>) {
         let packages = &self.imported.packages;
         let mut ready = Vec::new();
+        // Whether all of the Rust side ran.
+        let mut whole = true;
         for (package, checked) in packages.iter().zip(checked) {
-            let clean = checked.failed.is_none()
-                && checked.errors.is_empty()
-                && checked.programs.iter().all(|(_, count)| count.is_ok());
-            // `..` leads to a directory of `--with`.
-            let inside = package.rust.components().next() != Some(Component::ParentDir);
+            let (clean, inside) = (clean(checked), inside(package));
             if package.tests > 0 && !(clean && inside) {
+                whole = false;
                 let why = if clean {
                     "is not of the project"
                 } else {
@@ -414,19 +489,31 @@ impl Run<'_> {
             ready.push(clean && inside);
         }
 
-        let mut programs = Vec::new();
+        let noted = notes.len();
+        // With the tests of each where they are kept.
+        let mut programs: Vec<(Program, Option<Tests>)> = Vec::new();
+        let kept = self.kept.iter().flat_map(|kept| &kept.programs);
+        programs.extend(kept.map(|one| {
+            let program = Program {
+                exe: PathBuf::new(),
+                root: one.root.clone(),
+                dir: PathBuf::new(),
+                env: one.variables.clone(),
+            };
+            (program, Some(one.tests.clone()))
+        }));
         let (mut built, mut unbuilt) = (BTreeSet::new(), BTreeSet::new());
         for (package, _) in packages.iter().zip(&ready).filter(|(_, ready)| **ready) {
-            if !built.insert(&package.rust) {
+            if self.kept.is_some() || !built.insert(&package.rust) {
                 continue;
             }
             let _item = progress::item(
                 format_args!("building the Rust tests of `{}`", package.name),
                 1,
             );
-            match self.build(package, notes) {
+            match self.build(package, notes, &mut whole) {
                 Ok((some, own)) => {
-                    programs.extend(some);
+                    programs.extend(some.into_iter().map(|program| (program, None)));
                     notes.extend(own.iter().map(|root| {
                         format!(
                             "`{}` has a harness of its own (`harness = false`): it was not run",
@@ -446,7 +533,8 @@ impl Run<'_> {
         }
 
         let mut cases = Vec::new();
-        for program in &programs {
+        let mut listed = Vec::new();
+        for (program, tests) in &programs {
             let of = |at: usize| {
                 let mut sources = packages[at].sources.iter();
                 sources.any(|source| source.root == program.root)
@@ -460,24 +548,32 @@ impl Run<'_> {
                 continue;
             };
             if !ready[at] {
+                whole = false;
                 continue;
             }
-            match self.list(program) {
-                Ok(tests) => cases.extend(tests.into_iter().map(|(rust, ignored)| Case {
-                    program,
-                    package: at,
-                    shiba: shiba_name(&packages[at], &program.root, &rust),
-                    rust,
-                    ran: if ignored {
-                        Outcome::Ignored
-                    } else {
-                        Outcome::Passed
-                    },
-                    new: None,
-                    clash: false,
-                    needs: None,
-                    alone: None,
-                })),
+            match tests.clone().map_or_else(|| self.list(program), Ok) {
+                Ok(tests) => cases.extend(
+                    tests
+                        .into_iter()
+                        .inspect(|one| {
+                            listed.push((program.root.clone(), one.clone()));
+                        })
+                        .map(|(rust, ignored)| Case {
+                            program,
+                            package: at,
+                            shiba: shiba_name(&packages[at], &program.root, &rust),
+                            rust,
+                            ran: if ignored {
+                                Outcome::Ignored
+                            } else {
+                                Outcome::Passed
+                            },
+                            new: None,
+                            clash: false,
+                            needs: None,
+                            alone: None,
+                        }),
+                ),
                 Err(why) => notes.push(format!(
                     "`{}` does not list its tests: {}",
                     code(&plain(&slashed(&program.root)), 200),
@@ -485,18 +581,25 @@ impl Run<'_> {
                 )),
             }
         }
-        progress::step(TESTING, "Rust tests", cases.len(), cases.len());
-        let ran = parallel(&cases, |case| {
-            if case.ran == Outcome::Ignored {
-                return Outcome::Ignored;
+        if self.kept.is_none() {
+            progress::step(TESTING, "Rust tests", cases.len(), cases.len());
+            let ran = parallel(&cases, |case| {
+                if case.ran == Outcome::Ignored {
+                    return Outcome::Ignored;
+                }
+                let _item = progress::item(format_args!("`{}`", case.rust), 1);
+                self.rust(case)
+            });
+            progress::step(TESTING, "", 0, 0);
+            for (case, ran) in cases.iter_mut().zip(ran) {
+                case.ran = ran;
             }
-            let _item = progress::item(format_args!("`{}`", case.rust), 1);
-            self.rust(case)
-        });
-        progress::step(TESTING, "", 0, 0);
-        for (case, ran) in cases.iter_mut().zip(ran) {
-            case.ran = ran;
         }
+        let passed = |case: &Case<'_>| !matches!(case.ran, Outcome::Failed(_));
+        let whole = whole && notes.len() == noted && cases.iter().all(passed);
+        let record = (self.kept.is_none() && whole)
+            .then(|| self.record(&programs, &listed))
+            .flatten();
 
         let (mut extra, mut failing) = (0, Vec::new());
         let mut variables: Vec<Variables> = Vec::new();
@@ -588,7 +691,41 @@ impl Run<'_> {
                     .to_string(),
             );
         }
-        self.results(&cases, extra, &failing, notes)
+        (self.results(&cases, extra, &failing, notes), record)
+    }
+
+    /// What to keep of the Rust side, unless a variable cannot be.
+    fn record(
+        &self,
+        programs: &[(Program, Option<Tests>)],
+        listed: &[(PathBuf, (String, bool))],
+    ) -> Option<Kept> {
+        let mut dirs = BTreeSet::new();
+        let mut all = Vec::new();
+        for (program, _) in programs {
+            let mut variables = Variables::new();
+            for (name, value) in &program.env {
+                if !passed_on(name, value) {
+                    continue;
+                }
+                if keep::secret(name, value) {
+                    return None;
+                }
+                let value = keep::portable(value, &self.at, &self.copy, self.source, &mut dirs)?;
+                variables.insert(name.clone(), value);
+            }
+            let own = listed.iter().filter(|(root, _)| *root == program.root);
+            all.push(keep::Program {
+                root: program.root.clone(),
+                tests: own.map(|(_, test)| test.clone()).collect(),
+                variables,
+            });
+        }
+        Some(Kept {
+            made: keep::now(),
+            dirs,
+            programs: all,
+        })
     }
 
     /// Run each test that failed on one side once more there, alone. Where it passed it is
@@ -801,6 +938,7 @@ impl Run<'_> {
         &self,
         package: &Package,
         notes: &mut Vec<String>,
+        whole: &mut bool,
     ) -> Result<(Vec<Program>, Vec<PathBuf>), String> {
         let dir = self.copy.join(&package.rust);
         let manifest = dir.join("Cargo.toml");
@@ -821,6 +959,7 @@ impl Run<'_> {
             text.parse().unwrap_or_default()
         };
         let home = cargo_home().unwrap_or_default();
+        let real_home = physical(&home).unwrap_or_else(|_| home.clone());
         let mut own_file = read(&home.join("config.toml"));
         let mut lines = BTreeSet::new();
         let mut far = BTreeMap::new();
@@ -918,6 +1057,12 @@ impl Run<'_> {
                 continue;
             };
             let of = message["manifest_path"].as_str().map(Path::new);
+            // A dependency that is read where it is may change unseen.
+            *whole &= of.is_none_or(|of| {
+                let homes = [&home, &real_home];
+                let cached = |home: &&PathBuf| home.is_absolute() && of.starts_with(home);
+                of.starts_with(&self.at) || homes.iter().any(cached)
+            });
             if message["profile"]["test"] != true || of != Some(&manifest) {
                 continue;
             }
@@ -1518,6 +1663,19 @@ pub fn copied(
     outside: &[PathBuf],
     to: &Path,
 ) -> Result<(PathBuf, bool), String> {
+    let done = walked(source, small, with, outside, to, None)?;
+    Ok((done.0, done.1))
+}
+
+/// [`copied`], or with `seen` the same files read and none written.
+fn walked(
+    source: &Path,
+    small: bool,
+    with: &[PathBuf],
+    outside: &[PathBuf],
+    to: &Path,
+    seen: Option<Seen>,
+) -> Result<(PathBuf, bool, Option<Seen>), String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     // One in another is read with that.
     let mut with = with.to_vec();
@@ -1567,14 +1725,15 @@ pub fn copied(
         git: source.ancestors().any(|dir| dir.join(".git").exists()),
         files: 0,
         bytes: 0,
+        seen,
     };
     for (from, to) in &whole {
-        fs::create_dir_all(to).map_err(|why| show(to, why))?;
+        room.dir(to).map_err(|why| show(to, why))?;
         duplicate(from, to, &mut linked, &mut room)?;
     }
     for file in &above {
         let new = at(file);
-        fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
+        room.parent(&new).map_err(|why| show(&new, why))?;
         let text = fs::read_to_string(file).map_err(|why| show(file, why))?;
         let dir = file.ancestors().nth(2).unwrap_or(file);
         let config = parent(file).ends_with(".cargo");
@@ -1582,7 +1741,7 @@ pub fn copied(
             .then_some(&text)
             .and_then(|text| rooted(text, dir))
             .unwrap_or(text);
-        fs::write(&new, text).map_err(|why| show(&new, why))?;
+        room.write(&new, &text).map_err(|why| show(&new, why))?;
     }
     let back = links_back(&with, &whole, &room.own)?;
     let mut links = with;
@@ -1599,8 +1758,8 @@ pub fn copied(
         }
         if let Some(real) = back.get(&dir) {
             let real = in_copy(&linked, real).unwrap_or_else(|| at(real));
-            fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
-            link(&real, &new).map_err(|why| show(&dir, why))?;
+            room.parent(&new).map_err(|why| show(&new, why))?;
+            room.link(&real, &new).map_err(|why| show(&dir, why))?;
             continue;
         }
         let holds = |inner: &Path| inner.starts_with(&dir);
@@ -1614,15 +1773,15 @@ pub fn copied(
             }
             continue;
         }
-        fs::create_dir_all(parent(&new)).map_err(|why| show(&new, why))?;
+        room.parent(&new).map_err(|why| show(&new, why))?;
         if dir.is_file() {
             room.take(&dir)?;
-            fs::copy(&dir, &new).map_err(|why| show(&dir, why))?;
+            room.file(&dir, &new).map_err(|why| show(&dir, why))?;
         } else if dir.is_dir() {
-            link(&dir, &new).map_err(|why| show(&dir, why))?;
+            room.link(&dir, &new).map_err(|why| show(&dir, why))?;
         }
     }
-    Ok((at(source), room.git))
+    Ok((at(source), room.git, room.seen))
 }
 
 /// The links in `with` that lead to what is copied, or to a directory with it or with such
@@ -1726,9 +1885,50 @@ struct Room {
     git: bool,
     files: usize,
     bytes: u64,
+    /// Where nothing is written.
+    seen: Option<Seen>,
 }
 
 impl Room {
+    fn dir(&mut self, new: &Path) -> std::io::Result<()> {
+        match &mut self.seen {
+            Some(seen) => seen.dir(new),
+            None => fs::create_dir_all(new)?,
+        }
+        Ok(())
+    }
+
+    /// Make the directory that `new` will be in.
+    fn parent(&self, new: &Path) -> std::io::Result<()> {
+        match (&self.seen, new.parent()) {
+            (None, Some(dir)) => fs::create_dir_all(dir),
+            _ => Ok(()),
+        }
+    }
+
+    fn file(&mut self, from: &Path, new: &Path) -> std::io::Result<()> {
+        match &mut self.seen {
+            Some(seen) => seen.file(from, new),
+            None => fs::copy(from, new).map(drop),
+        }
+    }
+
+    fn write(&mut self, new: &Path, text: &str) -> std::io::Result<()> {
+        match &mut self.seen {
+            Some(seen) => seen.text(text, new),
+            None => fs::write(new, text)?,
+        }
+        Ok(())
+    }
+
+    fn link(&mut self, to: &Path, new: &Path) -> std::io::Result<()> {
+        match &mut self.seen {
+            Some(seen) => seen.link(to, new),
+            None => link(to, new)?,
+        }
+        Ok(())
+    }
+
     fn take(&mut self, file: &Path) -> Result<(), String> {
         self.files += 1;
         self.bytes += fs::metadata(file).map_or(0, |about| about.len());
@@ -1780,25 +1980,25 @@ fn duplicate(
         };
         if kind.is_dir() {
             if !made() {
-                fs::create_dir_all(&new).map_err(|why| show(&new, why))?;
+                room.dir(&new).map_err(|why| show(&new, why))?;
                 duplicate(&path, &new, whole, room)?;
             }
         } else if kind.is_file() {
             if room.small || room.link.is_some() {
                 room.take(&path)?;
             }
-            fs::copy(&path, &new).map_err(|why| show(&path, why))?;
+            room.file(&path, &new).map_err(|why| show(&path, why))?;
         } else if let Some(real) = physical(&path).ok().filter(|_| kind.is_symlink()) {
             if real.starts_with(&room.own) {
                 continue;
             }
             if let Some(copy) = in_copy(whole, &real) {
-                link(&copy, &new).map_err(|why| show(&path, why))?;
+                room.link(&copy, &new).map_err(|why| show(&path, why))?;
             } else if real.is_file() {
                 room.take(&path)?;
-                fs::copy(&real, &new).map_err(|why| show(&path, why))?;
+                room.file(&real, &new).map_err(|why| show(&path, why))?;
             } else if real.is_dir() && !made() {
-                fs::create_dir_all(&new).map_err(|why| show(&new, why))?;
+                room.dir(&new).map_err(|why| show(&new, why))?;
                 // First, so a link back to it ends here.
                 whole.push((real.clone(), new.clone()));
                 let first = room.link.is_none();

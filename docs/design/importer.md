@@ -38,7 +38,7 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--run-tests] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--run-tests [--fresh-tests]] [--json]
 ```
 
 - `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` or `--run-tests` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
@@ -49,7 +49,7 @@ shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --n
 - Each package is then rewritten in shiba's idioms, in one pass of `shibac fix`. It applies only the idioms that keep behaviour (docs/spec/06-compiler.md §11.3), so a cast that may lose a value stays, and takes back a rewrite that changes what its function does. `--no-fix` skips this, which takes most of the time of an import.
 - `--no-check` skips that and the check, so `PORT.md` lists no errors.
 - `--run-macros` runs the project's own derive macros (R34), and the build scripts whose files the code includes (R48). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build. It also lets the check run the `build.shiba` of a shiba package that was there before (see below).
-- `--run-tests` runs the project's tests in Rust and in shiba and compares them (§5.7). This runs code of the project, and cargo may download what that depends on. Use it only on a project you would also build. It does not go with `--no-check`.
+- `--run-tests` runs the project's tests in Rust and in shiba and compares them (§5.7). This runs code of the project, and cargo may download what that depends on. Use it only on a project you would also build. It does not go with `--no-check`. A later import of the same sources reuses the results of the Rust tests; `--fresh-tests` runs them again (§5.7).
 - Exit codes: 0 when the import finished, even if errors remain in the new code or tests differ; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
@@ -218,6 +218,13 @@ This file is the starting point for a person or a model, so its size is capped. 
 A test may take 120 seconds, or what `SHIBA_TEST_TIMEOUT_SECS` says; then it is stopped with the processes it started (on Windows, only the test itself). What a test leaves running is ended 2 seconds after it. Of what a test prints, the first and the last megabyte are kept. A build may take an hour. On SIGINT, SIGTERM or SIGHUP the import first ends what runs and removes the temporary directory. If there is no cargo, or it cannot build a package, a line says so and the import goes on.
 
 `PORT.md` has the counts and the tests that differ: those that pass in Rust and in shiba fail, crash, time out, are missing or are ignored, with their place and the first line of the failure, those that fail only in Rust, and those that fail in shiba and that Rust does not run, for example because of `required-features`. Tests that fail on both sides are listed by name: they may hide a difference. If the project is in a git repository and a Rust test fails, `PORT.md` says that the copy has no `.git`. Ignored tests are only counted. `--json` has the same in `data.tests`, which is null without the flag.
+
+The results of the Rust tests are kept when every test program built and listed its tests, every test passed at once or is ignored, and nothing of the Rust side was left out. A later import of the same sources then builds and runs no Rust test; `PORT.md` and the summary say so with the date, `data.tests.kept` is that date (else null), and `--fresh-tests` runs them again and replaces what is kept. The shiba tests always run.
+
+- One JSON file for each key in `cache/import-tests` of shiba's home (`SHIBA_HOME`, else `~/.shiba`), readable by the user only; the newest 20 are kept. It has, for each test program, its root, its tests with their outcomes and the variables of cargo that the shiba tests get, and no source or output. A path in the temporary directory is stored relative to it.
+- The key is a hash of shibac's version, `cargo -V` and `rustc -vV` in each package's directory, the platform, the packages imported and their features, the path, mode and content of every file that the run copies, cargo's configuration in `CARGO_HOME`, and the environment variables that cargo, rustc, C compilers and build scripts commonly read (such as `CARGO*`, `RUST*`, `CC*` and `CFLAGS`) or that an `[env]` table names. `PATH` is not part of it.
+- Nothing is kept where part of what is read is not known: a directory of `--with` that is only linked, a dependency that cargo reads where it is, a shiba package that was there before, a variable that names build output (except an empty `OUT_DIR`) or that may hold a secret.
+- Tests whose results depend on the time, the network or the machine, also through other files, programs or variables, are the known limit: use `--fresh-tests` for them. Without a `Cargo.lock`, newer versions of dependencies are not seen either.
 
 ## 6. Crate table
 

@@ -304,6 +304,10 @@ pub enum Command {
         /// it, so a test may write there. The shiba tests run in `DEST` itself.
         #[arg(long = "run-tests", conflicts_with = "no_check")]
         run_tests: bool,
+        /// Run the Rust tests even where the results of an earlier run of the same
+        /// sources are kept, and replace those.
+        #[arg(long = "fresh-tests", requires = "run_tests")]
+        fresh_tests: bool,
     },
     /// Compile the package.
     Build {
@@ -709,6 +713,7 @@ pub fn run(cli: Cli) -> u8 {
             no_check,
             run_macros,
             run_tests,
+            fresh_tests,
         } => (
             "import",
             import::import(
@@ -721,6 +726,7 @@ pub fn run(cli: Cli) -> u8 {
                 !*no_check,
                 *run_macros,
                 *run_tests,
+                *fresh_tests,
             ),
         ),
         Command::Build {

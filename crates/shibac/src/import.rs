@@ -33,6 +33,7 @@ pub fn import(
     check: bool,
     macros: bool,
     tests: bool,
+    fresh: bool,
 ) -> Report {
     let (source, dest) = match places(source, dest) {
         Ok(places) => places,
@@ -119,8 +120,9 @@ pub fn import(
     if tests {
         progress::step(import_tests::TESTING, "", 0, 0);
     }
+    let with = &options.with;
     let ran =
-        tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
+        tests.then(|| import_tests::run(&source, &dest, with, &imported, &checked, std, fresh));
     if ran.is_some() {
         if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
             return Report::internal(lines(&why.text));

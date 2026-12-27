@@ -1323,6 +1323,24 @@ fn import_runs_no_script_of_a_package_it_uses() {
     assert!(code != 0 && all.contains("it ran"), "{all}");
 }
 
+/// `shibac` in `dir`, with a home of its own, where `--run-tests` keeps results.
+fn at_home(dir: &Path) -> std::process::Command {
+    let mut command = crate::shibac_cmd();
+    command
+        .current_dir(dir)
+        .env("SHIBA_HOME", dir.join(".shiba-home"));
+    command
+}
+
+/// [`shibac`] with [`at_home`].
+fn run_tests(dir: &Path, args: &[&str]) -> (i32, Value, String) {
+    let output = at_home(dir).args(args).output().expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let json = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+    let all = text + &String::from_utf8_lossy(&output.stderr);
+    (output.status.code().unwrap_or(-1), json, all)
+}
+
 /// Import with `--run-tests`: the data, `PORT.md`, and all that was printed. The source
 /// must not change.
 fn compare(dir: &TempDir, more: &[&str], env: &[(&str, &str)]) -> (Value, String, String) {
@@ -1332,8 +1350,7 @@ fn compare(dir: &TempDir, more: &[&str], env: &[(&str, &str)]) -> (Value, String
         more,
     ]
     .concat();
-    let output = crate::shibac_cmd()
-        .current_dir(dir.path())
+    let output = at_home(dir.path())
         .args(args)
         .envs(env.iter().copied())
         .output()
@@ -1720,8 +1737,10 @@ fn import_gives_the_tests_what_cargo_gives_them() {
         "--run-tests",
         "--json",
     ];
-    let (code, json, all) = shibac(dir.path(), &args);
-    assert_eq!(code, 0, "{all}");
+    let output = at_home(dir.path()).args(args).output().expect("run shibac");
+    let all = String::from_utf8_lossy(&output.stdout).into_owned();
+    let json: Value = serde_json::from_str(all.trim()).expect("JSON");
+    assert_eq!(output.status.code(), Some(0), "{all}");
     let tests = &json["data"]["tests"];
     // `shibac test` alone does not set them.
     assert_eq!(counts(tests), [3, 0, 3, 0, 0], "{all}");
@@ -1827,8 +1846,7 @@ fn import_ends_its_tests_on_a_signal() {
         );
         let dir = library(&text, &[("tmp/x", "")]);
         let tmp = dir.path().join("tmp");
-        let mut import = crate::shibac_cmd()
-            .current_dir(dir.path())
+        let mut import = at_home(dir.path())
             .args(["import", "rs", "out", "--no-fix", "--run-tests"])
             .env("TMPDIR", &tmp)
             .stdout(std::process::Stdio::null())
@@ -1968,7 +1986,7 @@ fn import_writes_through_no_link() {
         };
         let before = outside();
         let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
-        let (code, json, all) = shibac(at, &args);
+        let (code, json, all) = run_tests(at, &args);
         assert_eq!(code, 0, "{all}");
         let tests = &json["data"]["tests"];
         assert_eq!(tests["compared"], 1, "{all}");
@@ -2026,6 +2044,7 @@ fn import_runs_its_tests_in_a_private_directory() {
                 .filter_map(|(name, value)| Some((name, value?))),
         )
         .env("MODES", &modes)
+        .env("SHIBA_HOME", dir.path().join(".shiba-home"))
         .current_dir(dir.path())
         .output()
         .expect("run sh");
@@ -2190,7 +2209,7 @@ fn import_says_what_it_cannot_copy_or_hide() {
     fs::create_dir(at.join("a:b")).expect("mkdir");
     let run = |more: &[&str], out: &str| {
         let args = ["import", "rs", out, "--no-fix", "--run-tests", "--json"];
-        let (code, json, all) = shibac(at, &[&args, more].concat());
+        let (code, json, all) = run_tests(at, &[&args, more].concat());
         assert_eq!(code, 0, "{all}");
         (json["data"]["tests"].clone(), all)
     };
@@ -2339,8 +2358,10 @@ fn import_runs_no_test_on_the_project_through_a_link() {
         made.expect("create");
     }
     let args = ["import", "rs", "out", "--no-fix", "--run-tests", "--json"];
-    let (code, json, all) = shibac(dir.path(), &args);
-    assert_eq!(code, 0, "{all}");
+    let output = at_home(dir.path()).args(args).output().expect("run shibac");
+    let all = String::from_utf8_lossy(&output.stdout).into_owned();
+    let json: Value = serde_json::from_str(all.trim()).expect("JSON");
+    assert_eq!(output.status.code(), Some(0), "{all}");
     let tests = &json["data"]["tests"];
     assert_eq!(counts(tests), [3, 3, 0, 0, 0], "{all}");
     let notes = tests["notes"].to_string();
@@ -2520,4 +2541,160 @@ fn import_of_many_files_does_not_depend_on_threads() {
     assert!(of_few(&few).len() >= 20, "{few}");
     assert_eq!(of_few(&few), of_few(&many));
     assert_eq!(every_finding(&many), every_finding(&project(120).0));
+}
+
+/// The files that hold kept Rust results.
+#[cfg(unix)]
+fn stored(dir: &Path) -> Vec<std::path::PathBuf> {
+    let at = dir.join(".shiba-home/cache/import-tests");
+    let all = fs::read_dir(at).into_iter().flatten();
+    all.map(|entry| entry.expect("entry").path()).collect()
+}
+
+/// Import again with `--run-tests`, and what the `cargo` in `dir/bin` was asked.
+#[cfg(unix)]
+fn again(dir: &TempDir, more: &[&str], env: &[(&str, &str)]) -> (Value, String, String) {
+    let _ = fs::remove_dir_all(dir.path().join("out"));
+    let _ = fs::remove_file(dir.path().join("asked"));
+    let path = format!(
+        "{}:{}",
+        dir.path().join("bin").display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let env = [&[("PATH", path.as_str())], env].concat();
+    let (tests, port, _) = compare(dir, more, &env);
+    let asked = fs::read_to_string(dir.path().join("asked")).expect("cargo ran");
+    (tests, port, asked)
+}
+
+/// Put a `cargo` in `dir/bin` that notes what it is asked.
+#[cfg(unix)]
+fn noting_cargo(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v cargo"])
+        .output()
+        .expect("run sh");
+    let real = String::from_utf8(real.stdout).expect("UTF-8");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        dir.join("asked").display(),
+        real.trim()
+    );
+    let file = dir.join("bin/cargo");
+    fs::create_dir_all(dir.join("bin")).expect("mkdir");
+    fs::write(&file, text).expect("write");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// A second import of the same sources runs no Rust test, and says the same.
+#[cfg(unix)]
+#[test]
+fn import_keeps_the_results_of_the_rust_tests() {
+    use std::os::unix::fs::PermissionsExt;
+    // One passes in both, one only in Rust, one needs a variable of cargo, one a file of
+    // the copy, and one an empty `OUT_DIR`.
+    let text = "#[test]\nfn reads() {\n    \
+         assert_eq!(std::fs::read_to_string(\"data.txt\").unwrap(), \"x\");\n}\n\n\
+         #[test]\nfn differs() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n\
+         #[test]\nfn version() {\n    \
+         assert_eq!(std::env::var(\"CARGO_PKG_VERSION\").unwrap(), \"0.1.0\");\n}\n\n\
+         #[test]\nfn configured() {\n    \
+         let file = std::env::var(\"DATA\").unwrap();\n    \
+         assert_eq!(std::fs::read_to_string(file).unwrap(), \"x\");\n}\n\n\
+         #[test]\nfn built() {\n    \
+         assert!(std::path::Path::new(&std::env::var(\"OUT_DIR\").unwrap()).is_dir());\n}\n\n\
+         #[test]\n#[ignore]\nfn slow() {}\n";
+    let dir = library(
+        text,
+        &[
+            ("rs/data.txt", "x"),
+            ("rs/build.rs", "fn main() {}\n"),
+            (
+                "rs/.cargo/config.toml",
+                "[env]\nDATA = { value = \"data.txt\", relative = true }\n",
+            ),
+        ],
+    );
+    noting_cargo(dir.path());
+    let (first, port, asked) = again(&dir, &[], &[]);
+    assert!(asked.contains("test --tests"), "{asked}");
+    assert_eq!(first["kept"], Value::Null, "{port}");
+    let files = stored(dir.path());
+    assert_eq!(files.len(), 1, "{port}");
+    let mode = |path: &Path| fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode(&files[0]), 0o600);
+    assert_eq!(mode(files[0].parent().expect("parent")), 0o700);
+    let said = fs::read_to_string(&files[0]).expect("read");
+    assert!(said.contains("<tmp>/src"), "{said}");
+    assert!(!said.contains("shibac-tests-"), "{said}");
+
+    let (second, again_port, asked) = again(&dir, &[], &[]);
+    assert!(asked.lines().all(|line| line == "-V"), "{asked}");
+    let date = second["kept"].as_str().expect("a date").to_string();
+    let line = format!(
+        "- The Rust results were kept from an earlier run of the same sources, on {date} \
+         (UTC): `--fresh-tests` runs them again.\n"
+    );
+    assert!(again_port.contains(&line), "{again_port}");
+    assert_eq!(again_port.replace(&line, ""), port);
+    let mut without = second.clone();
+    without["kept"] = Value::Null;
+    assert_eq!(without, first);
+
+    // Each of these runs them again, and then they are kept again.
+    let runs = |more: &[&str], env: &[(&str, &str)]| {
+        let (tests, port, asked) = again(&dir, more, env);
+        assert!(asked.contains("test --tests"), "{asked}{port}");
+        assert_eq!(tests["kept"], Value::Null, "{port}");
+    };
+    runs(&["--fresh-tests"], &[]);
+    assert!(again(&dir, &[], &[]).0["kept"].is_string());
+    let lib = dir.path().join("rs/src/lib.rs");
+    let source = fs::read_to_string(&lib).expect("read");
+    fs::write(&lib, format!("{source}// more\n")).expect("write");
+    runs(&[], &[]);
+    runs(&[], &[("RUSTFLAGS", "--cfg more")]);
+    fs::write(
+        dir.path().join("rs/notes.txt"),
+        "a file that only a test may read",
+    )
+    .expect("write");
+    runs(&[], &[]);
+    for file in stored(dir.path()) {
+        fs::write(file, "{").expect("write");
+    }
+    runs(&[], &[]);
+}
+
+#[cfg(unix)]
+#[test]
+fn import_keeps_nothing_of_a_run_that_is_not_whole() {
+    // A test fails, or a build leaves output that a variable names.
+    for (text, build) in [
+        ("#[test]\nfn no() {\n    panic!();\n}\n", "fn main() {}\n"),
+        (
+            "#[test]\nfn yes() {}\n",
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+             std::fs::write(format!(\"{out}/made\"), \"x\").unwrap();\n}\n",
+        ),
+    ] {
+        let dir = library(text, &[("rs/build.rs", build)]);
+        noting_cargo(dir.path());
+        let (_, port, _) = again(&dir, &[], &[]);
+        assert_eq!(
+            stored(dir.path()),
+            Vec::<std::path::PathBuf>::new(),
+            "{port}"
+        );
+        let (_, _, asked) = again(&dir, &[], &[]);
+        assert!(asked.contains("test --tests"), "{asked}");
+    }
+}
+
+#[test]
+fn import_takes_fresh_tests_only_with_run_tests() {
+    let dir = library("#[test]\nfn yes() {}\n", &[]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "out", "--fresh-tests"]);
+    assert_eq!(code, 2, "{all}");
 }
