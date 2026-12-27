@@ -1,0 +1,56 @@
+// The associated type a `dyn` names is a supertrait's, and the value has another one: rustc's
+// E0271.
+use std::iter::{DoubleEndedIterator, ExactSizeIterator}
+use std::rc::Rc
+
+trait Source {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Middle: Source {}
+
+trait Last: Middle {}
+
+trait Fixed: Source<Out = u8> {}
+
+struct Plain
+
+impl Source for Plain {
+    type Out = u8
+    fn give(&self) -> u8 {
+        1
+    }
+}
+
+impl Middle for Plain {}
+
+impl Last for Plain {}
+
+impl Fixed for Plain {}
+
+fn parent() {
+    let one: Box<dyn Middle<Out = String>> = Box::new(Plain)
+//~ E0744 33:46
+    let two: Rc<dyn Last<Out = String>> = Rc::new(Plain)
+//~ E0744 35:43
+    let three: &dyn Last<Out = String> = &Plain
+//~ E0744 37:42
+    let fixed: Box<dyn Fixed<Out = String>> = Box::new(Plain)
+//~ E0744 39:47
+}
+
+fn iterators() {
+    let ends: Box<dyn DoubleEndedIterator<Item = String>> = Box::new(vec![600u16].into_iter())
+//~ E0744 44:61
+    let mut items = vec![300u16].into_iter()
+    let sized: &mut dyn ExactSizeIterator<Item = String> = &mut items
+//~ E0744 47:60
+}
+
+fn boxed<T>(value: T) -> Box<dyn Middle<Out = String>> where T: Middle + 'static {
+    Box::new(value)
+//~ E0744 52:5
+}
+
+fn main() {}
