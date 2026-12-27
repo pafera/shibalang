@@ -104,7 +104,9 @@ impl Session {
         options.json = false;
         options.diag_format = DiagFormat::Human;
         let headers = shiba_link::header_args(&options.target);
-        incremental::replay_key(global, &format!("{options:?}{headers:?}"))
+        // Another compiler may have other headers, and links otherwise.
+        let cc = std::env::var_os(shiba_link::target_cc_env(&options.target));
+        incremental::replay_key(global, &format!("{options:?}{headers:?}{cc:?}"))
     }
 
     /// A build that reads the bytes the last one read reports what it

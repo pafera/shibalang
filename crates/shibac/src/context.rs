@@ -1060,7 +1060,7 @@ fn cfg_env(target: &target_lexicon::Triple) -> &'static str {
     }
     // The ABI follows the name: `gnueabihf`.
     let env = target.environment.to_string();
-    ["msvc", "gnu", "musl", "ohos", "sim", "macabi"]
+    ["msvc", "gnu", "musl", "uclibc", "ohos", "sim", "macabi"]
         .into_iter()
         .find(|name| env.starts_with(name))
         .unwrap_or("")
