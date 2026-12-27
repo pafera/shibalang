@@ -444,6 +444,9 @@ pub enum Command {
         /// `--rust` the crate's directory.
         #[arg(long, conflicts_with = "c")]
         path: Option<PathBuf>,
+        /// Only a feature turns it on: writes `optional = true` (SPEC §12.2).
+        #[arg(long, conflicts_with_all = ["c", "rust"])]
+        optional: bool,
         /// A C library: writes `[dependencies.c]` (SPEC §8.1).
         #[arg(long)]
         c: bool,
@@ -856,6 +859,7 @@ pub fn run(cli: Cli) -> u8 {
         Command::Add {
             name,
             path,
+            optional,
             c,
             rust,
             header,
@@ -876,8 +880,8 @@ pub fn run(cli: Cli) -> u8 {
                     Report::usage("`--header` needs `--c` or `--rust`")
                 } else {
                     match path {
-                        Some(path) => commands::add(ctx, name, path),
-                        None => commands::add_named(ctx, name),
+                        Some(path) => commands::add(ctx, name, path, *optional),
+                        None => commands::add_named(ctx, name, *optional),
                     }
                 }
             }),

@@ -378,6 +378,7 @@ fn prelude_names_need_no_import() {
     let root = root_of(&package);
     let option = child(&package, root, "Option2");
     let roots = Roots {
+        off: Vec::new(),
         deps: Vec::new(),
         uses: Vec::new(),
         prelude: vec![option],

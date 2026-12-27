@@ -40,6 +40,9 @@ pub struct Roots {
     /// root for the root package), as (name, mount); a package not listed
     /// names none.
     pub uses: Vec<(DefId, Vec<(Symbol, Symbol)>)>,
+    /// The optional dependencies of each package that are off, keyed as `uses`,
+    /// each with what turns it on.
+    pub off: Vec<(DefId, Vec<(Symbol, String)>)>,
     /// Names visible in every module, which the driver fills from `std`.
     pub prelude: Vec<DefId>,
     /// The layout the package was collected with; std bodies fill its

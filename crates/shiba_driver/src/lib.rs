@@ -903,6 +903,28 @@ fn dep_uses(
     uses
 }
 
+/// What turns on each optional dependency of a package that is off.
+type OffDeps = std::collections::BTreeMap<String, String>;
+
+/// The optional dependencies that are off, by the top module of their package.
+fn dep_off(
+    uses: &[(DefId, Vec<(ast::Symbol, ast::Symbol)>)],
+    deps: &[(ast::Symbol, DefId)],
+    off: &std::collections::BTreeMap<String, OffDeps>,
+) -> Vec<(DefId, Vec<(ast::Symbol, String)>)> {
+    let names = |names: &OffDeps| {
+        let names = names.iter();
+        (names.map(|(name, note)| (ast::Symbol::intern(name), note.clone()))).collect()
+    };
+    let mut found: Vec<_> = (deps.iter())
+        .filter_map(|(mount, id)| Some((*id, names(off.get(mount.as_str())?))))
+        .collect();
+    // `uses` has the root last.
+    let root = uses.last().map(|(root, _)| *root);
+    found.extend(root.zip(off.get("").map(names)));
+    found
+}
+
 fn prelude_roots(package: &Package, files: &[(ModulePath, ast::File)]) -> Vec<DefId> {
     let Some((root, _)) = package
         .iter_defs()
@@ -2918,8 +2940,10 @@ impl Session {
         };
         let roots_of = |package: &Package, layout: Option<Arc<StdLayout>>| {
             let deps = dep_roots(package, pkg);
+            let uses = dep_uses(package, pkg, &deps);
             Roots {
-                uses: dep_uses(package, pkg, &deps),
+                off: dep_off(&uses, &deps, &self.options.config.off_deps),
+                uses,
                 deps,
                 prelude: prelude_roots(package, &files),
                 layout,
@@ -4401,6 +4425,7 @@ impl Session {
         config.in_std = in_std(module);
         config.test &= self.under_test(module);
         config.dep_features.clear();
+        config.off_deps.clear();
         if let Some(features) = self.dependency(module) {
             config.features.clone_from(features);
         }

@@ -1166,7 +1166,7 @@ fn path_from_root(root: &Path, dir: &Path) -> String {
 }
 
 /// `shibac add <name> --path <dir>`.
-pub fn add(ctx: &Context, name: &str, path: &Path) -> Report {
+pub fn add(ctx: &Context, name: &str, path: &Path, optional: bool) -> Report {
     let (dir, shown) = add_path(ctx, path);
     let Some(found) = crate::tools::manifest_name(&dir) else {
         return Report::usage(format!(
@@ -1181,7 +1181,7 @@ pub fn add(ctx: &Context, name: &str, path: &Path) -> Report {
         ));
     }
     edit_manifest(ctx, |text| {
-        let (text, added) = shiba_pkg::add_path_dependency(text, name, &shown)?;
+        let (text, added) = shiba_pkg::add_path_dependency(text, name, &shown, optional)?;
         let verb = match added {
             shiba_pkg::Added::New => "added",
             shiba_pkg::Added::Replaced => "updated",
@@ -1211,11 +1211,11 @@ pub fn bundled_dir(globals: &Globals) -> Vec<PathBuf> {
 
 /// `shibac add <name>` with no `--path`: a package the install bundles, else
 /// a registry package at its latest version.
-pub fn add_named(ctx: &Context, name: &str) -> Report {
+pub fn add_named(ctx: &Context, name: &str, optional: bool) -> Report {
     for dir in bundled_dir(&ctx.globals) {
         let path = dir.join(name);
         if path.join(MANIFEST).is_file() {
-            return add(ctx, name, &path);
+            return add(ctx, name, &path, optional);
         }
     }
     let found = match shiba_pkg::registry::find(None) {
@@ -1243,7 +1243,7 @@ pub fn add_named(ctx: &Context, name: &str) -> Report {
     };
     let req = latest.to_string();
     edit_manifest(ctx, |text| {
-        let (text, added) = shiba_pkg::add_registry_dependency(text, name, &req)?;
+        let (text, added) = shiba_pkg::add_registry_dependency(text, name, &req, optional)?;
         let verb = match added {
             shiba_pkg::Added::New => "added",
             shiba_pkg::Added::Replaced => "updated",
