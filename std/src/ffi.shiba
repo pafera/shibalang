@@ -27,23 +27,28 @@ extern "c" {
 /// The C `int` type.
 pub type CInt = i32
 
-/// The C `char` type.
+/// The C `char` type: signed on macOS, Windows and wasm32, and on x86; unsigned elsewhere.
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "i686"))))]
+pub type CChar = u8
+
+/// The C `char` type: signed on macOS, Windows and wasm32, and on x86; unsigned elsewhere.
+#[cfg(not(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "i686")))))]
 pub type CChar = i8
 
-/// The C `long` type: 32 bits on Windows, 64 elsewhere.
-#[cfg(target_os = "windows")]
+/// The C `long` type: 32 bits on Windows and wasm32, 64 elsewhere.
+#[cfg(any(target_os = "windows", target_pointer_width = "32"))]
 pub type CLong = i32
 
-/// The C `long` type: 32 bits on Windows, 64 elsewhere.
-#[cfg(not(target_os = "windows"))]
+/// The C `long` type: 32 bits on Windows and wasm32, 64 elsewhere.
+#[cfg(not(any(target_os = "windows", target_pointer_width = "32")))]
 pub type CLong = i64
 
-/// The C `unsigned long` type: 32 bits on Windows, 64 elsewhere.
-#[cfg(target_os = "windows")]
+/// The C `unsigned long` type: 32 bits on Windows and wasm32, 64 elsewhere.
+#[cfg(any(target_os = "windows", target_pointer_width = "32"))]
 pub type CULong = u32
 
-/// The C `unsigned long` type: 32 bits on Windows, 64 elsewhere.
-#[cfg(not(target_os = "windows"))]
+/// The C `unsigned long` type: 32 bits on Windows and wasm32, 64 elsewhere.
+#[cfg(not(any(target_os = "windows", target_pointer_width = "32")))]
 pub type CULong = u64
 
 /// The C `double` type.

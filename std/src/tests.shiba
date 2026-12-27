@@ -4475,7 +4475,7 @@ fn a_child_cannot_use_a_handle_the_parent_has_open() {
 
 #[test]
 fn the_long_of_c_has_the_size_of_the_system() {
-    let bytes = if cfg(target_os = "windows") {
+    let bytes = if cfg(any(target_os = "windows", target_pointer_width = "32")) {
         4
     } else {
         8

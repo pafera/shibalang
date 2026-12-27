@@ -181,6 +181,152 @@ fn a_long_has_the_size_of_the_target() {
     }
 }
 
+/// Each system, and processors where `char` or `long` differs.
+const TARGETS: [&str; 7] = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "riscv64-linux-gnu",
+    "armv7-unknown-linux-gnueabihf",
+    "aarch64-apple-darwin",
+    "wasm32-wasip1",
+];
+
+/// The variable that names the C compiler for `target`.
+fn target_variable(target: &str) -> String {
+    let triple = target.parse().expect("a triple");
+    shiba_link::target_cc_env(&triple)
+}
+
+/// Clang reads a header as the target's compiler would, whatever this machine is.
+#[test]
+fn a_header_is_read_for_the_target() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    fs::write(
+        dir.join("c/v.h"),
+        "#include <stddef.h>\n#include <stdint.h>\n\
+         #if defined(_WIN32)\nint on_windows(void);\n#elif defined(__APPLE__)\nint on_macos(void);\n\
+         #elif defined(__wasm__)\nint on_wasi(void);\n#else\nint on_linux(void);\n#endif\n\
+         enum Kind { KIND_A, KIND_B = 7 };\n\
+         typedef struct { long l; unsigned long u; wchar_t w; char c; signed char s; size_t n; \
+         int64_t i; enum Kind k; } T;\n\
+         struct Bits { unsigned a : 3; int b; };\nstruct Wide { long double x; };\n\
+         long double wide(long double x);\nchar one(void);\n",
+    )
+    .expect("header");
+    let main = "import c \"v.h\" as v\n\n\
+        #[cfg(windows)]\nfn here() -> i32 {\n    unsafe { v::on_windows() }\n}\n\n\
+        #[cfg(target_os = \"macos\")]\nfn here() -> i32 {\n    unsafe { v::on_macos() }\n}\n\n\
+        #[cfg(target_os = \"linux\")]\nfn here() -> i32 {\n    unsafe { v::on_linux() }\n}\n\n\
+        #[cfg(target_os = \"wasi\")]\nfn here() -> i32 {\n    unsafe { v::on_wasi() }\n}\n\n\
+        fn main() {\n    let one: std::ffi::CChar = unsafe { v::one() }\n    \
+        let zero: v::T = unsafe { std::mem::zeroed() }\n    let long: std::ffi::CLong = zero.l\n    \
+        let more: std::ffi::CULong = zero.u\n    println(\"{one} {long} {more} {}\", here())\n}\n";
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    for target in TARGETS {
+        let output = crate::shibac_cmd()
+            .current_dir(&dir)
+            .args(["check", "--no-daemon", "--target", target])
+            .env("SHIBA_HOME", tmp.path().join("home"))
+            .env_remove("WASI_SDK_PATH")
+            .env_remove(target_variable(target))
+            .output()
+            .expect("run shibac");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target}: {errors}");
+        let out = dir.join("target/shiba");
+        let triple: target_lexicon::Triple = target.parse().expect("a triple");
+        let made = if shiba_link::is_host(&triple) {
+            out.join("debug/cimport")
+        } else {
+            out.join(triple.to_string()).join("debug/cimport")
+        };
+        let text: String = (fs::read_dir(made).expect("the bindings"))
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.extension().is_some_and(|end| end == "shiba"))
+            .map(|path| fs::read_to_string(path).expect("a module"))
+            .collect();
+        let (long, wide, char, size) = match target {
+            "x86_64-pc-windows-msvc" => ("32", "u16", "i8", "u64"),
+            "aarch64-unknown-linux-gnu" => ("64", "u32", "u8", "u64"),
+            "riscv64-linux-gnu" => ("64", "i32", "u8", "u64"),
+            "armv7-unknown-linux-gnueabihf" => ("32", "u32", "u8", "u32"),
+            "wasm32-wasip1" => ("32", "i32", "i8", "u32"),
+            _ => ("64", "i32", "i8", "u64"),
+        };
+        let fields = format!(
+            "    pub l: i{long}\n    pub u: u{long}\n    pub w: {wide}\n    pub c: {char}\n    \
+             pub s: i8\n    pub n: {size}\n    pub i: i64\n    pub k: Kind\n"
+        );
+        assert!(text.contains(&fields), "{target}: {text}");
+        assert!(text.contains(&format!("fn one() -> {char}")), "{text}");
+        // An enum of `int`'s range has its size everywhere.
+        assert!(text.contains("pub type Kind = i32"), "{target}: {text}");
+        for skipped in ["Bits", "Wide", "wide"] {
+            assert!(
+                text.contains(&format!("// Skipped `{skipped}`")),
+                "{target}: {text}"
+            );
+        }
+    }
+}
+
+/// This system's `<string.h>` is not the target's: where it is not named, the error says how.
+#[test]
+fn a_header_of_the_target_is_named_or_missing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    fs::write(
+        dir.join("c/v.h"),
+        "#include <string.h>\nint only_there(void);\n",
+    )
+    .expect("header");
+    let main = "import c \"v.h\" as v\n\nfn main() {\n    println(\"{}\", unsafe { v::only_there() })\n}\n";
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    let target = if cfg!(windows) {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "x86_64-pc-windows-msvc"
+    };
+    let var = &target_variable(target);
+    let check = |cc: Option<String>| {
+        let mut command = crate::shibac_cmd();
+        command
+            .current_dir(&dir)
+            .args(["check", "--no-daemon", "--target", target]);
+        match cc {
+            Some(cc) => command.env(var, cc),
+            None => command.env_remove(var),
+        };
+        let output = command.output().expect("run shibac");
+        let text = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
+        (output.status.success(), text)
+    };
+    let (ok, text) = check(None);
+    let told = ["E1016", "'string.h' file not found", target, var];
+    assert!(!ok && told.iter().all(|part| text.contains(part)), "{text}");
+    // The compiler that it names is never run.
+    let there = tmp.path().join("there");
+    fs::create_dir_all(&there).expect("mkdir");
+    fs::write(there.join("string.h"), "int there(void);\n").expect("string.h");
+    let named = there.display().to_string().replace('\\', "/");
+    if !named.contains(' ') {
+        for cc in [
+            format!("no-such-cc -isystem {named} -DX"),
+            format!("no-such-cc -I{named}"),
+        ] {
+            let (ok, text) = check(Some(cc));
+            assert!(ok, "{text}");
+        }
+    }
+    let (ok, text) = check(None);
+    assert!(!ok, "a check without it gave an old answer: {text}");
+}
+
 /// The sources of a C dependency compile at once, not one by one.
 #[test]
 fn c_sources_compile_in_parallel() {

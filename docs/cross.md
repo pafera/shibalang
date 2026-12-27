@@ -25,6 +25,23 @@ The program is written to `target/shiba/x86_64-apple-darwin/release/`.
 
 Keep `SHIBA_CC_X86_64_APPLE_DARWIN` set if a package contains C code. Without it the build stops with `E1014`.
 
+## Check only
+
+To find errors in code for another platform, you need neither a compiler for it nor `target add`:
+
+```sh
+shibac check --target x86_64-pc-windows-msvc
+```
+
+This works on every system and for every target, Windows included. If a C header that you import includes a system header such as `<string.h>`, name the directory with the target's headers. Without it the check stops with `E1016`:
+
+```sh
+export SHIBA_CC_X86_64_UNKNOWN_LINUX_GNU="clang --sysroot=/path/to/sysroot"
+export SHIBA_CC_X86_64_PC_WINDOWS_MSVC="clang -isystem /path/to/ucrt"
+```
+
+A check reads only the directories from these variables, relative to the folder you run it in. A build also asks that compiler where its headers are. `<stdint.h>`, `<stddef.h>`, `<limits.h>` and a few others need no directory.
+
 ## Packages that use OpenSSL
 
 A package such as `tls` needs OpenSSL for the target. This script builds a static copy:
@@ -48,4 +65,4 @@ arch -x86_64 target/shiba/x86_64-apple-darwin/release/<name>  # runs it, if Rose
 ## Other targets
 
 - **Linux:** the steps are the same with a Linux C compiler. `openssl-static.sh` accepts Linux targets, but building them from a Mac is not tested.
-- **Windows:** programs for Windows must be built on Windows. See [windows.md](windows.md).
+- **Windows:** programs for Windows must be built on Windows, but every system can check them. See [windows.md](windows.md).

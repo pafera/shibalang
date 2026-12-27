@@ -103,7 +103,8 @@ impl Session {
         let mut options = self.options.clone();
         options.json = false;
         options.diag_format = DiagFormat::Human;
-        incremental::replay_key(global, &format!("{options:?}"))
+        let headers = shiba_link::header_args(&options.target);
+        incremental::replay_key(global, &format!("{options:?}{headers:?}"))
     }
 
     /// A build that reads the bytes the last one read reports what it

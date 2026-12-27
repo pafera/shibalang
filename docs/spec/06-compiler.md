@@ -157,7 +157,7 @@ A package is named by its own name (`shibac api http::v2`). It is a dependency o
 
 - Tested in CI: `x86_64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `wasm32-wasip1`.
 - Not tested in CI: `aarch64-linux-gnu`, `x86_64-apple-darwin`, `x86_64-linux-musl`, `aarch64-linux-musl`, `riscv64-linux-gnu`, `aarch64-android`, `aarch64-ios`.
-- `x86_64-pc-windows-msvc` is built on an x86_64 Windows host. Any other Windows target, and building for Windows from another system, is `E1017`. `docs/windows.md` lists what does not work there.
+- `x86_64-pc-windows-msvc` is built on an x86_64 Windows host. Any other Windows target, and building for Windows from another system, is `E1017`; `shibac check --target x86_64-pc-windows-msvc` works on every host. `docs/windows.md` lists what does not work there.
 - On Unix a program that starts with a closed standard descriptor gets `/dev/null` there, as in Rust, so that no file it opens takes that number. A library does not do this: the descriptors are its host's.
 
 **Cross-compiling** needs a C cross compiler for the target that is already installed, and one `shibac target add <triple>`. Nothing is downloaded.
@@ -165,6 +165,7 @@ A package is named by its own name (`shibac api http::v2`). It is a dependency o
 - The compiler is `<triple>-cc` on `PATH`, or the one `SHIBA_CC_<TRIPLE>` names with its arguments. `SHIBA_CC_X86_64_APPLE_DARWIN="cc -arch x86_64"` cross-builds between macOS architectures.
 - `target add` builds the runtime archive `libshiba_rt.a` into `~/.shiba/targets/<triple>/` (or `$SHIBA_HOME/targets`), and records the triple in `~/.shiba/targets.toml`.
 - `--target <triple>` compiles for that triple and links with that archive and compiler. A triple with no installed runtime is a link error that names the command to run.
+- `shibac check --target <triple>` needs no compiler and no runtime for the target. `import c` reads a header as the target's compiler would: its macros, and the sizes of `long`, `wchar_t` and `char`. clang has `<stdint.h>`, `<stddef.h>` and the like for every target. For others, `SHIBA_CC_<TRIPLE>` names where they are (`--sysroot`, `-isysroot`, `-isystem`, `-I`); the rest of it is not read and the compiler is not run. A build does run it, and also takes the directories that it says it searches. A header that is not found is `E1016`.
 - The archive records a hash of the runtime sources in `runtime.hash`. An archive whose hash differs from the compiler's is ignored.
 - The output goes to `target/shiba/<triple>/<profile>/`, so it never overwrites the host build in `target/shiba/<profile>/`.
 

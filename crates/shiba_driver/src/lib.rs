@@ -2800,17 +2800,16 @@ impl Session {
         // SPEC §11.5, docs/windows.md: the runtime builds for `x86_64-pc-windows-msvc`
         // on a Windows host only (no cross runtime yet), so any other
         // `*-windows-*` target stops here instead of reaching the linker with
-        // an archive it cannot use.
+        // an archive it cannot use. A check needs none.
         if self.options.target.operating_system == OperatingSystem::Windows
-            && !(shiba_link::is_host(&self.options.target)
-                && self.options.target.architecture == target_lexicon::Architecture::X86_64
-                && self.options.target.environment == target_lexicon::Environment::Msvc)
+            && !((self.only_checks() || shiba_link::is_host(&self.options.target))
+                && self.options.target.to_string() == "x86_64-pc-windows-msvc")
         {
             self.sink.emit(Diagnostic::error(
                 codes::E1017,
                 Span::dummy(),
                 format!(
-                    "`{}` is not supported yet: the runtime builds for `x86_64-pc-windows-msvc` on a Windows host only",
+                    "`{}` is not supported yet: programs for Windows are built for `x86_64-pc-windows-msvc`, on a Windows host only; `shibac check` accepts that target on any host",
                     self.options.target
                 ),
             ));
@@ -3695,6 +3694,11 @@ impl Session {
             }
         }
         Ok(artifacts)
+    }
+
+    /// Whether it makes no code, and so needs nothing of the target's.
+    fn only_checks(&self) -> bool {
+        matches!(self.options.emit, Emit::Check | Emit::Ast | Emit::Sir)
     }
 
     /// Whether this build links, and so compiles its C dependencies.

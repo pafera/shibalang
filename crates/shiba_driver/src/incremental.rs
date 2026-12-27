@@ -193,10 +193,11 @@ pub struct Bindings {
 
 impl Bindings {
     #[must_use]
-    pub fn key(header: &Path, includes: &[PathBuf]) -> Key {
+    pub fn key(header: &Path, includes: &[PathBuf], target: &[String]) -> Key {
         let mut hasher = KeyHash::new();
         compiler(&mut hasher);
         field(&mut hasher, header.as_os_str().as_encoded_bytes());
+        field(&mut hasher, target.join("\0").as_bytes());
         for dir in includes {
             field(&mut hasher, dir.as_os_str().as_encoded_bytes());
         }
@@ -3791,7 +3792,7 @@ fn main() {
         let header = dir.path().join("v.h");
         let record = dir.path().join("v.json");
         fs::write(&header, "long v(void);\n").expect("header");
-        let key = Bindings::key(&header, &[]);
+        let key = Bindings::key(&header, &[], &[]);
         Bindings::store(
             &record,
             key,
@@ -3804,7 +3805,7 @@ fn main() {
         let kept = Bindings::load(&record, key, &hash).expect("kept");
         assert_eq!(kept.source, "source");
         // Another include path is another key.
-        let other = Bindings::key(&header, &[dir.path().to_path_buf()]);
+        let other = Bindings::key(&header, &[dir.path().to_path_buf()], &[]);
         assert!(Bindings::load(&record, other, &hash).is_none());
         fs::write(&header, "long w(void);\n").expect("edit");
         assert!(Bindings::load(&record, key, &hash).is_none());

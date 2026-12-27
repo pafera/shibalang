@@ -119,18 +119,18 @@ fn load_clang() -> Result<(), Failure> {
 }
 
 /// Generate the bindings of `header`, searching `includes` for its own
-/// includes. clang reads it for this system; `windows` is whether the build is for Windows.
+/// includes. `target` is what tells clang the system it is for: nothing for this one.
 pub fn generate(
     header: &Path,
     includes: &[PathBuf],
     lang: Lang,
-    windows: bool,
+    target: &[String],
 ) -> Result<Generated, Failure> {
     load_clang()?;
-    let unit = TranslationUnit::parse(header, includes, lang)?;
+    let unit = TranslationUnit::parse(header, includes, lang, target)?;
     unit.check_diagnostics()?;
     let inputs = unit.inclusions();
-    let mut generated = Generator::new(&unit, lang, windows).run()?;
+    let mut generated = Generator::new(&unit, lang).run()?;
     generated.inputs = inputs;
     Ok(generated)
 }
@@ -210,7 +210,12 @@ struct TranslationUnit {
 }
 
 impl TranslationUnit {
-    fn parse(header: &Path, includes: &[PathBuf], lang: Lang) -> Result<TranslationUnit, Failure> {
+    fn parse(
+        header: &Path,
+        includes: &[PathBuf],
+        lang: Lang,
+        target: &[String],
+    ) -> Result<TranslationUnit, Failure> {
         let path = c_string(&header.to_string_lossy());
         let mut args = vec![
             c_string("-x"),
@@ -220,6 +225,7 @@ impl TranslationUnit {
         for dir in includes {
             args.push(c_string(&format!("-I{}", dir.display())));
         }
+        args.extend(target.iter().map(|arg| c_string(arg)));
         if let Some(dir) = resource_dir() {
             args.push(c_string("-resource-dir"));
             args.push(c_string(&dir.to_string_lossy()));
@@ -331,7 +337,6 @@ struct Macro {
 struct Generator<'a> {
     unit: &'a TranslationUnit,
     lang: Lang,
-    windows: bool,
     renamer: Renamer,
     functions: Vec<Function>,
     classes: Vec<Class>,
@@ -354,11 +359,10 @@ struct Generator<'a> {
 }
 
 impl<'a> Generator<'a> {
-    fn new(unit: &'a TranslationUnit, lang: Lang, windows: bool) -> Generator<'a> {
+    fn new(unit: &'a TranslationUnit, lang: Lang) -> Generator<'a> {
         Generator {
             unit,
             lang,
-            windows,
             renamer: Renamer::new(),
             functions: Vec::new(),
             classes: Vec::new(),
@@ -1118,9 +1122,9 @@ impl<'a> Generator<'a> {
             CXType_UShort => Some("u16"),
             CXType_Int => Some("i32"),
             CXType_UInt => Some("u32"),
-            // 32 bits on Windows. clang of another system has 64, and its `size_t` is one.
-            CXType_Long if self.windows && cx::size_of(canonical) == 4 => Some("i32"),
-            CXType_ULong if self.windows && cx::size_of(canonical) == 4 => Some("u32"),
+            // 32 bits on Windows and wasm32.
+            CXType_Long if cx::size_of(canonical) == 4 => Some("i32"),
+            CXType_ULong if cx::size_of(canonical) == 4 => Some("u32"),
             CXType_Long | CXType_LongLong => Some("i64"),
             CXType_ULong | CXType_ULongLong => Some("u64"),
             CXType_Float => Some("f32"),
@@ -1287,7 +1291,7 @@ mod tests {
             "#include <stddef.h>\nsize_t shiba_len(const char *s);\n",
         )
         .unwrap();
-        let generated = generate(&header, &[], Lang::C, false);
+        let generated = generate(&header, &[], Lang::C, &[]);
         let _ = std::fs::remove_dir_all(&dir);
         if let Err(failure) = generated {
             assert!(!failure.message.contains("stddef.h"), "{failure}");
@@ -1297,7 +1301,7 @@ mod tests {
     #[test]
     fn a_missing_header_is_a_failure() {
         let dir = std::env::temp_dir();
-        let failure = generate(&dir.join("no_such_header_xyz.h"), &[], Lang::C, false)
+        let failure = generate(&dir.join("no_such_header_xyz.h"), &[], Lang::C, &[])
             .expect_err("a missing header");
         assert!(failure.message.contains("could not be parsed"), "{failure}");
     }
