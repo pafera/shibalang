@@ -827,11 +827,24 @@ fn fit(line: String, eta: Option<String>, width: usize) -> String {
     let room = width.saturating_sub(1);
     let tail_len = tail.chars().count();
     if tail_len > room {
-        return line.chars().take(room).collect();
+        return cut(&line, room);
     }
-    let mut text: String = line.chars().take(room - tail_len).collect();
+    let mut text = cut(&line, room - tail_len);
     text.push_str(&tail);
     text
+}
+
+/// What of `line` surely fits in `room` columns: a character beyond ASCII may take two.
+fn cut(line: &str, room: usize) -> String {
+    let mut left = room;
+    line.chars()
+        .take_while(|ch| {
+            let wide = if ch.is_ascii() { 1 } else { 2 };
+            let fits = left >= wide;
+            left = left.saturating_sub(wide);
+            fits
+        })
+        .collect()
 }
 
 /// The share of the bar done: the passes before `slot`, and the running
@@ -1056,6 +1069,7 @@ mod tests {
         assert_eq!(text.chars().count(), 39);
         assert!(text.ends_with(" eta ~1m05s"), "{text}");
         assert_eq!(fit("abc".into(), None, 0), "abc");
+        assert_eq!(fit("a\u{6f22}\u{5b57}b".into(), None, 5), "a\u{6f22}");
         assert_eq!(fit("abc".into(), Some("~3s".into()), 0), "abc eta ~3s");
     }
 }

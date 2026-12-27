@@ -523,7 +523,7 @@ fn summary(
     }
     if errors > 0 {
         next.push(format!(
-            "fix {}: `shibac check` shows them",
+            "fix {}: `shibac check --error-limit 0` in a package's directory shows them",
             many(errors, "error")
         ));
     }
