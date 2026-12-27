@@ -37,6 +37,10 @@ pub struct Config {
     /// The features of each dependency that has any, by its name in the build.
     /// A file's own configuration has its package's in `features`, and none here.
     pub dep_features: BTreeMap<String, Vec<String>>,
+    /// The optional dependencies that are off, by the name of their package in
+    /// the build (empty for the root), each with what turns it on. None in a
+    /// file's own configuration.
+    pub off_deps: BTreeMap<String, BTreeMap<String, String>>,
     /// Whether the file being filtered belongs to `std`, whose items alone
     /// may carry `#[may_dangle]` and `#[not_prelude]`.
     pub in_std: bool,
@@ -65,6 +69,7 @@ impl Default for Config {
             target_pointer_width: usize::BITS.to_string(),
             features: Vec::new(),
             dep_features: BTreeMap::new(),
+            off_deps: BTreeMap::new(),
             in_std: false,
         }
     }

@@ -1821,3 +1821,56 @@ fn status_and_stop_name_a_wedged_daemon() {
         assert!(run.text().contains(&format!("pid {pid}")), "{}", run.text());
     }
 }
+
+/// Features that turn an optional dependency on and off, by the command line and by the
+/// manifest, are seen by a daemon that keeps the last build.
+#[test]
+fn a_daemon_follows_optional_dependencies() {
+    let main = |line: &str| format!("fn main() {{\n    {line}\n    println(\"end\")\n}}\n");
+    let fixture = Fixture::new(&main("#[cfg(feature = \"extra\")]\n    extra::say()"));
+    let extra = fixture.root().join("extra");
+    fs::create_dir_all(extra.join("src")).expect("mkdir");
+    fs::write(
+        extra.join("shiba.toml"),
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        extra.join("src/lib.shiba"),
+        "pub fn say() {\n    println(\"extra\")\n}\n",
+    )
+    .expect("lib");
+    let app = |more: &str| {
+        let text = format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+             extra = {{ path = \"extra\", optional = true }}\n{more}"
+        );
+        fs::write(fixture.root().join("shiba.toml"), text).expect("manifest");
+    };
+    let says = |args: &[&str], wanted: &str| {
+        let run = fixture.same(args);
+        assert_eq!(run.code, 0, "{}", run.text());
+        let out = Command::new(fixture.exe())
+            .output()
+            .expect("run the program");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), wanted, "{args:?}");
+    };
+    app("");
+    fixture.start();
+    for _ in 0..2 {
+        says(&["build"], "end\n");
+        says(&["build", "--features", "extra"], "extra\nend\n");
+        says(&["build"], "end\n");
+        app("\n[features]\ndefault = [\"extra\"]\n");
+        says(&["build"], "extra\nend\n");
+        app("");
+    }
+    says(&["build"], "end\n");
+    fixture.write("main.shiba", &main("extra::say()"));
+    let run = fixture.same(&["check"]);
+    assert_eq!(run.code, 1, "{}", run.text());
+    let wanted = "the feature `extra` turns it on";
+    assert!(run.text().contains(wanted), "{}", run.text());
+    let run = fixture.same(&["check", "--features", "extra"]);
+    assert_eq!(run.code, 0, "{}", run.text());
+}

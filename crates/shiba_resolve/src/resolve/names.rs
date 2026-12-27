@@ -1828,6 +1828,9 @@ impl Resolver<'_> {
                 ),
             );
         }
+        if let Some(note) = self.off_note(ctx.module, ident.name).filter(|_| import) {
+            diag = diag.with_extra("note", note);
+        }
         // `cfg(..)` is a function, not a macro spelling of one, so no
         // name is a typo of it — the nearest is `dbg`.
         if ident.name.as_str() == "cfg" {

@@ -1,6 +1,6 @@
 //! Walking a manifest's dependencies: a directory, a repository or a registry.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -8,7 +8,7 @@ use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_span::{FileId, SourceMap, Span};
 
 use crate::git;
-use crate::manifest::{DepSpec, Manifest, MANIFEST};
+use crate::manifest::{DepSpec, Manifest, Turn, MANIFEST};
 use crate::registry;
 use crate::semver::{Version, VersionReq};
 
@@ -18,8 +18,11 @@ pub struct Package {
     pub manifest: Manifest,
     /// The directory holding the package's `shiba.toml`.
     pub root: PathBuf,
-    /// The packages it depends on, as indices into the graph.
+    /// The packages it depends on, as indices into the graph, one for each of
+    /// the manifest's `dependencies`.
     pub deps: Vec<usize>,
+    /// The optional dependencies that are off, which `dependencies` lacks.
+    pub off: Vec<String>,
     /// Where the package came from.
     pub source: Source,
     /// The features it has on, sorted; none before [`enable_features`].
@@ -136,6 +139,9 @@ pub struct ResolveOptions {
 
 /// Resolve `root` and everything it depends on, dependencies first.
 ///
+/// An optional dependency is in the graph if any features of the root turn it
+/// on, so the graph does not depend on which are on ([`enable_features`]).
+///
 /// `None` means at least one diagnostic was emitted: a manifest that does not
 /// parse, a cycle, or two packages with one name.
 pub fn resolve(root: &Path, sink: &mut ErrorSink) -> Option<Vec<Package>> {
@@ -165,13 +171,33 @@ pub fn resolve_in(
     sources: &mut SourceMap,
     options: &ResolveOptions,
 ) -> Option<Vec<Package>> {
+    resolve_within(root, sink, sources, options, MOST_WALKS)
+}
+
+/// More walks than any graph takes: each but the last finds something new.
+const MOST_WALKS: usize = 10_000;
+
+/// [`resolve_in`] with at most `most` walks.
+pub(crate) fn resolve_within(
+    root: &Path,
+    sink: &mut ErrorSink,
+    sources: &mut SourceMap,
+    options: &ResolveOptions,
+    most: usize,
+) -> Option<Vec<Package>> {
     // A requirement found late (in a registry package, or deeper in the
     // graph) can change what an earlier one should pick, so the walk repeats
     // with every requirement seen so far until it finds no new one.
     let mut indexes = registry::IndexCache::new();
     let mut wanted = Wanted::default();
     let mut local = Local::default();
-    for round in 0.. {
+    // The optional dependencies known to be on, which more walks find.
+    let mut turned = Turned::default();
+    // Whether some were found before the last new requirement, which may have
+    // changed what turns them on.
+    let mut carried = false;
+    let mut exact = false;
+    for _ in 0..most {
         let mut scratch = ErrorSink::new();
         let mut scratch_sources = sources.clone();
         let mut resolver = Resolver {
@@ -180,6 +206,7 @@ pub fn resolve_in(
             options,
             wanted: &wanted,
             local: &local,
+            turned: &turned,
             seen: Wanted::default(),
             indexes: &mut indexes,
             packages: Vec::new(),
@@ -201,6 +228,8 @@ pub fn resolve_in(
         if local.len() > known {
             // What a package that is replaced now asked for does not count.
             wanted.clear();
+            turned.clear();
+            carried = false;
             continue;
         }
         let mut grew = false;
@@ -213,13 +242,28 @@ pub fn resolve_in(
                 }
             }
         }
-        if grew && round < 16 + local.len() {
+        if grew {
+            // Another version may turn on others.
+            if exact {
+                turned.clear();
+            }
+            carried = !turned.is_empty();
+            continue;
+        }
+        if found.is_some() && !scratch.has_errors() {
+            undefined_features(&packages, &mut scratch);
+            if !scratch.has_errors() && turn_on(&packages, &mut turned) {
+                continue;
+            }
+        }
+        if carried && (found.is_none() || scratch.has_errors()) {
+            // What is on no more may be at fault.
+            turned.clear();
+            carried = false;
+            exact = true;
             continue;
         }
         *sources = scratch_sources;
-        if found.is_some() && !scratch.has_errors() {
-            undefined_features(&packages, &mut scratch);
-        }
         let failed = scratch.has_errors();
         sink.extend(scratch.take());
         if found.is_none() || failed {
@@ -227,7 +271,49 @@ pub fn resolve_in(
         }
         return Some(packages);
     }
+    sink.emit(Diagnostic::error(
+        codes::E1007,
+        Span::dummy(),
+        format!("the dependencies of `{}` do not settle: {most} walks over them each found another requirement", root.display()),
+    ));
     None
+}
+
+/// Make `turned` the optional dependencies that all the root's features turn
+/// on in `packages`; whether that changed it. New ones go in before any go out.
+fn turn_on(packages: &[Package], turned: &mut Turned) -> bool {
+    let Some(root) = packages.last() else {
+        return false;
+    };
+    let Ok(active) = activate(packages, &root.manifest.features, false) else {
+        return false;
+    };
+    let mut more = false;
+    let mut on = Turned::default();
+    for (package, active) in packages.iter().zip(active) {
+        for name in active.optional {
+            let is_new = package.off.contains(&name);
+            more |= is_new;
+            if is_new {
+                (turned.entry(package.root.clone()).or_default()).insert(name.clone());
+            }
+            on.entry(package.root.clone()).or_default().insert(name);
+        }
+    }
+    if more {
+        return true;
+    }
+    // Those of packages that are gone do no harm.
+    let is_stale = packages[..packages.len() - 1].iter().any(|package| {
+        let on = on.get(&package.root);
+        (turned.get(&package.root).into_iter().flatten()).any(|name| {
+            package.manifest.is_optional(name) && on.is_none_or(|on| !on.contains(name))
+        })
+    });
+    if is_stale {
+        *turned = on;
+    }
+    is_stale
 }
 
 /// Report each feature a package asks of a dependency that does not define it.
@@ -239,7 +325,10 @@ fn undefined_features(packages: &[Package], sink: &mut ErrorSink) {
             let mut asked: Vec<&str> = (dependency.features().iter().map(String::as_str))
                 .chain(
                     (package.manifest.feature_sets.values().flatten())
-                        .filter_map(|other| other.split_once('/'))
+                        .filter_map(|other| match Turn::of(other) {
+                            Turn::In { dep, feature, .. } => Some((dep, feature)),
+                            _ => None,
+                        })
                         .filter(|(dep, _)| *dep == dependency.name)
                         .map(|(_, feature)| feature),
                 )
@@ -266,41 +355,121 @@ fn undefined_features(packages: &[Package], sink: &mut ErrorSink) {
     }
 }
 
-/// Set each package's features, as Cargo does: the root's from `requested` and
-/// `no_default`, any other's from what all its dependents ask for, with its
-/// `default` unless each of them says `default-features = false`.
-///
-/// `Err` names a requested feature the root does not define.
-pub fn enable_features(
-    packages: &mut [Package],
+/// What is on in one package.
+struct Active {
+    features: Vec<String>,
+    optional: BTreeSet<String>,
+    /// Which of its `deps` are on.
+    deps: Vec<bool>,
+}
+
+/// What is on in each package, as Cargo has it: the root's features are from
+/// `requested` and `no_default`, any other's from what all its dependents ask
+/// for, with its `default` unless each of them says `default-features = false`.
+/// What an optional dependency that is off asks for does not count.
+fn activate(
+    packages: &[Package],
     requested: &[String],
     no_default: bool,
-) -> Result<(), String> {
+) -> Result<Vec<Active>, String> {
     let mut asked: Vec<Vec<String>> = vec![Vec::new(); packages.len()];
     let mut defaults = vec![false; packages.len()];
+    let mut used = vec![false; packages.len()];
     if let Some(root) = packages.len().checked_sub(1) {
         asked[root] = requested.to_vec();
         defaults[root] = !no_default;
+        used[root] = true;
     }
+    let mut out = Vec::new();
     // A package comes after its dependencies, so all that depend on it have
     // had their turn before it.
     for at in (0..packages.len()).rev() {
         let package = &packages[at];
-        let (mut on, others) = package
+        let found = package
             .manifest
             .feature_closure(&asked[at], !defaults[at])?;
+        let mut deps = Vec::new();
         for (dependency, &index) in package.manifest.dependencies.iter().zip(&package.deps) {
+            let name = dependency.name.as_str();
+            let on = used[at] && (!dependency.optional || found.deps.contains(name));
+            deps.push(on);
+            if !on {
+                continue;
+            }
+            used[index] = true;
             defaults[index] |= dependency.default_features;
             asked[index].extend_from_slice(dependency.features());
-            let turned_on = others.iter().filter(|(dep, _)| *dep == dependency.name);
+            let turned_on = found.others.iter().filter(|(dep, _)| *dep == name);
             asked[index].extend(turned_on.map(|(_, feature)| (*feature).to_string()));
         }
-        on.retain(|name| name != "default");
-        on.sort();
-        packages[at].features = on;
+        let mut features = found.on;
+        features.sort();
+        out.push(Active {
+            features,
+            optional: found.deps.iter().map(ToString::to_string).collect(),
+            deps,
+        });
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Set each package's features and take out the optional dependencies that are
+/// off, with the packages that only they need.
+///
+/// `Err` names a requested feature the root does not define.
+pub fn enable_features(
+    packages: &mut Vec<Package>,
+    requested: &[String],
+    no_default: bool,
+) -> Result<(), String> {
+    let active = activate(packages, requested, no_default)?;
+    let mut used = vec![false; packages.len()];
+    if let Some(root) = used.last_mut() {
+        *root = true;
+    }
+    for (at, active) in active.into_iter().enumerate().rev() {
+        let package = &mut packages[at];
+        package.features = active.features;
+        let mut on = active.deps.iter().copied();
+        let (mut kept, mut off) = (Vec::new(), Vec::new());
+        for dependency in std::mem::take(&mut package.manifest.dependencies) {
+            if on.next() == Some(true) {
+                kept.push(dependency);
+            } else {
+                off.push(dependency.name);
+            }
+        }
+        // A dev-dependency may have the same name.
+        off.retain(|name| kept.iter().all(|kept| kept.name != *name));
+        package.off.extend(off);
+        package.manifest.dependencies = kept;
+        let mut on = active.deps.into_iter();
+        package.deps.retain(|_| on.next() == Some(true));
+        if used[at] {
+            for &dep in &package.deps {
+                used[dep] = true;
+            }
+        }
+    }
+    // Where each package that stays goes.
+    let places: Vec<usize> = (used.iter())
+        .scan(0, |next, &used| {
+            let place = *next;
+            *next += usize::from(used);
+            Some(place)
+        })
+        .collect();
+    let mut used = used.into_iter();
+    packages.retain(|_| used.next() == Some(true));
+    for dep in packages.iter_mut().flat_map(|package| &mut package.deps) {
+        *dep = places[*dep];
     }
     Ok(())
 }
+
+/// The optional dependencies that are on, by the directory of their package.
+type Turned = FxHashMap<PathBuf, BTreeSet<String>>;
 
 /// Every registry requirement on a package, by registry URL and name.
 type Wanted = FxHashMap<(String, String), Vec<VersionReq>>;
@@ -316,6 +485,8 @@ struct Resolver<'a> {
     wanted: &'a Wanted,
     /// The `path` packages the previous walks found: they stand in for the registry's.
     local: &'a Local,
+    /// The optional dependencies the previous walks turned on. All of the root's are.
+    turned: &'a Turned,
     /// The ones this walk finds.
     found_local: Local,
     /// The requirements this walk finds.
@@ -410,6 +581,18 @@ impl Resolver<'_> {
             return None;
         }
         self.stack.push(root.clone());
+        let mut off = Vec::new();
+        if source != Source::Root {
+            let on = self.turned.get(&root);
+            manifest.dependencies.retain(|dependency| {
+                let stays =
+                    !dependency.optional || on.is_some_and(|on| on.contains(&dependency.name));
+                if !stays {
+                    off.push(dependency.name.clone());
+                }
+                stays
+            });
+        }
         let mut deps = Vec::new();
         for dependency in &manifest.dependencies {
             // Only a local package may name a directory.
@@ -449,6 +632,7 @@ impl Resolver<'_> {
             manifest,
             root: root.clone(),
             deps,
+            off,
             source,
             features: Vec::new(),
         });

@@ -56,6 +56,7 @@ mod map;
 mod markers;
 #[cfg(unix)] // `scripts/openssl-static.sh`
 mod openssl_static;
+mod optional_deps;
 mod packages;
 mod pkg_safety;
 mod plugin;

@@ -86,6 +86,7 @@ pub(crate) fn build(
             .map(|id| (id, vec![(std, std)]))
             .collect(),
         deps,
+        off: Vec::new(),
         prelude: crate::prelude_roots(&package, &files),
         layout: Some(layout.clone()),
     };

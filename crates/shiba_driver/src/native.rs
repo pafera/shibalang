@@ -519,6 +519,7 @@ impl Session {
         options.config.target_pointer_width = host.target_pointer_width;
         options.config.features = features.to_vec();
         options.config.dep_features.clear();
+        options.config.off_deps.clear();
         options.c_deps = Vec::new();
         options.build_scripts = Vec::new();
         options.go_deps = Vec::new();
