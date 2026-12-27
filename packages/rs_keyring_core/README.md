@@ -2,7 +2,7 @@
 
 Entries of a credential store with the API of the Rust crate `keyring-core` 1, for
 programs made by `shibac import`. The package `rs_apple_native_keyring_store` has a
-store for macOS.
+store for macOS, and `rs_windows_native_keyring_store` one for Windows.
 
 ```shiba
 use rs_keyring_core::Entry

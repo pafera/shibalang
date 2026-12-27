@@ -1,0 +1,4 @@
+//! The store of the Rust crate `windows-native-keyring-store` 1: generic credentials of
+//! the Windows Credential Manager.
+pub use pkg::cred::CredPersist
+pub use pkg::store::Store
