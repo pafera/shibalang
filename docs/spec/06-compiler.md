@@ -157,6 +157,7 @@ A package is named by its own name (`shibac api http::v2`). It is a dependency o
 - Tested in CI: `x86_64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, `wasm32-wasip1`.
 - Not tested in CI: `aarch64-linux-gnu`, `x86_64-apple-darwin`, `x86_64-linux-musl`, `aarch64-linux-musl`, `riscv64-linux-gnu`, `aarch64-android`, `aarch64-ios`.
 - `x86_64-pc-windows-msvc` is built on an x86_64 Windows host. Any other Windows target, and building for Windows from another system, is `E1017`. `docs/windows.md` lists what does not work there.
+- On Unix a program that starts with a closed standard descriptor gets `/dev/null` there, as in Rust, so that no file it opens takes that number. A library does not do this: the descriptors are its host's.
 
 **Cross-compiling** needs a C cross compiler for the target that is already installed, and one `shibac target add <triple>`. Nothing is downloaded.
 

@@ -18,6 +18,12 @@
 #ifndef __wasi__
 #include <signal.h>
 #endif
+#if !defined(__wasi__) && !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#endif
 #ifdef __wasi__
 #include <stdlib.h>
 #include <unistd.h>
@@ -47,6 +53,36 @@ static void watch_abort(void) {
 }
 #endif
 
+#if !defined(__wasi__) && !defined(_WIN32)
+/// Open `/dev/null` on each standard descriptor that is closed, as Rust does: the next file
+/// the program opens would get its number, and `println` would write into that file.
+static void open_standard_streams(void) {
+  int closed[3] = {0, 0, 0};
+  int asked = 0;
+#ifndef __APPLE__ // Its `poll` does not tell a closed descriptor.
+  struct pollfd fds[3] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}};
+  int ready;
+  do {
+    ready = poll(fds, 3, 0);
+  } while (ready < 0 && errno == EINTR);
+  // It fails where fewer than three files may be open.
+  asked = ready >= 0;
+  for (int fd = 0; asked && fd < 3; fd++) {
+    closed[fd] = (fds[fd].revents & POLLNVAL) != 0;
+  }
+#endif
+  for (int fd = 0; !asked && fd < 3; fd++) {
+    closed[fd] = fcntl(fd, F_GETFD) < 0 && errno == EBADF;
+  }
+  for (int fd = 0; fd < 3; fd++) {
+    // It gets the lowest number that is free, which is `fd`: the ones below are open now.
+    if (closed[fd] && open("/dev/null", O_RDWR) < 0) {
+      abort();
+    }
+  }
+}
+#endif
+
 extern void _S_shiba_main(void);
 extern void shiba_rt_set_args(int argc, char **argv);
 extern void shiba_rt_hash_init(void);
@@ -54,6 +90,9 @@ extern void shiba_rt_overflow_main(void);
 
 /// Store the arguments, seed the hasher, run the program, flush and exit.
 int main(int argc, char **argv) {
+#if !defined(__wasi__) && !defined(_WIN32)
+  open_standard_streams(); // Before anything else opens a file.
+#endif
 #ifdef __wasi__
   // wasi-libc starts in `/`; the runner passes the host cwd as PWD.
   const char *pwd = getenv("PWD");
