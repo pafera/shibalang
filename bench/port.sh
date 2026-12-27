@@ -11,7 +11,8 @@
 # tables, fn-pointer fields, a generic function with a `where` bound and the
 # `match` over a boxed handler that a router writes.
 #
-# The fastest of three runs counts, so a noisy machine does not decide.
+# The fastest of three runs counts, so a noisy machine does not decide. They run
+# without the incremental cache, as the second would only replay the first.
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail
 
@@ -21,7 +22,7 @@ dir="$root/bench/generated-server"
 limit=${1:-}
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-export SHIBA_DAEMON=0
+export SHIBA_DAEMON=0 SHIBA_INCREMENTAL=0
 
 if [ ! -x "$shibac" ]; then
   echo "build the compiler first: cargo build --release -p shibac" >&2
