@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use shiba_diag::progress;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::Token;
@@ -158,6 +159,7 @@ pub fn run(
                 }));
             }
         }
+        let _item = progress::item(format_args!("the derive macros of `{name}`"), 1);
         let made = match runner(&given, &asked) {
             Ok(made) if made.len() == asked.len() => made,
             Ok(_) => {

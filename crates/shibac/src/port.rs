@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
-use shiba_diag::Severity;
+use shiba_diag::{progress, Severity};
 use shiba_driver::Emit;
 use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
 use shiba_span::FileId;
@@ -62,8 +62,18 @@ pub struct Checked {
     pub scripts: Vec<String>,
 }
 
+/// The steps of [`check`], as the progress line names them.
+pub const FIXING: &str = "rewriting in shiba's idioms";
+pub const CHECKING: &str = "checking";
+
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
-pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> Vec<Checked> {
+pub fn check(
+    dest: &Path,
+    imported: &Imported,
+    globals: &Globals,
+    fix: bool,
+    again: bool,
+) -> Vec<Checked> {
     let target = std::env::temp_dir().join(format!("shibac-import-{}", std::process::id()));
     let mut own = globals.clone();
     own.stdout_tty = Some(false);
@@ -81,9 +91,20 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
         catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
     };
     let fixes = Mutex::new(vec![0; imported.packages.len()]);
+    let step = |label: &str| {
+        let label = if again { "checking again" } else { label };
+        let lines = imported.packages.iter().map(|package| package.lines).sum();
+        progress::step(label, "packages", imported.packages.len(), lines);
+    };
+    let item = |at: usize| {
+        let package = &imported.packages[at];
+        progress::item(format_args!("`{}`", package.name), package.lines)
+    };
     if fix {
+        step(FIXING);
         let needs = needs(dest, &imported.packages);
         after_needs(&order(&imported.packages), &needs, |at| {
+            let _item = item(at);
             let root = dest.join(&imported.packages[at].dir);
             // The check of it below then reads this one's cache.
             let mut own = own.clone();
@@ -93,6 +114,7 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
         });
     }
     let fixes = fixes.into_inner().unwrap_or_else(PoisonError::into_inner);
+    step(CHECKING);
     let next = AtomicUsize::new(0);
     let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
     std::thread::scope(|scope| {
@@ -102,6 +124,7 @@ pub fn check(dest: &Path, imported: &Imported, globals: &Globals, fix: bool) -> 
                 let Some(package) = imported.packages.get(at) else {
                     return;
                 };
+                let _item = item(at);
                 // Of its own: two threads may not build one dependency's script.
                 let mut own = own.clone();
                 own.target_dir = Some(target.join(at.to_string()));
@@ -1247,12 +1270,12 @@ fn literals(
     Some((short, Some(all(usize::MAX))))
 }
 
-/// The outside crates, the ones with most errors first.
-fn decisions(
-    imported: &Imported,
+/// The outside crates with their errors, how they are used and whether only tests do, the ones
+/// with most errors first.
+fn outside<'a>(
+    imported: &'a Imported,
     causes: Option<&[(Cause, Vec<&Problem>)]>,
-    std: Option<&Path>,
-) -> Section {
+) -> Vec<(usize, &'a str, (CrateUse, bool))> {
     let mut used: BTreeMap<&str, (CrateUse, bool)> = BTreeMap::new();
     for package in &imported.packages {
         for dep in &package.unmapped {
@@ -1287,12 +1310,37 @@ fn decisions(
         let sum = |counts: &BTreeMap<String, usize>| counts.values().sum::<usize>();
         std::cmp::Reverse((errors + sum(&used.dropped), sum(&used.items)))
     });
+    used
+}
+
+/// The outside crates that the code uses and nothing here replaces, or not all of it.
+pub fn undecided<'a>(imported: &'a Imported, causes: &[(Cause, Vec<&Problem>)]) -> Vec<&'a str> {
+    let provided = |name: &str| {
+        let mut all = imported.packages.iter();
+        all.any(|package| package.provided.contains_key(name))
+    };
+    (outside(imported, Some(causes)).into_iter())
+        .filter(|(errors, name, (used, _))| {
+            let entry = shiba_rsimport::table().get(*name);
+            let replaced = provided(name) || entry.is_some_and(|entry| entry.to.is_some());
+            let is_used = !used.items.is_empty() || !used.dropped.is_empty();
+            *errors > 0 || !replaced && is_used
+        })
+        .map(|(_, name, _)| name)
+        .collect()
+}
+
+fn decisions(
+    imported: &Imported,
+    causes: Option<&[(Cause, Vec<&Problem>)]>,
+    std: Option<&Path>,
+) -> Section {
     let provided: BTreeMap<&String, &String> = (imported.packages.iter())
         .flat_map(|package| &package.provided)
         .collect();
     let mut lines = Vec::new();
     let mut unused = Vec::new();
-    for (errors, name, (used, dev)) in used {
+    for (errors, name, (used, dev)) in outside(imported, causes) {
         let entry = shiba_rsimport::table().get(name);
         let stand_in = provided.get(&name.to_string());
         if errors == 0 && stand_in.is_some() {

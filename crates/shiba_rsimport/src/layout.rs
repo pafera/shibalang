@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use quote::ToTokens;
+use shiba_diag::progress;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
@@ -411,6 +412,8 @@ pub fn build(
         files.findings,
     );
     foreign_names(&mut all, &plans, &project.packages, files.findings);
+    let modules = plans.iter().map(|plan| plan.modules.len()).sum();
+    progress::step(crate::CONVERTING, "files", modules, modules);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
         let package = &project.packages[plan.cargo];
         let mut summary = Package {
@@ -2194,6 +2197,7 @@ impl<'a> Files<'a> {
         // A child comes after its parent, so it is ready first this way.
         for (at, placed) in plan.modules.iter().enumerate().rev() {
             let rust = &placed.module.rust;
+            let _item = progress::item(rust.display(), 1);
             let Some(mut text) = self.module(plan, placed, package, names, summary) else {
                 // Already reported by the walk.
                 let bytes = std::fs::read(self.source.join(rust)).unwrap_or_default();

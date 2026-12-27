@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use proc_macro2::{TokenStream, TokenTree};
+use shiba_diag::progress;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::Expr;
@@ -140,6 +141,7 @@ pub fn run(
                                 continue;
                             };
                             let made = made.get_or_insert_with(|| {
+                                let _item = progress::item(script.display(), 1);
                                 builder(&BuildScript {
                                     source,
                                     workspace: &package.workspace,

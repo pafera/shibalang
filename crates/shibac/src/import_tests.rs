@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use shiba_diag::progress;
 use shiba_pkg::physical;
 use shiba_rsimport::{Imported, Package, Source};
 
@@ -84,6 +85,9 @@ struct Case<'a> {
     /// Which side failed beside other tests, and not alone.
     alone: Option<&'static str>,
 }
+
+/// The step of [`run`], as the progress line names it.
+pub const TESTING: &str = "running the tests";
 
 /// Compare the tests of the packages in `dest` with those of `source`.
 pub fn run(
@@ -416,6 +420,10 @@ impl Run<'_> {
             if !built.insert(&package.rust) {
                 continue;
             }
+            let _item = progress::item(
+                format_args!("building the Rust tests of `{}`", package.name),
+                1,
+            );
             match self.build(package, notes) {
                 Ok((some, own)) => {
                     programs.extend(some);
@@ -477,10 +485,15 @@ impl Run<'_> {
                 )),
             }
         }
-        let ran = parallel(&cases, |case| match case.ran {
-            Outcome::Ignored => Outcome::Ignored,
-            _ => self.rust(case),
+        progress::step(TESTING, "Rust tests", cases.len(), cases.len());
+        let ran = parallel(&cases, |case| {
+            if case.ran == Outcome::Ignored {
+                return Outcome::Ignored;
+            }
+            let _item = progress::item(format_args!("`{}`", case.rust), 1);
+            self.rust(case)
         });
+        progress::step(TESTING, "", 0, 0);
         for (case, ran) in cases.iter_mut().zip(ran) {
             case.ran = ran;
         }
@@ -497,6 +510,7 @@ impl Run<'_> {
             if program.is_none() && !own {
                 continue;
             }
+            let _item = progress::item(format_args!("the shiba tests of `{}`", package.name), 1);
             let found = match self.shiba(at, &variables[at], None) {
                 Ok(found) => found,
                 Err(why) => {

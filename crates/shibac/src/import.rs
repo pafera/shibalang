@@ -1,12 +1,14 @@
 //! `shibac import`: writes what `shiba_rsimport` read (docs/design/importer.md §3).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use shiba_diag::ErrorSink;
+use shiba_diag::{progress, ErrorSink};
 use shiba_pkg::{physical, resolve_in, Locked, ResolveOptions};
 use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
 use shiba_span::SourceMap;
@@ -43,6 +45,11 @@ pub fn import(
         Ok(with) => with,
         Err(why) => return Report::usage(why),
     };
+    let started = Instant::now();
+    if crate::cli::shows_progress(globals) {
+        let steps = steps(macros, check, check && fix, tests);
+        progress::begin_steps(steps, crate::cli::stderr_width());
+    }
     let options = Options {
         members: members.to_vec(),
         shibac: env!("CARGO_PKG_VERSION").to_string(),
@@ -66,6 +73,7 @@ pub fn import(
         return Report::usage(format!("`{}` holds no `std`", std.display()));
     }
     let std = std.as_deref();
+    progress::step(WRITING, "", 0, 0);
     port::hidden(&mut imported, std);
     // Beside `dest`, so the rename stays on one file system.
     let mut staging = dest.clone().into_os_string();
@@ -91,19 +99,24 @@ pub fn import(
             &imported,
             &port::unchecked(&imported, "`--no-check`"),
             None,
+            started.elapsed(),
         );
     }
     // A compiler crash from here on leaves a whole project.
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
     own.scripts_in = (!macros).then_some(options.bundled);
-    let mut checked = port::check(&dest, &imported, &own, fix);
+    let mut checked = port::check(&dest, &imported, &own, fix, false);
     if settle::unlock(&dest, &mut imported, &checked) {
-        checked = port::check(&dest, &imported, &own, fix);
+        checked = port::check(&dest, &imported, &own, fix, true);
     }
+    progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
         return Report::internal(why.text);
+    }
+    if tests {
+        progress::step(import_tests::TESTING, "", 0, 0);
     }
     let ran =
         tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
@@ -112,7 +125,27 @@ pub fn import(
             return Report::internal(why.text);
         }
     }
-    report(&dest, &imported, &checked, ran.as_ref())
+    report(&dest, &imported, &checked, ran.as_ref(), started.elapsed())
+}
+
+const WRITING: &str = "writing the new project";
+const REPORTING: &str = "writing PORT.md";
+
+/// The steps of an import, each with about its share of the time.
+#[allow(clippy::fn_params_excessive_bools)]
+fn steps(macros: bool, check: bool, fix: bool, tests: bool) -> Vec<(&'static str, u32)> {
+    let all = [
+        (true, shiba_rsimport::READING, 2),
+        (macros, shiba_rsimport::RUNNING, 3),
+        (true, shiba_rsimport::CONVERTING, 12),
+        (true, WRITING, 2),
+        (fix, port::FIXING, 65),
+        (check, port::CHECKING, 16),
+        (check, REPORTING, 1),
+        (tests, import_tests::TESTING, 100),
+    ];
+    let wanted = all.into_iter().filter(|(on, ..)| *on);
+    wanted.map(|(_, label, share)| (label, share)).collect()
 }
 
 /// Both directories, physical, once they are fit to use.
@@ -294,42 +327,228 @@ fn install(staging: &Path, dest: &Path) -> Result<(), Failure> {
     fs::rename(staging, dest).map_err(|why| failure(dest, why))
 }
 
-fn report(dest: &Path, imported: &Imported, checked: &[Checked], ran: Option<&Results>) -> Report {
-    let mut report = Report::new();
-    let mut text = String::new();
-    let mut total = 0;
-    for (package, checked) in imported.packages.iter().zip(checked) {
-        total += checked.errors.len();
-        let errors = match &checked.failed {
-            Some(why) => format!("not checked: {why}"),
-            None => format!("{} errors", checked.errors.len()),
-        };
-        let _ = writeln!(
-            text,
-            "imported `{}` to `{}`: {} files, {} lines, {errors}",
-            package.name,
-            dest.join(&package.dir).display(),
-            package.files,
-            package.lines
-        );
+/// `1234567` as `1,234,567`.
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
     }
-    if let Some(flags) = port::flags(imported) {
-        let _ = writeln!(
-            text,
-            "crates outside the project were left out: `{flags}` uses them too"
-        );
+    out
+}
+
+/// `1 place`, `1,200 places`.
+fn many(number: usize, noun: &str) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{} {noun}{end}", grouped(number))
+}
+
+/// `rows` with the first column to the left and the others to the right.
+fn table(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width = |at: usize| {
+        let cells = rows.iter().filter_map(|row| row.get(at));
+        cells.map(|cell| cell.chars().count()).max().unwrap_or(0)
+    };
+    let widths: Vec<usize> = (0..columns).map(width).collect();
+    let mut text = String::new();
+    for row in rows {
+        for (at, cell) in row.iter().enumerate() {
+            let width = widths[at];
+            let _ = match at {
+                0 => write!(text, "  {cell:<width$}"),
+                _ => write!(text, "  {cell:>width$}"),
+            };
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// What the import did and what is left, for a person.
+fn summary(
+    dest: &Path,
+    imported: &Imported,
+    checked: &[Checked],
+    ran: Option<&Results>,
+    time: Duration,
+) -> String {
+    let packages = &imported.packages;
+    let was_checked = checked.iter().any(|checked| checked.failed.is_none());
+    let mut text = format!(
+        "imported {} to `{}` in {}\n\n",
+        many(packages.len(), "package"),
+        dest.display(),
+        progress::elapsed(time)
+    );
+    let row = |cells: [&str; 5]| cells.map(str::to_string).to_vec();
+    let mut rows = vec![row(["package", "files", "lines", "tests", "errors"])];
+    let mut unknown = Vec::new();
+    for (package, checked) in packages.iter().zip(checked) {
+        let errors = match &checked.failed {
+            Some(why) => {
+                if was_checked {
+                    unknown.push(format!("`{}` was not checked: {why}", package.name));
+                }
+                "-".to_string()
+            }
+            None => grouped(checked.errors.len()),
+        };
+        let counts = [package.files, package.lines, package.tests].map(grouped);
+        rows.push([vec![package.name.clone()], counts.to_vec(), vec![errors]].concat());
+    }
+    let sum = |of: fn(&Package) -> usize| packages.iter().map(of).sum::<usize>();
+    let errors: usize = checked.iter().map(|checked| checked.errors.len()).sum();
+    if packages.len() > 1 {
+        rows.push(vec![
+            "total".to_string(),
+            grouped(sum(|package| package.files)),
+            grouped(sum(|package| package.lines)),
+            grouped(sum(|package| package.tests)),
+            if was_checked {
+                grouped(errors)
+            } else {
+                "-".to_string()
+            },
+        ]);
+    }
+    text.push_str(&table(&rows));
+    text.push('\n');
+    for line in unknown {
+        let _ = writeln!(text, "{line}");
+    }
+
+    let fixes: u64 = checked.iter().map(|checked| checked.fixes).sum();
+    let mut rules: BTreeMap<&str, usize> = BTreeMap::new();
+    for (rule, times) in packages.iter().flat_map(|package| &package.rules) {
+        // `R4` and the like are the rule names of docs/design/importer.md §5.4.
+        let name = rule.split_once(' ').map_or(*rule, |(_, name)| name);
+        *rules.entry(name).or_default() += times;
+    }
+    if fixes > 0 {
+        rules.insert("`shibac fix`", usize::try_from(fixes).unwrap_or(usize::MAX));
+    }
+    let mut ranked: Vec<(&str, usize)> = rules.into_iter().collect();
+    ranked.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+    let all = ranked.iter().map(|(_, times)| times).sum();
+    let most: Vec<String> = (ranked.iter().take(4))
+        .map(|(name, times)| format!("{name} {}", grouped(*times)))
+        .collect();
+    let mut facts = vec![(
+        "rewritten",
+        format!("{}, most: {}", many(all, "place"), most.join(", ")),
+    )];
+    if most.is_empty() {
+        facts.clear();
+    }
+    facts.push((
+        "compared",
+        format!(
+            "{} with the Rust, {} skipped for a syntax error",
+            many(sum(|package| package.compared), "function"),
+            grouped(sum(|package| package.skipped))
+        ),
+    ));
+    let causes = port::causes(imported, checked);
+    let provided: BTreeSet<&String> = (packages.iter())
+        .flat_map(|package| package.provided.keys())
+        .collect();
+    let undecided = port::undecided(imported, &causes);
+    let named = |names: &[&str]| {
+        let shown: Vec<String> = names
+            .iter()
+            .take(6)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let more = names.len().saturating_sub(6);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        shown.join(", ") + &more
+    };
+    if !provided.is_empty() {
+        let count = many(provided.len(), "crate");
+        facts.push(("replaced", format!("{count} by shiba packages")));
+    }
+    let of = |kind: Kind| {
+        imported
+            .findings
+            .iter()
+            .filter(move |found| found.kind == kind)
+    };
+    let ways: BTreeSet<&str> = of(Kind::Check).map(|found| found.text.as_str()).collect();
+    if !ways.is_empty() {
+        let places = many(of(Kind::Check).count(), "place");
+        facts.push((
+            "to check",
+            format!(
+                "{} from Rust that may matter, in {places}",
+                many(ways.len(), "difference")
+            ),
+        ));
+    }
+    let left = of(Kind::NotConverted).count() + of(Kind::Manifest).count();
+    if left > 0 {
+        facts.push(("not converted", many(left, "item")));
     }
     if let Some(ran) = ran {
-        let _ = writeln!(text, "tests: {}", ran.summary);
-    } else if imported.packages.iter().any(|package| package.tests > 0) {
-        let _ = writeln!(text, "{}", port::RUN_TESTS);
+        facts.push(("tests", ran.summary.clone()));
     }
-    let _ = writeln!(
-        text,
-        "`{}` says what is left to do",
-        dest.join("PORT.md").display()
-    );
-    report.text = Some(text);
+    let width = facts.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    for (name, fact) in &facts {
+        let _ = writeln!(text, "  {name:<width$}  {fact}");
+    }
+
+    let mut next = Vec::new();
+    if let Some(flags) = port::flags(imported) {
+        next.push(format!(
+            "crates outside the project were left out: import again with `{flags}` to use them too"
+        ));
+    }
+    if !undecided.is_empty() {
+        next.push(format!(
+            "replace or drop these crates: {}",
+            named(&undecided)
+        ));
+    }
+    if errors > 0 {
+        next.push(format!(
+            "fix {}: `shibac check` shows them",
+            many(errors, "error")
+        ));
+    }
+    if !ways.is_empty() {
+        next.push("look at the differences, under \"Check these first\" in `PORT.md`".to_string());
+    }
+    if ran.is_none() && was_checked && sum(|package| package.tests) > 0 {
+        next.push(port::RUN_TESTS.to_string());
+    }
+    if !next.is_empty() {
+        text.push_str("\nnext:\n");
+    }
+    for (at, line) in next.iter().enumerate() {
+        let _ = writeln!(text, "  {}. {line}", at + 1);
+    }
+    let port = dest.join("PORT.md");
+    let _ = writeln!(text, "\n`{}` says what is left to do", port.display());
+    text
+}
+
+fn report(
+    dest: &Path,
+    imported: &Imported,
+    checked: &[Checked],
+    ran: Option<&Results>,
+    time: Duration,
+) -> Report {
+    let mut report = Report::new();
+    let total: usize = checked.iter().map(|checked| checked.errors.len()).sum();
+    report.text = Some(summary(dest, imported, checked, ran, time));
     report.artifacts = imported
         .packages
         .iter()

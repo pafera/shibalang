@@ -65,6 +65,8 @@ mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use shiba_diag::progress;
+
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use builds::{BuildScript, Builder, Built};
 pub use rules::APART;
@@ -89,6 +91,11 @@ pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
 pub use layout::{awaited, words};
 pub use paths::argument;
+
+/// The steps of [`import`], as the progress line names them.
+pub const READING: &str = "reading the project";
+pub const RUNNING: &str = "running its macros and build scripts";
+pub const CONVERTING: &str = "converting";
 
 /// What the caller asks for.
 #[derive(Debug, Default)]
@@ -273,6 +280,7 @@ pub enum Error {
 
 /// Read the Cargo project at `source`, a physical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
+    progress::step(READING, "", 0, 0);
     let mut findings = Vec::new();
     let _open = paths::Open::new(source, outside(source, &options.with));
     let mut project =
@@ -283,6 +291,9 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     let mut built = Vec::new();
+    if options.builds.is_some() || options.macros.is_some() {
+        progress::step(RUNNING, "", 0, 0);
+    }
     builds::run(
         source,
         &project.packages,

@@ -340,3 +340,85 @@ fn progress_eta_comes_through_the_daemon() {
     let etas = etas(&second.stderr);
     assert!(etas.iter().any(Option::is_some), "{etas:?}");
 }
+
+/// A Cargo project of a library and a program.
+fn cargo_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("rs");
+    fs::create_dir_all(root.join("src")).expect("src");
+    for (file, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn one() -> i32 { 1 }\n\n#[test]\nfn is_one() { assert_eq!(one(), 1); }\n",
+        ),
+        (
+            "src/main.rs",
+            "fn main() { println!(\"{}\", app::one()); }\n",
+        ),
+    ] {
+        fs::write(root.join(file), text).expect("write");
+    }
+    dir
+}
+
+#[test]
+fn an_import_shows_its_steps_and_a_summary() {
+    let dir = cargo_project();
+    let run = shibac(
+        dir.path(),
+        &["import", "rs", "out", "--progress=always"],
+        &[],
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    let (frames, text) = split(&run.stderr);
+    assert_eq!(text, "", "{:?}", run.stderr);
+    let steps = [
+        "step 1/6 reading the project",
+        "step 2/6 converting 0/2 files",
+        "step 3/6 writing the new project",
+        "step 4/6 rewriting in shiba's idioms 0/2 packages",
+        "step 5/6 checking 0/2 packages",
+        "step 6/6 writing PORT.md",
+    ];
+    let mut left = frames.iter();
+    for step in steps {
+        assert!(
+            left.any(|frame| frame.contains(step)),
+            "no `{step}` in its place: {frames:?}"
+        );
+    }
+    // The bar never goes back, and the compiler's own passes are not shown.
+    let shares: Vec<u32> = (frames.iter())
+        .map(|frame| {
+            let (_, rest) = frame.split_once(']').expect("a bar");
+            let (share, _) = rest.split_once('%').expect("a share");
+            share.trim().parse().expect("a number")
+        })
+        .collect();
+    assert!(shares.is_sorted(), "{shares:?}");
+    assert!(!run.stderr.contains(" stage "), "{:?}", run.stderr);
+    for wanted in [
+        "imported 2 packages to ",
+        "\n  package  files  lines  tests  errors\n",
+        "\n  total        2 ",
+        "\n  compared ",
+        "\nnext:\n  1. ",
+        "PORT.md` says what is left to do\n",
+    ] {
+        assert!(
+            run.stdout.contains(wanted),
+            "no {wanted:?} in {}",
+            run.stdout
+        );
+    }
+
+    let quiet = cargo_project();
+    let run = shibac(quiet.path(), &["import", "rs", "out", "--no-check"], &[]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert_eq!(run.stderr, "");
+    assert!(run.stdout.contains("      -\n"), "{}", run.stdout);
+}

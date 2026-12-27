@@ -7,6 +7,9 @@
 //! `eta ~Ns` from the last successful run's time and count per pass
 //! segment (pass and count unit, per compile), kept in `progress-<kind>.tsv`
 //! beside the incremental manifest ([`history`]).
+//!
+//! A command of several steps ([`begin_steps`]) names them itself: the compiler's
+//! passes in it are not shown.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,6 +54,8 @@ const BAR: usize = 20;
 const CLEAR: &[u8] = b"\r\x1b[2K";
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// The display shows a command's own steps.
+static STEPS: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicU64 = AtomicU64::new(0);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -112,6 +117,20 @@ struct State {
     failed: bool,
     /// A daemon's eta and when it came ([`apply`]).
     remote_eta: Option<(f64, Instant)>,
+    /// A command's own steps ([`begin_steps`]).
+    steps: Option<Steps>,
+}
+
+/// The steps of a command that is more than one build.
+struct Steps {
+    /// Each with its share of the bar.
+    all: Vec<(&'static str, u32)>,
+    /// What is worked on now.
+    now: Vec<String>,
+    /// The sizes of the running step's items that are done, and of all.
+    size: (u64, u64),
+    /// The most of the bar shown so far: a step that runs again does not shorten it.
+    most: f64,
 }
 
 /// The running segment: its place in `segments`, its start, its place in
@@ -139,16 +158,85 @@ fn lock() -> MutexGuard<'static, Option<State>> {
 /// Turn the display on for a command; `check` runs only the front passes.
 /// `width` is the terminal's (0: unknown).
 pub fn begin(check: bool, width: usize) {
-    start(check, Sink::Terminal { width });
+    start(check, None, Sink::Terminal { width });
+}
+
+/// Turn the display on for a command of the steps `all`, each with its share of the bar.
+pub fn begin_steps(all: Vec<(&'static str, u32)>, width: usize) {
+    let steps = Steps {
+        all,
+        now: Vec::new(),
+        size: (0, 0),
+        most: 0.0,
+    };
+    start(false, Some(steps), Sink::Terminal { width });
+}
+
+/// The step `label` starts. It has `count` items called `unit`, if it is counted, which are
+/// `size` together. A label that [`begin_steps`] did not get is another round of the last step.
+pub fn step(label: &str, unit: &str, count: usize, size: usize) {
+    if !on() {
+        return;
+    }
+    if let Some(state) = lock().as_mut() {
+        let Some(steps) = &mut state.steps else {
+            return;
+        };
+        steps.now.clear();
+        steps.size = (0, size as u64);
+        if let Some(at) = steps.all.iter().position(|(name, _)| *name == label) {
+            state.slot = state.slot.max(at + 1);
+        }
+        state.stage = label.to_string();
+        state.stage_at = Instant::now();
+        state.unit = unit.to_string();
+        state.paused = false;
+        DONE.store(0, Ordering::Relaxed);
+        TOTAL.store(count as u64, Ordering::Relaxed);
+        state.draw();
+    }
+}
+
+/// An item of a step, worked on until this drops.
+pub struct Item(Option<(String, usize)>);
+
+/// The running step works on `name`, an item of `size`. Free when no steps are shown.
+#[must_use]
+pub fn item(name: impl std::fmt::Display, size: usize) -> Item {
+    if !STEPS.load(Ordering::Relaxed) {
+        return Item(None);
+    }
+    // The name of a file may hold anything.
+    let name = name.to_string().replace(char::is_control, "?");
+    if let Some(steps) = lock().as_mut().and_then(|state| state.steps.as_mut()) {
+        steps.now.push(name.clone());
+    }
+    Item(Some((name, size)))
+}
+
+impl Drop for Item {
+    fn drop(&mut self) {
+        let Some((name, size)) = self.0.take() else {
+            return;
+        };
+        if let Some(steps) = lock().as_mut().and_then(|state| state.steps.as_mut()) {
+            if let Some(at) = steps.now.iter().position(|one| *one == name) {
+                steps.now.remove(at);
+                steps.size.0 += size as u64;
+                DONE.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// A daemon serving a client that shows progress: `send` gets each change.
 pub fn begin_remote(check: bool, send: Sender) {
-    start(check, Sink::Remote(send));
+    start(check, None, Sink::Remote(send));
 }
 
-fn start(check: bool, sink: Sink) {
+fn start(check: bool, steps: Option<Steps>, sink: Sink) {
     let mut state = lock();
+    STEPS.store(steps.is_some(), Ordering::Relaxed);
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let now = Instant::now();
     *state = Some(State {
@@ -173,6 +261,7 @@ fn start(check: bool, sink: Sink) {
         matched: 0,
         failed: false,
         remote_eta: None,
+        steps,
     });
     DONE.store(0, Ordering::Relaxed);
     TOTAL.store(0, Ordering::Relaxed);
@@ -217,7 +306,7 @@ pub fn end() {
 /// successful run's times are read from there, and this one's written there
 /// at [`end`].
 pub fn history(dir: &Path) {
-    if !on() {
+    if !passes() {
         return;
     }
     let mut state = lock();
@@ -241,7 +330,7 @@ pub fn history(dir: &Path) {
 
 /// A compile failed, so this run's times are not kept.
 pub fn failed() {
-    if !on() {
+    if !passes() {
         return;
     }
     if let Some(state) = lock().as_mut() {
@@ -342,9 +431,14 @@ pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// Whether the compiler's passes are shown.
+fn passes() -> bool {
+    on() && !STEPS.load(Ordering::Relaxed)
+}
+
 /// A pass starts (`Timing::start`'s label).
 pub fn stage(label: &str) {
-    if !on() {
+    if !passes() {
         return;
     }
     let mut state = lock();
@@ -355,7 +449,7 @@ pub fn stage(label: &str) {
 
 /// The pass `label` ended: a pass it ran inside is shown again.
 pub fn leave(label: &str) {
-    if !on() {
+    if !passes() {
         return;
     }
     let mut state = lock();
@@ -373,7 +467,7 @@ pub fn leave(label: &str) {
 
 /// The running pass does `total` items, spanning `from..to` of it.
 pub fn count(unit: &str, total: usize, from: f64, to: f64) {
-    if !on() {
+    if !passes() {
         return;
     }
     let mut state = lock();
@@ -391,14 +485,14 @@ pub fn count(unit: &str, total: usize, from: f64, to: f64) {
 
 /// One item of the running count is done.
 pub fn tick() {
-    if on() {
+    if passes() {
         DONE.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// A compile ended: erase the line until the next pass starts.
 pub fn pause() {
-    if !on() {
+    if !passes() {
         return;
     }
     let mut state = lock();
@@ -480,7 +574,7 @@ impl Drop for Held {
 
 /// Apply a [`Sink::Remote`] line from a daemon to this process's display.
 pub fn apply(line: &[u8]) {
-    if !on() {
+    if !passes() {
         return;
     }
     let text = String::from_utf8_lossy(line);
@@ -658,15 +752,20 @@ impl State {
                 if self.paused || self.stage.is_empty() {
                     return;
                 }
-                let line = line(
-                    self.stages,
-                    self.slot,
-                    &self.stage,
-                    (done, total, &self.unit),
-                    self.span,
-                    self.stage_at.elapsed(),
-                    self.started.elapsed(),
-                );
+                let line = if let Some(steps) = &mut self.steps {
+                    let count = (done, total, self.unit.as_str());
+                    steps.line(self.slot, &self.stage, count, self.started.elapsed())
+                } else {
+                    line(
+                        self.stages,
+                        self.slot,
+                        &self.stage,
+                        (done, total, &self.unit),
+                        self.span,
+                        self.stage_at.elapsed(),
+                        self.started.elapsed(),
+                    )
+                };
                 let line = fit(line, eta.map(eta_text), *width);
                 let mut err = std::io::stderr().lock();
                 let _ = err
@@ -738,7 +837,11 @@ fn fit(line: String, eta: Option<String>, width: usize) -> String {
 /// The share of the bar done: the passes before `slot`, and the running
 /// one's count within its span.
 fn fraction(stages: usize, slot: usize, done: u64, total: u64, span: (f64, f64)) -> f64 {
-    let weights = &STAGES[..stages.min(STAGES.len())];
+    share(&STAGES[..stages.min(STAGES.len())], slot, done, total, span)
+}
+
+/// [`fraction`] of the passes or steps `weights`.
+fn share(weights: &[(&str, u32)], slot: usize, done: u64, total: u64, span: (f64, f64)) -> f64 {
     let all: u32 = weights.iter().map(|(_, weight)| weight).sum();
     if slot == 0 || all == 0 {
         return 0.0;
@@ -754,6 +857,56 @@ fn fraction(stages: usize, slot: usize, done: u64, total: u64, span: (f64, f64))
     ((f64::from(before) + own * within) / f64::from(all)).clamp(0.0, 1.0)
 }
 
+impl Steps {
+    /// The progress line of a command of several steps.
+    fn line(
+        &mut self,
+        slot: usize,
+        label: &str,
+        (done, total, unit): (u64, u64, &str),
+        whole: Duration,
+    ) -> String {
+        let (part, all) = self.size;
+        let share = share(&self.all, slot, part, all, (0.0, 1.0));
+        self.most = self.most.max(share);
+        let mut text = format!(
+            "{} step {}/{} {label}",
+            bar(self.most),
+            slot.max(1),
+            self.all.len()
+        );
+        if total > 0 {
+            text.push_str(&format!(" {}/{total} {unit}", done.min(total)));
+        }
+        text.push_str(&format!(", {}", elapsed(whole)));
+        if !self.now.is_empty() {
+            text.push_str(&format!(": {}", self.now.join(", ")));
+        }
+        text
+    }
+}
+
+/// `9s` under a minute, `1m 05s` from one, `2h 05m` from an hour.
+#[must_use]
+pub fn elapsed(time: Duration) -> String {
+    match time.as_secs() {
+        secs @ 0..60 => format!("{secs}s"),
+        secs @ 60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        secs => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
+}
+
+/// `[####----]  50%`.
+fn bar(fraction: f64) -> String {
+    // Cells are whole; the cast cannot lose more than the fraction's.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let filled = ((fraction * BAR as f64) as usize).min(BAR);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let percent = (fraction * 100.0) as u32;
+    let (done, left) = ("#".repeat(filled), "-".repeat(BAR - filled));
+    format!("[{done}{left}] {percent:>3}%")
+}
+
 /// The progress line, without the escape that starts it.
 fn line(
     stages: usize,
@@ -765,17 +918,7 @@ fn line(
     whole: Duration,
 ) -> String {
     let fraction = fraction(stages, slot, done, total, span);
-    // Cells are whole; the cast cannot lose more than the fraction's.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let filled = ((fraction * BAR as f64) as usize).min(BAR);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let percent = (fraction * 100.0) as u32;
-    let mut text = format!(
-        "[{}{}] {percent:>3}% stage {}/{stages} {stage}",
-        "#".repeat(filled),
-        "-".repeat(BAR - filled),
-        slot.max(1),
-    );
+    let mut text = format!("{} stage {}/{stages} {stage}", bar(fraction), slot.max(1));
     if total > 0 {
         text.push_str(&format!(" {}/{total}", done.min(total)));
         if !unit.is_empty() {
@@ -794,7 +937,8 @@ fn line(
 #[cfg(test)]
 mod tests {
     use super::{
-        eta_text, fit, fraction, line, parse, place, render, rest, Segment, CHECK_STAGES, STAGES,
+        elapsed, eta_text, fit, fraction, line, parse, place, render, rest, Segment, Steps,
+        CHECK_STAGES, STAGES,
     };
     use std::time::Duration;
 
@@ -835,6 +979,26 @@ mod tests {
         );
         assert!(text.starts_with('['), "{text}");
         assert!(!text.contains('\n'), "{text}");
+    }
+
+    #[test]
+    fn a_step_shows_its_count_and_what_it_works_on() {
+        let mut steps = Steps {
+            all: vec![("reading", 1), ("checking", 3)],
+            now: vec!["`a`".into(), "`b`".into()],
+            size: (1, 3),
+            most: 0.0,
+        };
+        let count = (1, 4, "packages");
+        let line = |steps: &mut Steps| steps.line(2, "checking", count, Duration::from_secs(65));
+        assert_eq!(
+            line(&mut steps),
+            "[##########----------]  50% step 2/2 checking 1/4 packages, 1m 05s: `a`, `b`"
+        );
+        // Checked again.
+        steps.size.0 = 0;
+        assert!(line(&mut steps).contains(" 50% "));
+        assert_eq!(elapsed(Duration::from_mins(125)), "2h 05m");
     }
 
     #[test]

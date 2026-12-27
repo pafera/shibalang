@@ -22,7 +22,7 @@ command in full.
 | `--update-lint` | write this run's warnings to `shiba.lint`, which accepts them |
 | `--json` | print one JSON result on stdout |
 | `--diag human\|json` | choose how diagnostics are printed |
-| `--progress auto\|always\|never` | show build progress on stderr |
+| `--progress auto\|always\|never` | show the progress of a build or an import on stderr |
 | `--locked` | fail if `shiba.lock` would change |
 | `--offline` | use only the lockfile and the package cache |
 | `--target-dir <dir>` | choose where build output goes |

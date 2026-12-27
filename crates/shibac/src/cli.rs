@@ -102,7 +102,7 @@ pub struct Globals {
     /// Rewrite `shiba.lint` from this run's warnings.
     #[arg(long = "update-lint", global = true)]
     pub update_lint: bool,
-    /// Show build progress on stderr: `auto` only on a terminal without
+    /// Show the progress of a build or an import on stderr: `auto` only on a terminal without
     /// `--json` or `--diag json` (also `SHIBA_PROGRESS`).
     #[arg(long, global = true, value_enum)]
     pub progress: Option<ProgressArg>,
@@ -151,6 +151,11 @@ pub(crate) fn progress_wanted(command: &Command, globals: &Globals) -> Option<bo
     {
         return None;
     }
+    shows_progress(globals).then_some(check)
+}
+
+/// Whether `globals` and the terminal let a command show its progress.
+pub(crate) fn shows_progress(globals: &Globals) -> bool {
     let asked = globals
         .progress
         .or_else(|| match std::env::var("SHIBA_PROGRESS").ok()?.trim() {
@@ -159,7 +164,7 @@ pub(crate) fn progress_wanted(command: &Command, globals: &Globals) -> Option<bo
             "auto" => Some(ProgressArg::Auto),
             _ => None,
         });
-    let on = match asked.unwrap_or(ProgressArg::Auto) {
+    match asked.unwrap_or(ProgressArg::Auto) {
         ProgressArg::Always => true,
         ProgressArg::Never => false,
         ProgressArg::Auto => {
@@ -168,8 +173,7 @@ pub(crate) fn progress_wanted(command: &Command, globals: &Globals) -> Option<bo
                 && !globals.json
                 && globals.diag != Some(DiagArg::Json)
         }
-    };
-    on.then_some(check)
+    }
 }
 
 /// The width of the terminal on stderr, 0 when unknown.
