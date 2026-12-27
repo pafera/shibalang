@@ -1,0 +1,72 @@
+//! `deny_unknown_fields` on an enum refuses a member that no field of its variant
+//! reads, from the text and from a `Value`. A unit variant takes any, as in serde.
+//! stdout:
+//! Unit true
+//! Named { a: 1, b: 2 } true
+//! unknown field `zz` true
+//! Empty true
+//! unknown field true
+//! invalid type: integer `5`, expected struct variant Outside::Empty true
+//! Unit
+//! Named { a: 1, b: 3 }
+//! unknown field `zz`
+//! Empty
+//! unknown field `zz`
+use std::json::{from_str, from_value, Value}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+enum Outside {
+    Unit
+    Named {
+        a: i32
+        #[json(default, alias = "bb")]
+        b: i32
+    }
+    Empty {}
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", deny_unknown_fields)]
+enum Inside {
+    Unit
+    Named {
+        a: i32
+        #[json(default, alias = "bb")]
+        b: i32
+    }
+    Empty {}
+}
+
+fn outside(text: &str) {
+    let read: Result<Outside, _> = from_str(text)
+    let whole: Value = from_str(text).unwrap()
+    let again: Result<Outside, _> = from_value(&whole)
+    let same = format("{read:?}") == format("{again:?}")
+    match read {
+        Ok(it) => print("{it:?} {same}\n")
+        Err(why) => print("{why} {same}\n")
+    }
+}
+
+fn inside(text: &str) {
+    let read: Result<Inside, _> = from_str(text)
+    match read {
+        Ok(it) => print("{it:?}\n")
+        Err(why) => print("{why}\n")
+    }
+}
+
+fn main() {
+    outside(r#""Unit""#)
+    outside(r#"{"Named":{"a":1,"bb":2}}"#)
+    outside(r#"{"Named":{"a":1,"zz":2}}"#)
+    outside(r#"{"Empty":{}}"#)
+    outside(r#"{"Empty":{"zz":1}}"#)
+    outside(r#"{"Empty":5}"#)
+    inside(r#"{"t":"Unit","zz":1}"#)
+    inside(r#"{"a":1,"bb":3,"t":"Named"}"#)
+    inside(r#"{"t":"Named","a":1,"zz":2}"#)
+    inside(r#"{"t":"Empty"}"#)
+    inside(r#"{"t":"Empty","zz":1}"#)
+}

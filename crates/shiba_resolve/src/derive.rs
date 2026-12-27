@@ -2237,7 +2237,7 @@ fn read_external(out: &mut Out, target: &Target) {
             "if __json_name.as_str() == \"{name}\" && {open} {{"
         ));
         let values = match variant.shape {
-            Shape::Named => read_members(out, target, variant, false),
+            Shape::Named => read_members(out, target, variant, target.json.deny_unknown_fields),
             _ if variant.fields.len() == 1 => {
                 out.line("let f0 = __json_input.read()?");
                 vec!["f0".to_string()]
@@ -2399,7 +2399,8 @@ fn default_binding(out: &mut Out, target: &Target) {
     }
 }
 
-/// The `check_unknown` call `deny_unknown_fields` asks for.
+/// The `check_unknown` call `deny_unknown_fields` asks for, on the object `value`,
+/// whose members are `members`.
 fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
     if !target.json.deny_unknown_fields {
         return;
@@ -2413,6 +2414,9 @@ fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
         known.extend(field.json.aliases.iter().cloned());
     }
     known.extend(target.json.allow.iter().cloned());
+    if target.is_enum && target.json.content.is_none() {
+        known.extend(target.json.tag.clone());
+    }
     if known.is_empty() {
         out.line("if !members.is_empty() {");
         out.line("return std::result::Result::Err(std::json::JsonError::of(\"unknown field\"))");
@@ -2582,6 +2586,12 @@ fn deserialize_external(out: &mut Out, target: &Target) {
                     variant.fields.len()
                 ));
             }
+            if variant.shape == Shape::Named {
+                let what = format!("struct variant {}::{}", target.name, variant.name);
+                out.line("let value = payload");
+                object_or(out, &format!("std::json::wrong_type(value, \"{what}\")"));
+                unknown_check(out, target, variant);
+            }
             field_values(out, target, variant, "payload")
         };
         out.line(&format!(
@@ -2651,6 +2661,10 @@ fn deserialize_tagged(out: &mut Out, target: &Target, tag: &str) {
             "if name == \"{}\" {{",
             target.variant_name(variant)
         ));
+        // serde: a unit variant takes any other member.
+        if variant.shape == Shape::Named {
+            unknown_check(out, target, variant);
+        }
         let values = field_values(out, target, variant, "value");
         out.line(&format!(
             "return std::result::Result::Ok({})",
