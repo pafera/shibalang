@@ -283,6 +283,8 @@ every_package!(
     rs_serde,
     rs_sha1,
     rs_sha2,
+    rs_specta,
+    rs_specta_typescript,
     rs_sqlparser,
     rs_sqlx,
     rs_stripe,

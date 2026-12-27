@@ -1,14 +1,171 @@
-//! The API of the Rust crate `tauri-specta` that a running program uses, for
-//! programs made by `shibac import`. It does not write TypeScript.
+//! The API of the Rust crate `tauri-specta` 2.0.0-rc.21, for programs made by `shibac import`.
+//!
+//! The descriptions of commands, events and types are functions that only an export calls, so a
+//! program that exports nothing does not grow by them.
+use std::collections::BTreeMap
+use std::fmt
+use std::fmt::Debug
+use std::fs::File
+use std::io
+use std::io::Write
+use std::json::Number
+use std::json::Object
+use std::json::Serialize
+use std::json::Value
 use std::marker::PhantomData
+use std::path::AsPath
+use std::path::Path
 
+pub use event::Event
+use rs_specta::NamedType
+use rs_specta::TypeCollection
+use rs_specta::datatype::DataType
+use rs_specta::datatype::Function
+use rs_specta_typescript::ExportError
+use rs_specta_typescript::Typescript
 use rs_tauri::Command
 use rs_tauri::Manager
 
-/// The commands of a program. `R` is the runtime, always `Wry`.
+/// What `collect_commands!` became: the commands, and what describes them.
+#[derive(Clone)]
+pub struct Commands {
+    list: Vec<Command>
+    describe: Option<fn(&mut TypeCollection) -> Vec<Function>>
+}
+
+impl Commands {
+    /// How an export learns their types.
+    pub fn described(mut self, how: fn(&mut TypeCollection) -> Vec<Function>) -> Commands {
+        self.describe = Some(how)
+        self
+    }
+}
+
+impl From<Vec<Command>> for Commands {
+    fn from(list: Vec<Command>) -> Commands {
+        Commands { list, describe: None }
+    }
+}
+
+impl Default for Commands {
+    fn default() -> Commands {
+        Commands::from(Vec::new())
+    }
+}
+
+impl Debug for Commands {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str("Commands")
+    }
+}
+
+/// What `collect_events!` became.
+#[derive(Default)]
+pub struct Events(Vec<(&'static str, Option<fn(&mut TypeCollection) -> DataType>)>)
+
+impl Events {
+    /// Adds the event `E`, whose name no other may have.
+    pub fn event<E>(mut self) -> Events where E: Event {
+        if self.0.iter().any(
+            fn(item) {
+                let (name, _) = item
+                *name == E::NAME
+            },
+        ) {
+            panic(&format("Another event with name {} is already registered!", E::NAME))
+        }
+        self.0.push((E::NAME, E::description()))
+        self
+    }
+}
+
+/// What a command that gives a `Result` does in TypeScript when it fails.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum ErrorHandlingMode {
+    /// It throws the error.
+    Throw
+    /// It returns `{ status: "error", error }`.
+    #[default]
+    Result
+}
+
+/// All that an export writes.
+#[derive(Debug, Clone)]
+pub struct ExportContext {
+    pub plugin_name: Option<&'static str>
+    pub commands: Vec<Function>
+    pub error_handling: ErrorHandlingMode
+    pub events: BTreeMap<&'static str, DataType>
+    pub type_map: TypeCollection
+    pub constants: BTreeMap<String, Value>
+}
+
+/// A language to export to.
+pub trait LanguageExt {
+    type Error: From<io::Error>
+    fn render(&self, cfg: &ExportContext) -> Result<String, Self::Error>
+    fn format(&self, path: Path) -> Result<(), Self::Error>
+}
+
+impl LanguageExt for Typescript {
+    type Error = ExportError
+    fn render(&self, cfg: &ExportContext) -> Result<String, ExportError> {
+        render::render(self, cfg)
+    }
+    fn format(&self, path: Path) -> Result<(), ExportError> {
+        Typescript::format(self, path)
+    }
+}
+
+impl<'a, L> LanguageExt for &'a L where L: LanguageExt {
+    type Error = L::Error
+    fn render(&self, cfg: &ExportContext) -> Result<String, L::Error> {
+        L::render(*self, cfg)
+    }
+    fn format(&self, path: Path) -> Result<(), L::Error> {
+        L::format(*self, path)
+    }
+}
+
+/// `value` as `serde_json` keeps it: sorted, with each float an `f64`.
+fn as_serde_json(value: Value) -> Value {
+    match value {
+        Value::Number(number) if number.is_f64() => {
+            let number = number.as_f64()
+            if number.is_finite() {
+                Value::Number(Number::from_f64(number))
+            } else {
+                Value::Null
+            }
+        }
+        Value::Array(list) => Value::Array(list.into_iter().map(as_serde_json).collect())
+        Value::Object(object) => {
+            let mut out = Object::new()
+            for (key, value) in object {
+                out.insert(key, as_serde_json(value))
+            }
+            if !cfg(feature = "preserve_order") {
+                out.sort_keys()
+            }
+            Value::Object(out)
+        }
+        value => value
+    }
+}
+
+/// The commands, events, types and constants of a program. `R` is the runtime, always `Wry`.
 pub struct Builder<R = rs_tauri::Wry> {
-    commands: Vec<Command>
+    plugin_name: Option<&'static str>
     runtime: PhantomData<R>
+    commands: Commands
+    events: Events
+    error_handling: ErrorHandlingMode
+    /// What puts types into an export. Commands and events that others replaced leave theirs, as
+    /// in Rust.
+    types: Vec<fn(&mut TypeCollection)>
+    replaced: Vec<fn(&mut TypeCollection) -> Vec<Function>>
+    replaced_events: Vec<fn(&mut TypeCollection) -> DataType>
+    constants: BTreeMap<String, Value>
 }
 
 impl<R> Default for Builder<R> {
@@ -19,43 +176,247 @@ impl<R> Default for Builder<R> {
 
 impl<R> Builder<R> {
     pub fn new() -> Builder<R> {
-        Builder { commands: Vec::new(), runtime: PhantomData }
+        Builder {
+            plugin_name: None,
+            runtime: PhantomData,
+            commands: Commands::default(),
+            events: Events::default(),
+            error_handling: ErrorHandlingMode::Result,
+            types: Vec::new(),
+            replaced: Vec::new(),
+            replaced_events: Vec::new(),
+            constants: BTreeMap::new(),
+        }
     }
-    /// The commands: what `collect_commands!` became.
-    pub fn commands(mut self, commands: Vec<Command>) -> Builder<R> {
-        self.commands = commands
+    /// The plugin that these are of. It goes before each name in the TypeScript.
+    pub fn plugin_name(mut self, name: &'static str) -> Builder<R> {
+        self.plugin_name = Some(name)
         self
     }
-    /// In Rust this adds a type to the TypeScript. Here it does nothing.
-    pub fn typ<T>(self) -> Builder<R> {
+    /// The commands, in place of those before.
+    pub fn commands<C>(mut self, commands: C) -> Builder<R> where C: Into<Commands> {
+        if let Some(before) = self.commands.describe {
+            self.replaced.push(before)
+        }
+        self.commands = commands.into()
+        self
+    }
+    /// The events, in place of those before.
+    pub fn events(mut self, events: Events) -> Builder<R> {
+        for (_, describe) in &self.events.0 {
+            if let Some(describe) = describe {
+                self.replaced_events.push(*describe)
+            }
+        }
+        self.events = events
+        self
+    }
+    /// Exports `T` too.
+    pub fn typ<T>(mut self) -> Builder<R> where T: NamedType {
+        self.types.push(fn(types) { types.register::<T>() })
+        self
+    }
+    /// The old name of [`Builder::typ`].
+    pub fn ty<T>(self) -> Builder<R> where T: NamedType {
+        self.typ::<T>()
+    }
+    /// Exports a value under the name `name`.
+    pub fn constant<N, T>(
+        mut self,
+        name: N,
+        value: T,
+    ) -> Builder<R> where N: Into<String>, T: Serialize {
+        self.constants.insert(name.into(), as_serde_json(std::json::to_value(&value)))
+        self
+    }
+    pub fn error_handling(mut self, mode: ErrorHandlingMode) -> Builder<R> {
+        self.error_handling = mode
         self
     }
     /// The commands, for `rs_tauri::Builder::invoke_handler`.
     pub fn invoke_handler(&self) -> Vec<Command> {
-        self.commands.clone()
+        self.commands.list.clone()
     }
-    /// In Rust this ties the typed events to `app`. There are none here, so it
-    /// does nothing.
-    pub fn mount_events<M>(&self, _app: &M) where M: Manager {}
+    /// Lets the events of this builder be sent through `app`.
+    pub fn mount_events<M>(&self, app: &M) where M: Manager {
+        event::mount(
+            app,
+            self.events.0.iter().map(
+                fn(item) {
+                    let (name, _) = item
+                    *name
+                },
+            ),
+            self.plugin_name,
+        )
+    }
+    /// The text for `language`.
+    pub fn export_str<L>(&self, language: L) -> Result<String, L::Error> where L: LanguageExt {
+        let mut types = TypeCollection::default()
+        for describe in &self.replaced {
+            describe(&mut types)
+        }
+        for describe in &self.replaced_events {
+            describe(&mut types)
+        }
+        let commands = match self.commands.describe {
+            Some(describe) => describe(&mut types)
+            None if self.commands.list.is_empty() => Vec::new()
+            None => panic("these commands have no description to export")
+        }
+        for describe in &self.types {
+            describe(&mut types)
+        }
+        let mut events = BTreeMap::new()
+        for (name, describe) in &self.events.0 {
+            let Some(describe) = describe else {
+                panic(&format("the event {name} has no description to export"))
+            }
+            events.insert(*name, describe(&mut types))
+        }
+        language.render(
+            &ExportContext {
+                plugin_name: self.plugin_name,
+                commands,
+                error_handling: self.error_handling,
+                events,
+                type_map: types,
+                constants: self.constants.clone(),
+            },
+        )
+    }
+    /// The same into a file, whose directory is made if it is missing.
+    pub fn export<L, P>(&self, language: L, path: P) -> Result<(), L::Error> where L: LanguageExt,
+        P: AsPath {
+        let path = path.as_path()
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?
+        }
+        // The file is empty if the text fails, as in Rust.
+        let mut file = File::create(path)?
+        file.write_all(self.export_str(&language)?.as_bytes())?
+        // An error of the formatter is not told there either.
+        let _ = language.format(path)
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::json::Value
+    use rs_specta_typescript::BigIntExportBehavior
 
-    use rs_tauri::Invoke
-    use super::*
+    use pkg::*
 
-    fn hello(_call: &Invoke) -> Result<Value, Value> {
-        Ok(Value::Null)
+    struct Moved
+
+    impl Event for Moved {
+        const NAME: &'static str = "moved"
+        fn description() -> Option<fn(&mut TypeCollection) -> DataType> {
+            Some(rs_specta::internal::of::<(i32, i32)>)
+        }
+    }
+
+    fn add(types: &mut TypeCollection) -> Function {
+        Function::new("add_it").arg::<u64>("how_many", types).result::<Result<(), String>>(
+            types,
+        ).docs(" Adds.")
+    }
+
+    fn builder() -> Builder {
+        let command = Command::new("add_it", fn(_) { Ok(Value::Null) })
+        let commands = Commands::from(vec![command]).described(fn(types) { vec![add(types)] })
+        Builder::new().commands(commands).events(Events::default().event::<Moved>())
     }
 
     #[test]
-    fn the_commands_come_out_as_they_went_in() {
-        let builder = Builder::<rs_tauri::Wry>::new().commands(
-            vec![Command::new("hello", hello)],
-        ).typ::<String>()
+    fn commands_and_events_are_written() {
+        let ts = Typescript::default().bigint(BigIntExportBehavior::Number)
+        let text = builder().typ::<std::time::Duration>().export_str(&ts).unwrap()
+        for part in [
+            "/**\n * Adds.\n */\nasync addIt(howMany: number) : Promise<Result<null, string>> {\n    try {\n",
+            "data: await TAURI_INVOKE(\"add_it\", { howMany }) };",
+            "__makeEvents__<{\nmoved: [number, number]\n}>({\nmoved: \"moved\"\n})",
+            "export type Duration = { secs: number; nanos: number }",
+        ] {
+            assert(text.contains(part), &format("{part}\nis not in\n{text}"))
+        }
+        let thrown = builder().error_handling(ErrorHandlingMode::Throw).plugin_name("me")
+        let text = thrown.export_str(ts).unwrap()
+        assert(text.contains("return await TAURI_INVOKE(\"plugin:me|add_it\", { howMany });"), text)
+        assert(text.contains("moved: \"plugin:me:moved\""), text)
+    }
+
+    #[derive(Serialize)]
+    struct Defaults {
+        width: u32
+        height: u32
+        more: Vec<Inner>
+    }
+
+    #[derive(Serialize)]
+    struct Inner {
+        z: f32
+        a: f64
+    }
+
+    #[test]
+    fn a_constant_is_as_serde_json_has_it() {
+        let inner = vec![Inner { z: 1.1, a: f64::NAN }]
+        let builder: Builder = Builder::new().constant(
+            "all",
+            Defaults { width: 800, height: 600, more: inner },
+        ).constant("none", f64::INFINITY)
+        let text = builder.export_str(Typescript::default()).unwrap()
+        for part in [
+            "all = {\"height\":600,\"more\":[{\"a\":null,\"z\":1.100000023841858}],\"width\":800} as const;",
+            "none = null;",
+        ] {
+            assert(text.contains(part), text)
+        }
+    }
+
+    struct Other
+
+    impl rs_specta::Type for Other {
+        fn inline(_types: &mut TypeCollection, _given: rs_specta::Generics<'_>) -> DataType {
+            DataType::Primitive("i32")
+        }
+        fn reference(types: &mut TypeCollection, _given: &[DataType]) -> DataType {
+            rs_specta::internal::link::<Self>(Vec::new(), types)
+        }
+    }
+
+    impl NamedType for Other {
+        fn named() -> rs_specta::internal::Named {
+            rs_specta::internal::Named::new("Other", "::demo:1:1", "demo.rs:1:1")
+        }
+    }
+
+    impl Event for Other {
+        const NAME: &'static str = "other"
+        fn description() -> Option<fn(&mut TypeCollection) -> DataType> {
+            Some(rs_specta::internal::of::<Other>)
+        }
+    }
+
+    #[test]
+    fn events_that_others_replace_leave_their_types() {
+        let first: Builder = Builder::new().events(Events::default().event::<Other>())
+        let both = first.events(Events::default().event::<Moved>())
+        let text = both.export_str(Typescript::default()).unwrap()
+        assert(text.contains("export type Other = ") && !text.contains("other: "), text)
+    }
+
+    #[test]
+    fn commands_need_no_description_to_run() {
+        let commands = vec![Command::new("a", fn(_) { Ok(Value::Null) })]
+        let builder: Builder = Builder::new().commands(commands)
         assert_eq(builder.invoke_handler().len(), 1)
-        let _ = rs_tauri::Builder::default().invoke_handler(builder.invoke_handler())
+    }
+
+    #[test]
+    #[should_panic]
+    fn an_event_has_a_name_of_its_own() {
+        let _ = Events::default().event::<Moved>().event::<Moved>()
     }
 }

@@ -1,0 +1,509 @@
+//! The text of a type.
+use error::ExportError
+use error::NamedLocation
+use rs_specta::TypeCollection
+use rs_specta::datatype::DataType
+use rs_specta::datatype::DeprecatedType
+use rs_specta::datatype::EnumRepr
+use rs_specta::datatype::EnumType
+use rs_specta::datatype::EnumVariant
+use rs_specta::datatype::Field
+use rs_specta::datatype::Fields
+use rs_specta::datatype::FunctionResultVariant
+use rs_specta::datatype::List
+use rs_specta::datatype::LiteralType
+use rs_specta::datatype::NamedDataType
+use rs_specta::datatype::StructType
+
+use pkg::BigIntExportBehavior
+use pkg::CommentFormatterArgs
+use pkg::Result
+use pkg::Typescript
+
+/// An object without members.
+const EMPTY: &str = "Record<string, never>"
+
+/// Names that a type may not have.
+const RESERVED: &[&str] = &[
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "new",
+    "null",
+    "return",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "as",
+    "implements",
+    "interface",
+    "let",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "static",
+    "yield",
+    "any",
+    "boolean",
+    "constructor",
+    "declare",
+    "get",
+    "module",
+    "require",
+    "number",
+    "set",
+    "string",
+    "symbol",
+    "type",
+    "from",
+    "of",
+]
+
+/// One step of the way to a place, for errors.
+#[derive(Clone, Copy)]
+enum Step {
+    Type(&'static str)
+    Field(&'static str)
+    Variant(&'static str)
+}
+
+#[derive(Clone)]
+struct Writer<'a> {
+    conf: &'a Typescript
+    types: &'a TypeCollection
+    bigint: &'a BigIntExportBehavior
+    path: Vec<Step>
+    /// Whether there are comments.
+    comments: bool
+}
+
+/// `export type Name = ..`
+pub(package) fn named(
+    conf: &Typescript,
+    ty: &NamedDataType,
+    types: &TypeCollection,
+) -> Result<String> {
+    let writer = Writer { conf, types, bigint: &conf.bigint, path: Vec::new(), comments: true }
+    let about = &ty.about
+    let on = writer.at(Step::Type(about.location))
+    on.check_name(about.name)?
+    let generics = ty.inner.generics()
+    let generics = if generics.is_empty() {
+        String::new()
+    } else {
+        format("<{}>", generics.join(", "))
+    }
+    let text = on.ty(&ty.inner)?
+    let text = format("export type {}{generics} = {text}", about.name)
+    Ok(on.comment(about.docs, about.deprecated.as_ref(), text, false))
+}
+
+/// A type without a name and without comments.
+pub(package) fn plain(
+    conf: &Typescript,
+    ty: &FunctionResultVariant,
+    types: &TypeCollection,
+) -> Result<String> {
+    let on = Writer { conf, types, bigint: &conf.bigint, path: Vec::new(), comments: false }
+    match ty {
+        FunctionResultVariant::Value(ty) => on.ty(ty)
+        FunctionResultVariant::Result(value, error) => {
+            let (value, error) = (on.ty(value)?, on.ty(error)?)
+            Ok(
+                if value == error {
+                    value
+                } else {
+                    format("{value} | {error}")
+                },
+            )
+        }
+    }
+}
+
+/// `name` as the key of an object, or always as a string.
+fn key(name: &str, quoted: bool) -> String {
+    let first = name.chars().next().is_some_and(fn(first) { first.is_numeric() })
+    let plain = name.chars().all(fn(ch) { ch.is_alphanumeric() || ch == '_' || ch == '$' })
+    if quoted || first || !plain {
+        format("\"{name}\"")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Texts joined with `|`, without one that is the same as the one before it.
+fn alternatives(mut all: Vec<String>) -> String {
+    all.dedup()
+    all.join(" | ")
+}
+
+impl<'a> Writer<'a> {
+    fn at(&self, step: Step) -> Writer<'a> {
+        let mut new = self.clone()
+        new.path.push(step)
+        new
+    }
+    /// The way here, as errors have it.
+    fn place(&self) -> String {
+        let mut out = String::new()
+        for (at, step) in self.path.iter().enumerate() {
+            let (sign, name) = match step {
+                Step::Type(name) => (" -> ", name)
+                Step::Field(name) => (".", name)
+                Step::Variant(name) => ("::", name)
+            }
+            if at > 0 {
+                out.push_str(sign)
+            }
+            out.push_str(name)
+        }
+        out
+    }
+    fn check_name(&self, name: &'static str) -> Result<()> {
+        if RESERVED.contains(&name) {
+            return Err(ExportError::ForbiddenName(NamedLocation::Type, self.place(), name))
+        }
+        let first = name.chars().next().is_none_or(
+            fn(first) { first.is_alphabetic() || first == '_' },
+        )
+        if !first || !name.chars().all(fn(ch) { ch.is_alphanumeric() || ch == '_' }) {
+            let name = name.to_string()
+            return Err(ExportError::InvalidName(NamedLocation::Type, self.place(), name))
+        }
+        Ok(())
+    }
+    /// `text` after its comment. `apart` puts a line break before that.
+    fn comment(
+        &self,
+        docs: &str,
+        deprecated: Option<&DeprecatedType>,
+        text: String,
+        apart: bool,
+    ) -> String {
+        let Some(write) = self.conf.comment_exporter.filter(fn(_) { self.comments }) else {
+            return text
+        }
+        let comment = write(CommentFormatterArgs { docs, deprecated })
+        let before = if apart && !comment.is_empty() {
+            "\n"
+        } else {
+            ""
+        }
+        format("{before}{comment}{text}")
+    }
+    fn field_comment(&self, field: &Field, text: String) -> String {
+        self.comment(field.docs, field.deprecated.as_ref(), text, true)
+    }
+    fn ty(&self, ty: &DataType) -> Result<String> {
+        Ok(
+            match ty {
+                DataType::Any => "any"
+                DataType::Unknown => "unknown"
+                DataType::Primitive(name) => self.at(Step::Type(*name)).primitive(*name)?
+                DataType::Literal(LiteralType::String(text)) => format("\"{text}\"")
+                DataType::Literal(LiteralType::None) => "null"
+                DataType::Nullable(inner) => {
+                    let text = self.ty(inner)?
+                    if text.ends_with(" | null") {
+                        text
+                    } else {
+                        format("{text} | null")
+                    }
+                }
+                DataType::Map(key, value) => {
+                    let key = self.ty(key)?
+                    format("Partial<{{ [key in {key}]: {} }}>", self.ty(value)?)
+                }
+                DataType::List(list) => self.list(list)?
+                DataType::Struct(of) => {
+                    let known = of.sid.and_then(fn(sid) { self.types.get(sid) })
+                    let name = known.map_or(of.name, fn(ty) { ty.about.location })
+                    self.at(Step::Type(name)).structure(of)?
+                }
+                DataType::Enum(of) => {
+                    let mut on = self.at(Step::Variant(of.name))
+                    if of.skip_bigint_checks {
+                        on.bigint = &BigIntExportBehavior::Number
+                    }
+                    on.choice(of)?
+                }
+                DataType::Tuple(all) if all.is_empty() => "null"
+                DataType::Tuple(all) => {
+                    let mut texts = Vec::new()
+                    for ty in all {
+                        texts.push(self.ty(ty)?)
+                    }
+                    format("[{}]", texts.join(", "))
+                }
+                DataType::Reference(to) if to.generics.is_empty() => to.name.to_string()
+                DataType::Reference(to) => {
+                    let on = self.at(Step::Type(to.name))
+                    let mut texts = Vec::new()
+                    for (_, ty) in &to.generics {
+                        texts.push(on.ty(ty)?)
+                    }
+                    format("{}<{}>", to.name, texts.join(", "))
+                }
+                DataType::Generic(name) => name.to_string()
+            },
+        )
+    }
+    fn primitive(&self, name: &str) -> Result<String> {
+        Ok(
+            match name {
+                "String" | "char" => "string"
+                "bool" => "boolean"
+                "usize" | "isize" | "i64" | "u64" | "i128" | "u128" => match self.bigint {
+                    BigIntExportBehavior::String => "string"
+                    BigIntExportBehavior::Number => "number"
+                    BigIntExportBehavior::BigInt => "bigint"
+                    BigIntExportBehavior::Fail => return Err(
+                        ExportError::BigIntForbidden(self.place()),
+                    )
+                    BigIntExportBehavior::FailWithReason(why) => return Err(
+                        ExportError::Other(self.place(), why.to_string()),
+                    )
+                }
+                _ => "number"
+            },
+        )
+    }
+    fn list(&self, list: &List) -> Result<String> {
+        let mut text = self.ty(&list.ty)?
+        let open = !text.ends_with('}') || text.contains('&') || text.contains('|')
+        if text.contains(' ') && open {
+            text = format("({text})")
+        }
+        Ok(
+            match list.length {
+                Some(length) => format("[{}]", vec![text; length].join(", "))
+                None => format("{text}[]")
+            },
+        )
+    }
+    /// The members of a tuple: the only one stands alone.
+    fn unnamed(&self, fields: &[(&Field, &DataType)]) -> Result<String> {
+        let mut texts = Vec::new()
+        for (field, ty) in fields {
+            texts.push(self.field_comment(field, self.ty(ty)?))
+        }
+        Ok(
+            match texts.as_slice() {
+                [text] => text.clone()
+                texts => format("[{}]", texts.join(", "))
+            },
+        )
+    }
+    /// `name: type`
+    fn member(&self, field: &Field, ty: &DataType) -> Result<String> {
+        let mark = if field.optional {
+            "?"
+        } else {
+            ""
+        }
+        let text = self.at(Step::Field(field.name)).ty(ty)?
+        Ok(format("{}{mark}: {text}", key(field.name, false)))
+    }
+    fn structure(&self, of: &StructType) -> Result<String> {
+        let fields = of.fields.kept()
+        match of.fields {
+            Fields::Unit => return Ok("null")
+            Fields::Unnamed(_) => return self.unnamed(&fields)
+            Fields::Named(_) => {}
+        }
+        if fields.is_empty() {
+            return Ok(
+                match of.tag {
+                    Some(tag) => format("{{ \"{tag}\": \"{}\" }}", of.name)
+                    None => EMPTY.to_string()
+                },
+            )
+        }
+        let mut parts = Vec::new()
+        for (field, ty) in fields.iter().filter(
+            fn(item) {
+                let (field, _) = item
+                field.flatten
+            },
+        ) {
+            let text = self.at(Step::Field(field.name)).ty(ty)?
+            parts.push(self.field_comment(field, format("({text})")))
+        }
+        let mut members = Vec::new()
+        for (field, ty) in fields.iter().filter(
+            fn(item) {
+                let (field, _) = item
+                !field.flatten
+            },
+        ) {
+            members.push(self.field_comment(field, self.member(field, ty)?))
+        }
+        if let Some(tag) = of.tag {
+            members.push(format("{tag}: \"{}\"", of.name))
+        }
+        if !members.is_empty() {
+            parts.push(format("{{ {} }}", members.join("; ")))
+        }
+        Ok(parts.join(" & "))
+    }
+    fn choice(&self, of: &EnumType) -> Result<String> {
+        if of.variants.is_empty() {
+            return Ok("never")
+        }
+        let mut texts: Vec<String> = Vec::new()
+        for variant in of.variants.iter().filter(fn(variant) { !variant.skip }) {
+            if of.repr == EnumRepr::Untagged && variant.fields == Fields::Unit {
+                // Its comment is lost in Rust, too.
+                texts.push("null")
+                continue
+            }
+            let text = self.variant(&of.repr, variant)?
+            texts.push(self.comment(variant.docs, variant.deprecated.as_ref(), text, true))
+        }
+        Ok(alternatives(texts))
+    }
+    fn variant(&self, repr: &EnumRepr, of: &EnumVariant) -> Result<String> {
+        let name = key(of.name, true)
+        let unit = of.fields == Fields::Unit
+        Ok(
+            match repr {
+                EnumRepr::Untagged => self.at(Step::Variant(of.name)).content(of)?.unwrap_or_else(
+                    fn() { panic("Invalid Serde type") },
+                )
+                EnumRepr::External if unit => name
+                EnumRepr::External => {
+                    let name = key(of.name, false)
+                    match self.at(Step::Variant(of.name)).content(of)? {
+                        Some(text) => format("{{ {name}: {text} }}")
+                        None => format("\"{name}\"")
+                    }
+                }
+                EnumRepr::Internal { tag } => match &of.fields {
+                    Fields::Unit => format("{{ {tag}: {name} }}")
+                    Fields::Unnamed(all) => self.tagged(*tag, &name, all.len(), &of.fields)?
+                    Fields::Named(_) => {
+                        let mut members = vec![format("{tag}: {name}")]
+                        for (field, ty) in of.fields.kept() {
+                            members.push(self.member(field, ty)?)
+                        }
+                        format("{{ {} }}", members.join("; "))
+                    }
+                }
+                EnumRepr::Adjacent { tag, .. } if unit => format("{{ {tag}: {name} }}")
+                EnumRepr::Adjacent { tag, content } => {
+                    match self.at(Step::Variant(of.name)).content(of)? {
+                        Some(text) => format("{{ {tag}: {name}; {content}: {text} }}")
+                        None => format("{{ {tag}: {name} }}")
+                    }
+                }
+            },
+        )
+    }
+    /// A variant whose member gets the tag. `count` is with those that are skipped.
+    fn tagged(&self, tag: &str, name: &str, count: usize, fields: &Fields) -> Result<String> {
+        let fields = fields.kept()
+        if count == 1 {
+            let Some((_, ty)) = fields.first() else {
+                panic("the only field of a variant with a tag is skipped")
+            }
+            if self.is_nothing(ty)? {
+                // The type is written, as it may be an error.
+                self.unnamed(&fields)?
+                return Ok(format("({{ {tag}: {name} }})"))
+            }
+        }
+        let text = self.unnamed(&fields)?
+        let text = if text.contains('|') {
+            format("({text})")
+        } else {
+            text
+        }
+        Ok(format("({{ {tag}: {name} }} & {text})"))
+    }
+    /// What a variant holds. `None` when all of it is skipped.
+    fn content(&self, of: &EnumVariant) -> Result<Option<String>> {
+        let fields = of.fields.kept()
+        let mut texts = Vec::new()
+        if let Fields::Named(_) = of.fields {
+            for (field, ty) in fields {
+                texts.push(self.field_comment(field, self.member(field, ty)?))
+            }
+            let text = if texts.is_empty() {
+                EMPTY.to_string()
+            } else {
+                format("{{ {} }}", texts.join("; "))
+            }
+            return Ok(Some(text))
+        }
+        for (_, ty) in fields {
+            texts.push(self.ty(ty)?)
+        }
+        Ok(
+            match texts.as_slice() {
+                [] if of.fields.is_empty() => Some("[]")
+                [] => None
+                [text] if of.fields.len() == 1 => Some(text.clone())
+                texts => Some(format("[{}]", texts.join(", ")))
+            },
+        )
+    }
+    /// Whether an object with a tag would not get anything from `ty`, or be `never`.
+    fn is_nothing(&self, ty: &DataType) -> Result<bool> {
+        Ok(
+            match ty {
+                DataType::Literal(LiteralType::None) => true
+                DataType::Struct(of) => match &of.fields {
+                    Fields::Unit => true
+                    Fields::Unnamed(_) => {
+                        let place = self.place()
+                        return Err(ExportError::InvalidTaggedVariantContainingTupleStruct(place))
+                    }
+                    Fields::Named(all) => of.tag.is_none() && all.is_empty()
+                }
+                DataType::Enum(of) if of.repr == EnumRepr::Untagged => of.variants.iter().any(
+                    fn(variant) {
+                        match &variant.fields {
+                            Fields::Unit => true
+                            Fields::Named(all) => all.is_empty()
+                            Fields::Unnamed(_) => false
+                        }
+                    },
+                )
+                DataType::Tuple(all) => all.is_empty()
+                DataType::Reference(to) => match self.types.get(to.sid) {
+                    Some(ty) => return self.is_nothing(&ty.inner)
+                    None => panic("TypeCollection should have been populated by now")
+                }
+                _ => false
+            },
+        )
+    }
+}

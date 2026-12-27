@@ -1,0 +1,8 @@
+[package]
+name = "rs_specta_typescript"
+version = "0.1.0"
+description = "TypeScript for the types of rs_specta, as the Rust crate specta-typescript writes it, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_specta = { path = "../rs_specta" }

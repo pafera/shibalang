@@ -1,0 +1,169 @@
+//! What a description is made of.
+use internal::Named
+
+use pkg::SpectaID
+
+/// A type, as far as a text for another language needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataType {
+    Any
+    Unknown
+    /// By its Rust name, such as `u8`, `char` or `String`.
+    Primitive(&'static str)
+    Literal(LiteralType)
+    List(List)
+    Map(Box<DataType>, Box<DataType>)
+    Nullable(Box<DataType>)
+    Struct(StructType)
+    Enum(EnumType)
+    Tuple(Vec<DataType>)
+    /// A type that is written elsewhere.
+    Reference(DataTypeReference)
+    /// A type parameter.
+    Generic(&'static str)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiteralType {
+    String(String)
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct List {
+    pub ty: Box<DataType>
+    /// Of an array.
+    pub length: Option<usize>
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructType {
+    pub name: &'static str
+    pub sid: Option<SpectaID>
+    pub generics: Vec<&'static str>
+    pub tag: Option<&'static str>
+    pub fields: Fields
+}
+
+/// What a struct or a variant holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fields {
+    Unit
+    Unnamed(Vec<Field>)
+    Named(Vec<Field>)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    /// Empty in a tuple.
+    pub name: &'static str
+    pub optional: bool
+    pub flatten: bool
+    pub deprecated: Option<DeprecatedType>
+    pub docs: &'static str
+    /// `None` when it is skipped.
+    pub ty: Option<DataType>
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumType {
+    pub name: &'static str
+    /// Whether a number of 64 bits is allowed in it.
+    pub skip_bigint_checks: bool
+    pub repr: EnumRepr
+    pub generics: Vec<&'static str>
+    pub variants: Vec<EnumVariant>
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnumRepr {
+    Untagged
+    External
+    Internal { tag: &'static str }
+    Adjacent {
+        tag: &'static str
+        content: &'static str
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumVariant {
+    pub name: &'static str
+    pub skip: bool
+    pub deprecated: Option<DeprecatedType>
+    pub docs: &'static str
+    pub fields: Fields
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeprecatedType {
+    Deprecated
+    DeprecatedWithSince {
+        since: Option<&'static str>
+        note: &'static str
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataTypeReference {
+    pub name: &'static str
+    pub sid: SpectaID
+    pub generics: Vec<(&'static str, DataType)>
+}
+
+/// A type with its name and comments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedDataType {
+    pub about: Named
+    pub inner: DataType
+}
+
+/// A function that a program offers.
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: &'static str
+    pub args: Vec<(&'static str, DataType)>
+    /// `None` when it has no `->`.
+    pub result: Option<FunctionResultVariant>
+    pub docs: &'static str
+    pub deprecated: Option<DeprecatedType>
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FunctionResultVariant {
+    Value(DataType)
+    Result(DataType, DataType)
+}
+
+impl DataType {
+    /// The names of its type parameters.
+    pub fn generics(&self) -> &[&'static str] {
+        match self {
+            DataType::Struct(of) => &of.generics
+            DataType::Enum(of) => &of.generics
+            _ => &[]
+        }
+    }
+}
+
+impl Fields {
+    /// Those that are not skipped, with their types.
+    pub fn kept(&self) -> Vec<(&Field, &DataType)> {
+        match self {
+            Fields::Unit => Vec::new()
+            Fields::Unnamed(all) | Fields::Named(all) => all.iter().filter_map(
+                fn(field) { Some((field, field.ty.as_ref()?)) },
+            ).collect()
+        }
+    }
+    /// How many there are, with those that are skipped.
+    pub fn len(&self) -> usize {
+        match self {
+            Fields::Unit => 0
+            Fields::Unnamed(all) | Fields::Named(all) => all.len()
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}

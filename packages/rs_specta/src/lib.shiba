@@ -1,0 +1,233 @@
+//! What the Rust crate `specta` tells of a type at run time, for programs made by
+//! `shibac import`. The importer writes the impls that `#[derive(Type)]` stands for.
+//!
+//! Where specta does something odd, such as with the arguments of a generic alias, this does
+//! the same, since the text made from it has to be the same.
+use std::cmp::Ordering
+use std::collections::BTreeMap
+
+pub use datatype::DataType
+use datatype::FunctionResultVariant
+use datatype::NamedDataType
+use internal::Named
+
+/// The type arguments that a description is for.
+#[derive(Debug, Clone, Copy)]
+pub enum Generics<'a> {
+    /// The names of the type's own parameters.
+    Definition
+    /// These; the type's own arguments stand in for those that are missing.
+    Provided(&'a [DataType])
+}
+
+/// A type that can be described.
+pub trait Type {
+    /// The type written out.
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType
+    /// The type as another names it. One with a name of its own is put into `types`.
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        Self::inline(types, Generics::Provided(generics))
+    }
+    /// The type as what a function gives.
+    fn result(types: &mut TypeCollection) -> FunctionResultVariant {
+        FunctionResultVariant::Value(Self::reference(types, &[]))
+    }
+}
+
+/// A type with a name of its own.
+pub trait NamedType: Type {
+    fn named() -> Named
+    fn sid() -> SpectaID {
+        Self::named().sid
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        let inner = Self::inline(types, Generics::Definition)
+        NamedDataType { about: Self::named(), inner }
+    }
+}
+
+/// What tells two types apart: a hash of the name and the place of the type.
+#[derive(Debug, Clone, Copy)]
+pub struct SpectaID {
+    name: &'static str
+    hash: u64
+}
+
+impl SpectaID {
+    /// `place` is `::module:line:column` of the derive in Rust.
+    pub fn new(name: &'static str, place: &str) -> SpectaID {
+        // FNV-1a, whose order is that of two types with one name in the output.
+        let mut hash = 0xcbf29ce484222325u64
+        for byte in name.bytes().chain(place.bytes()) {
+            hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3)
+        }
+        SpectaID { name, hash }
+    }
+    pub fn type_name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl PartialEq for SpectaID {
+    fn eq(&self, other: &SpectaID) -> bool {
+        self.hash == other.hash
+    }
+}
+
+impl Eq for SpectaID {}
+
+impl PartialOrd for SpectaID {
+    fn partial_cmp(&self, other: &SpectaID) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SpectaID {
+    fn cmp(&self, other: &SpectaID) -> Ordering {
+        self.name.cmp(other.name).then(self.hash.cmp(&other.hash))
+    }
+}
+
+/// Types to write together, with all that they name, in the order of their names.
+#[derive(Debug, Clone, Default)]
+pub struct TypeCollection {
+    /// `None` is one whose description is being made.
+    pub(package) map: BTreeMap<SpectaID, Option<NamedDataType>>
+    /// How many types are being flattened into each other.
+    pub(package) flattening: usize
+}
+
+impl TypeCollection {
+    pub fn register<T>(&mut self) -> &mut TypeCollection where T: NamedType {
+        let made = T::definition_named_data_type(self)
+        self.insert(T::sid(), made)
+    }
+    pub fn insert(&mut self, sid: SpectaID, made: NamedDataType) -> &mut TypeCollection {
+        self.map.insert(sid, Some(made))
+        self
+    }
+    pub fn extend(&mut self, other: &TypeCollection) -> &mut TypeCollection {
+        for (sid, made) in &other.map {
+            self.map.insert(*sid, made.clone())
+        }
+        self
+    }
+    pub fn remove(&mut self, sid: SpectaID) -> Option<NamedDataType> {
+        self.map.remove(&sid).flatten()
+    }
+    pub fn get(&self, sid: SpectaID) -> Option<&NamedDataType> {
+        self.map.get(&sid).and_then(fn(made) { made.as_ref() })
+    }
+    /// The types, by name.
+    pub fn all(&self) -> Vec<(SpectaID, &NamedDataType)> {
+        self.map.iter().filter_map(
+            fn(item) {
+                let (sid, made) = item
+                Some((*sid, made.as_ref()?))
+            },
+        ).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use datatype::EnumRepr
+    use datatype::Fields
+
+    use pkg::*
+
+    /// What the importer writes for `struct Pair<T> { left: T, right: Option<Box<Pair<T>>> }`.
+    struct Pair<T> {
+        left: T
+        right: Option<Box<Pair<T>>>
+    }
+
+    impl<T> Type for Pair<T> where T: Type {
+        fn inline(types: &mut TypeCollection, given: Generics<'_>) -> DataType {
+            let given = internal::given(given, &["T"])
+            let left = internal::parameter::<T>(&given, 0, "T", types)
+            let right = internal::reference::<Option<Box<Pair<T>>>>(
+                vec![internal::reference::<Pair<T>>(vec![left.clone()], types)],
+                types,
+            )
+            let fields = vec![internal::field("left", left), internal::field("right", right)]
+            internal::structure::<Self>(&["T"], None, Fields::Named(fields))
+        }
+        fn reference(types: &mut TypeCollection, given: &[DataType]) -> DataType {
+            internal::link::<Self>(vec![("T", internal::argument::<T>(given, 0, types))], types)
+        }
+    }
+
+    impl<T> NamedType for Pair<T> where T: Type {
+        fn named() -> Named {
+            Named::new("Pair", "::demo:1:10", "demo.rs:1:10").docs(" Two.")
+        }
+    }
+
+    #[test]
+    fn a_type_is_described_once_with_its_parameters() {
+        let mut types = TypeCollection::default()
+        let ty = Vec::<Pair<i32>>::reference(&mut types, &[])
+        let DataType::List(list) = ty else {
+            panic(&format("{ty:?}"))
+        }
+        let DataType::Reference(to) = *list.ty else {
+            panic(&format("{list:?}"))
+        }
+        assert_eq(to.name, "Pair")
+        assert_eq(to.generics, vec![("T", DataType::Primitive("i32"))])
+        let all = types.all()
+        assert_eq(all.len(), 1)
+        let DataType::Struct(of) = &all[0].1.inner else {
+            panic(&format("{all:?}"))
+        }
+        assert_eq(of.generics, vec!["T"])
+        assert_eq(of.fields.kept()[0].1, &DataType::Generic("T"))
+        assert_eq(all[0].1.about.docs, " Two.")
+    }
+
+    #[test]
+    fn a_result_is_only_what_a_function_gives() {
+        let mut types = TypeCollection::default()
+        assert_eq(
+            Result::<(), &'static str>::result(&mut types),
+            FunctionResultVariant::Result(
+                DataType::Tuple(Vec::new()),
+                DataType::Primitive("String"),
+            ),
+        )
+        assert_eq(
+            <(u8, bool) as Type>::result(&mut types),
+            FunctionResultVariant::Value(
+                DataType::Tuple(vec![DataType::Primitive("u8"), DataType::Primitive("bool")]),
+            ),
+        )
+    }
+
+    #[test]
+    fn json_is_a_type_with_a_name() {
+        let mut types = TypeCollection::default()
+        std::json::Value::reference(&mut types, &[])
+        let sid = std::json::Value::sid()
+        assert_eq(sid.type_name(), "JsonValue")
+        let DataType::Enum(of) = &types.get(sid).unwrap().inner else {
+            panic("no enum")
+        }
+        assert(of.repr == EnumRepr::Untagged && of.variants.len() == 6)
+        assert(types.remove(sid).is_some() && types.get(sid).is_none())
+    }
+
+    #[test]
+    fn two_places_are_two_types() {
+        let here = SpectaID::new("A", "::a:1:1")
+        assert(here == SpectaID::new("A", "::a:1:1") && here != SpectaID::new("A", "::a:2:1"))
+        assert(here < SpectaID::new("B", "::a:1:1"))
+        let mut types = TypeCollection::default()
+        types.register::<Pair<u8>>()
+        let mut other = types.get(Pair::<u8>::sid()).unwrap().clone()
+        other.about.location = "other.rs:2:3"
+        types.insert(SpectaID::new("Pair", "::other:2:3"), other)
+        let (name, ..) = internal::detect_duplicate_type_names(&types).unwrap()
+        assert_eq(name, "Pair")
+    }
+}

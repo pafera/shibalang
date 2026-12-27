@@ -1,0 +1,60 @@
+//! Events with a type.
+use std::collections::BTreeMap
+use std::json::Serialize
+use std::sync::RwLock
+
+use rs_specta::TypeCollection
+use rs_specta::datatype::DataType
+use rs_tauri::Emitter
+use rs_tauri::EventTarget
+use rs_tauri::Manager
+
+/// By name, the plugin of each event that was mounted.
+struct Mounted(RwLock<BTreeMap<&'static str, Option<&'static str>>>)
+
+/// A payload that is sent under a name of its own. `#[derive(Event)]` becomes an impl of this.
+pub trait Event {
+    const NAME: &'static str
+    /// How an export learns its type; `None` in a build that exports nothing.
+    fn description() -> Option<fn(&mut TypeCollection) -> DataType> {
+        None
+    }
+    /// Sends it to all windows.
+    fn emit<H>(&self, app: &H) -> rs_tauri::Result<()> where Self: Serialize, H: Emitter {
+        app.emit(&name_in(app, Self::NAME), self)
+    }
+    /// Sends it to `target`.
+    fn emit_to<H, I>(
+        &self,
+        app: &H,
+        target: I,
+    ) -> rs_tauri::Result<()> where Self: Serialize, H: Emitter, I: Into<EventTarget> {
+        app.emit_to(target, &name_in(app, Self::NAME), self)
+    }
+}
+
+/// `name` as the page listens for it.
+fn name_in<M>(app: &M, name: &'static str) -> String where M: Manager {
+    let Some(mounted) = app.try_state::<Mounted>() else {
+        panic(
+            "EventRegistry not found in Tauri state - Did you forget to call Builder::mount_events?",
+        )
+    }
+    match mounted.0.read().get(&name) {
+        Some(Some(plugin)) => format("plugin:{plugin}:{name}")
+        Some(None) => name.to_string()
+        None => panic(&format("Event {name} not found in registry!"))
+    }
+}
+
+pub(package) fn mount<M, I>(
+    app: &M,
+    names: I,
+    plugin: Option<&'static str>,
+) where M: Manager, I: Iterator<Item = &'static str> {
+    app.manage(Mounted(RwLock::new(BTreeMap::new())))
+    let mounted = app.state::<Mounted>()
+    for name in names {
+        mounted.0.write().insert(name, plugin)
+    }
+}

@@ -1,9 +1,35 @@
 # rs_tauri_specta
 
-What a running program needs of the Rust crate
-[tauri-specta](https://crates.io/crates/tauri-specta) 2, on [rs_tauri](../rs_tauri): `Builder`
-with `commands`, `typ`, `invoke_handler` and `mount_events`. It is for programs made by
-`shibac import`.
+The API of the Rust crate [tauri-specta](https://crates.io/crates/tauri-specta) 2.0.0-rc.21, on
+[rs_tauri](../rs_tauri/README.md), for programs made by `shibac import`: `Builder` with the
+commands, events, types and constants of a program, and the file with their TypeScript, which is
+the same as in Rust.
 
-Left out, so a program that uses it does not compile: `export`, which writes the TypeScript
-bindings, and typed events.
+```shiba
+use rs_tauri_specta::Builder
+
+fn main() {
+    let builder: Builder = Builder::new().constant("answer", 42)
+    let text = builder.export_str(rs_specta_typescript::Typescript::default()).unwrap()
+    assert(text.contains("export const answer = 42 as const;"))
+}
+```
+
+The importer writes what the macros stand for:
+
+- `collect_commands![a, b]` becomes the list of commands, with a function that describes them.
+- `collect_events![A, B]` becomes `Events::default().event::<A>().event::<B>()`.
+- `#[derive(Event)]` becomes an impl of `Event`.
+
+These descriptions are only in builds that export: where only tests do, only tests have them.
+
+## Differences from Rust
+
+- An event can be sent, with `emit` and `emit_to`, but not listened for: there is no `listen`,
+  `once` or `TypedEvent`.
+- Constants are in the order of their names. In Rust the order is random.
+- The keys of a constant are sorted, as `serde_json` does it. The importer turns the feature
+  `preserve_order` on where the project itself does so for `serde_json`; if only another crate
+  does, turn it on in `shiba.toml`.
+- Types of one name that a single `macro_rules!` call makes can be in another order.
+- There are no channels, as `rs_tauri` has none, and no export to JSDoc.
