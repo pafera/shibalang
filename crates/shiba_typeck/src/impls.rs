@@ -355,7 +355,8 @@ fn check_bounds(
     let param_env = crate::check::param_env(ctxt, env);
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
-    let solver = Solver::new(ctxt, &infcx, &closures);
+    let known = crate::check::body_bindings(ctxt, env);
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
     // `-> impl PartialEq` is `PartialEq` of the type itself.
     let put = |ty: Ty| match own {
         Some(own) if crate::global::same_opaque(tcx, ty, own) => value,
@@ -405,12 +406,20 @@ fn check_bounds(
                 obligation
                     .substs
                     .tys()
-                    .map(|ty| shiba_types::GenericArg::Ty(put(ty)))
+                    .map(|ty| shiba_types::GenericArg::Ty(solver.normalize(put(ty), &param_env)))
                     .collect(),
             ),
         };
-        let Some(actual) = solver.assoc_type_of(&obligation, data.name.as_str(), &param_env) else {
-            continue;
+        let found = solver.assoc_type_of(&obligation, data.name.as_str(), &param_env);
+        // Of a type parameter whose bounds do not say it, it is no other type.
+        let actual = match found {
+            Some(actual) => actual,
+            None if solver.select(&obligation, &param_env).is_ok() => {
+                let args = std::iter::once(shiba_types::GenericArg::Ty(value));
+                let args = args.chain(obligation.substs.0.iter().copied()).collect();
+                ctxt.projection(obligation.trait_, args, data.name)
+            }
+            None => continue,
         };
         let actual = Erase.fold_ty(tcx, solver.normalize(actual, &param_env));
         let bound = Erase.fold_ty(tcx, solver.normalize(substs.subst(tcx, bound), &param_env));

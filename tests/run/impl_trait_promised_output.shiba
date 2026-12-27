@@ -1,0 +1,54 @@
+//! stdout:
+//! 4 2.5
+//! 7
+//! 2
+// What a returned `impl Add<Output = T>` promises, met by a type parameter.
+use std::ops::Add
+
+trait M<T> {
+    fn m<Q>(&self, q: Q) -> impl Add<Output = T>
+    fn n(&self) -> impl Add<Output = T>
+}
+
+struct A<X>(X)
+
+impl<X> M<X> for A<X> where X: Copy + Add<Output = X> {
+    fn m<Q>(&self, _q: Q) -> X {
+        self.0
+    }
+    fn n(&self) -> impl Add<Output = X> {
+        self.0
+    }
+}
+
+trait S<X> where X: Add {
+    fn s(&self) -> impl Add<Output = <X as Add>::Output>
+}
+
+struct B<X>(X)
+
+impl<X> S<X> for B<X> where X: Copy + Add {
+    fn s(&self) -> X {
+        self.0
+    }
+}
+
+trait It<T> {
+    fn it<Q>(&self, q: Q) -> impl Iterator<Item = T>
+}
+
+impl<X> It<X::Item> for B<X> where X: Clone + Iterator {
+    fn it<Q>(&self, _q: Q) -> X {
+        self.0.clone()
+    }
+}
+
+fn sum<U, T>(t: &T) -> U where T: M<U> {
+    t.m("a") + t.m("b")
+}
+
+fn main() {
+    println("{} {}", sum(&A(2)), A(1.5).n() + A(1.0).n())
+    println("{}", B(3).s() + B(4).s())
+    println("{}", B(vec![1, 2].into_iter()).it(0).count())
+}

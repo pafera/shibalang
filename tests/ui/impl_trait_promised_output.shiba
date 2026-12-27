@@ -1,0 +1,54 @@
+// An impl keeps what the trait's `impl Add<Output = T>` promises, with a type parameter too.
+use std::ops::Add
+
+trait With<T> {
+    fn m<Q>(&self, q: Q) -> impl Add<Output = T>
+}
+
+trait Plain<T> {
+    fn m(&self) -> impl Add<Output = T>
+}
+
+trait Items<T> {
+    fn m<Q>(&self, q: Q) -> impl Iterator<Item = T>
+}
+
+struct V(i64)
+
+impl Add for V {
+    type Output = i64
+
+    fn add(self, other: V) -> i64 {
+        self.0 + other.0
+    }
+}
+
+struct A<X, Y>(X, Y)
+
+impl<X, Y> With<Y> for A<X, Y> where X: Copy + Add<Output = X> {
+    fn m<Q>(&self, _q: Q) -> X { //~ E0744 29:5
+        self.0
+    }
+}
+
+struct B<X>(X)
+
+impl<X> With<u64> for B<X> where X: Copy + Add {
+    fn m<Q>(&self, _q: Q) -> X { //~ E0744 37:5
+        self.0
+    }
+}
+
+impl<X> Items<u64> for B<X> where X: Clone + Iterator<Item = i64> {
+    fn m<Q>(&self, _q: Q) -> X { //~ E0744 43:5
+        self.0.clone()
+    }
+}
+
+impl Plain<u64> for V {
+    fn m(&self) -> V { //~ E0744 49:5
+        V(-1)
+    }
+}
+
+fn main() {}
