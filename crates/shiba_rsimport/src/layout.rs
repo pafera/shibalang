@@ -2,7 +2,7 @@
 //! (docs/design/importer.md §5.2, §5.3).
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use quote::ToTokens;
@@ -1777,15 +1777,21 @@ impl<'a> Files<'a> {
                 .map(|text| Finding::new(Kind::Check, &whole, 0, text.clone()))
                 .collect();
             let differ = |note: &&deps::Note| !note.without.as_ref().is_some_and(&has);
+            let files = summary.crates[name]
+                .files
+                .iter()
+                .filter(|_| !entry.notes.is_empty());
+            let texts: Vec<(&PathBuf, String)> = files
+                .filter_map(|file| Some((file, tree::read(self.source, file).ok()?)))
+                .collect();
             for note in entry.notes.iter().filter(differ) {
                 let of = |file: &PathBuf, text: &str| {
                     let lines = note.lines(text).into_iter();
                     lines.map(|at| (file.clone(), at)).collect::<Vec<_>>()
                 };
-                let files = summary.crates[name].files.iter();
-                let mut places: Vec<(PathBuf, usize)> = (files)
-                    .filter_map(|file| Some(of(file, &tree::read(self.source, file).ok()?)))
-                    .flatten()
+                let mut places: Vec<(PathBuf, usize)> = texts
+                    .iter()
+                    .flat_map(|(file, text)| of(file, text))
                     .collect();
                 // It may still meet a value of code that has one.
                 if places.is_empty() && (self.words.iter()).any(|text| !note.lines(text).is_empty())
@@ -1796,11 +1802,14 @@ impl<'a> Files<'a> {
                     found.push(Finding::new(Kind::Check, &file, at, note.text.clone()));
                 }
             }
-            for found in found {
-                if !self.findings.contains(&found) {
-                    self.findings.push(found);
-                }
-            }
+            // There may be thousands.
+            let key = |found: &Finding| (found.file.clone(), found.line, found.text.clone());
+            let mut known: HashSet<_> = (self.findings.iter())
+                .filter(|one| one.kind == Kind::Check && one.within.is_none())
+                .map(key)
+                .collect();
+            found.retain(|one| known.insert(key(one)));
+            self.findings.extend(found);
         }
     }
 
