@@ -53,7 +53,7 @@ shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --n
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
 
-The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It also copies what another string names below or beside the package's directory, where its tests run, such as `"tests/fixtures/a.json"` or `"../public"`: a file, or a directory without its Rust files, up to 32 MB and 4000 files. More than that is a line in `PORT.md`. It copies nothing else, no file or directory whose name starts with a dot, also not through a link, and nothing outside `SRC` and the directories of `--with`, so `.env` files stay out of the result. A copied file that may hold a private key, such as `*.pem`, is a line in `PORT.md`.
+The importer copies the files a crate root reaches and the assets named by a literal `include_str!` or `include_bytes!`. It also copies what another string names below or beside the package's directory, where its tests run, such as `"tests/fixtures/a.json"` or `"../public"`: a file, or a directory without its Rust files, up to 32 MB and 4000 files. More than that is a line in `PORT.md`, and on Unix a link to the directory in `SRC`, its hidden files too, if nothing in it leads out of `SRC` and the import puts nothing else there; `--run-tests` runs the tests with links to its copy of `SRC`. It copies nothing else, no file or directory whose name starts with a dot, also not where a link leads to one, and nothing outside `SRC` and the directories of `--with`, so `.env` files stay out of the result. A copied file that may hold a private key, such as `*.pem`, is a line in `PORT.md`.
 
 A directory of `--with` becomes one directory in `DST`, which keeps its layout and its name. If `SRC` has something of that name, it gets a number: `libs-2`. These rules hold for each such directory by itself: a link from it into `SRC` or another one is not followed. A crate in it inherits from its own workspace, as in Cargo, so `--with` must name the workspace's directory; if it does not, the error says which one that is. If a crate and a member of the project have the same name, the crate's shiba package gets a suffix, and its dependents keep the name they use. One directory inside another, or inside `SRC`, adds nothing.
 
@@ -85,6 +85,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `behaviour.rs` | finds the changes of §7 |
 | `oracle.rs` | checks that Rust and shiba read the same statements |
 | `sources.rs` | renames the source files the code itself reads (R46) |
+| `shared.rs` | puts a module that several tests have into the package once (R6) |
 | `edits.rs` | applies edits by byte offset |
 
 In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
@@ -105,6 +106,7 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 | programs only | one package, with a `[[bin]]` for each extra program |
 | library and programs | a library package, and a program package in `<member>-bin` that depends on it by path |
 | `tests/*.rs` | `src/<name>_tests.shiba` in the library package |
+| a module of several tests, such as `mod common;` | once, as `src/common_tests`, if it is the same for each, has nothing of the test it is in, no macro, no static and no test, and no test has a macro or an `impl` for more than its own types; else a copy for each, which `PORT.md` lists |
 | `examples/`, `benches/`, `build.rs` | not converted; listed in `PORT.md` |
 
 ### 5.3 Manifest
@@ -127,7 +129,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
 | R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones; `transparent` goes from a newtype, `skip_serializing` is `skip_if = "std::json::always"`, `skip_deserializing` is `default, with = "std::json::write_only"`, unless the struct has `default` or `deny_unknown_fields` or a flattened field, or the field a `default` of its own: that is reported |
-| R6 | write a module with a `cfg` inline in its parent |
+| R6 | write a module with a `cfg` inline in its parent; one that several integration tests have is there once, and each test has a `use` for its `mod` |
 | R7 | replace crate paths by the table of §6; drop a `#[global_allocator]` of mimalloc, jemalloc, snmalloc or `System`, with a finding |
 | R8 | turn `lock().unwrap_or_else(\|e\| e.into_inner())` into `lock_ignore_poison()`, and the same for `read` and `write` |
 | R9 | replace `env!("CARGO_PKG_NAME")` and `CARGO_PKG_VERSION` by their text, and `CARGO_MANIFEST_DIR` by the package's directory from where its tests run (`.`, or `../a` in a workspace), which `PORT.md` reports |

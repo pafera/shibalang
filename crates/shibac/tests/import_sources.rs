@@ -674,3 +674,201 @@ fn files_of_any_size_are_read_beside_a_package_of_the_same_name() {
         assert!(all.contains("base_lib"), "{more}: {all}");
     }
 }
+
+/// A `use` says which function a name is, and a type which `new` changes the directory.
+#[test]
+fn names_that_use_gives_are_followed() {
+    let library = "pub mod names;\npub fn size(name: &str) -> usize {\n    name.len()\n}\n#[derive(PartialEq)]\npub struct Lang(String);\nimpl Lang {\n    pub fn new(name: &str) -> Lang {\n        Lang(name.to_string())\n    }\n}\npub struct Cwd;\nimpl Cwd {\n    pub fn new() -> Cwd {\n        std::env::set_current_dir(\"..\").unwrap();\n        Cwd\n    }\n}\n";
+    let names = "pub fn length(name: &str) -> usize {\n    name.len()\n}\n";
+    let common =
+        "pub fn load(name: &str) -> usize {\n    std::fs::read_to_string(name).unwrap().len()\n}\n";
+    let a = r#"mod common;
+use app::Lang;
+use common::load as read;
+use std::path::Path;
+
+fn size(name: &str) -> usize {
+    std::fs::read_to_string(name).unwrap().len()
+}
+
+#[test]
+fn reads() {
+    assert!(size("src/lib.rs") > 99 && read("src/names.rs") > 9);
+    assert!(Path::new("src/lib.rs").exists());
+}
+
+#[test]
+fn only_names() {
+    use app::names::length as load;
+    use app::size;
+    assert_eq!(load("src/lib.rs") + size("src/lib.rs"), 20);
+}
+
+#[test]
+fn other_types() {
+    let mut seen = 0;
+    for one in std::fs::read_dir("src").unwrap() {
+        let path = one.unwrap().path();
+        let end = path.extension().and_then(|end| end.to_str());
+        if end.is_some_and(|end| Lang::new(end) == Lang::new("rs")) {
+            seen += 1;
+        }
+        seen += usize::from(matches!(end, Some(end) if Some(end) == Some("rs")));
+    }
+    assert!(seen < 9 && !Path::new("Cargo.lock.old").exists());
+    let _ = "Cargo.lock";
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", library),
+        ("rs/src/names.rs", names),
+        ("rs/tests/common/mod.rs", common),
+        ("rs/tests/a.rs", a),
+    ]);
+    let (data, _) = import(&dir);
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert!(all.contains("3 passed; 0 failed"), "{all}");
+    let found = findings(&data);
+    has(&found, "tests/a.rs:20 a string names a Rust file");
+    has(&found, "tests/a.rs:35 names `Cargo.lock`");
+}
+
+/// The nearest thing of a name counts, and a type that changes the directory does by any name.
+#[test]
+fn a_nearer_name_hides_what_use_gives() {
+    let common =
+        "pub fn load(name: &str) -> usize {\n    std::fs::read_to_string(name).unwrap().len()\n}\n";
+    let a = r#"mod common;
+use common::load as read;
+
+#[test]
+fn closure() {
+    let read = |name: &str| name.len();
+    assert_eq!(read("src/lib.rs"), 10);
+}
+
+#[test]
+fn parameter() {
+    fn go(read: fn(&str) -> usize) -> usize {
+        read("src/lib.rs")
+    }
+    assert_eq!(go(str::len), 10);
+}
+
+#[test]
+fn local() {
+    fn read(name: &str) -> usize {
+        name.len()
+    }
+    assert_eq!(read("src/lib.rs"), 10);
+}
+
+#[test]
+fn starred() {
+    use app::names::*;
+    assert_eq!(read("src/lib.rs"), 10);
+}
+
+mod inner {
+    fn read(name: &str) -> usize {
+        name.len()
+    }
+    #[test]
+    fn own() {
+        assert_eq!(read("src/lib.rs"), 10);
+    }
+}
+
+mod outer {
+    use super::*;
+    #[test]
+    fn real() {
+        assert!(read("src/lib.rs") > 10);
+    }
+}
+
+#[test]
+fn real() {
+    assert!(read("src/lib.rs") > 10);
+}
+"#;
+    let guard = "pub struct Guard;\nimpl Guard {\n    pub fn new() -> Guard {\n        let dir = std::env::temp_dir().join(format!(\"names-{}\", std::process::id()));\n        std::fs::create_dir_all(dir.join(\"src\")).unwrap();\n        std::fs::write(dir.join([\"src\", \"lib.rs\"].join(\"/\")), \"x\").unwrap();\n        std::env::set_current_dir(&dir).unwrap();\n        Guard\n    }\n}\n";
+    let setup = "type G = crate::guard::Guard;\npub fn setup() -> G {\n    G::new()\n}\n";
+    let b = "mod guard;\nmod setup;\n#[test]\nfn moved() {\n    let _guard = setup::setup();\n    assert_eq!(std::fs::read_to_string(\"src/lib.rs\").unwrap(), \"x\");\n}\n";
+    let tested = |name: &str, more: &[(&str, &str)], want: &str| {
+        let mut files = vec![
+            ("rs/Cargo.toml", MANIFEST),
+            ("rs/src/lib.rs", "pub mod names {\n    pub fn read(name: &str) -> usize {\n        name.len()\n    }\n}\n"),
+        ];
+        files.extend(more);
+        let dir = tree(&files);
+        import(&dir);
+        let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+        assert!(all.contains(want), "{name}: {all}");
+    };
+    let first = [("rs/tests/common/mod.rs", common), ("rs/tests/a.rs", a)];
+    tested("names", &first, "7 passed; 0 failed");
+    let second = [
+        ("rs/tests/guard/mod.rs", guard),
+        ("rs/tests/setup/mod.rs", setup),
+        ("rs/tests/b.rs", b),
+    ];
+    tested("guard", &second, "1 passed; 0 failed");
+}
+
+/// A name that may be hidden changes nothing, and still says what may differ.
+#[test]
+fn an_unsure_name_still_gives_a_finding() {
+    let common = "pub fn files(dir: &str) -> usize {\n    std::fs::read_dir(dir).unwrap().count()\n}\npub fn load(name: &str) -> usize {\n    std::fs::read_to_string(name).unwrap().len()\n}\n";
+    let library = "pub mod names {\n    pub fn read(name: &str) -> usize {\n        name.len()\n    }\n}\npub enum Kind {\n    A,\n}\n";
+    let a = r#"mod common;
+use common::files;
+use common::load as read;
+
+#[test]
+fn starred() {
+    use app::Kind::*;
+    let _ = A;
+    assert!(files("src") > 0);
+}
+
+#[test]
+fn held() {
+    let files = common::files;
+    assert!(files("src") > 0);
+}
+
+mod inner {
+    use super::*;
+    #[test]
+    fn hidden() {
+        use app::names::*;
+        assert_eq!(read("src/lib.rs"), 10);
+        assert!(files("src") > 0);
+    }
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", library),
+        ("rs/tests/common/mod.rs", common),
+        ("rs/tests/a.rs", a),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    for line in [9, 15, 24] {
+        has(
+            &found,
+            &format!("tests/a.rs:{line} walks a directory that does not have the same files"),
+        );
+    }
+    has(&found, "tests/a.rs:23 a string names a Rust file");
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert!(all.contains("3 passed; 0 failed"), "{all}");
+    // Only the function knows that it is a file of the project.
+    let main = "use std::path::Path;\nenum Kind {\n    A,\n}\nfn there(name: &str) -> bool {\n    Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(name).exists()\n}\nfn main() {\n    use Kind::*;\n    let _ = A;\n    println!(\"{}\", there(\"main.rs\"));\n}\n";
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", main)]);
+    let found = findings(&import(&dir).0);
+    has(&found, "src/main.rs:11 a string names a Rust file");
+}

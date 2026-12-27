@@ -120,6 +120,7 @@ pub fn run(
                         code(&plain(&slashed(dir)), 300)
                     )
                 }));
+                let _links = Relinked::to(&copy, source, dest, &imported.links, &mut notes)?;
                 let run = Run {
                     source,
                     dest,
@@ -133,7 +134,17 @@ pub fn run(
                     above: std::env::join_paths(above).map_err(|why| why.to_string())?,
                     at,
                 };
-                Ok(run.compare(checked, &mut notes))
+                let mut results = run.compare(checked, &mut notes);
+                for (place, _) in &imported.links {
+                    let at = dest.join(place);
+                    if at.exists() && !at.is_symlink() {
+                        results = results.with(&format!(
+                            "a test put something else where the link `{}` was",
+                            code(&plain(&slashed(place)), 300)
+                        ));
+                    }
+                }
+                Ok(results)
             });
         let left = made.keep();
         if let Err(why) = remove(&left) {
@@ -221,6 +232,60 @@ fn remove(dir: &Path) -> std::io::Result<()> {
         }
     }
     fs::remove_dir_all(dir)
+}
+
+/// While it lives, the links in the new project lead to the copy: what a test writes there
+/// does not change the project.
+struct Relinked<'a> {
+    dest: &'a Path,
+    links: &'a [(PathBuf, PathBuf)],
+}
+
+impl<'a> Relinked<'a> {
+    fn to(
+        copy: &Path,
+        source: &Path,
+        dest: &'a Path,
+        links: &'a [(PathBuf, PathBuf)],
+        notes: &mut Vec<String>,
+    ) -> Result<Relinked<'a>, String> {
+        // It leads them back if one of them fails, too.
+        let made = Relinked { dest, links };
+        for (place, to) in links {
+            let below = to.strip_prefix(source).map_err(|why| why.to_string())?;
+            let new = copy.join(below);
+            let place = dest.join(place);
+            let done = if new.is_dir() {
+                relink(&new, &place)
+            } else {
+                // Never the project itself.
+                notes.push(format!(
+                    "The tests ran without the link `{}`: the copy of the project does not have it",
+                    code(&plain(&slashed(below)), 300)
+                ));
+                fs::remove_file(&place)
+            };
+            done.map_err(|why| format!("`{}`: {why}", place.display()))?;
+        }
+        Ok(made)
+    }
+}
+
+impl Drop for Relinked<'_> {
+    fn drop(&mut self) {
+        for (place, to) in self.links {
+            // A directory that a test made in its place stays, and is no way to the project.
+            let _ = relink(to, &self.dest.join(place));
+        }
+    }
+}
+
+/// Make the link `at` lead to `to`.
+fn relink(to: &Path, at: &Path) -> std::io::Result<()> {
+    if at.is_symlink() {
+        fs::remove_file(at)?;
+    }
+    link(to, at)
 }
 
 struct Run<'a> {
