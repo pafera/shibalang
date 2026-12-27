@@ -425,7 +425,7 @@ impl Session {
         pkg: &PackageSource,
         result: &Result<Artifacts, Aborted>,
     ) {
-        if !self.replays(pkg) || self.stats.fast_path || self.stats.replayed {
+        if self.is_part() || !self.replays(pkg) || self.stats.fast_path || self.stats.replayed {
             return;
         }
         let emit = format!("{:?}", self.options.emit);

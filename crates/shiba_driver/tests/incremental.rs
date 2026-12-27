@@ -4,9 +4,11 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 use shiba_driver::{
-    Emit, IncrementalStats, Options, PackageSource, Profile, Resident, ResidentStats, Session,
+    DigestCache, Emit, IncrementalStats, Options, PackageSource, Profile, Resident, ResidentStats,
+    Session,
 };
 
 const BASE: &str = "\
@@ -4623,4 +4625,190 @@ fn a_discriminant_edit_reaches_the_other_files() {
     let files = [("main", main), ("keys", &*twice), ("kinds", kinds)];
     let (outcome, _) = build_kept(kept.path(), &files, &mut resident);
     assert!(outcome.diagnostics.contains("E0738"), "{outcome:?}");
+}
+
+/// `files` only checked: what was reported, the facts of the bodies when a `cache` shares
+/// them, and the counts.
+fn check_with(
+    dir: &Path,
+    files: &[(&str, &str)],
+    cache: Option<&Arc<DigestCache>>,
+) -> (String, Vec<(String, Vec<String>)>, IncrementalStats) {
+    let src = dir.join("src");
+    fs::create_dir_all(&src).expect("create src");
+    for (module, text) in files {
+        fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+    }
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut package = PackageSource::load("app", dir).expect("load the package");
+    package.add_dependency("std", &std_path).expect("load std");
+    let mut session = Session::new(Options {
+        root: dir.to_path_buf(),
+        out_dir: dir.join("out"),
+        emit: Emit::Check,
+        incremental: true,
+        std_path: Some(std_path),
+        ..Options::default()
+    });
+    if let Some(cache) = cache {
+        session.want_digests(Some(cache.clone()));
+    }
+    let _ = session.compile_package(&package);
+    let shown = session.render_diagnostics();
+    let facts = (session.take_digests().into_iter())
+        .map(|one| (format!("{}@{}..{}", one.name, one.lo, one.hi), one.facts))
+        .collect();
+    let shown = shown.replace(&dir.display().to_string(), "<dir>");
+    (shown, facts, session.incremental_stats())
+}
+
+/// A length large enough to look for types that are too big does not stop the
+/// reuse of clean bodies, and an edit that makes such a type is still found.
+#[test]
+fn a_large_length_keeps_clean_bodies_and_finds_a_big_type() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |ty: &str| {
+        format!(
+            "use std::mem::size_of\n\nfn size<T>() -> usize {{\n    size_of::<[T; 288230376151711744]>()\n}}\n\n\
+             fn other(x: i64) -> i64 {{\n    x + 1\n}}\n\n\
+             fn main() {{\n    println(\"{{}} {{}}\", size::<{ty}>(), other(1))\n}}\n"
+        )
+    };
+    let (small, large) = (text("u8"), text("u64"));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (shown, _, first) = check_with(dir.path(), &[("main", &small)], None);
+    assert_eq!(shown, "");
+    assert_eq!(first.skipped, 0, "{first:?}");
+    let (shown, _, again) = check_with(dir.path(), &[("main", &small)], None);
+    assert_eq!(shown, "");
+    // `size` makes a type larger than its parameter, so it is always checked.
+    assert!(again.skipped >= 2, "{again:?}");
+
+    let fresh = tempfile::tempdir().expect("tempdir");
+    let (want, _, _) = check_with(fresh.path(), &[("main", &large)], None);
+    assert!(want.contains("E1021"), "{want}");
+    for _ in 0..2 {
+        let (shown, _, _) = check_with(dir.path(), &[("main", &large)], None);
+        assert_eq!(shown, want);
+    }
+    let (shown, _, _) = check_with(dir.path(), &[("main", &small)], None);
+    assert_eq!(shown, "");
+}
+
+/// Only an edit outside the bodies of an inline module is one of the interface.
+#[test]
+fn an_edit_in_an_inline_modules_body_checks_only_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = "mod m {\n    pub fn f() -> i64 {\n        1\n    }\n\n    pub fn g() -> i64 {\n        2\n    }\n}\n\n\
+                fn far() -> i64 {\n    m::g()\n}\n\nfn main() {\n    println(\"{} {}\", m::f(), far())\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    check_with(dir.path(), &[("main", text)], None);
+    let body = text.replace("        1\n", "        1 + 40\n");
+    let (shown, _, stats) = check_with(dir.path(), &[("main", &body)], None);
+    assert_eq!(shown, "");
+    assert_eq!(stats.dropped, None, "{stats:?}");
+    assert!(stats.invalidated <= 1, "{stats:?}");
+    for edit in [
+        body.replace(
+            "pub fn g() -> i64 {\n        2",
+            "pub fn g() -> i32 {\n        2",
+        ),
+        body.replace("pub fn g()", "pub fn h()"),
+        body.replace("pub fn f()", "fn f()"),
+    ] {
+        let fresh = tempfile::tempdir().expect("tempdir");
+        let (want, _, _) = check_with(fresh.path(), &[("main", &edit)], None);
+        assert_ne!(want, "", "{edit}");
+        let (shown, _, _) = check_with(dir.path(), &[("main", &edit)], None);
+        assert_eq!(shown, want, "{edit}");
+        check_with(dir.path(), &[("main", &body)], None);
+    }
+}
+
+/// The checks of one `fix` share the facts of bodies: a clean one is not checked
+/// again, and has the facts that a check of it gives, at its new place.
+#[test]
+fn shared_facts_are_those_of_a_check() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = "fn half(x: i64) -> i64 {\n    x / 2\n}\n\nfn twice(x: i64) -> i64 {\n    let f = fn(y: i64) -> i64 { y + x }\n    f(half(x))\n}\n\n\
+                fn main() {\n    println(\"{}\", twice(4))\n}\n";
+    let edits = [
+        text.to_string(),
+        text.to_string(),
+        text.replace("x / 2", "x * 2 + 1"),
+        text.replace("fn half(x: i64)", "fn first() {}\n\nfn half(x: i64)"),
+        text.replace(
+            "half(x: i64) -> i64 {\n    x / 2",
+            "half(x: i64) -> i64 {\n    (x as i32 / 2) as i64",
+        ),
+        text.to_string(),
+    ];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::default();
+    for (at, edit) in edits.iter().enumerate() {
+        let fresh = tempfile::tempdir().expect("tempdir");
+        let files = [("main", edit.as_str())];
+        let (want, facts, _) = check_with(fresh.path(), &files, Some(&Arc::default()));
+        let (shown, found, stats) = check_with(dir.path(), &files, Some(&cache));
+        assert_eq!((&shown, &found), (&want, &facts), "{edit}");
+        assert!(found.len() >= 3, "{found:?}");
+        assert!(at != 1 || stats.skipped >= 3, "{stats:?}");
+    }
+}
+
+/// What a check without sizes, or without the bodies of dependencies, found
+/// is no answer for a whole one, however old the files are.
+#[test]
+fn a_whole_check_takes_no_result_of_a_partial_one() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let big =
+        "fn main() {\n    println(\"{}\", std::mem::size_of::<[u64; 2305843009213693952]>())\n}\n";
+    let calls = "fn main() {\n    println(\"{}\", dep::f())\n}\n";
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    for (main, dep, code) in [
+        (big, "pub fn f() -> i32 {\n    1\n}\n", "E1021"),
+        (calls, "pub fn f() -> i32 {\n    \"x\"\n}\n", "E0710"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let other = tempfile::tempdir().expect("tempdir");
+        for (root, name, text) in [(&dir, "main", main), (&other, "lib", dep)] {
+            fs::create_dir_all(root.path().join("src")).expect("create src");
+            let file = root.path().join(format!("src/{name}.shiba"));
+            fs::write(file, text).expect("write a file");
+            age_tree(root.path(), 60);
+        }
+        let check = |part: bool| {
+            let mut package = PackageSource::load("app", dir.path()).expect("load the package");
+            package.add_dependency("std", &std_path).expect("load std");
+            package
+                .add_dependency("dep", other.path())
+                .expect("load dep");
+            let mut session = Session::new(Options {
+                root: dir.path().to_path_buf(),
+                out_dir: dir.path().join("out"),
+                emit: Emit::Check,
+                incremental: true,
+                std_path: Some(std_path.clone()),
+                ..Options::default()
+            });
+            if part {
+                session.skip_sizes();
+                session.trust_deps();
+            }
+            let _ = session.compile_package(&package);
+            session.render_diagnostics()
+        };
+        let shown = check(true);
+        assert!(!shown.contains("error"), "{shown}");
+        let shown = check(false);
+        assert!(shown.contains(code), "{code}: {shown}");
+    }
 }

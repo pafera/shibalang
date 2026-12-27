@@ -1326,6 +1326,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             }
         }
         let pair = (trait_, ty);
+        // What a body says of a type without parameters is only true there.
+        let shared = matches!(tcx.kind_ref(ty), TyKind::Adt(..))
+            && param_env.iter().all(|bound| bound.self_ty.has_params(tcx))
+            && is_settled(tcx, ty);
+        if shared && self.ctxt.auto_holds(pair) {
+            return Some(true);
+        }
         if self.auto_stack.borrow().is_empty() {
             self.auto_held.borrow_mut().clear();
             self.auto_known.borrow_mut().clear();
@@ -1337,6 +1344,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self.auto_stack.borrow_mut().push(pair);
         let holds = self.auto_structural(trait_, name, ty, param_env);
         self.auto_stack.borrow_mut().pop();
+        // Below the top it may rest on a type that is not decided yet.
+        if holds && shared && self.auto_stack.borrow().is_empty() {
+            self.ctxt.auto_held(pair);
+        }
         let mut held = self.auto_held.borrow_mut();
         let mut known = self.auto_known.borrow_mut();
         if holds {
@@ -4832,6 +4843,25 @@ fn heads_clash(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty) -> bool {
     matches!((tcx.kind_ref(a), tcx.kind_ref(b)), (TyKind::Adt(x, _), TyKind::Adt(y, _)) if x != y)
 }
 
+/// Whether `ty` names nothing that a body decides: no variable, parameter, closure or
+/// opaque type. Of a `dyn` only the traits count, and of a `fn` pointer nothing.
+fn is_settled(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    fn parts(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+        match tcx.kind_ref(ty) {
+            TyKind::Adt(_, substs) => substs.tys().all(|ty| parts(tcx, ty)),
+            TyKind::Tuple(items) => items.iter().all(|&ty| parts(tcx, ty)),
+            TyKind::Array(ty, _)
+            | TyKind::Slice(ty)
+            | TyKind::Ptr(_, ty)
+            | TyKind::Ref(_, _, ty) => parts(tcx, *ty),
+            TyKind::Closure(..) | TyKind::FnDef(..) | TyKind::Opaque(..) => false,
+            _ => true,
+        }
+    }
+    let open = TyFlags::INFER | TyFlags::PARAM | TyFlags::PROJECTION | TyFlags::ERROR;
+    !tcx.flags(ty).intersects(open) && parts(tcx, ty)
+}
+
 /// `ty` with a projection at its head resolved through the impls, so
 /// `<u8 as As>::X` reads as the `S` it names. A projection of a parameter stays
 /// as it is: its impl is unknown here, so no conclusion may be drawn from it.
@@ -4880,7 +4910,15 @@ fn overlaps(
     // the pair reads as disjoint. Normalizing before the shift keeps the two
     // impls' parameter numbering apart.
     let left_self = normalized_head(ctxt, left.self_ty);
-    let right_self = shifted(ctxt, normalized_head(ctxt, right.self_ty));
+    // Millions of pairs: the shift of the usual head is made already.
+    let right_self = if matches!(
+        ctxt.tcx().kind_ref(right.self_ty),
+        TyKind::Projection { .. }
+    ) {
+        shifted(ctxt, normalized_head(ctxt, right.self_ty))
+    } else {
+        shift.0
+    };
     if heads_clash(ctxt, left_self, right_self) {
         return None;
     }

@@ -352,6 +352,8 @@ pub struct GlobalCtxt<'pkg> {
     /// The `Drop` impl of each struct or enum that has one.
     drop_impls: FxHashMap<DefId, DefId>,
     memos: Memos,
+    /// The types a structural trait holds for in every body ([`Self::auto_holds`]).
+    autos: [RwLock<FxHashSet<(DefId, Ty)>>; MEMO_SHARDS],
     /// Each checked closure's kind and signature (in its owner's
     /// parameters), so mono's solver can select `Fn` bounds on it, and its
     /// environment.
@@ -598,6 +600,7 @@ impl Detached {
             adt_trait_impls,
             drop_impls,
             memos: Memos::default(),
+            autos: Default::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
             written: Mutex::default(),
@@ -727,6 +730,23 @@ impl<'pkg> GlobalCtxt<'pkg> {
         let mut map = shard.write().unwrap_or_else(PoisonError::into_inner);
         let stored = map.entry(key).or_insert_with(|| value.clone());
         stored.clone().downcast::<T>().unwrap_or(value)
+    }
+
+    fn auto_shard(&self, pair: (DefId, Ty)) -> &RwLock<FxHashSet<(DefId, Ty)>> {
+        &self.autos[(FxBuildHasher.hash_one(pair) as usize) % MEMO_SHARDS]
+    }
+
+    /// Whether `Send`, `Sync` or `Static` is known to hold for a type, whoever asks.
+    pub(crate) fn auto_holds(&self, pair: (DefId, Ty)) -> bool {
+        let shard = self.auto_shard(pair).read();
+        shard
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&pair)
+    }
+
+    pub(crate) fn auto_held(&self, pair: (DefId, Ty)) {
+        let shard = self.auto_shard(pair).write();
+        shard.unwrap_or_else(PoisonError::into_inner).insert(pair);
     }
 
     /// Every impl block in the package, in definition order.
@@ -1008,6 +1028,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             adt_trait_impls: FxHashMap::default(),
             drop_impls: FxHashMap::default(),
             memos: Memos::default(),
+            autos: Default::default(),
             closures: Mutex::default(),
             hidden: Mutex::default(),
             written: Mutex::default(),
@@ -1046,6 +1067,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             adt_trait_impls,
             drop_impls,
             memos: _,
+            autos: _,
             closures: _,
             hidden: _,
             written: _,

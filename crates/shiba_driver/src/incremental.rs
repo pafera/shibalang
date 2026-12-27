@@ -29,7 +29,9 @@ use crate::Options;
 /// 8 cache is the same key.
 ///
 /// 10: a key covers what the names it reads resolve to.
-pub const CACHE_FORMAT: u32 = 10;
+///
+/// 11: a body beside a large length counts as clean, and the manifest has the length.
+pub const CACHE_FORMAT: u32 = 11;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -1144,12 +1146,11 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             ast::ItemKind::Import(_) => {
                 structure.push(builder.content("import", &[range]));
             }
-            // An inline module is coarse: any edit inside it is structure.
+            // An inline module is coarse: any edit outside its bodies, which have keys of
+            // their own, is structure. Its items' users read what that text mentions.
             ast::ItemKind::Mod(_) => {
-                structure.push(builder.content("mod", &[range]));
-                // Its bodies have keys of their own; its items' users read
-                // what its other text mentions.
                 let segments = builder.text(item, range.0, range.1);
+                structure.push(builder.content("mod", &segments));
                 let names = builder.mentions(&segments);
                 if shiba_resolve::declares_impl(item) {
                     loose.extend(&names);
@@ -2605,6 +2606,12 @@ pub struct Manifest {
     /// Shared, so a replayed body's warnings are not copied.
     #[serde(default)]
     pub warned: Vec<(Key, u32, Arc<Vec<StoredDiagnostic>>)>,
+    /// The largest length or const argument the last build met.
+    #[serde(default)]
+    pub widest: u64,
+    /// The bodies whose types were all found small enough ([`Keys::of_all`]).
+    #[serde(default)]
+    pub sizes: Option<Key>,
     /// In memory only, so a manifest read from disk has none.
     #[serde(skip)]
     pub verdicts: Verdicts,
@@ -2920,6 +2927,14 @@ pub struct Keys {
     pub interface: Key,
     pub bodies: FxHashMap<DefId, BodyKey>,
     pub deps: Deps,
+}
+
+impl Keys {
+    /// The options, the interface and every body.
+    pub(crate) fn of_all(&self) -> Key {
+        let bodies = self.bodies.values().map(|key| &key.check);
+        set_key(&[self.global, self.interface], bodies)
+    }
 }
 
 /// The stamp a no-change build compares, `None` when it is unsafe to

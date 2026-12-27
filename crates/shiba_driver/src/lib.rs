@@ -1144,6 +1144,18 @@ pub struct Session {
     std_reach: Option<FxHashSet<String>>,
     /// Each own body's [`BodyDigest`], when asked for.
     digests: Option<Vec<BodyDigest>>,
+    /// The facts of digested bodies, shared between the checks of one `fix`.
+    digest_cache: Option<Arc<DigestCache>>,
+    /// The index is wanted of the package's own files only.
+    index_own: bool,
+    /// Dependencies' bodies are not checked, as std's are not.
+    trust_deps: bool,
+    /// Sizes are not checked: a later check does.
+    skip_sizes: bool,
+    /// A check keeps its bodies, which the sizes then need no second check for.
+    keep_bodies: bool,
+    /// Whether this build looked for types that are too big ([`Session::found_wide`]).
+    wide: bool,
     /// `SHIBA_MONO_VERIFY`: check a partial mono against the whole one.
     verify_mono: bool,
     /// `SHIBA_LLVM_PARTIAL`: whether a build that reuses no object
@@ -1718,6 +1730,12 @@ impl Session {
             check_std: std::env::var_os("SHIBA_CHECK_STD").is_some(),
             std_reach: None,
             digests: None,
+            digest_cache: None,
+            index_own: false,
+            trust_deps: false,
+            skip_sizes: false,
+            keep_bodies: false,
+            wide: false,
             verify_mono: std::env::var_os("SHIBA_MONO_VERIFY").is_some(),
             llvm_partial: std::env::var_os("SHIBA_LLVM_PARTIAL").map(|flag| flag != "0"),
             std_files: FxHashSet::default(),
@@ -2001,9 +2019,11 @@ impl Session {
     }
 
     /// Record a [`BodyDigest`] of every body of the package's own files that
-    /// type-checks, checking every one of them (no cache skips them).
-    pub fn want_digests(&mut self) {
+    /// type-checks. One is not checked again if the last build found it clean
+    /// and `cache` has its facts.
+    pub fn want_digests(&mut self, cache: Option<Arc<DigestCache>>) {
         self.digests = Some(Vec::new());
+        self.digest_cache = cache;
     }
 
     /// The digests [`Session::want_digests`] asked for.
@@ -2372,6 +2392,39 @@ impl Session {
         self.index = Some(Vec::new());
     }
 
+    /// Leave the types that are too big for the target to a later check.
+    pub fn skip_sizes(&mut self) {
+        self.skip_sizes = true;
+    }
+
+    /// Whether this check leaves something out, so that a whole one may not take its result.
+    fn is_part(&self) -> bool {
+        self.skip_sizes || self.trust_deps
+    }
+
+    /// Keep the bodies of a check, as a check of the same code was
+    /// [`Session::found_wide`]: collecting its types reads them all.
+    pub fn keep_bodies(&mut self) {
+        self.keep_bodies = true;
+    }
+
+    /// Whether some type of this build may be too big for the target.
+    pub fn found_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Check no body of a dependency: another check does.
+    pub fn trust_deps(&mut self) {
+        self.trust_deps = true;
+    }
+
+    /// [`Session::enable_index`] for the package's own files: a dependency's
+    /// clean bodies are skipped.
+    pub fn enable_own_index(&mut self) {
+        self.enable_index();
+        self.index_own = true;
+    }
+
     /// What [`Session::enable_index`] recorded: empty when bodies were not checked.
     #[must_use]
     pub fn index(&self) -> &[IndexEntry] {
@@ -2499,7 +2552,8 @@ impl Session {
                 || !options.go_deps.is_empty()
                 || !options.zig_deps.is_empty()
                 || !options.rust_deps.is_empty()
-                || options.has_build_script();
+                || options.has_build_script()
+                || self.is_part();
             let tree = match &result {
                 Ok(_) if self.diagnostics().is_empty() && !foreign => {
                     let started = self.build_started;
@@ -3193,17 +3247,28 @@ impl Session {
         let mut bodies = Teardown::deferred(bodies, skip, graveyard);
         let failed = self.has_errors() && !self.options.tolerant;
         self.note_wide(&ctxt);
+        if let Some(old) = self.manifest.as_ref().filter(|_| !self.skipped.is_empty()) {
+            // A skipped body may be the one with the large length.
+            ctxt.tcx().note_wide(old.widest);
+        }
+        self.wide = wide(&ctxt);
+        let sizes_key = self.keys.as_ref().map(incremental::Keys::of_all);
+        let sized = sizes_key.is_some()
+            && (self.manifest.as_ref()).is_some_and(|old| old.sizes == sizes_key);
+        let unsized_ = self.skip_sizes;
         // Nor on a tolerant build's types that did not check.
-        let sizes = if self.has_errors() {
+        let sizes = if self.has_errors() || unsized_ || sized {
             ErrorSink::new()
         } else {
             self.size_errors(&ctxt, &package, &bodies)
         };
         if self.keys.is_some() {
-            // A body checked beside a large length or const argument is
-            // checked again, so the next build knows to look too.
-            let narrow = !wide(&ctxt);
-            self.record_clean(&package, &sizes, trusted && narrow);
+            self.record_clean(&package, &sizes, trusted);
+            let checked = sized || !self.has_errors() && !unsized_;
+            if let Some(next) = &mut self.next {
+                next.widest = ctxt.tcx().widest();
+                next.sizes = sizes_key.filter(|_| checked && sizes.is_empty());
+            }
         }
         if failed {
             return Err(self.aborted());
@@ -3870,7 +3935,8 @@ impl Session {
         for (&id, item) in ids.iter().zip(&pkg.files) {
             let foreign = item.module.0.first().is_some_and(|name| {
                 (name.as_str() == "std" && !self.check_std)
-                    || pkg.deps.iter().any(|dep| dep == name.as_str())
+                    // By tree name: a module of the package may have a dependency's.
+                    || pkg.trees.iter().any(|(_, tree)| tree == name.as_str())
             });
             if foreign {
                 self.foreign_files.insert(id);
@@ -4714,9 +4780,10 @@ impl Session {
             std::sync::Mutex::new(FxHashSet::default());
         // A skipped body's warnings again, in the order the bodies have.
         let mut replays = Vec::new();
-        if let (Some(old), Some(keys), None, None) =
-            (&self.manifest, &self.keys, &self.index, &self.digests)
-        {
+        // Facts of skipped bodies, by definition.
+        let mut facts = Vec::new();
+        let all_indexed = self.index.is_some() && !self.index_own;
+        if let (Some(old), Some(keys), false) = (&self.manifest, &self.keys, all_indexed) {
             let mut skipped = FxHashSet::default();
             let mut invalidated = 0;
             // Each body's verdict on the threads, applied in order.
@@ -4858,7 +4925,17 @@ impl Session {
                         package.def(def).name
                     );
                 }
-                let skip = known && !(prefetch && old.reachable.contains(&keys.bodies[&def].check));
+                let mut skip =
+                    known && !(prefetch && old.reachable.contains(&keys.bodies[&def].check));
+                if skip && self.is_own(package.def(def).span.file) {
+                    skip = self.index.is_none();
+                    if skip && self.digests.is_some() {
+                        let known = (self.digest_cache.as_ref())
+                            .and_then(|cache| cache.get(&digest_key(keys, package, def)));
+                        skip = known.is_some();
+                        facts.extend(known.map(|known| (def, known)));
+                    }
+                }
                 if skip {
                     skipped.insert(def);
                     if let Some((stored, again)) = warnings {
@@ -4907,7 +4984,7 @@ impl Session {
         self.replayed.clear();
         self.own.clear();
         self.replayed_own.clear();
-        if !self.std_files.is_empty() {
+        if !self.std_files.is_empty() || self.trust_deps {
             // A std body the last build reached is fetched ahead.
             let ahead = |def: &DefId| {
                 prefetch
@@ -4916,7 +4993,10 @@ impl Session {
             };
             let mut lazy = FxHashSet::default();
             defs.retain(|def| {
-                let skip = self.std_files.contains(&package.def(*def).span.file) && !ahead(def);
+                let file = package.def(*def).span.file;
+                let unchecked = self.std_files.contains(&file)
+                    || self.trust_deps && self.foreign_files.contains(&file);
+                let skip = unchecked && !ahead(def);
                 if skip {
                     lazy.insert(*def);
                 }
@@ -4929,7 +5009,7 @@ impl Session {
         self.stats.lazy = self.lazy.len();
         let mut elaborated = FxHashMap::default();
         // A check-only build keeps no body, so the map stays empty.
-        let check_only = self.options.emit == Emit::Check;
+        let check_only = self.options.emit == Emit::Check && !self.keep_bodies;
         let printing = self.options.emit == Emit::Sir;
         let indexing = self.index.is_some();
         let mut raw = Vec::new();
@@ -4948,9 +5028,7 @@ impl Session {
         }
         shiba_diag::progress::count("", defs.len(), 0.0, 1.0);
         let all = parallel_map(self.threads, &defs, |&def| {
-            let own = digesting
-                && !self.std_files.contains(&package.def(def).span.file)
-                && !self.foreign_files.contains(&package.def(def).span.file);
+            let own = digesting && self.is_own(package.def(def).span.file);
             let checked = check_one(
                 ctxt,
                 def,
@@ -5034,16 +5112,11 @@ impl Session {
                     self.extend(sink);
                 }
             }
-            if let (Some(digests), Some(facts)) = (&mut self.digests, checked.digest) {
-                let data = package.def(def);
-                let file = self.sources.files().get(data.span.file.0 as usize);
-                digests.push(BodyDigest {
-                    path: file.map(|file| file.path.clone()).unwrap_or_default(),
-                    name: data.name.to_string(),
-                    lo: data.span.lo,
-                    hi: data.span.hi,
-                    facts,
-                });
+            if let Some(found) = checked.digest {
+                if let (Some(cache), Some(keys)) = (&self.digest_cache, &self.keys) {
+                    cache.put(digest_key(keys, package, def), &found);
+                }
+                facts.push((def, found));
             }
             self.kept_closures.extend(checked.kept);
             // std's own are not all checked, so none counts.
@@ -5055,10 +5128,29 @@ impl Session {
             self.defaulted.extend(checked.defaulted);
         }
         replay(self, None);
+        facts.sort_unstable_by_key(|(def, _)| def.index);
+        if let Some(digests) = &mut self.digests {
+            digests.extend(facts.into_iter().map(|(def, facts)| {
+                let data = package.def(def);
+                let file = self.sources.files().get(data.span.file.0 as usize);
+                BodyDigest {
+                    path: file.map(|file| file.path.clone()).unwrap_or_default(),
+                    name: data.name.to_string(),
+                    lo: data.span.lo,
+                    hi: data.span.hi,
+                    facts,
+                }
+            }));
+        }
         if indexing {
             self.index = Some(index::finish(ctxt, &self.sources, raw));
         }
         elaborated
+    }
+
+    /// Whether `file` is the package's own, neither std's nor a dependency's.
+    fn is_own(&self, file: FileId) -> bool {
+        !self.std_files.contains(&file) && !self.foreign_files.contains(&file)
     }
 
     /// The manifest this build leaves: its keys, and each key whose bodies
@@ -5757,6 +5849,34 @@ struct Checked {
     digest: Option<Vec<String>>,
     /// How far its generic calls grow a type ([`shiba_mono::growth`]).
     growth: u32,
+}
+
+/// The facts of a body by its [`digest_key`].
+#[derive(Debug, Default)]
+pub struct DigestCache(std::sync::Mutex<FxHashMap<DigestKey, Vec<String>>>);
+
+/// The build's options and interface, the body's verdict, and where it starts in its owner.
+type DigestKey = (incremental::Key, incremental::Key, incremental::Key, u32);
+
+impl DigestCache {
+    fn get(&self, key: &DigestKey) -> Option<Vec<String>> {
+        lock(&self.0).get(key).cloned()
+    }
+
+    fn put(&self, key: DigestKey, facts: &[String]) {
+        lock(&self.0).insert(key, facts.to_vec());
+    }
+}
+
+fn digest_key(keys: &incremental::Keys, package: &Package, def: DefId) -> DigestKey {
+    let owner = package.def(incremental::owner(package, def)).span.lo;
+    let inner = package.def(def).span.lo - owner;
+    (
+        keys.global,
+        keys.interface,
+        keys.bodies[&def].verdict,
+        inner,
+    )
 }
 
 /// What one body of the package's own means, for `shibac fix` to
