@@ -99,6 +99,11 @@ void shiba_win_pty_forget(int fd);
 
 // The Win32 HANDLE behind descriptor `fd`, or NULL with errno = EBADF.
 void *shiba_win_handle(int fd);
+// For `std::os::windows::io`.
+void *shiba_win_handle_take(int fd);
+void shiba_win_handle_close(void *handle);
+int shiba_win_handle_fd(void *handle);
+void *shiba_win_child_handle(int pid);
 // Rename `from` to `to` (UTF-8) without replacing `to`: 0, or -1 with errno.
 int shiba_win_rename_noreplace(const char *from, const char *to);
 // The value of environment variable `name` (UTF-8) copied into `out` (`cap`

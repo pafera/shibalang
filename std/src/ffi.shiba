@@ -30,10 +30,20 @@ pub type CInt = i32
 /// The C `char` type.
 pub type CChar = i8
 
-/// The C `long` type, 64 bits wide on every platform v0.2 targets.
+/// The C `long` type: 32 bits on Windows, 64 elsewhere.
+#[cfg(target_os = "windows")]
+pub type CLong = i32
+
+/// The C `long` type: 32 bits on Windows, 64 elsewhere.
+#[cfg(not(target_os = "windows"))]
 pub type CLong = i64
 
-/// The C `unsigned long` type.
+/// The C `unsigned long` type: 32 bits on Windows, 64 elsewhere.
+#[cfg(target_os = "windows")]
+pub type CULong = u32
+
+/// The C `unsigned long` type: 32 bits on Windows, 64 elsewhere.
+#[cfg(not(target_os = "windows"))]
 pub type CULong = u64
 
 /// The C `double` type.

@@ -36,9 +36,9 @@ int sqlite3_bind_parameter_index(sqlite3_stmt *stmt, const char *name);
 int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
 int sqlite3_bind_int64(sqlite3_stmt *stmt, int i, long long v);
 int sqlite3_bind_double(sqlite3_stmt *stmt, int i, double v);
-/* the real last argument is a destructor pointer; SQLITE_TRANSIENT is (void(*)(void*))-1 */
-int sqlite3_bind_text64(sqlite3_stmt *stmt, int i, const char *p, unsigned long long n, long destructor, unsigned char encoding);
-int sqlite3_bind_blob64(sqlite3_stmt *stmt, int i, const void *p, unsigned long long n, long destructor);
+/* the real `destructor` is a pointer, and `long` has 32 bits on Windows; SQLITE_TRANSIENT is (void(*)(void*))-1 */
+int sqlite3_bind_text64(sqlite3_stmt *stmt, int i, const char *p, unsigned long long n, long long destructor, unsigned char encoding);
+int sqlite3_bind_blob64(sqlite3_stmt *stmt, int i, const void *p, unsigned long long n, long long destructor);
 int sqlite3_bind_zeroblob(sqlite3_stmt *stmt, int i, int n);
 
 int sqlite3_column_count(sqlite3_stmt *stmt);

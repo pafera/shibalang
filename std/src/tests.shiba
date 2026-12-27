@@ -4461,6 +4461,123 @@ fn a_child_cannot_use_a_handle_the_parent_has_open() {
     assert_eq(std::fs::metadata(held.as_str()).unwrap().len(), 0)
 }
 
+#[test]
+fn the_long_of_c_has_the_size_of_the_system() {
+    let bytes = if cfg(target_os = "windows") {
+        4
+    } else {
+        8
+    }
+    assert_eq(std::mem::size_of::<std::ffi::CLong>(), bytes)
+    assert_eq(std::mem::size_of::<std::ffi::CULong>(), bytes)
+}
+
+#[test]
+fn wide_text_of_windows_comes_back_as_it_was() {
+    use std::ffi::OsStr
+    use std::ffi::OsString
+    use std::os::windows::ffi::OsStrExt
+    use std::os::windows::ffi::OsStringExt
+    let all: [&[u16]; 6] = [
+        &[],
+        &[0x61, 0],
+        &[0xe9, 0xd83d, 0xdd11],
+        &[0x61, 0xd800, 0x62],
+        &[0xdfff, 0xd800],
+        &[0xd800, 0xd83d, 0xdd11, 0xdbff],
+    ]
+    for wide in all {
+        let text = OsString::from_wide(wide)
+        assert_eq(text.encode_wide().collect::<Vec<u16>>(), wide)
+        assert_eq(text.to_str().is_some(), String::from_utf16(wide).is_ok())
+    }
+    assert_eq(OsString::from_wide(&[0xe9, 0xd83d, 0xdd11]), "\u{e9}\u{1f511}")
+    // Bytes that are no text of Windows.
+    let odd: [(&[u8], &[u16]); 3] = [
+        (&[0x61, 0xff, 0x62], &[0x61, 0xfffd, 0x62]),
+        (&[0xe2, 0x82], &[0xfffd]),
+        (&[0xed, 0xa0], &[0xfffd, 0xfffd]),
+    ]
+    for (bytes, wide) in odd {
+        assert_eq(OsStr::from_bytes(bytes).encode_wide().collect::<Vec<u16>>(), wide)
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn files_children_and_sockets_have_handles() {
+    use std::io::Read
+    use std::io::Write
+    use std::os::windows::io::AsRawHandle
+    use std::os::windows::io::AsRawSocket
+    use std::os::windows::io::FromRawHandle
+    use std::os::windows::io::IntoRawHandle
+    use std::os::windows::io::OwnedHandle
+    extern "system" {
+        #[export(name = "GetFileType")]
+        fn get_file_type(handle: *mut u8) -> u32
+        #[export(name = "GetExitCodeProcess")]
+        fn get_exit_code(handle: *mut u8, code: *mut u32) -> i32
+        #[export(name = "GetProcessId")]
+        fn get_process_id(handle: *mut u8) -> u32
+    }
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("a")
+    let mut file = std::fs::File::create(path.as_str()).unwrap()
+    file.write_all(b"one ").unwrap()
+    assert_eq(
+        unsafe {
+            get_file_type(file.as_raw_handle())
+        },
+        1,
+    )
+    // The place in the file stays the handle's.
+    let handle = file.into_raw_handle()
+    let mut file = unsafe {
+        std::fs::File::from_raw_handle(handle)
+    }
+    file.write_all(b"two").unwrap()
+    let owned = OwnedHandle::from(file)
+    let raw = owned.as_raw_handle()
+    drop(owned)
+    assert_eq(
+        unsafe {
+            get_file_type(raw)
+        },
+        0,
+    )
+    let mut text = String::new()
+    let mut file = std::fs::File::from(
+        OwnedHandle::from(std::fs::File::open(path.as_str()).unwrap()),
+    )
+    file.read_to_string(&mut text).unwrap()
+    assert_eq(text, "one two")
+    // No handle is no file.
+    let mut none = unsafe {
+        std::fs::File::from_raw_handle(std::ptr::null_mut())
+    }
+    assert(none.write_all(b"x").is_err())
+    assert(none.into_raw_handle().is_null())
+    let mut child = std::process::Command::new("cmd").arg("/c").arg("exit 3").spawn().unwrap()
+    assert_eq(
+        unsafe {
+            get_process_id(child.as_raw_handle())
+        },
+        child.id(),
+    )
+    assert_eq(child.wait().unwrap().code(), Some(3))
+    let mut code = 0u32
+    assert_eq(
+        unsafe {
+            get_exit_code(child.as_raw_handle(), &mut code)
+        },
+        1,
+    )
+    assert_eq(code, 3)
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    assert(listener.as_raw_socket() != 0)
+}
+
 #[cfg(target_os = "windows")]
 extern "c" {
     fn shiba_win_handle(fd: i32) -> usize

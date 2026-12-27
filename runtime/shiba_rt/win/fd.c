@@ -353,6 +353,38 @@ int close(int fd) {
   return _close(fd);
 }
 
+static HANDLE duplicate(HANDLE handle);
+
+// Another handle of the open file `fd`, which is closed; NULL if it is not
+// open. `_close` closes the one it has, and the C library has no call that
+// leaves it open.
+void *shiba_win_handle_take(int fd) {
+  HANDLE handle = shiba_win_handle(fd);
+  HANDLE copy = handle == NULL ? NULL : duplicate(handle);
+  close(fd);
+  return copy;
+}
+
+void shiba_win_handle_close(void *handle) {
+  if (handle != NULL && handle != INVALID_HANDLE_VALUE) {
+    CloseHandle(handle);
+  }
+}
+
+// A descriptor that owns `handle`, or -1; the handle is closed then.
+int shiba_win_handle_fd(void *handle) {
+  if (handle == NULL || handle == INVALID_HANDLE_VALUE) {
+    errno = EBADF;
+    return -1;
+  }
+  int fd = _open_osfhandle((intptr_t)handle, _O_BINARY | _O_NOINHERIT);
+  if (fd < 0) {
+    CloseHandle(handle);
+    errno = EMFILE;
+  }
+  return fd;
+}
+
 int dup(int fd) {
   if (shiba_win_handle(fd) == NULL) {
     return -1;

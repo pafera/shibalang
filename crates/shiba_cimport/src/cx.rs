@@ -56,6 +56,7 @@ query! {
     pointee_type(t: CXType) -> CXType = clang_getPointeeType;
     array_element(t: CXType) -> CXType = clang_getArrayElementType;
     array_size(t: CXType) -> i64 = clang_getArraySize;
+    size_of(t: CXType) -> i64 = clang_Type_getSizeOf;
     result_type(t: CXType) -> CXType = clang_getResultType;
     num_arg_types(t: CXType) -> c_int = clang_getNumArgTypes;
     arg_type(t: CXType, at: c_uint) -> CXType = clang_getArgType;

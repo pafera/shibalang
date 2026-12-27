@@ -1081,6 +1081,17 @@ done:
 
 // ---- wait and kill -------------------------------------------------------------------
 
+// Another handle of a child that nobody has waited for yet, which the caller
+// closes; NULL if there is none.
+void *shiba_win_child_handle(int pid) {
+  int code = 0;
+  AcquireSRWLockShared(&table_lock);
+  child_entry *child = find_child(pid);
+  HANDLE process = child == NULL ? NULL : copy_handle(child->process, &code);
+  ReleaseSRWLockShared(&table_lock);
+  return process;
+}
+
 int shiba_win_wait(int pid, int nohang, int32_t *status) {
   int code = 0;
   HANDLE process = NULL;
