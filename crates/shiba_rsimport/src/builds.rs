@@ -150,7 +150,7 @@ pub fn run(
                                     name: &package.name,
                                     version: &package.version,
                                     edition: package.edition,
-                                    features: on(package),
+                                    features: package.defaults_on().0,
                                 })
                             });
                             let script_name = script.display();
@@ -260,20 +260,6 @@ fn pasted(open: Vec<Pasted>, new: Vec<(Range<usize>, usize, PathBuf)>) -> Vec<Pa
         (start..start + length, file.clone())
     });
     moved.chain(own).collect()
-}
-
-/// The features that `default` turns on in the package itself.
-fn on(package: &CargoPackage) -> BTreeSet<String> {
-    let mut on = BTreeSet::new();
-    let mut queue = vec!["default".to_string()];
-    while let Some(name) = queue.pop() {
-        if let Some(more) = package.features.get(&name) {
-            if on.insert(name) {
-                queue.extend(more.iter().cloned());
-            }
-        }
-    }
-    on
 }
 
 enum From {
