@@ -2524,6 +2524,10 @@ fn windows_subsystem_follows_the_profile_and_an_edit() {
             (&["build"][..], "debug", debug),
             (&["build", "--release"], "release", release),
         ] {
+            // `--release` needs LLVM.
+            if profile == "release" && !cfg!(feature = "llvm") {
+                continue;
+            }
             let built = shibac(dir.path(), args);
             assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
             let program = dir.path().join(format!("target/shiba/{profile}/app.exe"));
@@ -2643,6 +2647,8 @@ fn a_dll_and_a_static_library_of_one_package_both_link() {
             "clang",
             &[
                 "c.c",
+                // The runtime uses the C library's DLL.
+                "-fms-runtime-lib=dll",
                 "app.lib",
                 runtime,
                 "-lntdll",

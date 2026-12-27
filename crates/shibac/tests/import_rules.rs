@@ -2659,8 +2659,8 @@ fn main() {
     println!("{} {}", paths.len(), lens(&names));
     let canon = Path::new("/").canonicalize();
     let shown = canon.as_deref().unwrap_or(Path::new("no")).display().to_string();
-    // Rust's has `\\?\` on Windows, and shiba's has not.
-    println!("{}", shown.trim_start_matches("\\\\?\\"));
+    // On Windows it names the drive that the program was started on.
+    println!("{}", shown.ends_with("/") || shown.ends_with("\\"));
     let mut list = vec![0];
     println!("{} {list:?}", bump(Some(&mut list)));
 }
