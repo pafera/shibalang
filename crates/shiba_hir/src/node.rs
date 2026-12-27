@@ -41,7 +41,7 @@ pub enum TypeKind {
     /// through, written with arguments (`Buf::<16>::new`).
     Qualifier(Box<HirType>),
     /// `<T as Trait>::Name`: the associated type `Name` of `Trait`.
-    QPath(Box<HirType>, Box<HirTraitRef>, DefId),
+    QPath(Box<HirType>, Box<HirTraitRef>, DefId, Vec<HirType>),
     /// First in a value path's arguments only: `<T as Trait<A>>::f`'s `T`
     /// and the trait's arguments `A`.
     QSelf(Box<HirType>, Vec<HirType>),

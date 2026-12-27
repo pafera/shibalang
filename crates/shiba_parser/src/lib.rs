@@ -2735,7 +2735,7 @@ impl<'a> Parser<'a> {
                 let Some(proj) = self.parse_type() else {
                     break;
                 };
-                let TypeKind::QPath(inner, _, _) = &proj.kind else {
+                let TypeKind::QPath(inner, ..) = &proj.kind else {
                     break;
                 };
                 let TypeKind::Path(path, _) = &inner.kind else {
@@ -3372,7 +3372,12 @@ impl<'a> Parser<'a> {
                     self.sink.error(codes::E0010, span, message.to_string());
                     return None;
                 };
-                TypeKind::QPath(Box::new(ty), Box::new(trait_), name)
+                let args = if self.at_args_lt() {
+                    self.parse_type_args()
+                } else {
+                    Vec::new()
+                };
+                TypeKind::QPath(Box::new(ty), Box::new(trait_), name, args)
             }
             _ => {
                 self.error_expected(TokenKind::TypeIdent);

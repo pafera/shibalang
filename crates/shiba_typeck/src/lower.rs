@@ -378,14 +378,22 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             }
             // Read by `ambiguous_const` only.
             TypeKind::Candidates(..) => self.error(ty.span, "a trait list is not a type"),
-            TypeKind::QPath(inner, reference, assoc) => {
+            TypeKind::QPath(inner, reference, assoc, own) => {
                 let slots = self.slots.take();
                 let self_ty = self.ty(owner, inner);
                 let reference = self.trait_ref(owner, reference, self_ty);
                 self.slots = slots;
                 let mut args = vec![GenericArg::Ty(self_ty)];
                 args.extend(reference.substs.0.iter().copied());
-                args.extend(self.item_regions(owner, *assoc, &[], ty.span));
+                let lifetimes = self.ctxt.generics_of(*assoc).lifetimes.len();
+                let named = |arg: &&HirType| matches!(arg.kind, TypeKind::Lifetime(_));
+                if own.len() > lifetimes || !own.iter().all(|arg| named(&arg)) {
+                    let plural = if lifetimes == 1 { "" } else { "s" };
+                    let message = format!("expected {lifetimes} lifetime argument{plural}");
+                    self.sink
+                        .emit(Diagnostic::error(codes::E0702, ty.span, message));
+                }
+                args.extend(self.item_regions(owner, *assoc, own, ty.span));
                 self.ctxt.tcx().intern(TyKind::Projection {
                     trait_: reference.trait_,
                     substs: Substs::new(args),

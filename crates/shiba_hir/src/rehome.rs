@@ -95,7 +95,7 @@ variants! {
     TypeKind {
         Res(a, b), Lifetime(a), Ref(a, b, c), Ptr(a, b), Array(a, b), ArrayInfer(a), Slice(a),
         Tuple(a), FnPtr(a, b), Dyn(a, b), Impl(a), Never, Infer, Const(a), Qualifier(a),
-        QPath(a, b, c), QSelf(a, b), Candidates(a, b),
+        QPath(a, b, c, d), QSelf(a, b), Candidates(a, b),
     }
     ExprKind {
         Lit(a), Res(a, b), Unary(a, b), Binary(a, b, c), Assign(a, b, c), Call(a, b),

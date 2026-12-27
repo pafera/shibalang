@@ -151,7 +151,7 @@ variants! {
     VariantKind { Unit, Tuple(a), Struct(a) }
     TypeKind {
         Path(a, b), Ref(a, b, c), Ptr(a, b), Array(a, b), ArrayInfer(a), Slice(a), Tuple(a),
-        FnPtr(a, b), Dyn(a, b), Impl(a), Never, Infer, Const(a), Qualifier(a), QPath(a, b, c),
+        FnPtr(a, b), Dyn(a, b), Impl(a), Never, Infer, Const(a), Qualifier(a), QPath(a, b, c, d),
         QSelf(a, b),
     }
     ExprKind {

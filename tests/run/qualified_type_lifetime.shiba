@@ -1,0 +1,42 @@
+//! stdout:
+//! hiba hiba ["hiba", "hiba"] hiba
+//! x
+//! exit: 0
+// `<T as Trait>::Name<'x>` takes the lifetimes of the associated type, as `T::Name<'x>` does.
+trait Lend {
+    type Ref<'x>
+    fn lend<'x>(&'x self) -> Self::Ref<'x>
+}
+
+impl Lend for String {
+    type Ref<'x> = &'x str
+    fn lend<'x>(&'x self) -> &'x str {
+        &self[1..]
+    }
+}
+
+fn first<'x, T>(x: &'x T) -> <T as Lend>::Ref<'x> where T: Lend {
+    x.lend()
+}
+
+fn elided<T>(x: &T) -> <T as Lend>::Ref<'_> where T: Lend {
+    x.lend()
+}
+
+fn both<'x, T>(x: &'x T) -> Vec<<T as Lend>::Ref<'x>> where T: Lend {
+    vec![x.lend(), first(x)]
+}
+
+struct Kept<'x, T> where T: Lend { one: <T as Lend>::Ref<'x> }
+
+fn bound<'x, T>(x: &'x T) -> String where T: Lend, <T as Lend>::Ref<'x>: ToString {
+    x.lend().to_string()
+}
+
+fn main() {
+    let s = "shiba".to_string()
+    let kept = Kept::<String> { one: first(&s) }
+    println("{} {} {:?} {}", kept.one, elided(&s), both(&s), bound(&s))
+    let n: <String as Lend>::Ref<'_> = "x"
+    println("{n}")
+}

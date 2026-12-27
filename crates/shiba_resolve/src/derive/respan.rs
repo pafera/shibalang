@@ -154,9 +154,10 @@ fn ty(ty: &mut Type, span: Span) {
         }
         TypeKind::Const(value) => expr(value, span),
         TypeKind::Qualifier(items) => types(items, span),
-        TypeKind::QPath(inner, reference, name) => {
+        TypeKind::QPath(inner, reference, name, args) => {
             self::ty(inner, span);
             trait_ref(reference, span);
+            types(args, span);
             name.span = span;
         }
         TypeKind::QSelf(inner, reference) => {

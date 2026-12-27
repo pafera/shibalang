@@ -1255,7 +1255,7 @@ fn projections_in(ty: &Type, params: &[String], out: &mut Vec<(Ident, Type)>) {
             }
         }
         // rustc bounds only the `T::Name` form, not `<T as Tr>::Name`.
-        TypeKind::QPath(inner, reference, _) => {
+        TypeKind::QPath(inner, reference, ..) => {
             projections_in(inner, params, out);
             for arg in &reference.args {
                 projections_in(arg, params, out);

@@ -390,9 +390,12 @@ pub mod walk {
                     visitor.walk_type(through);
                 }
             }
-            TypeKind::QPath(inner, tr, _) => {
+            TypeKind::QPath(inner, tr, _, args) => {
                 visitor.walk_type(inner);
                 visitor.walk_trait_ref(tr);
+                for arg in args {
+                    visitor.walk_type(arg);
+                }
             }
             TypeKind::QSelf(inner, args) => {
                 visitor.walk_type(inner);

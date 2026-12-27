@@ -681,7 +681,7 @@ impl Resolver<'_> {
                         _ => !is_param,
                     }
             }
-            Some(hir::TypeKind::QPath(through, _, id)) => *id == assoc && is_head(through),
+            Some(hir::TypeKind::QPath(through, _, id, _)) => *id == assoc && is_head(through),
             _ => false,
         };
         let mut pending = Vec::new();

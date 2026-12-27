@@ -1,0 +1,31 @@
+// The lifetimes of `<T as Trait>::Name<'x>` hold a borrow as those of `T::Name<'x>` do.
+trait Lend {
+    type Ref<'x>
+    fn lend<'x>(&'x self) -> Self::Ref<'x>
+}
+
+impl Lend for String {
+    type Ref<'x> = &'x str
+    fn lend<'x>(&'x self) -> &'x str {
+        self
+    }
+}
+
+fn other<'a, 'b, T>(x: &'a T, y: &'b T) -> <T as Lend>::Ref<'a> where T: Lend {
+    let _ = x
+    y.lend()
+//~ E0805 16:5
+}
+
+fn get<'x, T>(x: &'x T) -> <T as Lend>::Ref<'x> where T: Lend {
+    x.lend()
+}
+
+fn main() {
+    let held = {
+        let s = String::from("a")
+        get(&s)
+//~ E0805 27:13
+    }
+    println("{}", held)
+}
