@@ -1471,7 +1471,7 @@ fn parts(runner: &toml::Value, dir: &Path) -> Vec<String> {
 }
 
 /// Where cargo keeps its own files.
-fn cargo_home() -> Option<PathBuf> {
+pub fn cargo_home() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
     home.or_else(|| Some(std::env::home_dir()?.join(".cargo")))
 }

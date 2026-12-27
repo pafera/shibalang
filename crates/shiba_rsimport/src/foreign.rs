@@ -7,6 +7,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Expr, ForeignItem, Lit, Meta, Visibility};
 
+use crate::bindings;
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{count, range, Rewritten};
@@ -16,7 +17,8 @@ const RULE: &str = "R20 foreign names";
 /// `fn GetTickCount()` in an `extern` block becomes `get_tick_count` with
 /// `#[export(name = "GetTickCount")]`, and `link_name` that attribute.
 /// `extern "C" fn(..)` as a type is `fn(..)`, and a function is cast to an
-/// address by way of that. `t.dwLow` of a struct from elsewhere is `t.dw_low`.
+/// address by way of that. There is no `unsafe fn(..)` type: it is `fn(..)` too, and an
+/// `unsafe fn` that is passed on is a safe one with an `unsafe` body. `t.dwLow` of a struct from elsewhere is `t.dw_low`.
 pub fn rewrite(
     text: &str,
     file: &syn::File,
@@ -32,7 +34,15 @@ pub fn rewrite(
     let shared = renamed(crates);
     let mut done = BTreeSet::new();
     for (name, place) in fields.0 {
-        let new = snake(&name);
+        // `a.await`.
+        if syn::parse_str::<syn::Ident>(&name).is_err() {
+            continue;
+        }
+        let new = if crates.bindings.is_empty() {
+            snake(&name)
+        } else {
+            bindings::field_name(&name)
+        };
         let own = crates.typed.contains_key(&format!(".{name}"));
         if new != name
             && !own
@@ -47,6 +57,31 @@ pub fn rewrite(
     count(&mut out.counts, RULE, found.callbacks.len());
     for place in std::mem::take(&mut found.callbacks) {
         edits.replace(place, "");
+    }
+    let mut passed = Passed::default();
+    passed.visit_file(file);
+    for (name, places) in passed.functions {
+        let [Some(one)] = places.as_slice() else {
+            continue;
+        };
+        if !passed.values.contains(&name) || found.bound.contains(&name) {
+            continue;
+        }
+        if one.public {
+            let why = format!(
+                "`{name}` is a public `unsafe fn` that is passed on, and shiba passes on safe ones only: pass on a private one that calls it"
+            );
+            out.findings.push((one.line, why));
+            continue;
+        }
+        edits.replace(one.word.clone(), "");
+        edits.before(one.body.start + 1, " unsafe {".to_string());
+        edits.before(one.body.end - 1, "} ".to_string());
+        count(&mut out.counts, RULE, 1);
+        let why = format!(
+            "`{name}` is no longer an `unsafe fn`, as it is passed on: calling it needs no `unsafe`"
+        );
+        out.differ.push((one.line, why));
     }
     for (name, place) in std::mem::take(&mut found.casts) {
         if found.bound.contains(&name) {
@@ -208,8 +243,9 @@ pub fn renamed(crates: &Crate) -> BTreeSet<String> {
 /// Whether `name` is of one function of the crate alone, whose new name is free.
 fn is_own(name: &str, crates: &Crate) -> bool {
     let outside = |path: &Vec<String>| {
-        path.first()
-            .is_some_and(|head| crates.crates.contains_key(head))
+        path.first().is_some_and(|head| {
+            crates.crates.contains_key(head) && !crates.bindings.contains_key(head)
+        })
     };
     let new = snake(name);
     let same = crates.foreign.iter().filter(|one| snake(one) == new);
@@ -292,6 +328,74 @@ struct Foreign {
     casts: Vec<(String, std::ops::Range<usize>)>,
 }
 
+/// An `unsafe fn`.
+struct Unsafe {
+    /// Its `unsafe `.
+    word: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+    /// Another crate may call it.
+    public: bool,
+    line: usize,
+}
+
+/// The functions of a file, and which of them are values and not only called.
+#[derive(Default)]
+struct Passed {
+    /// `None` for one that is safe already.
+    functions: BTreeMap<String, Vec<Option<Unsafe>>>,
+    values: BTreeSet<String>,
+}
+
+impl<'ast> Visit<'ast> for Passed {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let place = match &item.sig.safety {
+            syn::Safety::Unsafe(word) => {
+                let next = match &item.sig.abi {
+                    Some(abi) => range(abi).start,
+                    None => range(&item.sig.fn_token).start,
+                };
+                Some(Unsafe {
+                    word: range(word).start..next,
+                    body: range(&item.block),
+                    public: matches!(item.vis, Visibility::Public(_)),
+                    line: item.sig.ident.span().start().line,
+                })
+            }
+            _ => None,
+        };
+        let name = item.sig.ident.to_string();
+        self.functions.entry(name).or_default().push(place);
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        for argument in &crate::rules::arguments(call) {
+            Passed::visit_expr(self, argument);
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !matches!(&*call.func, Expr::Path(_)) {
+            self.visit_expr(&call.func);
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let mut names: Vec<String> = (path.path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        let last = names.pop();
+        // `T::name` is of a type.
+        let modules = names.iter().all(|name| !has_upper(name));
+        if path.qself.is_none() && modules {
+            self.values.extend(last);
+        }
+    }
+}
+
 /// `fn(i32) -> i32` for that signature.
 fn pointer(text: &str, signature: &syn::Signature) -> Option<String> {
     let whole = &text[range(signature)];
@@ -349,12 +453,15 @@ impl<'ast> Visit<'ast> for Foreign {
     }
 
     fn visit_type_fn_ptr(&mut self, ty: &'ast syn::TypeFnPtr) {
-        if let Some(abi) = &ty.abi {
-            let name = abi.name.as_ref().map(syn::LitStr::value);
-            if matches!(name.as_deref(), None | Some("C" | "system")) {
-                let start = range(abi).start;
-                self.callbacks.push(start..range(&ty.fn_token).start);
-            }
+        let name = (ty.abi.as_ref()).map(|abi| abi.name.as_ref().map(syn::LitStr::value));
+        let known = matches!(
+            name.as_ref().map(Option::as_deref),
+            None | Some(None | Some("C" | "system"))
+        );
+        let word = ty.unsafety.as_ref().map(|word| range(word).start);
+        let start = word.or(ty.abi.as_ref().map(|abi| range(abi).start));
+        if let Some(start) = start.filter(|_| known) {
+            self.callbacks.push(start..range(&ty.fn_token).start);
         }
         visit::visit_type_fn_ptr(self, ty);
     }
@@ -477,6 +584,40 @@ mod tests {
 
     fn after_in(text: &str, crates: &Crate) -> String {
         crate::rules::rewrite(text, crates).unwrap().unwrap().text
+    }
+
+    #[test]
+    fn unsafe_callbacks() {
+        assert_eq!(
+            after(
+                "struct S { f: Option<unsafe extern \"system\" fn(u32) -> i32>, g: unsafe fn() }\n"
+            ),
+            "struct S { f: Option<fn(u32) -> i32>, g: fn() }\n"
+        );
+        let used = "fn a() { unsafe { set(Some(on), b(2)) } }\n";
+        assert_eq!(
+            after(&format!("unsafe extern \"system\" fn on(a: u32) -> i32 {{ b(a) }}\nunsafe fn b(a: u32) -> i32 {{ 1 }}\n{used}")),
+            format!("extern \"system\" fn on(a: u32) -> i32 {{ unsafe {{ b(a) }} }}\nunsafe fn b(a: u32) -> i32 {{ 1 }}\n{used}")
+        );
+        for (vis, safe) in [("pub(crate) ", true), ("pub ", false)] {
+            let text = format!("{vis}unsafe fn on() {{}}\nfn a() {{ set(on) }}\n");
+            let out = crate::rules::rewrite(&text, &Crate::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(!out.text.contains("unsafe fn"), safe);
+            let told = if safe { &out.differ } else { &out.findings };
+            assert!(
+                told.iter()
+                    .any(|(line, why)| *line == 1 && why.contains("`on`")),
+                "{told:?}"
+            );
+        }
+        // Of a type.
+        let left = "unsafe fn on() {}\nfn a() { b(T::on); }\n";
+        assert_eq!(after(left), left);
+        // Not clear which one is meant.
+        let left = "unsafe fn on() {}\nfn a() { let on = 1; b(on); }\n";
+        assert_eq!(after(left), left);
     }
 
     #[test]

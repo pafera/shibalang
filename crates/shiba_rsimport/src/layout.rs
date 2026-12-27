@@ -4,6 +4,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use quote::ToTokens;
 use syn::spanned::Spanned;
@@ -19,8 +20,9 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums, tauri,
-    turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
+    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums,
+    tauri, turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source,
+    Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -124,6 +126,125 @@ struct Placed {
     test: Option<String>,
     /// Where in the plan's modules its crate root is.
     walk: usize,
+}
+
+/// Give each package the source of the crates that only declare things.
+fn declared(
+    source: &Path,
+    options: &Options,
+    all: &mut [Crate],
+    plans: &[Plan],
+    packages: &[CargoPackage],
+    findings: &mut Vec<Finding>,
+) -> Vec<Rc<bindings::Library>> {
+    let mut cache = bindings::Cache::new(source, options.cargo_home.as_deref());
+    for (crates, plan) in all.iter_mut().zip(plans) {
+        let package = &packages[plan.cargo];
+        for dep in
+            (package.deps.iter()).filter(|dep| dep.is_crate() && dep.package == bindings::CRATE)
+        {
+            let head = head(dep);
+            // Nothing is told of a crate that this part does not use.
+            if !crates.words.contains(&head) {
+                continue;
+            }
+            match cache.library(&package.name, dep.version.as_deref()) {
+                Ok(library) => {
+                    crates.standing.insert(dep.package.clone());
+                    crates.bindings.insert(head, library);
+                }
+                Err(why) => {
+                    let place = package.dir.join("Cargo.toml");
+                    let found = Finding::new(
+                        Kind::Manifest,
+                        &place,
+                        0,
+                        format!("`{}` was not converted: {why}", bindings::CRATE),
+                    );
+                    if !findings.contains(&found) {
+                        findings.push(found);
+                    }
+                }
+            }
+        }
+    }
+    let taken = plans.iter().flat_map(|plan| {
+        let first = plan.dir.components().next();
+        let first = first.map(|part| part.as_os_str().to_string_lossy().into_owned());
+        first.into_iter().chain([plan.name.clone()])
+    });
+    let libraries = cache.name(&taken.collect());
+    if !libraries.is_empty() {
+        others(all, plans, packages);
+    }
+    for library in &libraries {
+        for crates in all.iter() {
+            library.avoid(crates);
+        }
+    }
+    libraries
+}
+
+/// Give each package those it uses that have such a crate, or use one that has.
+fn others(all: &mut [Crate], plans: &[Plan], packages: &[CargoPackage]) {
+    type Uses = Vec<Vec<(String, usize)>>;
+    fn give(
+        at: usize,
+        all: &[Crate],
+        uses: &Uses,
+        above: &mut Vec<usize>,
+        done: &mut BTreeMap<usize, Option<Rc<Crate>>>,
+    ) -> Option<Rc<Crate>> {
+        if let Some(known) = done.get(&at) {
+            return known.clone();
+        }
+        // Tests may use a package that uses this one.
+        if above.contains(&at) {
+            return None;
+        }
+        above.push(at);
+        let others: BTreeMap<String, Rc<Crate>> = (uses[at].iter())
+            .filter_map(|(head, of)| Some((head.clone(), give(*of, all, uses, above, done)?)))
+            .collect();
+        above.pop();
+        let has = !all[at].bindings.is_empty() || !others.is_empty();
+        let one = has.then(|| {
+            Rc::new(Crate {
+                others,
+                ..all[at].clone()
+            })
+        });
+        done.insert(at, one.clone());
+        one
+    }
+    let uses: Uses = (plans.iter().enumerate())
+        .map(|(at, plan)| {
+            let user = &packages[plan.cargo];
+            let others = plans.iter().enumerate();
+            let others = others.filter(|(of, other)| *of != at && other.library);
+            let named = others.filter_map(|(of, other)| {
+                let target = &packages[other.cargo];
+                let head = if other.cargo == plan.cargo {
+                    target.lib.as_ref()?.name.replace('-', "_")
+                } else {
+                    let mut deps = user.deps.iter();
+                    let dep = deps.find(|dep| dep.path.as_ref() == Some(&target.dir))?;
+                    called(dep, target)
+                };
+                Some((head, of))
+            });
+            named.collect()
+        })
+        .collect();
+    let mut done = BTreeMap::new();
+    for at in 0..all.len() {
+        give(at, all, &uses, &mut Vec::new(), &mut done);
+    }
+    for (at, crates) in all.iter_mut().enumerate() {
+        if let Some(Some(one)) = done.get(&at) {
+            crates.others.clone_from(&one.others);
+        }
+    }
 }
 
 /// Give each package the new names of the foreign functions of those it uses.
@@ -238,6 +359,14 @@ pub fn build(
             files.names(plan, package, &project.packages, &options.bundled)
         })
         .collect();
+    let declared = declared(
+        source,
+        options,
+        &mut all,
+        &plans,
+        &project.packages,
+        files.findings,
+    );
     foreign_names(&mut all, &plans, &project.packages, files.findings);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
         let package = &project.packages[plan.cargo];
@@ -311,6 +440,10 @@ pub fn build(
         {
             files.finding_of(package, behaviour::TEMPORARIES);
         }
+        let used: Vec<(String, String)> = (names.crates.bindings.iter())
+            .filter(|(_, library)| library.touched())
+            .map(|(head, library)| (head.clone(), library.name().to_string()))
+            .collect();
         let mut deps = plan.deps.clone();
         for (name, new) in &names.crates.given {
             for dep in deps.iter_mut().filter(|dep| dep.key == mount(name)) {
@@ -321,6 +454,23 @@ pub fn build(
         for (name, stand_in, dep) in stand_ins(package, &summary, &names.crates, &options.bundled) {
             summary.provided.insert(name, stand_in);
             deps.push(dep);
+        }
+        for (head, name) in used {
+            let from = options.dest.join(&plan.dir);
+            summary
+                .provided
+                .insert(bindings::CRATE.to_string(), name.clone());
+            deps.push(DepOut {
+                path: paths::reference(&from, &options.dest.join(&name)),
+                package: Some(name).filter(|name| *name != head),
+                key: head,
+                features: Vec::new(),
+                defaults: true,
+                dev: false,
+                cargo: None,
+                stands: false,
+                known: BTreeSet::new(),
+            });
         }
         files.differences(package, &summary);
         let features = features(package, &deps, files.findings);
@@ -338,6 +488,11 @@ pub fn build(
         .map_err(Error::Internal)?;
         files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
         out.packages.push(summary);
+    }
+    for library in declared.iter().filter(|library| library.is_used()) {
+        for (path, text) in library.files(&options.shibac) {
+            files.add(Path::new(library.name()).join(path), text.into_bytes());
+        }
     }
     // Nothing is left to do for a crate that only derived.
     let mut derived = std::mem::take(&mut files.derived);

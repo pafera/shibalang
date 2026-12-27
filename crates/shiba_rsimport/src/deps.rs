@@ -102,6 +102,17 @@ struct Target {
 
 fn target(crates: &Crate, path: &[String]) -> Option<Target> {
     let head = path.first()?;
+    let whole: Vec<&str> = path.iter().map(String::as_str).collect();
+    if let ["std" | "core", "ffi", "c_void", ..] | ["std", "os", "raw", "c_void", ..] = whole[..] {
+        if !crates.defined.contains(head) {
+            return Some(Target {
+                taken: if whole[1] == "os" { 4 } else { 3 },
+                path: "std::ffi::CVoid".to_string(),
+                macro_: false,
+                plain: false,
+            });
+        }
+    }
     if matches!(head.as_str(), "core" | "alloc") && !crates.defined.contains(head) {
         return Some(Target {
             taken: 1,
@@ -469,7 +480,11 @@ impl Rule<'_> {
         let unused = unused || same && !leaf.glob && !self.single.contains(&local);
         // A dropped macro, whose name a variable may have too.
         let unused_macro = local.starts_with(char::is_lowercase) && !self.called.contains(&local);
-        if unused && DROPPED.contains(&whole.as_str())
+        // `w!("..")` is written out where it was.
+        let text = matches!(&*leaf.path, [head, .., last]
+            if self.crates.bindings.contains_key(head) && matches!(last.as_str(), "w" | "s"));
+        if (unused || unused_macro) && text
+            || unused && DROPPED.contains(&whole.as_str())
             || (unused || unused_macro) && idle() == Some(true)
         {
             return Some(Vec::new());

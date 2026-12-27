@@ -131,6 +131,8 @@ pub struct Written {
     pub global: bool,
     /// Followed by `!`.
     pub call: bool,
+    /// The brackets of such a call.
+    pub body: Option<Range<usize>>,
     /// Followed by `(..)`.
     pub applied: bool,
     /// `<..>` or `::<..>` after it.
@@ -180,6 +182,7 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
                 // `<T as A>::B` and `a::<T>::b` go on from what is before them.
                 let continues = global && at > 2 && is_punct(tokens.get(at - 3), '>')
                     || at > 0 && is_punct(tokens.get(at - 1), '\'');
+                let typed = !global && is_typed(&tokens[..at]);
                 let mut parts = vec![(first.to_string(), place)];
                 at += 1;
                 while colons(at) {
@@ -197,6 +200,7 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
                 let label = parts.len() == 1
                     && (is_punct(tokens.get(at), ':') && !colons(at)
                         || is_punct(tokens.get(at), '=')
+                            && !typed
                             && !is_punct(next, '=')
                             && !is_punct(next, '>'));
                 found.push(Written {
@@ -204,6 +208,11 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
                     global,
                     // `a != b` is not a macro.
                     call: is_punct(tokens.get(at), '!') && !is_punct(tokens.get(at + 1), '='),
+                    body: (tokens.get(at + 1))
+                        .filter(|next| {
+                            is_punct(tokens.get(at), '!') && matches!(next, TokenTree::Group(_))
+                        })
+                        .map(|group| group.span().byte_range()),
                     applied: matches!(tokens.get(at), Some(TokenTree::Group(group))
                         if group.delimiter() == Delimiter::Parenthesis),
                     generics: generics(&tokens, open)
@@ -215,6 +224,24 @@ fn scan(tokens: TokenStream, skip: &[Range<usize>], attribute: bool, found: &mut
             }
             _ => at += 1,
         }
+    }
+}
+
+/// Whether a type is next: `let a: B = c`, `static A: *mut B = c`, `let a: &'b mut C = d`.
+fn is_typed(mut before: &[TokenTree]) -> bool {
+    loop {
+        before = match before {
+            [rest @ .., TokenTree::Punct(tick), TokenTree::Ident(_)] if tick.as_char() == '\'' => {
+                rest
+            }
+            [rest @ .., TokenTree::Ident(word)]
+                if word == "mut" || word == "const" || word == "dyn" =>
+            {
+                rest
+            }
+            [rest @ .., TokenTree::Punct(mark)] if matches!(mark.as_char(), '&' | '*') => rest,
+            _ => return is_punct(before.last(), ':'),
+        };
     }
 }
 
@@ -292,6 +319,10 @@ pub struct Crate {
     pub renamed: BTreeMap<String, String>,
     /// The project's own crates that a used shiba package's needs leave no name: their new one.
     pub given: BTreeMap<String, String>,
+    /// The source of the crates that only declare things, by the name the code uses.
+    pub bindings: BTreeMap<String, std::rc::Rc<crate::bindings::Library>>,
+    /// The packages of the project that have such crates, by the name the code uses.
+    pub others: BTreeMap<String, std::rc::Rc<Crate>>,
     /// The Cargo packages that a bundled package stands in for.
     pub standing: BTreeSet<String>,
     /// Those that `std` stands in for, and a bundled package for the rest.
@@ -321,6 +352,8 @@ pub struct Crate {
     pub variants: BTreeSet<String>,
     /// Where each name brought in by `use` comes from.
     pub imported: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// The paths of `use path::*`.
+    pub globs: BTreeSet<Vec<String>>,
     /// The words of the type or first value of each static, function, parameter
     /// and local, and of each field by `.name` (`Type.0`): one set for each declaration.
     pub typed: BTreeMap<String, Vec<BTreeSet<String>>>,
@@ -404,7 +437,11 @@ impl Crate {
         self.starred |= (uses.iter().flat_map(|item| &item.leaves))
             .any(|leaf| leaf.glob && locks::is_foreign(&leaf.path));
         for item in uses {
-            for leaf in item.leaves.into_iter().filter(|leaf| !leaf.glob) {
+            for leaf in item.leaves {
+                if leaf.glob {
+                    self.globs.insert(leaf.path);
+                    continue;
+                }
                 let local = leaf.local().to_string();
                 self.heads.insert(local.clone());
                 self.imported.entry(local).or_default().insert(leaf.path);

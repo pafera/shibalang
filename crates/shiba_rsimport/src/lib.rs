@@ -6,6 +6,7 @@ mod anyhow;
 mod aspaths;
 mod axum;
 mod behaviour;
+mod bindings;
 mod blocks;
 mod bound;
 mod bounds;
@@ -100,6 +101,8 @@ pub struct Options {
     pub with: Vec<PathBuf>,
     /// Where the new project goes, physical.
     pub dest: PathBuf,
+    /// Where Cargo keeps its files. Only the source of `windows-sys` is read there.
+    pub cargo_home: Option<PathBuf>,
     /// Runs the project's own derive macros; `None` leaves them.
     pub macros: Option<Runner>,
     /// Runs the build scripts whose files the code includes; `None` leaves them.

@@ -52,6 +52,7 @@ pub fn import(
             .collect(),
         with,
         dest: dest.clone(),
+        cargo_home: import_tests::cargo_home(),
         macros: macros.then_some(crate::import_macros::run),
         builds: macros.then_some(crate::import_macros::build),
     };
