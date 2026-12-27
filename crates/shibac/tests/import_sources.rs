@@ -872,3 +872,252 @@ mod inner {
     let found = findings(&import(&dir).0);
     has(&found, "src/main.rs:11 a string names a Rust file");
 }
+
+/// Each branch that may give the name is changed, and what is not followed is reported.
+#[test]
+fn a_name_that_is_chosen_is_changed_in_each_branch() {
+    let main = r#"mod names;
+use std::path::{Path, PathBuf};
+const NAMES: &str = "names.rs";
+fn src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+fn there(name: &str) -> bool {
+    src().join(name).exists()
+}
+fn first(name: &'static str) -> &'static str {
+    name
+}
+fn number(n: usize) -> bool {
+    there(match n {
+        0 => "main.rs",
+        1 => {
+            let own = "names.rs";
+            own
+        }
+        2 if n > 5 => "gone.rs",
+        n => {
+            if n == 2 {
+                NAMES
+            } else {
+                "gone.rs"
+            }
+        }
+    })
+}
+fn main() {
+    let many = std::env::args().count();
+    println!("{}", there(if many > 9 { "a" } else { "main.rs" }));
+    println!("{}", there(if many > 9 { "a" } else if many > 8 { "b" } else { &NAMES }));
+    println!("{} {} {} {}", number(0), number(1), number(2), number(3));
+    let name = if many > 9 { "main.rs" } else { "names.rs" };
+    println!("{}", src().join(name).is_file());
+    println!("{}", std::fs::metadata(if many > 9 { src() } else { src().join("main.rs") }).is_ok());
+    println!("{}", if many > 9 { "main.rs" } else { "names.rs" });
+    println!("{}", there(first("main.rs")));
+    println!("{}", there(if many > 9 { "a" } else { first("names.rs") }));
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/names.rs", "pub fn x() {}\n"),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    for line in [39, 40] {
+        has(
+            &found,
+            &format!("src/main.rs:{line} a string names a Rust file"),
+        );
+    }
+    let left = |line: &usize| {
+        let one = format!("src/main.rs:{line} a string names a Rust file");
+        found.iter().any(|found| found.contains(&one))
+    };
+    assert_eq!((1..=41).filter(left).collect::<Vec<_>>(), [39, 40]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let want = "true\ntrue\ntrue true true false\ntrue\ntrue\nnames.rs\nfalse\nfalse\n";
+    assert!(all.contains(want), "{all}");
+}
+
+/// Below a directory that may be another, a name stays, and each string that a value which is not
+/// followed may be is reported.
+#[test]
+fn a_name_below_a_chosen_directory_stays() {
+    let a = r#"use std::path::{Path, PathBuf};
+fn own() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+fn load(here: bool, other: &Path, name: &str) -> String {
+    let dir = if here { own() } else { other.to_path_buf() };
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+fn root(other: Option<PathBuf>) -> usize {
+    let root = match other {
+        Some(dir) => dir,
+        None => own(),
+    };
+    std::fs::read_to_string(root.join("lib.rs")).unwrap().len()
+}
+fn branch(here: bool, other: &Path, name: &str) -> String {
+    let path = if here { own().join(name) } else { other.join(name) };
+    std::fs::read_to_string(path).unwrap()
+}
+fn arm(other: Option<&Path>, name: &str) -> String {
+    std::fs::read_to_string(match other {
+        Some(dir) => dir.join(name),
+        None => own().join(name),
+    })
+    .unwrap()
+}
+fn made(here: bool, name: &str) -> String {
+    let dir = if here { own() } else { own().join("made") };
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+#[test]
+fn both_ways() {
+    let dir = std::env::temp_dir().join(format!("both-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.rs"), "abc").unwrap();
+    assert_eq!(branch(false, &dir, "lib.rs"), "abc");
+    assert_eq!(arm(Some(&dir), "lib.rs"), "abc");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(own().join("made")).unwrap();
+    std::fs::write(own().join("made").join("lib.rs"), "abc").unwrap();
+    assert_eq!(made(false, "lib.rs"), "abc");
+    std::fs::remove_dir_all(own().join("made")).unwrap();
+}
+#[test]
+fn one_of_the_usual() {
+    let mut n = 0;
+    for dir in ["src", "benches"] {
+        if Path::new(dir).join("lib.rs").exists() {
+            n += 1;
+        }
+    }
+    assert_eq!(n, 1);
+}
+fn same(a: &Path, b: &Path) -> bool {
+    std::fs::read(a).unwrap().len() == std::fs::read(b).unwrap().len()
+}
+#[test]
+fn compared() {
+    let dir = std::env::temp_dir().join(format!("same-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["lib.rs"] {
+        std::fs::write(dir.join("x"), "").unwrap();
+        std::fs::copy(own().join(name), dir.join("lib.shiba")).unwrap();
+        assert!(same(&dir.join(name.replace(".rs", ".shiba")), &own().join(name)));
+    }
+    for (dir, name) in [(own(), "lib.rs"), (dir.clone(), "x")] {
+        assert!(dir.join(name).exists());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+#[test]
+fn only_one_way() {
+    let dir = match own().exists() {
+        true => own(),
+        false => panic!("none"),
+    };
+    assert!(dir.join("lib.rs").exists());
+}
+#[test]
+fn elsewhere() {
+    let dir = std::env::temp_dir().join(format!("chosen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.rs"), "abc").unwrap();
+    assert_eq!(load(false, &dir, "lib.rs"), "abc");
+    assert_eq!(root(Some(dir.clone())), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/lib.rs", "pub fn x() {}\n"),
+        ("rs/tests/a.rs", a),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    for line in [14, 36, 37, 41, 84] {
+        has(
+            &found,
+            &format!("tests/a.rs:{line} a string names a Rust file"),
+        );
+    }
+    let (_, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert!(all.contains("5 passed; 0 failed"), "{all}");
+
+    let main = r#"use std::path::Path;
+const LIST: [&str; 2] = ["a", "main.rs"];
+struct S;
+impl S {
+    const N: &str = "main.rs";
+}
+struct T;
+impl T {
+    const N: &str = "x";
+}
+fn there(name: &str) -> bool {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name).exists()
+}
+fn id(name: &str) -> &str {
+    name
+}
+fn main() {
+    let c = std::env::args().count() > 5;
+    let f = if c { "x" } else { "main.rs" };
+    println!("{}", there(id(f)));
+    println!("{} {}", there(LIST[1]), there(S::N));
+    println!("{}", there(&format!("{}", "main.rs")));
+    let (g, _) = ("main.rs", 1);
+    let h;
+    if c {
+        h = "x";
+    } else {
+        h = "main.rs";
+    }
+    let mut i = "main.rs";
+    if c {
+        i = "x";
+    }
+    println!("{} {} {}", there(g), there(h), there(i));
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", main)]);
+    let found = findings(&import(&dir).0);
+    for line in [2, 5, 19, 22, 23, 28, 30] {
+        has(
+            &found,
+            &format!("src/main.rs:{line} a string names a Rust file"),
+        );
+    }
+
+    // Each `let` has the one before many times.
+    let mut deep = "use std::path::Path;\nfn main() {\n    let n = std::env::args().count();\n    let a0 = \"main.rs\";\n".to_string();
+    for one in 1..=8 {
+        let branch = format!("if n > 1 {{ a{} }} else ", one - 1).repeat(20);
+        deep.push_str(&format!("    let a{one} = {branch}{{ a{} }};\n", one - 1));
+    }
+    deep.push_str("    println!(\"{}\", Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(a8).exists());\n}\n");
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", &deep)]);
+    let started = std::time::Instant::now();
+    let args = ["import", "rs", "out", "--no-check", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    has(&findings(&json["data"]), "src/main.rs:4 ");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+
+    let names: String = (0..1500).map(|n| format!("\"n{n}.rs\", ")).collect();
+    let reads = "    seen += usize::from(there(TABLE[seen]));\n".repeat(1500);
+    let table = format!("use std::path::Path;\nstatic TABLE: [&str; 1501] = [{names}\"main.rs\"];\nfn there(name: &str) -> bool {{\n    Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src\").join(name).exists()\n}}\nfn main() {{\n    let mut seen = 0;\n{reads}    println!(\"{{seen}}\");\n}}\n");
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/main.rs", &table)]);
+    let started = std::time::Instant::now();
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "src/main.rs:1 has more strings and names than");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}

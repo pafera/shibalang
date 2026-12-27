@@ -3,6 +3,7 @@
 //! A string is changed only where it is followed from a directory of the project to a call that
 //! reads it. Any other that names a converted file may be data, so it is left and reported.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::ops::Range;
@@ -33,6 +34,9 @@ const LEFT_END: &str = "looks for files that end in `rs`, and was left: if they 
 const GONE: &str = "names a directory with Rust files that are elsewhere now";
 const SPLIT: &str = "walks a directory that does not have the same files now, so their number may \
                      differ: some went to another package, or tests came to it";
+const TOO_MANY: &str =
+    "has more strings and names than the importer follows: compare the names of \
+                        Rust files in it with what the code reads";
 const SEARCH: &str = "searches a source file for Rust syntax: it is shiba now, so compare the text";
 
 /// What a path of the source is in the output.
@@ -93,6 +97,8 @@ struct Read {
     from: Option<Dir>,
     walks: bool,
     unsure: bool,
+    /// Where it may be this one or another, by one call: where that is.
+    chosen: Option<usize>,
 }
 
 /// The functions of the project that read what they are given, by [`Function::key`].
@@ -280,64 +286,99 @@ pub fn rewrite(
     // By the literal's place. `None` where two reads want it to be different.
     let mut new: BTreeMap<usize, (Literal, Option<String>)> = BTreeMap::new();
     let mut unsure = Vec::new();
+    code.spare.set(SPARE);
+    code.cut.set(false);
+    let mut places = Vec::new();
+    // The strings that a call may join to something else than a file of the project.
+    let mut lost = BTreeSet::new();
     for sink in code.sinks(&own, readers) {
         for value in code.values(&sink.expr, sink.at, home, 0) {
-            let place = code.based(value, sink.from.as_ref(), home);
-            let Some(Place {
-                at,
-                last: Some((literal, from)),
-            }) = place
-            else {
+            let key = |literal: &Literal| (sink.at, sink.index, sink.chosen, literal.range.start);
+            let text = match &value {
+                Value::Lost(literal) => {
+                    lost.insert(key(literal));
+                    continue;
+                }
+                Value::Text(literal) => Some(key(literal)),
+                _ => None,
+            };
+            let Some(place) = code.based(value, sink.from.as_ref(), home) else {
+                lost.extend(text.filter(|_| sink.chosen.is_some()));
                 continue;
             };
-            let line = literal.line;
-            let to = match (home.find)(&at.old) {
-                Some(Target::File(_) | Target::Manifest(_)) if sink.unsure => {
-                    unsure.push((literal.range, line));
-                    continue;
-                }
-                Some(Target::File(to)) => to,
-                Some(Target::Manifest(to)) => {
-                    found.check.push((line, MANIFEST));
-                    to
-                }
-                Some(Target::NoManifest) => {
-                    found.check.push((line, NO_MANIFEST));
-                    continue;
-                }
-                Some(Target::Directory) if (home.kept)(&at).0 == 0 => {
-                    found.check.push((line, GONE));
-                    continue;
-                }
-                Some(Target::Directory) | None => continue,
+            let Some((literal, from)) = place.last else {
+                continue;
             };
-            let path = paths::relative(&from.new, &to);
-            // The way up leads through a directory that may not be there.
-            let up = path.starts_with("..")
-                && !home.dir.new.starts_with(&from.new)
-                && (home.kept)(&from).0 == 0;
-            let lead = if literal.value.starts_with('/') {
-                "/"
-            } else {
-                ""
-            };
-            let path = (!up).then(|| format!("{}{lead}{path}", literal.lead));
-            new.entry(literal.range.start)
-                .and_modify(|(_, old)| {
-                    if *old != path {
-                        *old = None;
-                    }
-                })
-                .or_insert((literal, path));
-            reading.extend(code.around(sink.at));
+            let key = key(&literal);
+            match (home.find)(&place.at.old) {
+                Some(target) => {
+                    let maybe = sink.unsure || place.unsure;
+                    places.push((key, maybe, literal, place.at, from, target));
+                }
+                // The other branch's directory has none, or gets one when the program runs.
+                None if place.chosen || sink.chosen.is_some() => {
+                    lost.insert(key);
+                }
+                None => {}
+            }
         }
+    }
+    if code.cut.get() {
+        found.check.push((1, TOO_MANY));
+    }
+    for (key, maybe, literal, at, from, target) in places {
+        let line = literal.line;
+        let to = match target {
+            Target::File(_) | Target::Manifest(_) if maybe || lost.contains(&key) => {
+                unsure.push((literal.range, line));
+                continue;
+            }
+            _ if maybe => continue,
+            Target::File(to) => to,
+            Target::Manifest(to) => {
+                found.check.push((line, MANIFEST));
+                to
+            }
+            Target::NoManifest => {
+                found.check.push((line, NO_MANIFEST));
+                continue;
+            }
+            Target::Directory if (home.kept)(&at).0 == 0 => {
+                found.check.push((line, GONE));
+                continue;
+            }
+            Target::Directory => continue,
+        };
+        let path = paths::relative(&from.new, &to);
+        // The way up leads through a directory that may not be there.
+        let up = path.starts_with("..")
+            && !home.dir.new.starts_with(&from.new)
+            && (home.kept)(&from).0 == 0;
+        let lead = if literal.value.starts_with('/') {
+            "/"
+        } else {
+            ""
+        };
+        let path = (!up).then(|| format!("{}{lead}{path}", literal.lead));
+        new.entry(literal.range.start)
+            .and_modify(|(_, old)| {
+                if *old != path {
+                    *old = None;
+                }
+            })
+            .or_insert((literal, path));
+        reading.extend(code.around(key.0));
     }
     let mut taken = edits.taken();
     let mut done = Taken::default();
     for (literal, path) in new.into_values() {
-        let Some(path) = path.filter(|_| taken.is_free(&literal.range)) else {
+        let Some(path) = path else {
+            found.check.push((literal.line, LEFT));
             continue;
         };
+        if !taken.is_free(&literal.range) {
+            continue;
+        }
         done.add(&literal.range);
         taken.add(&literal.range);
         edits.replace(literal.range, format!("{path:?}"));
@@ -488,6 +529,11 @@ struct Literal {
     lead: String,
     range: Range<usize>,
     line: usize,
+    /// It is in an expression that is not followed, so the value may be another: good for a
+    /// finding, not for a change.
+    unsure: bool,
+    /// It is what one of several branches gives.
+    chosen: bool,
 }
 
 /// A path of the project, and the string that ends it with the directory that is joined to.
@@ -495,6 +541,9 @@ struct Literal {
 struct Place {
     at: Dir,
     last: Option<(Literal, Dir)>,
+    /// As in [`Literal`], of any part.
+    unsure: bool,
+    chosen: bool,
 }
 
 /// What an expression may be.
@@ -503,8 +552,18 @@ enum Value {
     Place(Place),
     /// A string on its own.
     Text(Literal),
-    /// A parameter of the function by that number, joined to the directory.
-    Param(usize, usize, Option<Dir>),
+    /// A parameter of the function by that number, joined to the directory. `unsure` and
+    /// `chosen` are those of the directory.
+    Param {
+        function: usize,
+        index: usize,
+        dir: Option<Dir>,
+        unsure: bool,
+        chosen: bool,
+    },
+    /// A string or a parameter below a directory that is not known.
+    Lost(Literal),
+    LostParam(usize, usize),
     Unknown,
 }
 
@@ -515,6 +574,8 @@ enum Source {
     /// One of its elements, and which part of that.
     Each(Expr, Option<usize>),
     Param(usize, usize),
+    /// Something in it.
+    Loose(Expr),
     Unknown,
 }
 
@@ -605,10 +666,14 @@ impl Known {
 struct Sink {
     expr: Expr,
     at: usize,
+    /// Which argument of the call at that place it is.
+    index: usize,
     from: Option<Dir>,
     walks: bool,
     /// It may be given to something else of that name: good for a finding, not for a change.
     unsure: bool,
+    /// As in [`Read`].
+    chosen: Option<usize>,
     /// The function of the file it is given to, where that reads it.
     through: Option<String>,
 }
@@ -692,6 +757,18 @@ type Import = (Vec<String>, Range<usize>);
 struct Code<'a> {
     text: &'a str,
     names: HashMap<String, Vec<Name>>,
+    /// What a name is given later, and where.
+    given: HashMap<String, Vec<(usize, Expr)>>,
+    /// The steps taken for the value that is followed now.
+    steps: Cell<usize>,
+    /// How much of the code [`Code::loose`] may still look at.
+    spare: Cell<usize>,
+    /// Which parts of the tuples in which lists, by where they are, the value is made of.
+    parts: RefCell<BTreeSet<(usize, usize)>>,
+    /// The only element that counts now in the list at a place.
+    row: Cell<Option<(usize, usize)>>,
+    /// There was more than that, or than [`STEPS`].
+    cut: Cell<bool>,
     functions: Vec<Function>,
     reads: Vec<Sink>,
     /// The project's functions it may call, with the arguments.
@@ -735,9 +812,16 @@ struct Code<'a> {
 }
 
 /// How far a value is followed.
-const DEEP: usize = 12;
+const DEEP: usize = 13;
 /// How many values one expression may have.
 const MANY: usize = 512;
+/// How many expressions are followed for one value. With more, or more than [`MANY`] branches,
+/// its strings are only found.
+const STEPS: usize = 20_000;
+/// How many strings and names are looked at in the code that is not followed.
+const SPARE: usize = 200_000;
+/// Macros that end the program or the branch.
+const ENDING: [&str; 4] = ["panic", "todo", "unimplemented", "unreachable"];
 
 /// Methods that give the path or the list they are called on.
 const SAME: [&str; 24] = [
@@ -900,11 +984,26 @@ impl<'a> Code<'a> {
             }
         }
         // Each round follows one more call.
+        self.spare.set(SPARE);
         for _ in 0..4 {
             let mut more = false;
             for sink in self.sinks(&own, others) {
-                for value in self.values(&sink.expr, sink.at, home, 0) {
-                    let Value::Param(function, index, dir) = value else {
+                let values = self.values(&sink.expr, sink.at, home, 0);
+                let lost: BTreeSet<(usize, usize)> = (values.iter())
+                    .filter_map(|value| match value {
+                        Value::LostParam(function, index) => Some((*function, *index)),
+                        _ => None,
+                    })
+                    .collect();
+                for value in values {
+                    let Value::Param {
+                        function,
+                        index,
+                        dir,
+                        unsure,
+                        chosen,
+                    } = value
+                    else {
                         continue;
                     };
                     let name = &self.functions[function].key;
@@ -916,7 +1015,8 @@ impl<'a> Code<'a> {
                         index,
                         from,
                         walks: sink.walks,
-                        unsure: sink.unsure,
+                        unsure: sink.unsure || unsure || lost.contains(&(function, index)),
+                        chosen: sink.chosen.or(chosen.then_some(sink.at)),
                     };
                     let known = own.entry(name.clone()).or_default();
                     if !twice.contains(name) && !known.contains(&read) {
@@ -961,9 +1061,11 @@ impl<'a> Code<'a> {
                     all.push(Sink {
                         expr: expr.clone(),
                         at: *at,
+                        index: read.index,
                         from: read.from.clone(),
                         walks: read.walks,
                         unsure: call.unsure || read.unsure,
+                        chosen: read.chosen,
                         through: here.then(|| name.clone()),
                     });
                 }
@@ -989,9 +1091,9 @@ impl<'a> Code<'a> {
             let mut split = false;
             let values = self.values(&sink.expr, sink.at, home, 0).into_iter();
             let from = values.map(|value| match value {
-                Value::Param(function, ..) => Origin::Caller(function),
+                Value::Param { function, .. } => Origin::Caller(function),
                 value => match self.based(value, sink.from.as_ref(), home) {
-                    Some(place) => {
+                    Some(place) if !place.unsure => {
                         let (kept, other) = (home.kept)(&place.at);
                         split |= other;
                         if kept > 0 {
@@ -1000,7 +1102,7 @@ impl<'a> Code<'a> {
                             Origin::Elsewhere
                         }
                     }
-                    None => Origin::Elsewhere,
+                    _ => Origin::Elsewhere,
                 },
             });
             let mut from: Vec<Origin> = from.collect();
@@ -1156,42 +1258,60 @@ impl<'a> Code<'a> {
                 dirs.into_iter().find_map(|from| {
                     let at = from.join(&literal.value)?;
                     (home.find)(&at.old)?;
-                    let last = Some((literal.clone(), from));
-                    Some(Place { at, last })
+                    Some(Place {
+                        at,
+                        unsure: literal.unsure,
+                        chosen: literal.chosen,
+                        last: Some((literal.clone(), from)),
+                    })
                 })
             }
-            Value::Param(..) | Value::Unknown => None,
+            Value::Param { .. } | Value::Lost(_) | Value::LostParam(..) | Value::Unknown => None,
         }
     }
 
-    fn join(&self, left: Value, right: Value, home: &Home<'_>) -> Value {
-        let left = match left {
-            text @ Value::Text(_) => match self.based(text, None, home) {
-                Some(place) => place,
-                None => return Value::Unknown,
-            },
-            Value::Place(place) => place,
-            Value::Param(..) | Value::Unknown => return Value::Unknown,
+    /// The directory that `value` is, also one that is not there where the tests run.
+    fn directory(&self, value: Value, home: &Home<'_>) -> Option<Place> {
+        let Value::Text(literal) = &value else {
+            return self.based(value, None, home);
         };
-        match right {
-            Value::Text(literal) => match left.at.join(&literal.value) {
-                Some(at) => Value::Place(Place {
-                    at,
-                    last: Some((literal, left.at)),
-                }),
-                None => Value::Unknown,
-            },
-            Value::Param(function, index, None) => Value::Param(function, index, Some(left.at)),
-            _ => Value::Unknown,
-        }
+        let literal = literal.clone();
+        self.based(value, None, home).or_else(|| {
+            let known = self.stays
+                && self.is_test(literal.range.start)
+                && !literal.unsure
+                && !Path::new(&literal.value).has_root();
+            Some(Place {
+                at: home.dir.join(&literal.value).filter(|_| known)?,
+                unsure: false,
+                chosen: literal.chosen,
+                last: Some((literal, home.dir.clone())),
+            })
+        })
     }
 
     fn joined(&self, left: Vec<Value>, right: &[Value], home: &Home<'_>) -> Vec<Value> {
+        let before = left.len();
+        let left = left.into_iter();
+        let places: Vec<Place> = left.filter_map(|left| self.directory(left, home)).collect();
         let mut all = Vec::new();
-        for left in left {
+        if places.len() < before {
+            // The same name below another directory is another file.
+            all.extend(right.iter().map(|right| match right {
+                Value::Text(literal) | Value::Lost(literal) => Value::Lost(literal.clone()),
+                Value::Param {
+                    function, index, ..
+                }
+                | Value::LostParam(function, index) => Value::LostParam(*function, *index),
+                Value::Place(_) | Value::Unknown => Value::Unknown,
+            }));
+        }
+        // Each string that is only found, too.
+        let most = all.len() + MANY.max(right.len());
+        for left in places {
             for right in right {
-                if all.len() < MANY {
-                    all.push(self.join(left.clone(), right.clone(), home));
+                if all.len() < most {
+                    all.push(join(left.clone(), right.clone()));
                 }
             }
         }
@@ -1200,8 +1320,22 @@ impl<'a> Code<'a> {
 
     fn values(&self, expr: &Expr, at: usize, home: &Home<'_>, deep: usize) -> Vec<Value> {
         let unknown = vec![Value::Unknown];
-        if deep > DEEP {
+        let loose = || self.loose(quote::ToTokens::to_token_stream(expr), at);
+        if deep == 0 {
+            self.steps.set(0);
+            let all = self.by_row(expr, at, home);
+            if self.steps.get() > STEPS {
+                self.cut.set(true);
+                return loose();
+            }
+            return all;
+        }
+        self.steps.set(self.steps.get() + 1);
+        if self.steps.get() > STEPS {
             return unknown;
+        }
+        if deep > DEEP {
+            return loose();
         }
         let inner = |expr: &Expr| self.values(expr, at, home, deep + 1);
         match expr {
@@ -1222,7 +1356,7 @@ impl<'a> Code<'a> {
             Expr::Path(path) => match path.path.get_ident() {
                 Some(name) => self.named(&name.to_string(), at, home, deep),
                 // `Self::ROOT` and `crate::ROOT` are not followed.
-                None => unknown,
+                None => loose(),
             },
             Expr::Call(call) => {
                 let name = called(&call.func);
@@ -1249,30 +1383,199 @@ impl<'a> Code<'a> {
                             _ => unknown,
                         }
                     }
-                    _ => unknown,
+                    _ => loose(),
                 }
             }
             Expr::MethodCall(call) => {
                 let name = call.method.to_string();
                 match name.as_str() {
                     "join" if call.args.len() == 1 => {
-                        self.joined(inner(&call.receiver), &inner(&call.args[0]), home)
+                        let left = inner(&call.receiver);
+                        let before = self.steps.get();
+                        let mut right = inner(&call.args[0]);
+                        // The directory is known, whatever the name is. It costs a part, so
+                        // this does not go on for ever.
+                        if before <= STEPS && self.steps.get() > STEPS {
+                            self.steps.set(before + STEPS / 8);
+                            right = self.loose(quote::ToTokens::to_token_stream(&call.args[0]), at);
+                        }
+                        self.joined(left, &right, home)
                     }
                     "parent" => (inner(&call.receiver).into_iter())
                         .map(|value| match self.based(value, None, home) {
                             Some(place) => place.at.parent().map_or(Value::Unknown, |at| {
-                                Value::Place(Place { at, last: None })
+                                Value::Place(Place {
+                                    at,
+                                    last: None,
+                                    unsure: place.unsure,
+                                    chosen: place.chosen,
+                                })
                             }),
                             None => Value::Unknown,
                         })
                         .collect(),
                     name if SAME.contains(&name) => inner(&call.receiver),
-                    _ => unknown,
+                    _ => loose(),
                 }
             }
-            Expr::Macro(call) => self.pasted(&call.mac, at, home, deep),
-            _ => unknown,
+            Expr::Macro(call) => self.pasted_or_loose(&call.mac, at, home, deep),
+            Expr::If(first) => {
+                let mut all = Vec::new();
+                let mut next = Some(first);
+                while let Some(one) = next.take() {
+                    if all.len() > MANY {
+                        self.steps.set(STEPS + 1);
+                        return unknown;
+                    }
+                    all.extend(self.ending(&one.then_branch, home, deep + 1));
+                    match one.else_branch.as_ref().map(|(_, other)| &**other) {
+                        // However many there are, none is deeper than the first.
+                        Some(Expr::If(other)) => next = Some(other),
+                        Some(other) => all.extend(inner(other)),
+                        None => all.push(Value::Unknown),
+                    }
+                }
+                chosen(all)
+            }
+            Expr::Match(one) => {
+                let mut all = Vec::new();
+                for arm in &one.arms {
+                    if all.len() > MANY {
+                        self.steps.set(STEPS + 1);
+                        return unknown;
+                    }
+                    // The names of its pattern hold there.
+                    let at = arm.body.span().byte_range().start;
+                    all.extend(self.values(&arm.body, at, home, deep + 1));
+                }
+                chosen(all)
+            }
+            Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => Vec::new(),
+            Expr::Block(one) if one.label.is_none() => self.ending(&one.block, home, deep + 1),
+            Expr::Unsafe(one) => self.ending(&one.block, home, deep + 1),
+            _ => loose(),
         }
+    }
+
+    /// What `expr` may be. Of `for (dir, name) in [(a, b), (c, d)]`, `dir` and `name` are never
+    /// `a` and `d`.
+    fn by_row(&self, expr: &Expr, at: usize, home: &Home<'_>) -> Vec<Value> {
+        self.parts.borrow_mut().clear();
+        let all = self.values(expr, at, home, 1);
+        let parts: Vec<(usize, usize)> = self.parts.borrow().iter().copied().collect();
+        let Some(list) = (parts.windows(2))
+            .find(|pair| pair[0].0 == pair[1].0)
+            .map(|pair| pair[0].0)
+        else {
+            return all;
+        };
+        let mut rows = Vec::new();
+        for row in 0..MANY {
+            self.row.set(Some((list, row)));
+            let more = self.values(expr, at, home, 1);
+            // Past the last one.
+            if self.row.get().is_none() {
+                return rows;
+            }
+            rows.extend(more);
+        }
+        self.row.set(None);
+        all
+    }
+
+    /// What `block` gives at its end.
+    fn ending(&self, block: &syn::Block, home: &Home<'_>, deep: usize) -> Vec<Value> {
+        let Some(last) = block.stmts.last() else {
+            return vec![Value::Unknown];
+        };
+        // What it declares is known there.
+        let at = last.span().byte_range().start;
+        match last {
+            Stmt::Expr(Expr::Return(_) | Expr::Break(_) | Expr::Continue(_), _) => Vec::new(),
+            Stmt::Macro(one) if ENDING.iter().any(|name| one.mac.path.is_ident(name)) => Vec::new(),
+            Stmt::Expr(expr, None) => self.values(expr, at, home, deep),
+            Stmt::Macro(one) if one.semi_token.is_none() => {
+                self.pasted_or_loose(&one.mac, at, home, deep)
+            }
+            _ => vec![Value::Unknown],
+        }
+    }
+
+    /// The strings in code that is not followed, and in what its names are given: it may give
+    /// one of them.
+    fn loose(&self, tokens: TokenStream, at: usize) -> Vec<Value> {
+        let mut found = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut next = vec![(tokens, at)];
+        while let Some((tokens, at)) = next.pop() {
+            let before = found.len();
+            strings(tokens.clone(), &mut found);
+            let mut inside = HashMap::new();
+            words(tokens, &mut inside);
+            let looked = found.len() - before + inside.len();
+            self.spare.set(self.spare.get().saturating_sub(looked));
+            if self.spare.get() == 0 {
+                self.cut.set(true);
+                return vec![Value::Unknown];
+            }
+            for name in inside.keys() {
+                // An associated one may be that of any type.
+                let owned = self.names.get(&format!("::{name}"));
+                for known in (self.meant(name, at).into_iter()).chain(owned.into_iter().flatten()) {
+                    let start = known.scope.start;
+                    let part = match &known.source {
+                        Source::Is(one) | Source::Each(one, _) | Source::Loose(one) => Some(one),
+                        Source::Param(..) | Source::Unknown => None,
+                    };
+                    let place = part.map(|one| one.span().byte_range().start);
+                    if !seen.insert((name.clone(), start, place)) {
+                        continue;
+                    }
+                    let before = start.saturating_sub(1);
+                    next.extend(part.map(|one| (quote::ToTokens::to_token_stream(one), before)));
+                    let later = self.given.get(name).into_iter().flatten();
+                    let later = later.filter(|(at, _)| known.scope.contains(at));
+                    let later = later.map(|(at, one)| (quote::ToTokens::to_token_stream(one), *at));
+                    next.extend(later);
+                }
+            }
+        }
+        // In the order of the text, whatever that of the names was.
+        found.sort_by_key(|(_, range, _)| range.start);
+        found.dedup_by_key(|(_, range, _)| range.start);
+        let found = found.into_iter().map(|(value, range, line)| {
+            Value::Text(Literal {
+                value,
+                lead: String::new(),
+                range,
+                line,
+                unsure: true,
+                chosen: false,
+            })
+        });
+        std::iter::once(Value::Unknown).chain(found).collect()
+    }
+
+    fn loose_name(&self, name: &str, at: usize) -> Vec<Value> {
+        name.parse()
+            .map_or_else(|_| vec![Value::Unknown], |name| self.loose(name, at))
+    }
+
+    fn pasted_or_loose(
+        &self,
+        call: &syn::Macro,
+        at: usize,
+        home: &Home<'_>,
+        deep: usize,
+    ) -> Vec<Value> {
+        if ENDING.iter().any(|name| call.path.is_ident(name)) {
+            return Vec::new();
+        }
+        let all = self.pasted(call, at, home, deep);
+        if matches!(all[..], [Value::Unknown]) {
+            return self.loose(quote::ToTokens::to_token_stream(call), at);
+        }
+        all
     }
 
     /// `env!("CARGO_MANIFEST_DIR")`, and it with a path after it in `concat!` or `format!`.
@@ -1298,6 +1601,8 @@ impl<'a> Code<'a> {
                     vec![Value::Place(Place {
                         at: home.dir.clone(),
                         last: None,
+                        unsure: false,
+                        chosen: false,
                     })]
                 }
                 _ => unknown,
@@ -1357,9 +1662,18 @@ impl<'a> Code<'a> {
                 self.values(list, scope.start.saturating_sub(1), home, deep + 1)
             }
             Source::Each(list, Some(part)) => {
-                let Some(list) = self.elements(list, scope.start.saturating_sub(1), 0) else {
+                let place = list.span().byte_range().start;
+                let Some(mut list) = self.elements(list, scope.start.saturating_sub(1), 0) else {
                     return vec![Value::Unknown];
                 };
+                self.parts.borrow_mut().insert((place, *part));
+                if let Some((_, row)) = self.row.get().filter(|(at, _)| *at == place) {
+                    if row >= list.len() {
+                        self.row.set(None);
+                        return Vec::new();
+                    }
+                    list = vec![list.swap_remove(row)];
+                }
                 let parts = list.iter().map(|one| match bare(one) {
                     Expr::Tuple(tuple) => tuple.elems.iter().nth(*part),
                     _ => None,
@@ -1374,8 +1688,14 @@ impl<'a> Code<'a> {
                     .take(MANY)
                     .collect()
             }
-            Source::Param(function, index) => vec![Value::Param(*function, *index, None)],
-            Source::Unknown => vec![Value::Unknown],
+            Source::Param(function, index) => vec![Value::Param {
+                function: *function,
+                index: *index,
+                dir: None,
+                unsure: false,
+                chosen: false,
+            }],
+            Source::Loose(_) | Source::Unknown => self.loose_name(name, at),
         }
     }
 
@@ -1414,10 +1734,10 @@ impl<'a> Code<'a> {
         match pattern {
             Pat::Ident(one) => {
                 // One that changes later is not what it was first given.
-                let source = if one.subpat.is_some() || one.mutability.is_some() {
-                    Source::Unknown
-                } else {
-                    source.clone()
+                let source = match source {
+                    source if one.subpat.is_none() && one.mutability.is_none() => source.clone(),
+                    Source::Is(expr) | Source::Loose(expr) => Source::Loose(expr.clone()),
+                    _ => Source::Unknown,
                 };
                 self.name(one.ident.to_string(), start, source);
             }
@@ -1428,6 +1748,7 @@ impl<'a> Code<'a> {
                 for (part, one) in tuple.elems.iter().enumerate() {
                     let source = match source {
                         Source::Each(list, None) => Source::Each(list.clone(), Some(part)),
+                        Source::Is(whole) | Source::Loose(whole) => Source::Loose(whole.clone()),
                         _ => Source::Unknown,
                     };
                     self.pattern(one, start, &source);
@@ -1524,10 +1845,12 @@ impl<'a> Code<'a> {
     fn read(&mut self, expr: &Expr, walks: bool) {
         self.reads.push(Sink {
             at: expr.span().byte_range().start,
+            index: 0,
             expr: expr.clone(),
             from: None,
             walks,
             unsure: false,
+            chosen: None,
             through: None,
         });
     }
@@ -1713,6 +2036,49 @@ impl<'a> Code<'a> {
     }
 }
 
+/// `values` as those of several branches, if there is more than one.
+fn chosen(mut values: Vec<Value>) -> Vec<Value> {
+    if values.len() > 1 {
+        for value in &mut values {
+            match value {
+                Value::Place(Place { chosen, .. })
+                | Value::Text(Literal { chosen, .. })
+                | Value::Param { chosen, .. } => *chosen = true,
+                Value::Lost(_) | Value::LostParam(..) | Value::Unknown => {}
+            }
+        }
+    }
+    values
+}
+
+fn join(left: Place, right: Value) -> Value {
+    match right {
+        Value::Text(literal) => match left.at.join(&literal.value) {
+            Some(at) => Value::Place(Place {
+                at,
+                unsure: left.unsure || literal.unsure,
+                chosen: left.chosen || literal.chosen,
+                last: Some((literal, left.at)),
+            }),
+            None => Value::Unknown,
+        },
+        Value::Param {
+            function,
+            index,
+            dir: None,
+            ..
+        } => Value::Param {
+            function,
+            index,
+            dir: Some(left.at),
+            unsure: left.unsure,
+            chosen: left.chosen,
+        },
+        lost @ (Value::Lost(_) | Value::LostParam(..)) => lost,
+        _ => Value::Unknown,
+    }
+}
+
 /// Methods that look for text.
 const SEARCHES: [&str; 16] = [
     "contains",
@@ -1775,6 +2141,8 @@ fn literal(text: &syn::LitStr) -> Literal {
         lead: String::new(),
         range: text.span().byte_range(),
         line: text.span().start().line,
+        unsure: false,
+        chosen: false,
     }
 }
 
@@ -1907,6 +2275,32 @@ impl<'ast> Visit<'ast> for Code<'_> {
         visit::visit_item_const(self, item);
     }
 
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        // Not a name on its own.
+        let name = format!("::{}", item.ident);
+        self.name(name, self.scope.start, Source::Loose(item.expr.clone()));
+        visit::visit_impl_item_const(self, item);
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        if let Some((_, expr)) = &item.default {
+            let name = format!("::{}", item.ident);
+            self.name(name, self.scope.start, Source::Loose(expr.clone()));
+        }
+        visit::visit_trait_item_const(self, item);
+    }
+
+    fn visit_expr_assign(&mut self, one: &'ast syn::ExprAssign) {
+        if let Expr::Path(path) = &*one.left {
+            if let Some(name) = path.path.get_ident() {
+                let at = one.span().byte_range().start;
+                let given = self.given.entry(name.to_string()).or_default();
+                given.push((at, (*one.right).clone()));
+            }
+        }
+        visit::visit_expr_assign(self, one);
+    }
+
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
         let start = self.scope.start;
         self.name(
@@ -2005,14 +2399,7 @@ impl<'ast> Visit<'ast> for Code<'_> {
             return;
         }
         visit::visit_local(self, local);
-        // One that changes later is not what it was first given.
-        let changes = matches!(&local.pat, Pat::Ident(one) if one.mutability.is_some())
-            || matches!(&local.pat, Pat::Type(one)
-                if matches!(&*one.pat, Pat::Ident(one) if one.mutability.is_some()));
-        let source = match init.filter(|_| !changes) {
-            Some(init) => Source::Is(init.clone()),
-            None => Source::Unknown,
-        };
+        let source = init.map_or(Source::Unknown, |init| Source::Is(init.clone()));
         self.pattern(&local.pat, end, &source);
     }
 
