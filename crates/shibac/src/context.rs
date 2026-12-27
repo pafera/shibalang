@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -24,6 +25,8 @@ pub struct Context {
     pub root: PathBuf,
     /// Every package of the graph, dependencies first and the root last.
     pub packages: Vec<Package>,
+    /// These and the optional dependencies that are off: what `shiba.lock` lists.
+    pub graph: std::sync::Arc<Vec<Package>>,
     pub out_dir: PathBuf,
     /// The build output directory (`--target-dir`, `SHIBA_TARGET_DIR`, or `<root>/target`).
     pub target_dir: PathBuf,
@@ -215,8 +218,31 @@ impl Context {
             report.sources = sources;
             return Err(report);
         };
+        let graph = std::sync::Arc::new(packages.clone());
+        let enabled = enable_features(
+            &mut packages,
+            &globals.features,
+            globals.no_default_features,
+        );
         if let Some(report) = unmet_pin(&packages, &globals) {
             return Err(report);
+        }
+        let manifest = &packages
+            .last()
+            .expect("resolve returns the root package last")
+            .manifest;
+        if let Err(name) = enabled {
+            return Err(Report::usage(
+                format!(
+                    "`{name}` is not a feature of `{}`: `[features]` defines {}",
+                    manifest.package.name,
+                    if manifest.features.is_empty() {
+                        "none".to_string()
+                    } else {
+                        manifest.features.join(", ")
+                    }
+                ) + &named_dep(manifest, &name),
+            ));
         }
         let clashes = mount_clashes(&packages, &top_modules(&root, &packages));
         if !clashes.is_empty() {
@@ -229,26 +255,6 @@ impl Context {
             return Err(report);
         }
         let profile = if globals.release { "release" } else { "debug" };
-        let enabled = enable_features(
-            &mut packages,
-            &globals.features,
-            globals.no_default_features,
-        );
-        let manifest = &packages
-            .last()
-            .expect("resolve returns the root package last")
-            .manifest;
-        if let Err(name) = enabled {
-            return Err(Report::usage(format!(
-                "`{name}` is not a feature of `{}`: `[features]` defines {}",
-                manifest.package.name,
-                if manifest.features.is_empty() {
-                    "none".to_string()
-                } else {
-                    manifest.features.join(", ")
-                }
-            )));
-        }
         let target_dir = target_base(&globals, &root);
         Ok(Context {
             out_dir: if shiba_link::is_host(&target) {
@@ -269,6 +275,7 @@ impl Context {
             globals,
             root,
             packages,
+            graph,
             target,
             resident: RefCell::new(None),
             check_tests: RefCell::new(None),
@@ -358,7 +365,7 @@ impl Context {
             && !inside(&self.root.join("target"))
             && !inside(&self.target_dir)
             && !self
-                .packages
+                .graph
                 .iter()
                 .filter(|package| package.root != self.root)
                 .any(|package| inside(&package.root))
@@ -381,23 +388,18 @@ impl Context {
             return Ok(());
         }
         let cache = self.build_dir().join("lock-stamps.json");
-        sync_lockfile(
-            &self.root,
-            &self.packages,
-            self.globals.locked,
-            Some(&cache),
-        )
-        .map(|_| self.synced.set(true))
-        .map_err(|why| {
-            let mut report = Report {
-                status: Status::Errors,
-                ..Report::new()
-            };
-            report
-                .diagnostics
-                .push(Diagnostic::error(codes::E1013, Span::dummy(), why));
-            report
-        })
+        sync_lockfile(&self.root, &self.graph, self.globals.locked, Some(&cache))
+            .map(|_| self.synced.set(true))
+            .map_err(|why| {
+                let mut report = Report {
+                    status: Status::Errors,
+                    ..Report::new()
+                };
+                report
+                    .diagnostics
+                    .push(Diagnostic::error(codes::E1013, Span::dummy(), why));
+                report
+            })
     }
 
     /// A context of its own for building `bin`, so programs can build
@@ -411,6 +413,7 @@ impl Context {
             globals: self.globals.clone(),
             root: self.root.clone(),
             packages: self.packages.clone(),
+            graph: self.graph.clone(),
             out_dir: self.out_dir.clone(),
             target_dir: self.target_dir.clone(),
             target: self.target.clone(),
@@ -704,8 +707,32 @@ impl Context {
                 .filter(|(_, package)| !package.features.is_empty())
                 .map(|(mount, package)| (mount, package.features.clone()))
                 .collect(),
+            off_deps: self.off_deps(),
             in_std: false,
         }
+    }
+
+    /// Why the root's optional dependency `name` is not there, if it is off.
+    pub fn is_off(&self, name: &str) -> Option<String> {
+        let root = self.root_package();
+        let is_off = root.off.iter().any(|off| off == name);
+        is_off.then(|| off_note(root, name, true))
+    }
+
+    /// What turns on each optional dependency that is off, by its package's
+    /// mount, or `""` for the root.
+    fn off_deps(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        let last = self.packages.len() - 1;
+        (self.mounts().into_iter().zip(&self.packages).enumerate())
+            .filter(|(_, (_, package))| !package.off.is_empty())
+            .map(|(at, (mount, package))| {
+                let is_root = at == last;
+                let notes = (package.off.iter())
+                    .map(|name| (name.clone(), off_note(package, name, is_root)))
+                    .collect();
+                (if is_root { String::new() } else { mount }, notes)
+            })
+            .collect()
     }
 
     /// The one place `Options` is built, so every entry point agrees on the
@@ -1147,6 +1174,45 @@ fn script_root(file: &Path) -> PathBuf {
     std::env::temp_dir()
         .join(dir)
         .join(format!("{:016x}", hasher.finish()))
+}
+
+/// What to ask for instead of the feature `name`, an optional dependency's name.
+fn named_dep(manifest: &shiba_pkg::Manifest, name: &str) -> String {
+    let features = manifest.features_with(name.strip_prefix("dep:").unwrap_or(name));
+    match features.first() {
+        Some(feature) => format!("; the feature `{feature}` turns that dependency on"),
+        None => String::new(),
+    }
+}
+
+/// How to turn on the optional dependency `name` of `package`.
+fn off_note(package: &Package, name: &str, is_root: bool) -> String {
+    let own = &package.manifest.package.name;
+    let features = package.manifest.features_with(name);
+    // `default` is off here only by `--no-default-features`.
+    let Some(first) = (features.iter().find(|name| **name != "default")).or(features.first())
+    else {
+        return format!(
+            "`{name}` is an optional dependency of `{own}` that no feature turns on: add \
+             `dep:{name}` to a list in its `[features]`"
+        );
+    };
+    let all: Vec<String> = (features.iter())
+        .map(|feature| format!("`{feature}`"))
+        .collect();
+    let which = match all.as_slice() {
+        [one] => format!("the feature {one}"),
+        all => format!("each of the features {}", all.join(", ")),
+    };
+    let how = if is_root {
+        format!(
+            "; build with `--features {first}`, and put `#[cfg(feature = \"{first}\")]` on \
+             code that uses it"
+        )
+    } else {
+        String::new()
+    };
+    format!("`{name}` is an optional dependency of `{own}` that is off: {which} turns it on{how}")
 }
 
 /// Create `dir` `0700`, or accept it only as this user's private directory.

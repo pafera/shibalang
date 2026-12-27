@@ -476,6 +476,7 @@ fn std_resolves_without_diagnostics() {
     let roots = Roots {
         deps: Vec::new(),
         uses: Vec::new(),
+        off: Vec::new(),
         prelude: crate::prelude_roots(&pkg, &files),
         layout: None,
     };
@@ -520,6 +521,7 @@ fn std_variance_cannot_drift() {
     let roots = Roots {
         deps: Vec::new(),
         uses: Vec::new(),
+        off: Vec::new(),
         prelude: crate::prelude_roots(&pkg, &files),
         layout: None,
     };
@@ -2771,6 +2773,7 @@ fn std_layout_reserves_what_every_std_file_allocates() {
                 let roots = Roots {
                     deps: Vec::new(),
                     uses: Vec::new(),
+                    off: Vec::new(),
                     prelude: crate::prelude_roots(&pkg, &files),
                     layout: Some(layout.clone()),
                 };

@@ -76,7 +76,7 @@ shibac primer [--format text|json] [--std <dir>] [--print-claude-md]
                                     the compact context a model reads first
 shibac doc [--json]                 docs; JSON form is a compact signature dump
 shibac api <pkg|path>[::item] [--item NAME] [--docs] [--search WORD]  print public API of a package, module or one item as signatures only
-shibac add <pkg> [--path P] [--c|--rust] [--header H] [--link L] [--include D] [--sources S] [--features a,b]
+shibac add <pkg> [--path P] [--c|--rust] [--header H] [--link L] [--include D] [--sources S] [--features a,b] [--optional]
 shibac remove <pkg>
 shibac update [pkg]
 shibac search <query>

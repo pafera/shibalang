@@ -3,6 +3,7 @@
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::is_valid_name;
+use crate::manifest::Turn;
 
 /// What `add_path_dependency` did to the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,8 +13,14 @@ pub enum Added {
     Replaced,
 }
 
-/// `text` with `name = { path = "<path>" }` under `[dependencies]`.
-pub fn add_path_dependency(text: &str, name: &str, path: &str) -> Result<(String, Added), String> {
+/// `text` with `name = { path = "<path>" }` under `[dependencies]`. Its
+/// features and whether it is optional stay; `optional` makes it so.
+pub fn add_path_dependency(
+    text: &str,
+    name: &str,
+    path: &str,
+    optional: bool,
+) -> Result<(String, Added), String> {
     if name == "std" {
         return Err("`std` is the standard library and is always available".into());
     }
@@ -36,15 +43,36 @@ pub fn add_path_dependency(text: &str, name: &str, path: &str) -> Result<(String
     };
     let mut inline = toml_edit::InlineTable::new();
     inline.insert("path", Value::from(path));
+    keep_options(&mut inline, table.get(name), optional);
     table.insert(name, Item::Value(Value::InlineTable(inline)));
     Ok((doc.to_string(), added))
 }
 
-/// `text` with `name = "<req>"` under `[dependencies]`.
+/// Copy to `inline` what `entry` says besides its source, and set `optional`.
+fn keep_options(inline: &mut toml_edit::InlineTable, entry: Option<&Item>, optional: bool) {
+    for key in [
+        "features",
+        "default-features",
+        "default_features",
+        "optional",
+    ] {
+        if let Some(value) = entry.and_then(|entry| entry.get(key)?.as_value()) {
+            inline.insert(key, value.clone());
+        }
+    }
+    if optional {
+        inline.insert("optional", Value::from(true));
+    }
+    inline.fmt();
+}
+
+/// `text` with `name = "<req>"` under `[dependencies]`. Its features and
+/// whether it is optional stay; `optional` makes it so.
 pub fn add_registry_dependency(
     text: &str,
     name: &str,
     req: &str,
+    optional: bool,
 ) -> Result<(String, Added), String> {
     if name == "std" {
         return Err("`std` is the standard library and is always available".into());
@@ -66,7 +94,15 @@ pub fn add_registry_dependency(
     } else {
         Added::New
     };
-    table.insert(name, Item::Value(Value::from(req)));
+    let mut inline = toml_edit::InlineTable::new();
+    inline.insert("version", Value::from(req));
+    keep_options(&mut inline, table.get(name), optional);
+    let value = if inline.len() > 1 {
+        Value::InlineTable(inline)
+    } else {
+        Value::from(req)
+    };
+    table.insert(name, Item::Value(value));
     Ok((doc.to_string(), added))
 }
 
@@ -199,13 +235,27 @@ pub(crate) fn path_to_version(
     Ok(doc.to_string())
 }
 
-/// `text` without the dependency `name`; `None` when it is not listed.
+/// `text` without the dependency `name` and what `[features]` says of it;
+/// `None` when it is not listed.
 pub fn remove_dependency(text: &str, name: &str) -> Result<Option<String>, String> {
     let mut doc: DocumentMut = text.parse().map_err(|why| format!("{why}"))?;
     let mut found = false;
     for key in ["dependencies", "dev-dependencies", "dev_dependencies"] {
         if let Some(table) = doc.get_mut(key).and_then(Item::as_table_like_mut) {
             found |= table.remove(name).is_some();
+        }
+    }
+    if let Some(features) = doc.get_mut("features").and_then(Item::as_table_like_mut) {
+        let own = features.contains_key(name);
+        for (_, list) in features.iter_mut() {
+            let Some(list) = list.as_array_mut() else {
+                continue;
+            };
+            list.retain(|on| match on.as_str().map(Turn::of) {
+                Some(Turn::Dep(dep) | Turn::In { dep, .. }) => dep != name,
+                Some(Turn::Feature(on)) => own || on != name,
+                None => true,
+            });
         }
     }
     Ok(found.then(|| doc.to_string()))

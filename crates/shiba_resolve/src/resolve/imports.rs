@@ -138,6 +138,9 @@ impl Resolver<'_> {
                     {
                         diag = diag.with_extra("note", note);
                     }
+                    if let Some(note) = self.off_import(module, &import) {
+                        diag = diag.with_extra("note", note);
+                    }
                     match self.import_fix(&import) {
                         Some(fix) if diag.fixes.is_empty() => diag.with_fix(fix),
                         _ => diag,
@@ -507,6 +510,9 @@ impl Resolver<'_> {
                             format!("unresolved import `{}`", display_path(&import.path)),
                         ),
                     };
+                    if let Some(note) = self.off_import(*module, import) {
+                        diag = diag.with_extra("note", note);
+                    }
                     if let Some(fix) = self.import_fix(import) {
                         diag = diag.with_fix(fix);
                     }
@@ -1215,6 +1221,26 @@ impl Resolver<'_> {
         local
             .or_else(|| self.dep_named(module, first))
             .or_else(|| self.root_scope(self.pkg_root(module), first))
+    }
+
+    /// How to turn on the optional dependency `name` of `module`'s package, when it is off.
+    pub(super) fn off_note(&self, module: DefId, name: Symbol) -> Option<&str> {
+        if self.roots.off.is_empty() {
+            return None;
+        }
+        let owner = self.pkg_root(module);
+        (self.roots.off.iter())
+            .filter(|(package, _)| *package == owner)
+            .flat_map(|(_, names)| names)
+            .find(|(off, _)| *off == name)
+            .map(|(_, note)| note.as_str())
+    }
+
+    /// [`Self::off_note`] for the first name of an import that failed.
+    fn off_import(&self, module: DefId, import: &hir::Import) -> Option<&str> {
+        let first = *import.path.first()?;
+        let found = self.path_head(module, first).is_some();
+        self.off_note(module, first).filter(|_| !found)
     }
 
     /// `first` in the scope of `root`, a package's top module, where each

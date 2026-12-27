@@ -1432,6 +1432,9 @@ pub fn api(ctx: &Context, package: Option<&str>, docs: bool, item: Option<&str>)
             }
             None => return Report::usage("`std` is not installed next to this `shibac`"),
         },
+        Some(wanted) if ctx.is_off(wanted).is_some() => {
+            return Report::usage(ctx.is_off(wanted).unwrap_or_default());
+        }
         // The root's mount (a renamed dependency's key) first, then the name.
         Some(wanted) => match (ctx.mounts().iter().position(|mount| mount == wanted))
             .or_else(|| {

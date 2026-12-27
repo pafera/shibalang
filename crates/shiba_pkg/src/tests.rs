@@ -991,7 +991,7 @@ fn a_published_manifest_names_versions_not_paths() {
     let pkg = tree(&[
         (
             "top/shiba.toml",
-            "[package]\nname = \"top\"\nversion = \"1.0.0\"\n\n[dependencies]\nl = { path = \"../left\", package = \"left\" }\n\n[dev_dependencies.right]\npath = \"../right\"\n",
+            "[package]\nname = \"top\"\nversion = \"1.0.0\"\n\n[dependencies]\nl = { path = \"../left\", package = \"left\", optional = true }\n\n[features]\nx = [\"dep:l\"]\n\n[dev_dependencies.right]\npath = \"../right\"\n",
         ),
         ("top/src/lib.shiba", LEFT_LIB),
         (
@@ -1009,7 +1009,7 @@ fn a_published_manifest_names_versions_not_paths() {
     let text = String::from_utf8_lossy(&tarball);
     assert!(!text.contains("path ="), "{text}");
     assert!(
-        text.contains("l = { package = \"left\", version = \"0.3.1\", registry = \"local\" }")
+        text.contains("l = { package = \"left\", optional = true, version = \"0.3.1\", registry = \"local\" }")
             && text.contains("[dev_dependencies.right]\nversion = \"2.0.0\""),
         "{text}"
     );
@@ -1497,13 +1497,18 @@ fn features_default_and_turn_each_other_on() {
     };
     assert_eq!(
         on(&[], false),
-        Ok(vec!["fast".to_string(), "turbo".to_string()])
+        Ok(vec![
+            "default".to_string(),
+            "fast".to_string(),
+            "turbo".to_string()
+        ])
     );
     assert_eq!(on(&[], true), Ok(Vec::new()));
     assert_eq!(on(&["tls"], true), Ok(vec!["tls".to_string()]));
     assert_eq!(
         on(&["tls"], false),
         Ok(vec![
+            "default".to_string(),
             "fast".to_string(),
             "tls".to_string(),
             "turbo".to_string()
@@ -1565,7 +1570,11 @@ fn features_of(packages: &[(&str, &str)], requested: &[&str], no_default: bool) 
             format!(
                 "{}: {}",
                 package.manifest.package.name,
-                package.features.join(" ")
+                // `default` is only where it says so.
+                (package.features.iter().map(String::as_str))
+                    .filter(|name| *name != "default")
+                    .collect::<Vec<_>>()
+                    .join(" ")
             )
         })
         .collect();
@@ -2528,4 +2537,349 @@ fn a_rewrite_in_the_same_tick_is_seen() {
             "round {round}"
         );
     }
+}
+
+const TWO: &str = "[dependencies]\nleft = { path = \"../left\", optional = true }\n\
+                   right = { path = \"../right\", optional = true }\n";
+
+/// As Cargo reads the same tables.
+#[test]
+fn an_optional_dependency_is_a_feature_unless_a_list_names_it() {
+    let features = |rest: &str| {
+        let (manifest, found) = parsed(&format!("{HEADER}\n{TWO}{rest}"));
+        manifest.unwrap_or_else(|| panic!("{found:?}")).features
+    };
+    assert_eq!(features(""), ["left", "right"]);
+    assert_eq!(
+        features("[features]\nx = [\"dep:left\", \"right/y\"]\n"),
+        ["right", "x"]
+    );
+    assert_eq!(
+        features("[features]\nleft = [\"dep:left\", \"right\"]\n"),
+        ["left", "right"]
+    );
+}
+
+#[test]
+fn a_wrong_optional_dependency_is_refused() {
+    let always = "[dependencies]\nleft = { path = \"../left\" }\n";
+    for (rest, code, why) in [
+        (
+            format!("{TWO}[features]\nx = [\"dep:nope\"]\n"),
+            "E1004",
+            "`[dependencies]` has no `nope`",
+        ),
+        (
+            format!("{always}[features]\nx = [\"dep:left\"]\n"),
+            "E1004",
+            "`left` is not optional: it is always on",
+        ),
+        (
+            format!("{always}[features]\nx = [\"left?/y\"]\n"),
+            "E1004",
+            "`left` is not optional: write `left/y`",
+        ),
+        (
+            format!("{TWO}[features]\nx = [\"dep:left/y\"]\n"),
+            "E1004",
+            "has both `dep:` and `/`: write `left/y`",
+        ),
+        (
+            format!("{TWO}[features]\nx = [\"dep:left\"]\ny = [\"left\"]\n"),
+            "E1004",
+            "is no feature, since a list names `dep:left`: write `dep:left`",
+        ),
+        (
+            format!("{TWO}[features]\nleft = []\n"),
+            "E1004",
+            "no feature turns on the optional dependency `left`",
+        ),
+        (
+            format!("{TWO}[features]\n\"dep:left\" = []\n"),
+            "E1004",
+            "`dep:left` is not a feature name",
+        ),
+        (
+            "[dev-dependencies]\nleft = { path = \"../left\", optional = true }\n".to_string(),
+            "E1002",
+            "the dev-dependency `left` cannot be optional",
+        ),
+    ] {
+        let (manifest, sink) = Manifest::parse(&format!("{HEADER}\n{rest}"), FileId(0));
+        assert!(manifest.is_none(), "{rest}");
+        assert_eq!(codes(&sink), [code], "{rest}");
+        let message = &sink.diagnostics()[0].message;
+        assert!(message.contains(why), "{message}");
+    }
+}
+
+/// `left` is on by itself, by a list, by `left/loud`, and not by `left?/loud`.
+#[test]
+fn features_turn_optional_dependencies_on() {
+    let app = format!(
+        "{TWO}[features]\nfull = [\"left/loud\"]\nweak = [\"left?/loud\"]\nonly = [\"dep:right\"]\n"
+    );
+    let left = "[features]\ndefault = [\"std\"]\nstd = []\nloud = []\n";
+    let packages = [("app", app.as_str()), ("left", left), ("right", "")];
+    let on = |requested: &[&str]| features_of(&packages, requested, false);
+    assert_eq!(on(&[]), ["app: "]);
+    assert_eq!(on(&["left"]), ["app: left", "left: std"]);
+    // And the feature of its name.
+    assert_eq!(on(&["full"]), ["app: full left", "left: loud std"]);
+    assert_eq!(on(&["weak"]), ["app: weak"]);
+    assert_eq!(on(&["weak", "left"]), ["app: left weak", "left: loud std"]);
+    assert_eq!(on(&["only"]), ["app: only", "right: "]);
+}
+
+/// A weak feature waits for the package's own dependency, not for another's.
+#[test]
+fn a_weak_feature_asks_only_for_its_own_dependency() {
+    let packages = [
+        (
+            "app",
+            "[dependencies]\nmid = { path = \"../mid\", features = [\"cc\"] }\n\
+             leaf = { path = \"../leaf\", optional = true }\n",
+        ),
+        (
+            "mid",
+            "[dependencies]\nleaf = { path = \"../leaf\", optional = true }\n\
+             [features]\ncc = [\"leaf?/f\"]\n",
+        ),
+        ("leaf", "[features]\nf = []\n"),
+    ];
+    assert_eq!(
+        features_of(&packages, &["leaf"], false),
+        ["app: leaf", "leaf: ", "mid: cc"]
+    );
+}
+
+/// `name(dependencies)` of what the lock file of `root` has.
+fn locked(dir: &Path, root: &str) -> Result<Vec<String>, Vec<String>> {
+    let mut sink = ErrorSink::new();
+    let root = dir.join(root);
+    let packages = crate::resolve(&root, &mut sink).ok_or_else(|| codes(&sink))?;
+    let lock = Lockfile::build(&packages, &root);
+    Ok((lock.packages.iter())
+        .map(|package| format!("{}({})", package.name, package.dependencies.join(" ")))
+        .collect())
+}
+
+/// The lock file has what any feature of the root turns on, as Cargo's has.
+#[test]
+fn the_lock_has_every_optional_dependency_that_can_be_on() {
+    let mid = "[dependencies]\nleaf = { path = \"../leaf\", optional = true }\n\
+               gone = { path = \"../gone\", optional = true }\n\
+               app = { path = \"../app\", optional = true }\n";
+    let leaf = "[dependencies]\nlow = { path = \"../low\", optional = true }\n\
+                [features]\nf = [\"low\"]\n";
+    let entry = "[dependencies]\nmid = { path = \"../mid\", optional = true }\n";
+    let graph_of = |features: &str| {
+        let app = format!("{entry}{features}");
+        graph(&[("app", &app), ("mid", mid), ("leaf", leaf), ("low", "")])
+    };
+    // `gone` is not there and `app` would be a cycle, but nothing turns them on.
+    let dir = graph_of("");
+    assert_eq!(
+        locked(dir.path(), "app").expect("a graph"),
+        ["app(mid)", "mid()"]
+    );
+    let dir = graph_of("[features]\nx = [\"mid/leaf\"]\n");
+    assert_eq!(
+        locked(dir.path(), "app").expect("a graph"),
+        ["app(mid)", "leaf()", "mid(leaf)"]
+    );
+    let dir = graph_of("[features]\nx = [\"mid/app\"]\n");
+    assert_eq!(locked(dir.path(), "app"), Err(vec!["E1006".to_string()]));
+    let dir = graph_of("[features]\nx = [\"mid/gone\"]\n");
+    assert_eq!(locked(dir.path(), "app"), Err(vec!["E1001".to_string()]));
+}
+
+/// Its own features are no more than what its dependents ask for.
+#[test]
+fn an_optional_dependency_deeper_down_is_found() {
+    let packages = [
+        (
+            "app",
+            "[dependencies]\nmid = { path = \"../mid\", optional = true }\n\
+             [features]\nx = [\"mid/leaf\", \"mid/deep\"]\n",
+        ),
+        (
+            "mid",
+            "[dependencies]\nleaf = { path = \"../leaf\", optional = true }\n\
+             [features]\ndeep = [\"leaf?/f\"]\n",
+        ),
+        (
+            "leaf",
+            "[dependencies]\nlow = { path = \"../low\", optional = true }\n\
+             [features]\nf = [\"low\"]\n",
+        ),
+        ("low", ""),
+    ];
+    let dir = graph(&packages);
+    assert_eq!(
+        locked(dir.path(), "app").expect("a graph"),
+        ["app(mid)", "leaf(low)", "low()", "mid(leaf)"]
+    );
+    assert_eq!(features_of(&packages, &[], false), ["app: "]);
+    assert_eq!(
+        features_of(&packages, &["mid"], false),
+        ["app: mid", "mid: "]
+    );
+    assert_eq!(
+        features_of(&packages, &["x"], false),
+        ["app: mid x", "leaf: f low", "low: ", "mid: deep leaf"]
+    );
+}
+
+#[test]
+fn optional_is_kept_in_edits_and_goes_with_the_dependency() {
+    let text = format!(
+        "{HEADER}\n[dependencies]\nleft = {{ path = \"../left\", optional = true }}\n\n\
+         [features]\nx = [\"left\", \"left/a\", \"left?/b\", \"y\"]\ny = []\n"
+    );
+    let (moved, _) = crate::add_path_dependency(&text, "left", "../other", false).expect("add");
+    assert!(
+        moved.contains("left = { path = \"../other\", optional = true }"),
+        "{moved}"
+    );
+    let (named, _) = crate::add_registry_dependency(&text, "left", "1.2.0", false).expect("add");
+    assert!(
+        named.contains("left = { version = \"1.2.0\", optional = true }"),
+        "{named}"
+    );
+    let (new, _) = crate::add_path_dependency(&text, "right", "../r", true).expect("add");
+    assert!(
+        new.contains("right = { path = \"../r\", optional = true }"),
+        "{new}"
+    );
+    let left = crate::remove_dependency(&text, "left")
+        .expect("remove")
+        .expect("listed");
+    let (manifest, found) = parsed(&left);
+    let manifest = manifest.unwrap_or_else(|| panic!("{found:?}: {left}"));
+    assert_eq!(manifest.feature_sets["x"], ["y"]);
+}
+
+/// A chain of `deep` optional registry packages, whose last wants an older version of one
+/// that the root has already.
+fn chain(deep: usize) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    let registry = crate::registry::Registry {
+        name: String::from("default"),
+        index: format!("file://{}", index.display()),
+    };
+    let write = |name: &str, version: &str, rest: &str| {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        std::fs::write(root.join("src/lib.shiba"), LEFT_LIB).expect("lib");
+        let head = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        std::fs::write(
+            root.join("shiba.toml"),
+            format!("{head}\n[dependencies]\n{rest}"),
+        )
+        .expect("manifest");
+        root
+    };
+    let publish = |name: &str, version: &str, rest: &str| {
+        let root = write(name, version, rest);
+        crate::registry::publish(&root, &registry).expect("publish");
+    };
+    let entry =
+        |name: &str, req: &str, more: &str| format!("{name} = {{ version = \"{req}\"{more} }}\n");
+    for version in ["0.1.0", "0.1.1", "0.1.2"] {
+        publish("low", version, "");
+    }
+    for at in 1..=deep {
+        let rest = if at == deep {
+            entry("low", "=0.1.0", "") + "\n[features]\ngo = []\n"
+        } else {
+            let next = format!("c{}", at + 1);
+            entry(&next, "0.1", ", optional = true")
+                + &format!("\n[features]\ngo = [\"{next}/go\"]\n")
+        };
+        publish(&format!("c{at}"), "0.1.0", &rest);
+    }
+    let rest = entry("low", "0.1", "")
+        + &entry("c1", "0.1", ", optional = true")
+        + "\n[features]\ngo = [\"c1/go\"]\n";
+    write("app", "0.1.0", &rest);
+    dir
+}
+
+#[test]
+fn a_deep_chain_of_optional_dependencies_settles() {
+    for deep in [6, 40] {
+        let dir = chain(deep);
+        let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
+        let root = dir.path().join("app");
+        let mut sink = ErrorSink::new();
+        let mut found = crate::resolve(&root, &mut sink).unwrap_or_else(|| {
+            let said: Vec<String> = sink.take().into_iter().map(|one| one.message).collect();
+            panic!("{deep}: {said:?}")
+        });
+        assert_eq!(found.len(), deep + 2);
+        let low = |found: &[Package]| {
+            let low = (found.iter()).find(|one| one.manifest.package.name == "low");
+            low.expect("low").manifest.package.version.to_string()
+        };
+        assert_eq!(low(&found), "0.1.0");
+        crate::enable_features(&mut found, &[], false).expect("features");
+        assert_eq!((found.len(), low(&found)), (2, "0.1.0".to_string()));
+    }
+}
+
+/// Walks that go on and on end with an error, not with a graph that is not finished.
+#[test]
+fn walks_without_an_end_are_an_error() {
+    let dir = chain(6);
+    let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
+    let mut sink = ErrorSink::new();
+    let found = crate::resolve::resolve_within(
+        &dir.path().join("app"),
+        &mut sink,
+        &mut shiba_span::SourceMap::new(),
+        &crate::ResolveOptions::default(),
+        5,
+    );
+    assert!(found.is_none());
+    assert_eq!(codes(&sink), ["E1007"]);
+    let message = &sink.diagnostics()[0].message;
+    assert!(message.contains("do not settle"), "{message}");
+}
+
+/// As in Cargo: on with the default features, and only if there is such a list.
+#[test]
+fn default_is_a_feature_where_it_is_on() {
+    let on = |rest: &str, requested: &[&str], no_default: bool| {
+        let (manifest, found) = parsed(&format!("{HEADER}\n{rest}"));
+        let requested: Vec<String> = requested.iter().map(ToString::to_string).collect();
+        manifest
+            .unwrap_or_else(|| panic!("{found:?}"))
+            .enabled_features(&requested, no_default)
+    };
+    let list = "[features]\ndefault = [\"a\"]\na = []\n";
+    let all = vec!["a".to_string(), "default".to_string()];
+    assert_eq!(on(list, &[], false), Ok(all.clone()));
+    assert_eq!(on(list, &["default"], true), Ok(all));
+    assert_eq!(on(list, &["a"], true), Ok(vec!["a".to_string()]));
+    assert_eq!(on("[features]\na = []\n", &[], false), Ok(Vec::new()));
+}
+
+#[test]
+fn a_new_source_keeps_the_other_options_of_an_entry() {
+    let options = "features = [\"a\"], default-features = false, optional = true";
+    let text = format!("{HEADER}\n[dependencies]\nleft = {{ path = \"../l\", {options} }}\n");
+    let (path, _) = crate::add_path_dependency(&text, "left", "../m", false).expect("add");
+    let entry = format!("left = {{ path = \"../m\", {options} }}");
+    assert!(path.contains(&entry), "{path}");
+    let (named, _) = crate::add_registry_dependency(&text, "left", "1.2.0", false).expect("add");
+    let entry = format!("left = {{ version = \"1.2.0\", {options} }}");
+    assert!(named.contains(&entry), "{named}");
+    let text = format!("{HEADER}\n[dependencies.left]\npath = \"../l\"\nfeatures = [\"a\"]\n");
+    let (path, _) = crate::add_path_dependency(&text, "left", "../m", true).expect("add");
+    let (manifest, found) = parsed(&path);
+    let manifest = manifest.unwrap_or_else(|| panic!("{found:?}: {path}"));
+    assert_eq!(manifest.dependencies[0].features(), ["a"], "{path}");
+    assert!(manifest.dependencies[0].optional, "{path}");
 }
