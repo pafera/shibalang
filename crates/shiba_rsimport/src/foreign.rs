@@ -19,6 +19,7 @@ const RULE: &str = "R20 foreign names";
 /// `extern "C" fn(..)` as a type is `fn(..)`, and a function is cast to an
 /// address by way of that. There is no `unsafe fn(..)` type: it is `fn(..)` too, and an
 /// `unsafe fn` that is passed on is a safe one with an `unsafe` body. `t.dwLow` of a struct from elsewhere is `t.dw_low`.
+/// A block has one visibility for its items, so one whose items differ in it is cut in parts.
 pub fn rewrite(
     text: &str,
     file: &syn::File,
@@ -28,6 +29,15 @@ pub fn rewrite(
 ) {
     let mut found = Foreign::default();
     found.visit_file(file);
+    count(&mut out.counts, RULE, found.apart.len());
+    for (items, head) in std::mem::take(&mut found.apart) {
+        let gap = &text[items.clone()];
+        // A comment behind an item stays with it.
+        let line = gap.find('\n').filter(|_| !gap.contains("/*"));
+        let at = line.map_or(items.end, |line| items.start + line + 1);
+        let head: Vec<&str> = head.into_iter().map(|part| &text[part]).collect();
+        edits.before(at, format!("}}\n{} {{\n", head.join("\n")));
+    }
     let mut fields = Fields(Vec::new());
     fields.visit_file(file);
     fields.tokens(file.to_token_stream());
@@ -318,6 +328,8 @@ struct Foreign {
     /// Those that are not private.
     shared: BTreeSet<String>,
     links: Vec<(std::ops::Range<usize>, String)>,
+    /// Between two items of a block that differ in visibility, and the parts of the block's head.
+    apart: Vec<(std::ops::Range<usize>, Vec<std::ops::Range<usize>>)>,
     /// The `extern "C" ` of each function type.
     callbacks: Vec<std::ops::Range<usize>>,
     /// Every function by its name, `None` if there are more of them.
@@ -420,6 +432,16 @@ fn pointer(text: &str, signature: &syn::Signature) -> Option<String> {
     Some(format!("fn({}){output}", inputs.join(", ")))
 }
 
+fn visibility(item: &ForeignItem) -> Option<String> {
+    let own = match item {
+        ForeignItem::Fn(item) => &item.vis,
+        ForeignItem::Static(item) => &item.vis,
+        ForeignItem::Type(item) => &item.vis,
+        _ => return None,
+    };
+    Some(own.to_token_stream().to_string())
+}
+
 impl<'ast> Visit<'ast> for Foreign {
     fn visit_signature(&mut self, signature: &'ast syn::Signature) {
         let name = signature.ident.to_string();
@@ -467,6 +489,22 @@ impl<'ast> Visit<'ast> for Foreign {
     }
 
     fn visit_item_foreign_mod(&mut self, block: &'ast syn::ItemForeignMod) {
+        // What each part starts with.
+        let outer = (block.attrs.iter())
+            .filter(|one| matches!(one.style, syn::AttrStyle::Outer) && !one.path().is_ident("doc"))
+            .map(range);
+        let words = block.unsafety.as_ref().map(range);
+        let start = words.map_or(range(&block.abi).start, |word| word.start);
+        let head: Vec<_> = outer.chain([start..range(&block.abi).end]).collect();
+        for two in block.items.windows(2) {
+            let [before, after] = two else { continue };
+            if let (Some(old), Some(new)) = (visibility(before), visibility(after)) {
+                if old != new {
+                    let gap = range(before).end..range(after).start;
+                    self.apart.push((gap, head.clone()));
+                }
+            }
+        }
         for item in &block.items {
             let ForeignItem::Fn(item) = item else {
                 continue;
@@ -618,6 +656,14 @@ mod tests {
         // Not clear which one is meant.
         let left = "unsafe fn on() {}\nfn a() { let on = 1; b(on); }\n";
         assert_eq!(after(left), left);
+    }
+
+    #[test]
+    fn a_block_has_one_visibility() {
+        assert_eq!(
+            after("/// D.\n#[cfg(unix)]\nextern \"C\" {\n    pub fn a(); // A.\n    // B.\n    fn b();\n    static C: i32; pub static D: i32;\n}\n"),
+            "/// D.\n#[cfg(unix)]\nextern \"C\" {\n    pub fn a(); // A.\n}\n#[cfg(unix)]\nextern \"C\" {\n    // B.\n    fn b();\n    static C: i32; }\n#[cfg(unix)]\nextern \"C\" {\npub static D: i32;\n}\n"
+        );
     }
 
     #[test]

@@ -1785,6 +1785,34 @@ fn main() {
 }
 
 #[test]
+fn a_private_foreign_function_hides_nothing() {
+    same(
+        r#"
+mod m {
+    extern "C" {
+        /// Public.
+        pub fn abs(x: i32) -> i32;
+        // Of its own.
+        fn labs(x: isize) -> isize;
+        pub(crate) fn atoi(s: *const u8) -> i32;
+    }
+    pub fn own() -> isize {
+        unsafe { labs(-5) }
+    }
+}
+fn main() {
+    let labs = |x: i64| x;
+    {
+        use m::*;
+        println!("{} {}", labs(-4), own());
+        unsafe { println!("{} {}", abs(-3), atoi(b"12\0".as_ptr())) };
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn a_thiserror_derive_does_what_the_crate_does() {
     let source = r#"
 use std::error::Error as _;
