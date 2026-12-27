@@ -787,13 +787,15 @@ impl Checker<'_, '_> {
             .all(|reference| object_violation(self.ctxt, reference.trait_, &bound).is_none())
     }
 
-    /// Whether `concrete` implements every trait of a trait object. A search without an end is
-    /// an error at the end of the body.
+    /// Whether `concrete` implements every trait of a trait object. What is not certain yet is
+    /// asked again at the end of the body.
     fn unsizes_to(&mut self, concrete: Ty, bounds: &[TraitRef], span: Span) -> bool {
         if bounds.is_empty() {
             return false;
         }
-        let mut endless = Vec::new();
+        // `|x: u8| 5` gives what the impl wants, or something that does not fit.
+        let is_open = self.has_open_closure(concrete);
+        let mut unsure = Vec::new();
         let holds = bounds.iter().all(|reference| {
             let obligation = TraitRef {
                 trait_: reference.trait_,
@@ -809,18 +811,20 @@ impl Checker<'_, '_> {
                 // parameter `T` would be a `dyn`, and the coercion is the only
                 // place that is decided.
                 Ok(ImplSource::Impl(id, substs)) => {
+                    if is_open {
+                        unsure.push(reference);
+                    }
                     solver.params_are_sized(id, &substs, &self.param_env)
                 }
-                Err(SelectionError::Overflow) => {
-                    endless.push(reference);
+                Ok(_) if !is_open => true,
+                Ok(_) | Err(_) => {
+                    unsure.push(reference);
                     true
                 }
-                // Ambiguous: undecided here.
-                Ok(_) | Err(SelectionError::Ambiguous) => true,
             }
         });
         if holds {
-            for reference in endless {
+            for reference in unsure {
                 // One with an associated type is asked for already.
                 let asked = self.obligations.iter().any(|(bound, at, ..)| {
                     *at == span && bound.trait_ == reference.trait_ && bound.self_ty == concrete

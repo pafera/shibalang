@@ -1,0 +1,135 @@
+//! stdout:
+//! 5 251
+//! 6 7 8
+//! [1, 2] [1, 2, 3] []
+//! 1
+//! 200
+//! 9 9
+//! 4 4
+//! [3, 4]
+//! 2 3
+//! 2
+// What a closure takes and gives is decided by the impl it is put behind a `dyn` for.
+use std::rc::Rc
+
+trait Step {
+    fn step(&self) -> u8
+}
+
+impl<F> Step for F where F: Fn(u8) -> u8 {
+    fn step(&self) -> u8 {
+        self(250)
+    }
+}
+
+trait List {
+    fn list(&self) -> Vec<u16>
+}
+
+impl<F> List for F where F: Fn() -> Vec<u16> {
+    fn list(&self) -> Vec<u16> {
+        self()
+    }
+}
+
+struct Holder { step: Box<dyn Step> }
+
+fn made(limit: u8) -> Box<dyn Step> {
+    Box::new(
+        move fn(x) {
+            if x > 200 {
+                limit
+            } else {
+                0
+            }
+        },
+    )
+}
+
+// A supertrait's `dyn`.
+trait Twice: Step {
+    fn twice(&self) -> u8 {
+        self.step()
+    }
+}
+
+impl<F> Twice for F where F: Step {}
+
+// The closure is inside another type.
+struct Wrap<F> { run: F }
+
+impl<F> List for Wrap<F> where F: Fn() -> Vec<u16> {
+    fn list(&self) -> Vec<u16> {
+        (self.run)()
+    }
+}
+
+trait Count {
+    fn count(&mut self) -> u8
+}
+
+impl<F> Count for F where F: FnMut(u8) -> u8 {
+    fn count(&mut self) -> u8 {
+        self(1)
+    }
+}
+
+// The trait's argument is told later.
+trait Take<N> {
+    fn take(&self) -> u8
+}
+
+struct Both
+
+impl Take<u8> for Both {
+    fn take(&self) -> u8 {
+        1
+    }
+}
+
+impl Take<u16> for Both {
+    fn take(&self) -> u8 {
+        2
+    }
+}
+
+fn short(value: Box<dyn Take<u16>>) -> u8 {
+    value.take()
+}
+
+fn main() {
+    let boxed: Box<dyn Step> = Box::new(fn(x: u8) { 5 })
+    let shared: Rc<dyn Step> = Rc::new(fn(x) { x + 1 })
+    println("{} {}", boxed.step(), shared.step())
+    let viewed: &dyn Step = &fn(x) { 6 }
+    let holder = Holder { step: Box::new(fn(x) { 7 }) }
+    let maybe: Option<Box<dyn Step>> = Some(Box::new(fn(x) { 8 }))
+    println("{} {} {}", viewed.step(), holder.step.step(), maybe.unwrap().step())
+    let listed: Box<dyn List> = Box::new(fn() { vec![1, 2] })
+    let gathered: Box<dyn List> = Box::new(fn() { (1..4).collect() })
+    let empty: Box<dyn List> = Box::new(fn() { Vec::new() })
+    println("{:?} {:?} {:?}", listed.list(), gathered.list(), empty.list())
+    println("{}", made(1).step())
+    let mut steps: Vec<Box<dyn Step>> = Vec::new()
+    steps.push(Box::new(fn(x) { x - 50 }))
+    for step in &steps {
+        println("{}", step.step())
+    }
+    let twice: Box<dyn Twice> = Box::new(fn(x) { 9 })
+    println("{} {}", twice.twice(), twice.step())
+    let named = fn(x) { 4 }
+    let behind: &dyn Step = &named
+    println("{} {}", behind.step(), named(0))
+    let wrapped: Box<dyn List> = Box::new(Wrap { run: fn() { vec![3, 4] } })
+    println("{:?}", wrapped.list())
+    let mut calls = 0
+    let mut counted: Box<dyn Count> = Box::new(
+        move fn(x) {
+            calls += 1
+            x + calls
+        },
+    )
+    println("{} {}", counted.count(), counted.count())
+    let later: Box<dyn Take<_>> = Box::new(Both)
+    println("{}", short(later))
+}
