@@ -276,6 +276,10 @@ pub struct Crate {
     pub drops: bool,
     /// Whether that may be one of any type, not only a lock or a file.
     pub owns: bool,
+    /// Whether that may be one that `serde` writes.
+    pub writes: bool,
+    /// Whether an operator may give one.
+    pub sums: bool,
     /// Whether an operator, and whether a comparison of two types, may be the project's own.
     pub operates: bool,
     pub compares: bool,

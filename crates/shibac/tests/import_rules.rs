@@ -705,6 +705,80 @@ fn main() {
     assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
 }
 
+/// A value in a `json!` has a block of its own only where dropping it, or what it leaves,
+/// can be seen.
+#[test]
+fn json_values_are_put_in_a_block_where_a_drop_shows() {
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\
+                    serde_json = \"1\"\n";
+    let quiet = r#"use serde_json::{json, Map, Value};
+use std::sync::Mutex;
+struct Guard(u8);
+impl Drop for Guard { fn drop(&mut self) { println!("let go of {}", self.0); } }
+#[derive(serde::Serialize, Clone)]
+struct Row { n: u8, all: Vec<String> }
+fn row(n: u8) -> Row { let _held = Guard(n); Row { n, all: Vec::new() } }
+fn name(v: &Value) -> Option<&str> { v.get("a").and_then(|a| a.as_str()) }
+fn main() {
+    let lock = Mutex::new(vec![1, 2]);
+    let (i, text, map) = (4, "a,b", Map::new());
+    let has = json!({"a": "x"});
+    let v = json!({
+        "row": row(1), "again": row(2).clone(), "map": Value::Object(map.clone()), "n": i * 2,
+        "less": -i, "name": name(&has), "list": text.split(',').collect::<Vec<_>>(),
+        "len": lock.lock().unwrap().len(), "sum": lock.lock().unwrap().iter().sum::<i32>(),
+    });
+    println!("{v}");
+}
+"#;
+    let loud = r#"use serde_json::json;
+#[derive(serde::Serialize)]
+struct Loud(u8);
+impl Drop for Loud { fn drop(&mut self) { println!("let go of {}", self.0); } }
+fn made(n: u8) -> Loud { println!("made {n}"); Loud(n) }
+fn main() {
+    let v = json!({"a": made(1), "b": made(2)});
+    println!("{v}");
+}
+"#;
+    // Its count is read, and a feature lets `serde` write it.
+    let shared = r#"use serde_json::json;
+use std::sync::Arc;
+#[derive(serde::Serialize)]
+struct Row { n: u8 }
+fn main() {
+    let row = Arc::new(Row { n: 1 });
+    println!("{}", json!({"a": row.clone(), "n": Arc::strong_count(&row)}));
+}
+"#;
+    let more = format!("{manifest}[features]\ndefault = [\"shared\"]\nshared = [\"serde/rc\"]\n");
+    for (manifest, main, blocks, wanted) in [
+        (&more[..], shared, 1, "{\"a\":{\"n\":1},\"n\":1}\n"),
+        (
+            manifest,
+            quiet,
+            2,
+            "let go of 1\nlet go of 2\n{\"row\":{\"n\":1,\"all\":[]},\"again\":{\"n\":2,\"all\":[]},\
+             \"map\":{},\"n\":8,\"less\":-4,\"name\":\"x\",\"list\":[\"a\",\"b\"],\"len\":2,\"sum\":3}\n",
+        ),
+        (
+            manifest,
+            loud,
+            2,
+            "made 1\nlet go of 1\nmade 2\nlet go of 2\n{\"a\":1,\"b\":2}\n",
+        ),
+    ] {
+        let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", main)]);
+        let (_, files) = import(&dir);
+        let text = &files["src/main.shiba"];
+        assert_eq!(text.matches("let made = json").count(), blocks, "{text}");
+        let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+        assert_eq!(code, 0, "{all}\n{text}");
+        assert_eq!(all.get(..wanted.len()), Some(wanted), "{all}\n{text}");
+    }
+}
+
 /// Statements that share a line, a macro in braces and a check in a block.
 #[test]
 fn statements_that_only_rust_ends_run_as_they_did() {

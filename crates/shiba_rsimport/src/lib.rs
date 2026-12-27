@@ -58,6 +58,7 @@ mod tracing;
 mod tree;
 mod turns;
 mod views;
+mod writes;
 mod zones;
 
 use std::collections::{BTreeMap, BTreeSet};

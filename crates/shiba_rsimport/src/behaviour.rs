@@ -8,6 +8,7 @@ use syn::visit::{self, Visit};
 use crate::names::Crate;
 use crate::rules::arguments;
 use crate::scopes::{picked, Called, Here, Ty};
+use crate::writes::{self, Writes};
 use crate::{deps, elses, futures, scopes, tree};
 
 /// A line and what may differ there.
@@ -56,6 +57,7 @@ pub struct Asyncs {
     fields: BTreeMap<String, BTreeSet<String>>,
     /// The type of the `impl` being read.
     owner: Option<String>,
+    writes: Writes,
 }
 
 impl Asyncs {
@@ -73,6 +75,45 @@ impl Asyncs {
 
     pub fn add(&mut self, file: &syn::File) {
         self.visit_file(file);
+        self.writes.visit_file(file);
+    }
+
+    /// Whether dropping a value that `serde` writes may do something, as far as the project's
+    /// types tell. `counted`: it reads how many owners an `Arc` has.
+    pub fn writes_acting(&self, counted: bool) -> bool {
+        let writes = &self.writes;
+        writes.hidden
+            // `type A = B; impl Drop for A`.
+            || (self.drops.iter()).any(|name| self.aliases.contains_key(name))
+            || writes.parts.iter().any(|word| self.leads(word, counted, writes::Of::Any))
+            || writes.types.iter().any(|word| self.leads(word, counted, writes::Of::Written))
+            || writes.maybe.iter().any(|word| self.leads(word, false, writes::Of::Unknown))
+    }
+
+    /// Whether what an operator of the project gives may do something when it is dropped.
+    pub fn operates_acting(&self) -> bool {
+        self.writes.operates || self.writes.given.iter().any(|word| !self.is_plain(word))
+    }
+
+    /// Whether a value of `word`, one of `of`, may have something in it whose drop shows.
+    fn leads(&self, word: &str, counted: bool, of: writes::Of) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut left = vec![word];
+        while let Some(word) = left.pop() {
+            let is_known = self.fields.contains_key(word) || self.aliases.contains_key(word);
+            let is_shared = word == "Arc" || word == "Rc";
+            if self.drops.contains(word)
+                || is_shared && counted
+                || !is_known && !is_shared && of.acts(word, is_quiet(word))
+            {
+                return true;
+            }
+            if seen.insert(word) {
+                let inside = [self.fields.get(word), self.aliases.get(word)];
+                left.extend(inside.into_iter().flatten().flatten().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// Whether every method `name` is `async`, and there is one.
@@ -172,6 +213,11 @@ impl Asyncs {
     /// Whether the project has a type `name`.
     pub fn has_type(&self, name: &str) -> bool {
         self.fields.contains_key(name)
+    }
+
+    /// Whether `Value` is a type or a trait of the project, or a new name for another.
+    pub fn has_value(&self) -> bool {
+        self.writes.is_value || self.has_type("Value") || self.aliases.contains_key("Value")
     }
 
     /// Whether all types in `given` drop nothing but memory.
@@ -319,7 +365,7 @@ fn head(ty: &syn::Type, params: &BTreeSet<String>) -> Option<String> {
 }
 
 /// The names in `ty`, but for what is behind a `&`. `owner` is `Self`.
-fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
+pub fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
     struct Owned<'a>(Option<&'a str>, &'a mut BTreeSet<String>);
     impl<'ast> Visit<'ast> for Owned<'_> {
         fn visit_type_reference(&mut self, _: &'ast syn::TypeReference) {}
@@ -352,7 +398,12 @@ fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
             if let Some(last) = path.segments.last() {
                 let name = last.ident.to_string();
                 let name = (self.0.filter(|_| name == "Self")).map_or(name, str::to_string);
+                // It has none of what it names.
+                let is_phantom = name == "PhantomData";
                 self.1.insert(name);
+                if is_phantom {
+                    return;
+                }
             }
             visit::visit_path(self, path);
         }

@@ -18,6 +18,7 @@ use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
+use crate::writes::OPERATORS;
 use crate::{
     behaviour, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums, tauri,
     turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
@@ -74,10 +75,28 @@ fn drops(text: &str) -> bool {
 /// The same of a type of the project's own, or of one whose owners are counted.
 const OWN: [&str; 5] = ["Drop", "Weak", "strong_count", "try_unwrap", "weak_count"];
 
-/// The traits of operators that give a value.
-const OPERATORS: [&str; 12] = [
-    "Add", "BitAnd", "BitOr", "BitXor", "Div", "Mul", "Neg", "Not", "Rem", "Shl", "Shr", "Sub",
-];
+/// Whether `text` may read how many owners an `Arc` has.
+fn counts(text: &str) -> bool {
+    const COUNTS: [&str; 7] = [
+        "Weak",
+        "downgrade",
+        "make_mut",
+        "strong_count",
+        "try_unwrap",
+        "unwrap_or_clone",
+        "weak_count",
+    ];
+    // `Arc::<u8>::get_mut(..)` may be on any line.
+    let taking = [
+        "Arc::get_mut",
+        "Rc::get_mut",
+        "Arc::into_inner",
+        "Rc::into_inner",
+        "Arc::<",
+        "Rc::<",
+    ];
+    has(text, &COUNTS) || taking.iter().any(|one| text.contains(one))
+}
 
 /// Crates with a map whose `get` gives a lock.
 const LOCKING: [&str; 5] = ["dashmap", "flurry", "leapfrog", "papaya", "scc"];
@@ -276,6 +295,14 @@ pub fn build(
             || any(&drops)
             || deps().any(|dep| dep.path.is_none() && !PLAIN.contains(&dep.package.as_str()));
         crates.owns = unread || any(&|text| has(text, &OWN));
+        // `serde` writes an `Arc` with this feature.
+        let is_rc = |dep: &Dep| dep.features.iter().any(|on| on == "rc");
+        let turns_on =
+            |one: &CargoPackage| (one.features.values().flatten()).any(|on| on.ends_with("/rc"));
+        let shares = deps().any(is_rc) || project.packages.iter().any(turns_on);
+        let counted = any(&counts);
+        crates.writes = unread || counted && shares || crates.asyncs.writes_acting(counted);
+        crates.sums = unread || crates.asyncs.operates_acting();
         crates.operates = unread || any(&|text| has(text, &OPERATORS));
         crates.compares = unread || any(&|text| text.contains("PartialEq<"));
         crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
