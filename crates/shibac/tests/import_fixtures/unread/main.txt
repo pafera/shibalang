@@ -1,0 +1,38 @@
+A A { a: 9, on: true, n: 0, q: 7 } {"a":9,"on":true,"n":0,"q":7}
+B error
+C C { a: 1, on: true, n: 0, q: 3 } {"a":1,"on":true,"n":0,"q":3}
+D error
+U W { n: 0 } {"n":0}
+A A { a: 2, on: true, n: 0, q: 7 } {"a":2,"on":true,"n":0,"q":7}
+B B { a: 2, q: 7, n: 0, o: None, p: None } {"a":2,"q":7,"m":0}
+C C { a: 2, on: true, n: 0, q: 3 } {"a":2,"on":true,"n":0,"q":3}
+D D { a: 2, n: 0 } {"a":2,"n":0}
+U V { a: 2, n: 0 } {"a":2,"n":0}
+A A { a: 2, on: true, n: 0, q: 7 } {"a":2,"on":true,"n":0,"q":7}
+B B { a: 2, q: 7, n: 0, o: None, p: None } {"a":2,"q":7,"m":0}
+C C { a: 2, on: true, n: 0, q: 3 } {"a":2,"on":true,"n":0,"q":3}
+D error
+U V { a: 2, n: 0 } {"a":2,"n":0}
+A A { a: 2, on: true, n: 0, q: 7 } {"a":2,"on":true,"n":0,"q":7}
+B B { a: 2, q: 7, n: 0, o: None, p: None } {"a":2,"q":7,"m":0}
+C C { a: 2, on: true, n: 0, q: 3 } {"a":2,"on":true,"n":0,"q":3}
+D error
+U V { a: 2, n: 0 } {"a":2,"n":0}
+A A { a: 2, on: true, n: 0, q: 7 } {"a":2,"on":true,"n":0,"q":7}
+B B { a: 2, q: 7, n: 0, o: None, p: None } {"a":2,"q":7,"m":0}
+C C { a: 2, on: true, n: 0, q: 3 } {"a":2,"on":true,"n":0,"q":3}
+D error
+U V { a: 2, n: 0 } {"a":2,"n":0}
+A A { a: 9, on: true, n: 0, q: 7 } {"a":9,"on":true,"n":0,"q":7}
+B error
+C C { a: 1, on: true, n: 0, q: 3 } {"a":1,"on":true,"n":0,"q":3}
+D error
+U W { n: 0 } {"n":0}
+E V { a: 2, n: 0, q: 7 } {"V":{"a":2,"n":0,"q":7}}
+E V { a: 2, n: 0, q: 7 } {"V":{"a":2,"n":0,"q":7}}
+G V { a: 2, n: 0 } {"kind":"V","a":2,"n":0}
+G W { n: 0 } {"kind":"W","n":0}
+G W { n: 0 } {"kind":"W","n":0}
+H V { a: 2, n: 0 } {"t":"V","c":{"a":2,"n":0}}
+H error
+{"a":1,"q":2,"m":3,"o":4}

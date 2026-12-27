@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::Deserialize;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::edits::Edits;
@@ -778,18 +779,36 @@ fn tokens(attributes: &[syn::Attribute]) -> String {
     all.collect::<TokenStream>().to_string()
 }
 
-/// Whether a struct has serde's `default`, or may have it with a `cfg`.
-fn has_default(attributes: &[syn::Attribute]) -> bool {
-    attributes.iter().any(|attribute| {
-        let path = attribute.path();
-        (path.is_ident("serde") || path.is_ident("cfg_attr"))
-            && attribute
-                .meta
-                .to_token_stream()
-                .to_string()
-                .contains("default")
-    })
+/// Whether the `serde` attributes of one item have the option `name`.
+fn has_option(attributes: &[syn::Attribute], name: &str) -> bool {
+    (attributes.iter())
+        .filter(|attribute| attribute.path().is_ident("serde"))
+        .filter_map(|attribute| {
+            let list = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+            attribute.parse_args_with(list).ok()
+        })
+        .flatten()
+        .any(|option| option.path().is_ident(name))
 }
+
+/// Whether the attributes may have serde's `default` with a `cfg`.
+fn may_default(attributes: &[syn::Attribute]) -> bool {
+    (attributes.iter())
+        .filter(|attribute| attribute.path().is_ident("cfg_attr"))
+        .map(|attribute| attribute.to_token_stream().to_string())
+        .any(|text| text.contains("serde") && text.contains("default"))
+}
+
+fn flattens(fields: &syn::Fields) -> bool {
+    (fields.iter()).any(|field| has_option(&field.attrs, "flatten"))
+}
+
+const SKIPPED: &str = "a field that is not read gets its default when the read comes to it; serde \
+                       makes it last, and not if the read failed: it matters if making it has an \
+                       effect";
+
+const FLATTENED: &str = "an object with a flattened field has each member once; serde writes one \
+                         twice if two parts have it";
 
 /// What holds the attribute at hand.
 #[derive(Default)]
@@ -799,10 +818,20 @@ struct Held {
     newtype: bool,
     /// Whether the struct takes a name that it does not read.
     lax: bool,
-    /// Whether the struct has a `default` for its fields, or a flattened one.
+    /// Whether the struct or the field has a `default`, so that a skipped field has its value.
     defaults: bool,
-    /// A field of such a struct with no function of its own.
+    /// Whether a `cfg` decides on the struct's `default`.
+    unsure: bool,
+    /// Whether a flattened field is beside it: serde writes a member twice then.
+    flat: bool,
+    /// Whether it is in an enum that refuses unknown members, and whose variants do not in shiba.
+    strict: bool,
+    /// Whether the type can be read.
+    read: bool,
+    /// A field of a `lax` struct with no function of its own.
     plain: bool,
+    /// A named field that `std::json::write_only` can stand at.
+    free: bool,
 }
 
 impl Externs<'_, '_> {
@@ -866,21 +895,60 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
         }
         self.1.newtype = false;
         self.1.lax = !tokens(&item.attrs).contains("deny_unknown_fields");
-        // serde gives a flattened field the member of the name, too.
-        let flat = (item.fields.iter()).any(|field| tokens(&field.attrs).contains("flatten"));
-        self.1.defaults = flat || has_default(&item.attrs);
+        self.1.defaults = has_option(&item.attrs, "default");
+        self.1.read = tokens(&item.attrs).contains("Deserialize");
+        self.1.unsure = may_default(&item.attrs);
+        self.1.flat = flattens(&item.fields);
         self.visit_generics(&item.generics);
         self.visit_fields(&item.fields);
         self.1.lax = false;
         self.1.defaults = false;
+        self.1.unsure = false;
+        self.1.flat = false;
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        let has = |name| has_option(&item.attrs, name);
+        self.1.strict = has("deny_unknown_fields") && !has("untagged") && !has("content");
+        let braces = |one: &syn::Variant| matches!(one.fields, syn::Fields::Named(_));
+        if self.1.strict && item.variants.iter().any(braces) {
+            self.0.out.differ.push((
+                item.ident.span().start().line,
+                "`deny_unknown_fields` on an enum does nothing for its variants with braces here: they \
+                 take members they do not know"
+                    .to_string(),
+            ));
+        }
+        self.1.read = tokens(&item.attrs).contains("Deserialize");
+        visit::visit_item_enum(self, item);
+        self.1.strict = false;
     }
 
     fn visit_field(&mut self, field: &'ast syn::Field) {
         let all = tokens(&field.attrs);
         let own = ["with =", "default =", "flatten", "skip_serializing_if"];
         self.1.plain = self.1.lax && !own.iter().any(|own| all.contains(own));
+        // A field has one module, so `with` and its like leave no place for `write_only`.
+        self.1.free = field.ident.is_some()
+            && !(self.1.unsure || self.1.flat || self.1.strict || may_default(&field.attrs))
+            && !(["with", "serialize_with", "deserialize_with", serdes::WITH].iter())
+                .any(|name| has_option(&field.attrs, name));
+        let line = field.span().start().line;
+        // One that is left has a finding of its own.
+        let skipped = has_option(&field.attrs, "skip")
+            || self.1.free && has_option(&field.attrs, "skip_deserializing");
+        if self.1.read && skipped {
+            self.0.out.differ.push((line, SKIPPED.to_string()));
+        }
+        if has_option(&field.attrs, "flatten") {
+            self.0.out.differ.push((line, FLATTENED.to_string()));
+        }
+        let whole = self.1.defaults;
+        self.1.defaults = whole || has_option(&field.attrs, "default");
         visit::visit_field(self, field);
+        self.1.defaults = whole;
         self.1.plain = false;
+        self.1.free = false;
     }
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
@@ -889,7 +957,9 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
             self.visit_attribute(attribute);
         }
         self.1.variant = false;
+        self.1.flat = flattens(&variant.fields);
         self.visit_fields(&variant.fields);
+        self.1.flat = false;
     }
 
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
@@ -1049,10 +1119,9 @@ impl Externs<'_, '_> {
             if transparent && option.path().is_ident("transparent") {
                 continue;
             }
-            // With a struct's `default`, serde takes the field from that; `write_only` cannot.
-            let own = self.1.plain && !self.1.defaults;
-            if own && option.path().is_ident("skip_deserializing") {
-                if !has("default") {
+            if self.1.free && option.path().is_ident("skip_deserializing") {
+                // A `default` of the struct or the field gives the value, as in serde.
+                if !self.1.defaults {
                     new.push("default".to_string());
                 }
                 new.push("with = \"std::json::write_only\"".to_string());

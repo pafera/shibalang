@@ -32,6 +32,7 @@ notes = [
     { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written", when = ["Value", "Number", "json", "to_value"] },
     { text = "`{:#}` of a JSON value is compact", when = [":#}"] },
     { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["Deserialize"] },
+    { text = "Of two faults in one JSON text, a typed read may report the other one", when = ["Deserialize"] },
     { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"] },
     { text = "A `RawValue` holds the value without the spaces it was written with", when = ["RawValue"] },
 ]
