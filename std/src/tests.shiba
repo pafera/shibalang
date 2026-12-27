@@ -1011,6 +1011,11 @@ fn glob_literal_separator_still_lets_double_star_cross() {
 }
 
 // ---- walk -----------------------------------------------------------------
+/// `name` under `target`, for this process alone: another run may use the same checkout.
+fn target_path(name: &str) -> PathBuf {
+    PathBuf::from(format("target/{name}-{}", std::process::id()))
+}
+
 /// Remove `path` and everything under it, saying nothing when it is absent.
 fn clear_dir(path: &PathBuf) {
     match std::fs::remove_dir_all(path.as_str()) {
@@ -1051,7 +1056,7 @@ fn quiet_builder(root: &str) -> WalkBuilder {
 
 #[test]
 fn walk_skips_hidden_and_ignored_files() {
-    let root = PathBuf::from("target/walk-fixture-one")
+    let root = target_path("walk-fixture-one")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join("a.txt").as_str(), "a").unwrap()
@@ -1072,7 +1077,7 @@ fn walk_skips_hidden_and_ignored_files() {
 
 #[test]
 fn walk_reads_a_custom_ignore_name_and_an_override() {
-    let root = PathBuf::from("target/walk-fixture-two")
+    let root = target_path("walk-fixture-two")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join("keep.txt").as_str(), "k").unwrap()
@@ -1089,7 +1094,7 @@ fn walk_reads_a_custom_ignore_name_and_an_override() {
 
 #[test]
 fn walk_stops_at_the_max_depth() {
-    let root = PathBuf::from("target/walk-fixture-three")
+    let root = target_path("walk-fixture-three")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     let sub = root.join("a")
@@ -1105,7 +1110,7 @@ fn walk_stops_at_the_max_depth() {
 
 #[test]
 fn walk_lets_a_deeper_ignore_file_win() {
-    let root = PathBuf::from("target/walk-fixture-four")
+    let root = target_path("walk-fixture-four")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "*.log\n").unwrap()
@@ -1123,7 +1128,7 @@ fn walk_lets_a_deeper_ignore_file_win() {
 
 #[test]
 fn walk_anchors_a_rule_that_starts_with_a_slash() {
-    let root = PathBuf::from("target/walk-fixture-anchored-dir")
+    let root = target_path("walk-fixture-anchored-dir")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "/files/\n").unwrap()
@@ -1146,7 +1151,7 @@ fn walk_anchors_a_rule_that_starts_with_a_slash() {
 
 #[test]
 fn walk_anchors_a_leading_slash_glob_to_the_base() {
-    let root = PathBuf::from("target/walk-fixture-anchored-glob")
+    let root = target_path("walk-fixture-anchored-glob")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "/*.png\n").unwrap()
@@ -1163,7 +1168,7 @@ fn walk_anchors_a_leading_slash_glob_to_the_base() {
 
 #[test]
 fn walk_anchors_a_nested_rule_to_its_own_directory() {
-    let root = PathBuf::from("target/walk-fixture-anchored-nested")
+    let root = target_path("walk-fixture-anchored-nested")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join("only").as_str(), "o").unwrap()
@@ -1184,7 +1189,7 @@ fn walk_anchors_a_nested_rule_to_its_own_directory() {
 
 #[test]
 fn walk_anchors_a_rule_with_a_middle_slash() {
-    let root = PathBuf::from("target/walk-fixture-middle-slash")
+    let root = target_path("walk-fixture-middle-slash")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "doc/frotz\n").unwrap()
@@ -1205,7 +1210,7 @@ fn walk_anchors_a_rule_with_a_middle_slash() {
 
 #[test]
 fn walk_lets_an_unanchored_rule_match_at_any_depth() {
-    let root = PathBuf::from("target/walk-fixture-unanchored")
+    let root = target_path("walk-fixture-unanchored")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "files/\n").unwrap()
@@ -1224,7 +1229,7 @@ fn walk_lets_an_unanchored_rule_match_at_any_depth() {
 fn walk_matches_literal_suffix_and_glob_rules() {
     // A rule with no glob syntax is a name, `*.ext` is a suffix and anything
     // else goes through the engine; all three must answer as git does.
-    let root = PathBuf::from("target/walk-fixture-matchers")
+    let root = target_path("walk-fixture-matchers")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(
@@ -1264,7 +1269,7 @@ fn walk_matches_literal_suffix_and_glob_rules() {
 
 #[test]
 fn walk_applies_a_root_rule_when_the_root_is_dot() {
-    let root = PathBuf::from("target/walk-fixture-dot-root")
+    let root = target_path("walk-fixture-dot-root")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "/build/\n/*.log\n").unwrap()
@@ -1286,7 +1291,7 @@ fn walk_applies_a_root_rule_when_the_root_is_dot() {
 
 #[test]
 fn walk_reads_a_parent_rule_when_the_root_is_a_bare_name() {
-    let root = PathBuf::from("target/walk-fixture-bare-root")
+    let root = target_path("walk-fixture-bare-root")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "**/out\n").unwrap()
@@ -1310,7 +1315,7 @@ fn walk_reads_a_parent_rule_when_the_root_is_a_bare_name() {
 
 #[test]
 fn walk_parallel_finds_every_file() {
-    let root = PathBuf::from("target/walk-fixture-five")
+    let root = target_path("walk-fixture-five")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     let mut index = 0
@@ -1345,7 +1350,7 @@ fn walk_parallel_finds_every_file() {
 
 #[test]
 fn walk_parallel_honours_skip() {
-    let root = PathBuf::from("target/walk-fixture-parallel-skip")
+    let root = target_path("walk-fixture-parallel-skip")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join("keep.txt").as_str(), "k").unwrap()
@@ -1378,7 +1383,7 @@ fn walk_parallel_honours_skip() {
 
 #[test]
 fn walk_parallel_run_each_visits_on_every_worker() {
-    let root = PathBuf::from("target/walk-fixture-each")
+    let root = target_path("walk-fixture-each")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     let mut index = 0
@@ -1435,8 +1440,9 @@ fn walk_parallel_run_each_visits_on_every_worker() {
 
 /// An empty directory under the system temp directory, which is in no
 /// repository: a nested repo's own rules are what a walk from here must read.
+/// Named for this process, as another checkout may run the same tests.
 fn temp_root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(name)
+    let root = std::env::temp_dir().join(format("{name}-{}", std::process::id()))
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     root
@@ -1649,7 +1655,7 @@ fn walk_lets_dot_ignore_outrank_gitignore() {
     // The `ignore` crate reads custom files, `.ignore`, `.gitignore`,
     // `.git/info/exclude`, the global file and `--ignore-file` in that order,
     // and the lowest kind decides (`walk.shiba:117-121`).
-    let root = PathBuf::from("target/walk-fixture-dot-ignore")
+    let root = target_path("walk-fixture-dot-ignore")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "keep.txt\n!drop.txt\n").unwrap()
@@ -1666,7 +1672,7 @@ fn walk_lets_dot_ignore_outrank_gitignore() {
 fn walk_lets_a_deeper_rule_undo_an_outer_negation() {
     // A nested `.gitignore` can put a file back and a deeper one can take it
     // away again: inside one kind the deepest directory speaks.
-    let root = PathBuf::from("target/walk-fixture-nested-negation")
+    let root = target_path("walk-fixture-nested-negation")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join(".gitignore").as_str(), "*.log\n").unwrap()
@@ -1708,7 +1714,7 @@ fn glob_tool_options_see_a_sorted_tree() {
     // The glob tool's walk and pattern options (`P:src/tools/fs/glob.shiba:129-131,153-157`):
     // hidden files kept, git rules off, one directory at a time sorted, and a
     // `*` that stops at `/` while `**` still crosses.
-    let root = PathBuf::from("target/glob-fixture-tool")
+    let root = target_path("glob-fixture-tool")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     std::fs::write(root.join("b.rs").as_str(), "b").unwrap()
@@ -1759,7 +1765,7 @@ fn glob_tool_options_see_a_sorted_tree() {
 fn walk_parallel_honours_quit() {
     // A quit leaves the queue behind, because the workers stop at once. The
     // walk must return anyway: nothing drains the queue then.
-    let root = PathBuf::from("target/walk-fixture-parallel-quit")
+    let root = target_path("walk-fixture-parallel-quit")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     let mut index = 0
@@ -1796,7 +1802,7 @@ fn walk_parallel_honours_quit() {
 #[cfg(not(target_os = "windows"))]
 #[test]
 fn walk_reports_a_symlink_loop() {
-    let root = PathBuf::from("target/walk-fixture-loop")
+    let root = target_path("walk-fixture-loop")
     clear_dir(&root)
     std::fs::create_dir_all(root.as_str()).unwrap()
     let inner = root.join("loop")
@@ -1833,8 +1839,7 @@ fn walk_reports_a_symlink_loop() {
     clear_dir(&root)
 }
 
-fn limit_fixture(name: &str) -> PathBuf {
-    let root = PathBuf::from(name)
+fn limit_fixture(root: PathBuf) -> PathBuf {
     clear_dir(&root)
     let sub = root.join("sub")
     std::fs::create_dir_all(sub.as_str()).unwrap()
@@ -1846,7 +1851,7 @@ fn limit_fixture(name: &str) -> PathBuf {
 
 #[test]
 fn walk_max_entries_truncates_and_reports() {
-    let root = limit_fixture("target/walk-fixture-cap")
+    let root = limit_fixture(target_path("walk-fixture-cap"))
     let mut builder = quiet_builder(root.as_str())
     builder.sort(true)
     builder.max_entries(2)
@@ -1872,7 +1877,7 @@ fn walk_max_entries_truncates_and_reports() {
 
 #[test]
 fn walk_cancel_and_deadline_stop_it() {
-    let root = limit_fixture("target/walk-fixture-stop")
+    let root = limit_fixture(target_path("walk-fixture-stop"))
     let mut builder = quiet_builder(root.as_str())
     let flag = Arc::new(AtomicBool::new(true))
     builder.cancel(flag)
@@ -1889,7 +1894,7 @@ fn walk_cancel_and_deadline_stop_it() {
 
 #[test]
 fn walk_cancel_is_seen_through_rejected_entries() {
-    let root = limit_fixture("target/walk-fixture-stop-filtered")
+    let root = limit_fixture(target_path("walk-fixture-stop-filtered"))
     for n in 0..600 {
         std::fs::write(root.join(&format("f{n}.txt")).as_str(), "x").unwrap()
     }
@@ -1908,7 +1913,7 @@ fn walk_cancel_is_seen_through_rejected_entries() {
 
 #[test]
 fn walk_filter_entry_and_skip_current_dir_prune() {
-    let root = limit_fixture("target/walk-fixture-filter")
+    let root = limit_fixture(target_path("walk-fixture-filter"))
     let mut walk = quiet_builder(root.as_str()).build()
     walk.filter_entry(fn(entry: &WalkEntry) -> bool { entry.file_name() != Some("sub") })
     let mut names = String::new()
@@ -1984,10 +1989,11 @@ fn env_config_dir_is_under_the_home_directory() {
 #[test]
 fn fs_is_executable_sees_the_bit() {
     std::fs::create_dir_all("target").unwrap()
-    std::fs::write("target/exec-bit.txt", "x").unwrap()
-    assert(!std::fs::is_executable("target/exec-bit.txt"), "a new file has no bit")
+    let path = target_path("exec-bit.txt")
+    std::fs::write(path.as_str(), "x").unwrap()
+    assert(!std::fs::is_executable(path.as_str()), "a new file has no bit")
     assert(std::fs::is_executable("/bin/sh"), "the shell has one")
-    std::fs::remove_file("target/exec-bit.txt").unwrap()
+    std::fs::remove_file(path.as_str()).unwrap()
 }
 
 #[test]
@@ -2185,22 +2191,28 @@ fn a_cow_compares_with_text() {
 
 #[test]
 fn mmap_reads_the_whole_file() {
-    let path = "target/mmap-fixture.txt"
-    std::fs::write(path, "hello mmap world").unwrap()
-    let file = File::open(path).unwrap()
+    let path = target_path("mmap-fixture.txt")
+    std::fs::write(path.as_str(), "hello mmap world").unwrap()
+    let file = File::open(path.as_str()).unwrap()
     let map = file.mmap().unwrap()
     assert_eq(map.len(), 16)
     assert_eq(map.as_slice().len(), 16)
     assert_eq(find_byte(map.as_slice(), 119, 0), 11)
+    drop(map)
+    drop(file)
+    std::fs::remove_file(path.as_str()).unwrap()
 }
 
 #[test]
 fn mmap_of_an_empty_file_is_empty() {
-    let path = "target/mmap-fixture-empty.txt"
-    std::fs::write(path, "").unwrap()
-    let file = File::open(path).unwrap()
+    let path = target_path("mmap-fixture-empty.txt")
+    std::fs::write(path.as_str(), "").unwrap()
+    let file = File::open(path.as_str()).unwrap()
     let map = file.mmap().unwrap()
     assert_eq(map.as_slice().len(), 0)
+    drop(map)
+    drop(file)
+    std::fs::remove_file(path.as_str()).unwrap()
 }
 
 fn sa_nums() -> Vec<i32> {
@@ -8067,7 +8079,7 @@ fn command_creation_flags_are_ignored_off_windows() {
 #[cfg(target_os = "windows")]
 #[test]
 fn command_runs_a_batch_file_through_cmd() {
-    let root = std::env::temp_dir().join("shiba-z18-batch")
+    let root = std::env::temp_dir().join(format("shiba-z18-batch-{}", std::process::id()))
     std::fs::create_dir_all(root.as_str()).unwrap()
     let script = root.join("fake.cmd")
     // `%~1` strips the quotes the batch command line gives an argument.
@@ -8863,16 +8875,17 @@ fn arrays_and_slices_convert_to_slices() {
 
 #[test]
 fn a_process_lock_is_read_by_many_and_held_by_one() {
-    static LOCK: std::process_lock::ProcessLock = std::process_lock::ProcessLock::new(
-        "std::tests::LOCK",
-    )
+    // Of this process alone: a writer of another test run between the two reads would
+    // wait for the first and keep out the second.
+    let name = format("std::tests::LOCK-{}", std::process::id())
+    let held = std::process_lock::ProcessLock::new(name.leak())
     let inside = std::sync::atomic::AtomicUsize::new(0)
     std::thread::scope(
         fn(s) {
             for _ in 0..4 {
                 s.spawn(
                     fn() {
-                        let _held = LOCK.lock()
+                        let _held = held.lock()
                         assert_eq(inside.fetch_add(1), 0)
                         std::thread::sleep(std::time::Duration::from_millis(2))
                         inside.fetch_sub(1)
@@ -8881,8 +8894,17 @@ fn a_process_lock_is_read_by_many_and_held_by_one() {
             }
         },
     )
-    let _one = LOCK.read()
-    let _two = LOCK.read()
+    {
+        let _one = held.read()
+        let _two = held.read()
+    }
+    for entry in std::fs::read_dir(std::env::temp_dir()).unwrap() {
+        let path = entry.unwrap().path()
+        let mine = format("std..tests..LOCK-{}.", std::process::id())
+        if path.to_string_lossy().contains(&mine) {
+            std::fs::remove_file(&path).unwrap()
+        }
+    }
 }
 
 #[cfg(unix)]

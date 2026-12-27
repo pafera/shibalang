@@ -12,7 +12,8 @@ use std::sync::LockResult
 /// `shibac test` runs each test in a process of its own, so a `Mutex` in a `static` does
 /// not keep two tests apart. This does: `static PORT: ProcessLock = ProcessLock::new("app::PORT")`,
 /// and `let _turn = PORT.lock()` in each. It ends with its process, so it is never poisoned.
-/// A thread that locks it twice waits for ever.
+/// A thread that locks it twice waits for ever; one that reads it twice does when another
+/// waits to write in between.
 pub struct ProcessLock { name: &'static str }
 
 /// A [`ProcessLock`], held until dropped.
