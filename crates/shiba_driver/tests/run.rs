@@ -205,11 +205,28 @@ const MAX_WASM_SKIP: usize = 152;
 /// the gate is for. With `//! panic: unwind` such a fixture is checked.
 const KNOWN_LEAKS: &[&str] = &["thread_scope_reraise.shiba", "thread_pool_panic.shiba"];
 
-/// With `SHIBA_LEAKS=1` (macOS, `leaks`): a fixture that exits must have
-/// freed every block it allocated. A program that aborts reports nothing.
-/// `leaks` scans conservatively: it can miss a leak, never invent one.
+/// With `SHIBA_LEAKS=1`: a fixture that exits must have freed every block it
+/// allocated. A program that aborts reports nothing. macOS uses `leaks`; others
+/// use LeakSanitizer, which needs `SHIBA_SANITIZE=1`. Both scan
+/// conservatively: they can miss a leak, never invent one.
 fn leak_check(name: &str, program: &Path, args: &[String], env: &[(String, String)]) {
     if KNOWN_LEAKS.contains(&name) {
+        return;
+    }
+    if !cfg!(target_os = "macos") {
+        assert!(
+            std::env::var_os("SHIBA_SANITIZE").is_some(),
+            "SHIBA_LEAKS needs SHIBA_SANITIZE=1 here"
+        );
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .env("SHIBA_MALLOC", "system")
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .env("ASAN_OPTIONS", "detect_leaks=1:allocator_may_return_null=1");
+        let report = run_bounded(name, command, fixture_timeout(), None);
+        let stderr = String::from_utf8_lossy(&report.stderr);
+        assert!(!stderr.contains("LeakSanitizer"), "{name}: {stderr}");
         return;
     }
     let mut command = Command::new("leaks");

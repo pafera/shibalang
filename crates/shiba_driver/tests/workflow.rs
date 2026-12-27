@@ -81,9 +81,9 @@ fn check(path: &Path) {
     }
 }
 
-/// The steps of the `test` job that `scripts/ci.sh` runs as jobs of their own: a
-/// local run wants the fast checks without the suite behind them.
-const STEP_JOBS: &[&str] = &["fmt", "clippy"];
+/// Steps of a job that `scripts/ci.sh` runs as jobs of their own: a local run
+/// wants the fast checks of `test` alone, and `count` without `dist`.
+const STEP_JOBS: &[&str] = &["fmt", "clippy", "count"];
 
 /// Local-only jobs: `portspeed`'s wall budget is per host.
 const LOCAL_JOBS: &[&str] = &["portspeed"];

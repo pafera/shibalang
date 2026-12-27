@@ -277,7 +277,11 @@ run_job() { # run_job <job>
       ;;
     leaks)
       say "leaks"
-      SHIBA_LEAKS=1 cargo test -p shiba_driver --test main run::every_fixture_prints --no-default-features --locked
+      # macOS has `leaks`; elsewhere LeakSanitizer looks.
+      sanitize=1
+      [ "$(uname)" != Darwin ] || sanitize=0
+      SHIBA_LEAKS=1 SHIBA_SANITIZE=$sanitize ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 \
+        cargo test -p shiba_driver --test main run::every_fixture_prints --no-default-features --locked
       ;;
     load)
       say "load"
@@ -395,14 +399,6 @@ for job in $requested; do
       ;;
   esac
   case $job in
-    leaks)
-      # `leaks` is macOS's; the job runs on macos-latest in CI.
-      if ! command -v leaks >/dev/null 2>&1; then
-        record skip "$job" "no leaks(1) on this host"
-        [ "$explicit" = 1 ] && { echo "ci: leaks needs macOS" >&2; exit 1; }
-        continue
-      fi
-      ;;
     quick)
       if ! cargo nextest --version >/dev/null 2>&1; then
         record skip "$job" "no cargo-nextest (cargo install cargo-nextest)"

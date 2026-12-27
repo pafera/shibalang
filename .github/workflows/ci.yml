@@ -2,7 +2,8 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # A working branch runs everything but the macOS package, before its review.
+    branches: [main, 'mac/**', 'linux/**', 'air/**', 'windows/**']
   pull_request:
 
 permissions:
@@ -157,29 +158,26 @@ jobs:
           DIFF_BACKEND: cranelift
         run: sh scripts/differential.sh
 
-  # Every fixture that exits must have freed what it allocated. LeakSanitizer
-  # does not run on macOS and `leaks` does not run on Linux, so this is the
-  # macOS half.
+  # Every fixture that exits must have freed what it allocated: LeakSanitizer.
+  # On a Mac, `sh scripts/ci.sh leaks` uses `leaks` instead.
   leaks:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Fixtures under leaks
+      - name: Fixtures under LeakSanitizer
         env:
           SHIBA_LEAKS: "1"
+          SHIBA_SANITIZE: "1"
+          ASAN_OPTIONS: detect_leaks=0:allocator_may_return_null=1
         run: "cargo test -p shiba_driver --test main run::every_fixture_prints --no-default-features --locked"
 
   # Memory under load: a small HTTP server on `std::net::Server`, driven for
   # 20 s by a python3 client, must not end over an RSS ceiling or grow between
   # two readings. `leaks` checks programs that exit; this checks one that
-  # serves.
+  # serves. The macOS half is in `dist`.
   load:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -333,11 +331,13 @@ jobs:
           cargo build -p shibac --locked
           sh scripts/differential.sh
 
+  # GitHub has few macOS machines, so `load` and `count` share this one, and a
+  # push to a working branch does without it.
   dist:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'push' && github.ref != 'refs/heads/main') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -371,6 +371,23 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+      - name: Build both compilers
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked -p shibac
+          cargo build --release --locked -p shibac --no-default-features --target-dir target/clif
+      # Instruction counts for the 19 runtime benchmarks, through both backends;
+      # `/usr/bin/time -l` is BSD. Quote these numbers in a performance change.
+      # Fails when a benchmark stops building through either backend or its
+      # output stops matching Rust and C.
+      - name: Count retired instructions
+        if: runner.os == 'macOS'
+        run: sh bench/runtime/count.sh
+      - name: RSS ceiling under load
+        if: runner.os == 'macOS'
+        env:
+          SHIBA_BUILD_FLAGS: --no-default-features
+        run: sh scripts/loadgate.sh
 
   # The bench gate builds the base branch's compiler in the same job and
   # compares the two on the same machine, so a noisy shared runner cannot fail
@@ -394,23 +411,3 @@ jobs:
       # Absolute, so looser than the local 0.2 s on a slower shared runner.
       - name: Gate a one-function edit rebuild
         run: sh bench/run.sh --incremental 1.5
-
-  # Instruction counts for the 19 runtime benchmarks, through both backends.
-  # `/usr/bin/time -l` is BSD, so this job is macOS only. Quote these
-  # numbers in a performance change. The job fails when a benchmark stops
-  # building through either backend or its output stops matching Rust and C.
-  count:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install LLVM 23.1
-        run: |
-          brew install llvm@23
-          echo "LLVM_SYS_231_PREFIX=$(brew --prefix llvm@23)" >> "$GITHUB_ENV"
-      - name: Build both compilers
-        run: |
-          cargo build --release --locked -p shibac
-          cargo build --release --locked -p shibac --no-default-features --target-dir target/clif
-      - name: Count retired instructions
-        run: sh bench/runtime/count.sh
