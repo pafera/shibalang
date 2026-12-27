@@ -331,6 +331,7 @@ pub fn build(
         crates.sums = unread || crates.asyncs.operates_acting();
         crates.operates = unread || any(&|text| has(text, &OPERATORS));
         crates.compares = unread || any(&|text| text.contains("PartialEq<"));
+        let in_json = crates.drops && any(&|text| text.contains("json!"));
         crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
         crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
@@ -363,6 +364,9 @@ pub fn build(
                 .any(|one| one.text == behaviour::TEMPORARIES)
         {
             files.finding_of(package, behaviour::TEMPORARIES);
+        }
+        if in_json {
+            files.finding_of(package, behaviour::IN_JSON);
         }
         let mut deps = plan.deps.clone();
         for (name, new) in &names.crates.given {
