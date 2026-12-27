@@ -641,3 +641,36 @@ fn files_of_any_size_are_read_together() {
         assert_eq!(code, 0, "{more}: {all}");
     }
 }
+
+/// The same where a crate of the project has the name of a package that another one needs.
+#[test]
+fn files_of_any_size_are_read_beside_a_package_of_the_same_name() {
+    let main = "use std::ffi::OsStr;\nuse std::path::Path;\nmod a;\n\
+                fn main() { println!(\"{} {}\", base::hi() + kit::k(), Path::new(\"x\").file_name() == Some(OsStr::new(\"x\"))); }\n";
+    let package = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let app = format!("[package]\nname = \"app\"\n{package}[dependencies]\nbase = {{ path = \"../base\" }}\nkit = {{ path = \"../kit\" }}\n");
+    let base = format!("[package]\nname = \"base\"\n{package}");
+    for more in 0..12 {
+        let other = format!("pub fn f() {{}}\n//{}\n", "x".repeat(more));
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"app\", \"base\"]\n",
+            ),
+            ("rs/app/Cargo.toml", &app),
+            ("rs/app/src/main.rs", main),
+            ("rs/app/src/a.rs", &other),
+            ("rs/base/Cargo.toml", &base),
+            ("rs/base/src/lib.rs", "pub fn hi() -> i32 { 1 }\n"),
+            (
+                "rs/kit/shiba.toml",
+                "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n[dependencies]\nbase = \"1\"\n",
+            ),
+            ("rs/kit/src/lib.shiba", "pub fn k() -> i32 {\n    1\n}\n"),
+        ]);
+        let args = ["import", "rs", "out", "--no-check", "--json"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{more}: {all}");
+        assert!(all.contains("base_lib"), "{more}: {all}");
+    }
+}

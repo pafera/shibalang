@@ -438,10 +438,7 @@ fn from_crates<'a>(
                     names.extend(alias);
                 }
             }
-            for leaf in crate::names::uses(file)
-                .iter()
-                .flat_map(|item| &item.leaves)
-            {
+            for leaf in crate::names::used(file) {
                 if !leaf.glob && leaf.path.iter().any(|part| names.contains(part)) {
                     names.insert(leaf.local().to_string());
                 }
@@ -475,9 +472,7 @@ fn binds(file: &syn::File, name: &str, crates: &BTreeSet<String>) -> bool {
     }
     let mut items = Items(name, false);
     items.visit_file(file);
-    let mut leaves = crate::names::uses(file)
-        .into_iter()
-        .flat_map(|item| item.leaves);
+    let mut leaves = crate::names::used(file).into_iter();
     items.1
         || leaves.any(|leaf| {
             if leaf.glob {

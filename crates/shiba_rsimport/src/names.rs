@@ -66,6 +66,19 @@ pub fn uses(file: &syn::File) -> Vec<Use> {
     found.0
 }
 
+/// What every `use` of a file names, without their places: no span is read.
+pub fn used(file: &syn::File) -> Vec<Leaf> {
+    struct Used(Vec<Leaf>);
+    impl<'ast> Visit<'ast> for Used {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            flatten(&item.tree, &mut Vec::new(), &mut self.0);
+        }
+    }
+    let mut found = Used(Vec::new());
+    found.visit_file(file);
+    found.0
+}
+
 /// The names of the crate `package` whose items `use name::*` or `#[macro_use]` brings in.
 pub fn starred(file: &syn::File, crates: &Crate, package: &str) -> Vec<String> {
     let globs = (uses(file).into_iter().flat_map(|item| item.leaves))
