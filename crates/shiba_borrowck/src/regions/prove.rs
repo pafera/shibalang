@@ -414,7 +414,8 @@ impl Build<'_, '_> {
         if def != method {
             return;
         }
-        let bounds = self.opaque_bounds(def, index, &own);
+        let mut bounds = self.opaque_bounds(def, index, &own);
+        bounds.reveal(tcx, want, have);
         for bound in &bounds.traits {
             let bound = TraitRef {
                 self_ty: have,

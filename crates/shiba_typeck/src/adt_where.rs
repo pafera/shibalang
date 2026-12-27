@@ -149,10 +149,8 @@ fn adt_bounds(ctxt: &GlobalCtxt<'_>, ty: Ty, span: Span, out: &mut Vec<Wanted>) 
     // `impl Iterator<Item = Wrap<T>>`: what its bounds name.
     if let TyKind::Opaque(def, index, substs) = tcx.kind(ty) {
         let bounds = ctxt.opaque_bounds(def, index, &substs);
-        for reference in &bounds.traits {
-            for arg in reference.substs.tys() {
-                adt_bounds(ctxt, arg, span, out);
-            }
+        for arg in bounds.args(tcx, ty) {
+            adt_bounds(ctxt, arg, span, out);
         }
         for binding in &bounds.bindings {
             adt_bounds(ctxt, binding.value, span, out);

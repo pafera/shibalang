@@ -1285,10 +1285,8 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
                 let bounds = self.ctxt.opaque_bounds(def, index, &substs);
                 // `impl Fn() -> Vec<str>`: the result is the bound's own type
                 // argument, not a `Name = Type` binding.
-                for reference in &bounds.traits {
-                    for arg in reference.substs.tys() {
-                        self.check_sized_ty(arg, span);
-                    }
+                for arg in bounds.args(tcx, ty) {
+                    self.check_sized_ty(arg, span);
                 }
                 for binding in bounds.bindings {
                     self.check_sized_ty(binding.value, span);
@@ -1328,7 +1326,9 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         let mut hidden = Vec::with_capacity(own.found.len());
         for (index, substs) in own.found {
             let var = self.infcx.var_at(VarKind::General, span);
-            let bounds = self.ctxt.opaque_bounds(self.owner, index, &substs);
+            let mut bounds = self.ctxt.opaque_bounds(self.owner, index, &substs);
+            let opaque = TyKind::Opaque(self.owner, index, substs);
+            bounds.reveal(self.tcx(), self.tcx().intern(opaque), var);
             let bindings: Vec<Binding> = bounds
                 .bindings
                 .iter()

@@ -252,10 +252,8 @@ fn check_ty(ctxt: &GlobalCtxt<'_>, ty: Ty, span: shiba_span::Span, sink: &mut Er
             let bounds = ctxt.opaque_bounds(def, index, &substs);
             // `impl Fn() -> Vec<str>`: the result is the bound's own type
             // argument, not a `Name = Type` binding.
-            for reference in &bounds.traits {
-                for arg in reference.substs.tys() {
-                    check_ty(ctxt, arg, span, sink);
-                }
+            for arg in bounds.args(tcx, ty) {
+                check_ty(ctxt, arg, span, sink);
             }
             for binding in bounds.bindings {
                 check_ty(ctxt, binding.value, span, sink);

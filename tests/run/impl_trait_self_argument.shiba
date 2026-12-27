@@ -1,0 +1,48 @@
+//! stdout:
+//! 2 true false
+//! 3.5 8
+//! 10 25
+//! true
+// A trait whose argument is `Self` when it is not written, in a returned `impl Trait`.
+use std::ops::Add
+use std::ops::Mul
+
+fn f() -> impl Add<Output = i32> {
+    1i32
+}
+
+fn g() -> impl PartialEq {
+    1i32
+}
+
+fn h() -> Option<impl PartialOrd> {
+    Some(3i32)
+}
+
+fn p<T>(x: T) -> impl Add<Output = T> where T: Copy + Add<Output = T> {
+    x
+}
+
+fn both() -> impl Add<Output = i64> + Mul<Output = i64> {
+    5i64
+}
+
+fn text<'a>(s: &'a str) -> impl PartialEq {
+    s
+}
+
+struct W
+
+impl W {
+    fn m(&self) -> impl Add<Output = i64> {
+        4
+    }
+}
+
+fn main() {
+    println("{} {} {}", f() + f(), g() == g(), h() < h())
+    println("{} {}", p(2.5) + p(1.0), W.m() + W.m())
+    println("{} {}", both() + both(), both() * both())
+    let owned = "ab".to_string()
+    println("{}", text(&owned) == text("ab"))
+}

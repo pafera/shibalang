@@ -101,7 +101,8 @@ impl Build<'_, '_> {
                 let hidden = known.unwrap_or_else(|| {
                     let hidden = self.renumber(a);
                     self.hidden.insert(index, hidden);
-                    let bounds = self.opaque_bounds(def, index, &own);
+                    let mut bounds = self.opaque_bounds(def, index, &own);
+                    bounds.reveal(tcx, b, hidden);
                     // `impl Sub<Key = &'a u8>` binds an associated type of a supertrait.
                     let bindings: Vec<(TraitRef, (DefId, Ty))> = (bounds.bindings.iter())
                         .filter_map(|b| Some((b.reference(self.ctxt)?, (b.assoc, b.value))))
