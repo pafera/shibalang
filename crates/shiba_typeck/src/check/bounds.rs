@@ -1166,10 +1166,23 @@ impl Checker<'_, '_> {
     }
 
     fn mentions_closure(&self, ty: Ty) -> bool {
+        self.any_closure(ty, |_| true)
+    }
+
+    /// Whether what a closure in `ty` takes or gives is not known yet.
+    pub(super) fn has_open_closure(&self, ty: Ty) -> bool {
+        let is_open = |ty: &Ty| self.infcx.resolve(*ty).has_infer(self.tcx());
+        self.any_closure(ty, |id| {
+            (self.results.closure_sigs.get(&id))
+                .is_some_and(|(inputs, output)| inputs.iter().any(is_open) || is_open(output))
+        })
+    }
+
+    fn any_closure(&self, ty: Ty, holds: impl Fn(DefId) -> bool) -> bool {
         let tcx = self.tcx();
         let mut stack = vec![self.infcx.resolve(ty)];
         while let Some(ty) = stack.pop() {
-            if matches!(tcx.kind_ref(ty), TyKind::Closure(..)) {
+            if matches!(tcx.kind_ref(ty), TyKind::Closure(id, _) if holds(*id)) {
                 return true;
             }
             stack.extend(ty.walk(tcx));
