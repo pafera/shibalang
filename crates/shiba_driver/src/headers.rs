@@ -81,7 +81,9 @@ impl Session {
                             self.cpp_libs.push(runtime);
                         }
                     }
-                    match shiba_cimport::generate(&header, &includes, shiba_cimport::Lang::Cpp) {
+                    let windows = shiba_link::is_windows(&self.options.target);
+                    let lang = shiba_cimport::Lang::Cpp;
+                    match shiba_cimport::generate(&header, &includes, lang, windows) {
                         Ok(bindings) => {
                             if !bindings.skipped.is_empty() {
                                 let names: Vec<&str> = bindings
@@ -361,8 +363,11 @@ impl Session {
         includes: &[PathBuf],
     ) -> Result<(incremental::Bindings, Vec<PathBuf>), shiba_cimport::Failure> {
         let key = incremental::Bindings::key(header, includes);
+        let windows = shiba_link::is_windows(&self.options.target);
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
+        // `long` differs.
+        windows.hash(&mut hasher);
         let dir = self.options.out_dir.join("cimport");
         let path = dir.join(format!("{:016x}.json", hasher.finish()));
         if self.incremental() && real_dir(&dir) {
@@ -383,7 +388,7 @@ impl Session {
         // What is saved from here on is newer than `started`.
         let started = SystemTime::now();
         resident::pass_tick(started);
-        let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C)?;
+        let made = shiba_cimport::generate(header, includes, shiba_cimport::Lang::C, windows)?;
         let skipped: Vec<String> = made.skipped.into_iter().map(|skip| skip.name).collect();
         let _ = fs::create_dir_all(&dir);
         if self.incremental() && real_dir(&dir) {

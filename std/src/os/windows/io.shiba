@@ -1,0 +1,272 @@
+// `std::os::windows::io`, as Rust spells it: handles as plain pointers.
+use std::fmt::Debug
+use std::fmt::Formatter
+use std::fs::File
+use std::io
+use std::io::AsFd
+use std::mem
+use std::net::TcpListener
+use std::net::TcpStream
+use std::net::UdpSocket
+use std::os::fd::FromRawFd
+use std::os::fd::IntoRawFd
+use std::process::Child
+use std::process::ChildStderr
+use std::process::ChildStdin
+use std::process::ChildStdout
+
+/// The handle of an open file, a process or another object of the system.
+pub type RawHandle = *mut u8
+
+/// The number of a socket.
+pub type RawSocket = u64
+
+/// A value that has a handle and keeps it.
+#[not_prelude]
+pub trait AsRawHandle {
+    /// The handle, which stays this value's; null if it has none.
+    fn as_raw_handle(&self) -> *mut u8
+}
+
+/// A value that can be made of a handle.
+#[not_prelude]
+pub trait FromRawHandle {
+    /// The value that owns `handle` from now on: `handle` must be open, of the
+    /// right kind and owned by nothing else.
+    unsafe fn from_raw_handle(handle: *mut u8) -> Self
+}
+
+/// A value that can give its handle away.
+#[not_prelude]
+pub trait IntoRawHandle {
+    /// The handle, which the caller must close; null if there is none. That of a file
+    /// has another number than `as_raw_handle` gave.
+    fn into_raw_handle(self) -> *mut u8
+}
+
+/// A value that has a socket and keeps it.
+#[not_prelude]
+pub trait AsRawSocket {
+    fn as_raw_socket(&self) -> u64
+}
+
+/// A handle that is closed when it is dropped.
+pub struct OwnedHandle { handle: *mut u8 }
+
+#[cfg(target_os = "windows")]
+extern "c" {
+    fn shiba_win_handle(fd: i32) -> *mut u8
+    fn shiba_win_handle_take(fd: i32) -> *mut u8
+    fn shiba_win_handle_fd(handle: *mut u8) -> i32
+    fn shiba_win_handle_close(handle: *mut u8)
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_win_handle_close(self.handle)
+        }
+    }
+}
+
+impl Debug for OwnedHandle {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&std::fmt::format("OwnedHandle({:?})", self.handle))
+    }
+}
+
+impl AsRawHandle for OwnedHandle {
+    fn as_raw_handle(&self) -> *mut u8 {
+        self.handle
+    }
+}
+
+impl FromRawHandle for OwnedHandle {
+    unsafe fn from_raw_handle(handle: *mut u8) -> OwnedHandle {
+        OwnedHandle { handle }
+    }
+}
+
+impl IntoRawHandle for OwnedHandle {
+    fn into_raw_handle(self) -> *mut u8 {
+        let handle = self.handle
+        mem::forget(self)
+        handle
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for File {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::Stdin {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::StdinLock {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::Stdout {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::StdoutLock {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::Stderr {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::StderrLock {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::PipeReader {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for io::PipeWriter {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for ChildStdin {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for ChildStdout {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl AsRawHandle for ChildStderr {
+    fn as_raw_handle(&self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle(self.raw_fd())
+        }
+    }
+}
+
+/// The handle of the process, also after `wait`.
+#[cfg(target_os = "windows")]
+impl AsRawHandle for Child {
+    fn as_raw_handle(&self) -> *mut u8 {
+        self.process_handle() as *mut u8
+    }
+}
+
+/// Every use of the file is an error if the handle is none.
+#[cfg(target_os = "windows")]
+impl FromRawHandle for File {
+    unsafe fn from_raw_handle(handle: *mut u8) -> File {
+        unsafe {
+            File::from_raw_fd(shiba_win_handle_fd(handle))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl IntoRawHandle for File {
+    fn into_raw_handle(self) -> *mut u8 {
+        unsafe {
+            shiba_win_handle_take(self.into_raw_fd())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl From<File> for OwnedHandle {
+    fn from(file: File) -> OwnedHandle {
+        OwnedHandle { handle: file.into_raw_handle() }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl From<OwnedHandle> for File {
+    fn from(handle: OwnedHandle) -> File {
+        unsafe {
+            File::from_raw_handle(handle.into_raw_handle())
+        }
+    }
+}
+
+/// A socket's descriptor is its number.
+#[cfg(target_os = "windows")]
+impl AsRawSocket for TcpListener {
+    fn as_raw_socket(&self) -> u64 {
+        self.raw_fd() as u32 as u64
+    }
+}
+
+/// A socket's descriptor is its number.
+#[cfg(target_os = "windows")]
+impl AsRawSocket for TcpStream {
+    fn as_raw_socket(&self) -> u64 {
+        self.raw_fd() as u32 as u64
+    }
+}
+
+/// A socket's descriptor is its number.
+#[cfg(target_os = "windows")]
+impl AsRawSocket for UdpSocket {
+    fn as_raw_socket(&self) -> u64 {
+        self.raw_fd() as u32 as u64
+    }
+}

@@ -25,8 +25,16 @@ pub type CInt = i32
 
 pub type CUint = u32
 
+#[cfg(target_os = "windows")]
+pub type CLong = i32
+
+#[cfg(not(target_os = "windows"))]
 pub type CLong = i64
 
+#[cfg(target_os = "windows")]
+pub type CUlong = u32
+
+#[cfg(not(target_os = "windows"))]
 pub type CUlong = u64
 
 pub type CDouble = f64

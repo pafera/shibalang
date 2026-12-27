@@ -67,6 +67,8 @@ pub struct Dep {
     /// The Cargo package it names.
     pub package: String,
     pub renamed: bool,
+    /// What it asks for: `0.59`.
+    pub version: Option<String>,
     pub dev: bool,
     pub optional: bool,
     pub features: Vec<String>,
@@ -904,6 +906,9 @@ impl Reader<'_> {
             key: library.unwrap_or(key.to_string()),
             package: package.unwrap_or(key).to_string(),
             renamed: package.is_some(),
+            version: (of("version").and_then(Value::as_str))
+                .or(shared.is_none().then(|| value.as_str()).flatten())
+                .map(str::to_string),
             dev: false,
             optional: own
                 .and_then(|own| own.get("optional"))

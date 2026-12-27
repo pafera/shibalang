@@ -1,0 +1,12 @@
+[package]
+name = "rs_windows_native_keyring_store"
+version = "0.1.0"
+description = "the store of the Rust crate windows-native-keyring-store 1, for programs made by `shibac import`"
+license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
+
+[dependencies]
+rs_keyring_core = { path = "../rs_keyring_core" }
+rs_zeroize = { path = "../rs_zeroize" }
+
+[dependencies.c]
+shiba_wincred = { header = "csrc/shiba_wincred.h", sources = ["csrc/shiba_wincred.c"], include = ["csrc"] }

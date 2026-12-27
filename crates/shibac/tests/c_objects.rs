@@ -125,6 +125,62 @@ fn wrapper_cc(path: &Path, unix_script: &str) -> String {
     }
 }
 
+/// C's `long` has the size it has in C: 32 bits on Windows.
+#[test]
+fn a_long_has_the_size_of_the_system() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    let header = "typedef struct { long a; int b; unsigned long c; } V;\nint size(void);\n\
+        long less(const V *v);\nlong cval(void);\n";
+    fs::write(dir.join("c/v.h"), header).expect("header");
+    let source = "#include \"v.h\"\nint size(void) { return (int)sizeof(V); }\n\
+        long less(const V *v) { return v->a - v->b - (long)v->c; }\n";
+    fs::write(dir.join("c/v0.c"), source).expect("source");
+    fs::write(dir.join("c/sum.c"), "").expect("sum");
+    let main =
+        "import c \"v.h\" as v\n\nfn main() {\n    let one = v::V { a: -5, b: 2, c: 3 }\n    \
+        println(\"{}\", unsafe { v::less(&one) })\n    \
+        println(\"{}\", unsafe { v::size() } as usize == std::mem::size_of::<v::V>())\n}\n";
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    let output = crate::shibac_cmd()
+        .current_dir(&dir)
+        .args(["run", "--no-daemon"])
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(text.replace('\r', ""), "-10\ntrue\n", "{errors}");
+}
+
+/// It is that of the target, also where the bindings of another one were kept.
+#[test]
+fn a_long_has_the_size_of_the_target() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    fs::write(
+        dir.join("c/v.h"),
+        "long cval(void);\nunsigned long more(void);\n",
+    )
+    .expect("header");
+    let main = "import c \"v.h\" as v\n\nfn main() {\n    \
+        let a: std::ffi::CLong = unsafe { v::cval() }\n    \
+        let b: std::ffi::CULong = unsafe { v::more() }\n    println(\"{a} {b}\")\n}\n";
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    let linux = ["--target", "x86_64-unknown-linux-gnu"];
+    for target in [&[][..], &linux[..], &[][..]] {
+        let output = crate::shibac_cmd()
+            .current_dir(&dir)
+            .args(["check", "--no-daemon"])
+            .args(target)
+            .output()
+            .expect("run shibac");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target:?}: {errors}");
+    }
+}
+
 /// The sources of a C dependency compile at once, not one by one.
 #[test]
 fn c_sources_compile_in_parallel() {

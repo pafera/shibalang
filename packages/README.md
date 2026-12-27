@@ -169,6 +169,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_webauthn_rs`](rs_webauthn_rs/README.md) | passkeys for a server, as `webauthn-rs` 0.5 |
 | [`rs_webauthn_rs_core`](rs_webauthn_rs_core/README.md) | the part of `webauthn-rs-core` 0.5 that passkeys need |
 | [`rs_webauthn_rs_proto`](rs_webauthn_rs_proto/README.md) | the types of `webauthn-rs-proto` 0.5 |
+| [`rs_windows_native_keyring_store`](rs_windows_native_keyring_store/README.md) | the Windows Credential Manager, as `windows-native-keyring-store` 1 |
 | [`rs_zeroize`](rs_zeroize/README.md) | wiping secrets from memory, as `zeroize` 1 |
 | [`rs_zip`](rs_zip/README.md) | ZIP archives, as `zip` |
 

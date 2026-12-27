@@ -119,13 +119,18 @@ fn load_clang() -> Result<(), Failure> {
 }
 
 /// Generate the bindings of `header`, searching `includes` for its own
-/// includes.
-pub fn generate(header: &Path, includes: &[PathBuf], lang: Lang) -> Result<Generated, Failure> {
+/// includes. clang reads it for this system; `windows` is whether the build is for Windows.
+pub fn generate(
+    header: &Path,
+    includes: &[PathBuf],
+    lang: Lang,
+    windows: bool,
+) -> Result<Generated, Failure> {
     load_clang()?;
     let unit = TranslationUnit::parse(header, includes, lang)?;
     unit.check_diagnostics()?;
     let inputs = unit.inclusions();
-    let mut generated = Generator::new(&unit, lang).run()?;
+    let mut generated = Generator::new(&unit, lang, windows).run()?;
     generated.inputs = inputs;
     Ok(generated)
 }
@@ -326,6 +331,7 @@ struct Macro {
 struct Generator<'a> {
     unit: &'a TranslationUnit,
     lang: Lang,
+    windows: bool,
     renamer: Renamer,
     functions: Vec<Function>,
     classes: Vec<Class>,
@@ -348,10 +354,11 @@ struct Generator<'a> {
 }
 
 impl<'a> Generator<'a> {
-    fn new(unit: &'a TranslationUnit, lang: Lang) -> Generator<'a> {
+    fn new(unit: &'a TranslationUnit, lang: Lang, windows: bool) -> Generator<'a> {
         Generator {
             unit,
             lang,
+            windows,
             renamer: Renamer::new(),
             functions: Vec::new(),
             classes: Vec::new(),
@@ -1111,6 +1118,9 @@ impl<'a> Generator<'a> {
             CXType_UShort => Some("u16"),
             CXType_Int => Some("i32"),
             CXType_UInt => Some("u32"),
+            // 32 bits on Windows. clang of another system has 64, and its `size_t` is one.
+            CXType_Long if self.windows && cx::size_of(canonical) == 4 => Some("i32"),
+            CXType_ULong if self.windows && cx::size_of(canonical) == 4 => Some("u32"),
             CXType_Long | CXType_LongLong => Some("i64"),
             CXType_ULong | CXType_ULongLong => Some("u64"),
             CXType_Float => Some("f32"),
@@ -1277,7 +1287,7 @@ mod tests {
             "#include <stddef.h>\nsize_t shiba_len(const char *s);\n",
         )
         .unwrap();
-        let generated = generate(&header, &[], Lang::C);
+        let generated = generate(&header, &[], Lang::C, false);
         let _ = std::fs::remove_dir_all(&dir);
         if let Err(failure) = generated {
             assert!(!failure.message.contains("stddef.h"), "{failure}");
@@ -1287,7 +1297,7 @@ mod tests {
     #[test]
     fn a_missing_header_is_a_failure() {
         let dir = std::env::temp_dir();
-        let failure = generate(&dir.join("no_such_header_xyz.h"), &[], Lang::C)
+        let failure = generate(&dir.join("no_such_header_xyz.h"), &[], Lang::C, false)
             .expect_err("a missing header");
         assert!(failure.message.contains("could not be parsed"), "{failure}");
     }

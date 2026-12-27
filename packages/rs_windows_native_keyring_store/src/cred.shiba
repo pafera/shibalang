@@ -1,0 +1,224 @@
+//! One generic credential.
+use rs_keyring_core::Error
+use rs_keyring_core::Result
+use rs_keyring_core::api::CredentialApi
+use rs_zeroize::Zeroize
+
+extern "c" {
+    fn shiba_wincred_read(target: *const u16, out: *mut u8, cap: u32, len: *mut u32) -> u32
+    fn shiba_wincred_write(
+        target: *const u16,
+        user: *const u16,
+        persist: u32,
+        secret: *const u8,
+        len: u32,
+    ) -> u32
+    fn shiba_wincred_delete(target: *const u16) -> u32
+}
+
+const MAX_SECRET: u32 = 2560
+
+const MAX_USER: u32 = 513
+
+const MAX_TARGET: u32 = 32767
+
+const ERROR_NOT_FOUND: u32 = 1168
+
+const ERROR_NO_SUCH_LOGON_SESSION: u32 = 1312
+
+/// How long a credential is kept, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredPersist {
+    /// Until the user signs out.
+    Session = 1
+    /// On this computer.
+    Local = 2
+    /// On the user's other computers too, where the domain does that.
+    Enterprise = 3
+}
+
+impl std::fmt::Display for CredPersist {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        f.write_str(
+            match self {
+                CredPersist::Session => "Session"
+                CredPersist::Local => "Local"
+                CredPersist::Enterprise => "Enterprise"
+            },
+        )
+    }
+}
+
+impl std::str::FromStr for CredPersist {
+    type Err = Error
+    fn from_str(s: &str) -> Result<CredPersist> {
+        match s.to_ascii_lowercase().as_str() {
+            "session" => Ok(CredPersist::Session)
+            "local" => Ok(CredPersist::Local)
+            "enterprise" => Ok(CredPersist::Enterprise)
+            _ => Err(
+                Error::Invalid(s.to_string(), "must be Session, Local, or Enterprise".to_string()),
+            )
+        }
+    }
+}
+
+/// A Windows error code.
+#[derive(Debug)]
+struct PlatformError(u32)
+
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        let name = match self.0 {
+            1312 => "ERROR_NO_SUCH_LOGON_SESSION"
+            1168 => "ERROR_NOT_FOUND"
+            2202 => "ERROR_BAD_USERNAME"
+            1004 => "ERROR_INVALID_FLAGS"
+            87 => "ERROR_INVALID_PARAMETER"
+            code => {
+                f.write_str(&format("Windows error code {code}"))
+                return
+            }
+        }
+        f.write_str(&format("Windows {name}"))
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+/// The error of `keyring-core` for a Windows error code.
+pub(package) fn decode_error(code: u32) -> Error {
+    match code {
+        ERROR_NOT_FOUND => Error::NoEntry
+        ERROR_NO_SUCH_LOGON_SESSION => Error::NoStorageAccess(Box::new(PlatformError(code)))
+        _ => Error::PlatformFailure(Box::new(PlatformError(code)))
+    }
+}
+
+fn check(code: u32) -> Result<()> {
+    if code == 0 {
+        return Ok(())
+    }
+    Err(decode_error(code))
+}
+
+fn limit(name: &str, len: usize, most: u32) -> Result<()> {
+    if len > most as usize {
+        return Err(Error::TooLong(name.to_string(), most))
+    }
+    Ok(())
+}
+
+/// `text` for Windows, where a zero ends it.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+#[derive(Debug)]
+pub(package) struct Cred {
+    target: String
+    specifiers: Option<(String, String)>
+    persistence: CredPersist
+}
+
+impl Cred {
+    /// `specifiers` are the service and the user, unless the caller chose the target.
+    pub(package) fn new(
+        target: String,
+        specifiers: Option<(String, String)>,
+        persistence: CredPersist,
+    ) -> Result<Cred> {
+        let user = specifiers.as_ref().map(fn(both) { both.1.as_str() }).unwrap_or("")
+        limit("user", user.len(), MAX_USER)?
+        if target.is_empty() {
+            return Err(Error::Invalid("target".to_string(), "cannot be empty".to_string()))
+        }
+        limit("target", target.len(), MAX_TARGET)?
+        // Windows would take what is before it, which names another credential.
+        for (name, text) in [("user", user), ("target", target.as_str())] {
+            if text.contains('\0') {
+                return Err(Error::Invalid(name.to_string(), "cannot contain a NUL".to_string()))
+            }
+        }
+        Ok(Cred { target, specifiers, persistence })
+    }
+}
+
+impl CredentialApi for Cred {
+    /// As UTF-16, which is what other Windows programs expect.
+    fn set_password(&self, password: &str) -> Result<()> {
+        let mut secret: Vec<u8> = password.encode_utf16().flat_map(
+            fn(unit) { unit.to_le_bytes() },
+        ).collect()
+        let done = limit("password encoded as UTF-16", secret.len(), MAX_SECRET).and_then(
+            fn(_) { self.set_secret(&secret) },
+        )
+        secret.zeroize()
+        done
+    }
+    fn set_secret(&self, secret: &[u8]) -> Result<()> {
+        limit("secret", secret.len(), MAX_SECRET)?
+        let user = self.specifiers.as_ref().map(fn(both) { both.1.as_str() }).unwrap_or("")
+        let (target, user) = (wide(&self.target), wide(user))
+        check(
+            unsafe {
+                shiba_wincred_write(
+                    target.as_ptr(),
+                    user.as_ptr(),
+                    self.persistence.clone() as u32,
+                    secret.as_ptr(),
+                    u32::saturating_from(secret.len()),
+                )
+            },
+        )
+    }
+    fn get_password(&self) -> Result<String> {
+        let mut secret = self.get_secret()?
+        // Another program may have saved anything.
+        if secret.len() % 2 != 0 {
+            return Err(Error::BadEncoding(secret))
+        }
+        let mut units: Vec<u16> = secret.chunks(2).map(
+            fn(pair) { u16::from_le_bytes([pair[0], pair[1]]) },
+        ).collect()
+        let text = String::from_utf16(&units)
+        units.zeroize()
+        match text {
+            Ok(text) => {
+                secret.zeroize()
+                Ok(text)
+            }
+            Err(_) => Err(Error::BadEncoding(secret))
+        }
+    }
+    fn get_secret(&self) -> Result<Vec<u8>> {
+        let target = wide(&self.target)
+        let mut cap = MAX_SECRET
+        loop {
+            let mut secret = vec![0u8; cap as usize]
+            let mut len = 0u32
+            check(
+                unsafe {
+                    shiba_wincred_read(target.as_ptr(), secret.as_mut_ptr(), cap, &mut len)
+                },
+            )?
+            if len <= cap {
+                let read = secret[..len as usize].to_vec()
+                secret.zeroize()
+                return Ok(read)
+            }
+            cap = len
+        }
+    }
+    fn delete_credential(&self) -> Result<()> {
+        let target = wide(&self.target)
+        check(
+            unsafe {
+                shiba_wincred_delete(target.as_ptr())
+            },
+        )
+    }
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        self.specifiers.clone()
+    }
+}

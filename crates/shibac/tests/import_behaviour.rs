@@ -320,11 +320,13 @@ fn a_late_drop_in_json_is_told_where_it_may_show() {
 /// Code with an error may have more of them.
 #[test]
 fn what_the_check_cannot_see_is_told_without_a_place() {
+    // Not checked on this system.
+    let other = if cfg!(windows) { "unix" } else { "windows" };
     for text in [
-        "fn main() { missing(); }\n",
-        "#[cfg(windows)]\nfn f() { let a = 1; }\nfn main() {}\n",
+        "fn main() { missing(); }\n".to_string(),
+        format!("#[cfg({other})]\nfn f() {{ let a = 1; }}\nfn main() {{}}\n"),
     ] {
-        let port = first("2021", "", text);
+        let port = first("2021", "", &text);
         assert!(port.contains("`1 << 31` is positive\n"), "{port}");
     }
 }

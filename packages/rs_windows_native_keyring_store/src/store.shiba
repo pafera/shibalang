@@ -1,0 +1,110 @@
+//! The Windows Credential Manager.
+use std::collections::HashMap
+use std::sync::Arc
+use std::time::SystemTime
+
+use rs_keyring_core::Entry
+use rs_keyring_core::Error
+use rs_keyring_core::Result
+use rs_keyring_core::api::CredentialStoreApi
+
+use pkg::cred::Cred
+use pkg::cred::CredPersist
+
+extern "c" {
+    fn shiba_wincred_present() -> i32
+}
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    pub id: String
+    /// What is before the user, between the user and the service, and after it, in the
+    /// name of a credential.
+    pub delimiters: [String; 3]
+    /// Refuse a service that contains the middle delimiter.
+    pub service_no_divider: bool
+}
+
+/// An error for a key that is not one of `keys`.
+fn check(options: &HashMap<&str, &str>, keys: &[&str]) -> Result<()> {
+    for key in options.keys() {
+        if !keys.contains(key) {
+            return Err(Error::Invalid(key.to_string(), "unknown key".to_string()))
+        }
+    }
+    Ok(())
+}
+
+impl Store {
+    /// The store with names `user.service`; an error on another system than Windows.
+    pub fn new() -> Result<Arc<Store>> {
+        Store::new_with_configuration(&HashMap::new())
+    }
+    /// `prefix`, `divider` and `suffix` are the delimiters; `service_no_divider` is `true`
+    /// or `false`.
+    pub fn new_with_configuration(configuration: &HashMap<&str, &str>) -> Result<Arc<Store>> {
+        if unsafe {
+            shiba_wincred_present()
+        } == 0 {
+            let why = "this system has no Windows Credential Manager"
+            return Err(Error::NotSupportedByStore(why.to_string()))
+        }
+        check(configuration, &["prefix", "divider", "suffix", "service_no_divider"])?
+        let get = fn(key: &str, default: &str) {
+            configuration.get(key).copied().unwrap_or(default).to_string()
+        }
+        let strict = get("service_no_divider", "false")
+        if strict != "true" && strict != "false" {
+            let why = "must be 'true' or 'false'"
+            return Err(Error::Invalid("service_no_divider".to_string(), why.to_string()))
+        }
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default()
+        Ok(
+            Arc::new(
+                Store {
+                    id: format("Instantiated at {}", now.as_secs_f64()),
+                    delimiters: [get("prefix", ""), get("divider", "."), get("suffix", "")],
+                    service_no_divider: strict == "true",
+                },
+            ),
+        )
+    }
+}
+
+impl CredentialStoreApi for Store {
+    fn vendor(&self) -> String {
+        "Windows Credential Manager, https://crates.io/crates/windows-native-keyring-store".to_string()
+    }
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+    /// The options are `target`, the whole name of the credential, and `persistence`.
+    fn build(
+        &self,
+        service: &str,
+        user: &str,
+        modifiers: Option<&HashMap<&str, &str>>,
+    ) -> Result<Entry> {
+        let none = HashMap::new()
+        let options = modifiers.unwrap_or(&none)
+        check(options, &["target", "persistence"])?
+        let persistence: CredPersist = options.get("persistence").copied().unwrap_or(
+            "Enterprise",
+        ).parse()?
+        let [prefix, divider, suffix] = &self.delimiters
+        let (target, specifiers) = match options.get("target") {
+            Some(target) => (target.to_string(), None)
+            None => {
+                if self.service_no_divider && service.contains(divider.as_str()) {
+                    let why = "cannot contain delimiter".to_string()
+                    return Err(Error::Invalid("service".to_string(), why))
+                }
+                (
+                    format("{prefix}{user}{divider}{service}{suffix}"),
+                    Some((service.to_string(), user.to_string())),
+                )
+            }
+        }
+        Ok(Entry::new_with_credential(Arc::new(Cred::new(target, specifiers, persistence)?)))
+    }
+}

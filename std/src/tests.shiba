@@ -4461,6 +4461,123 @@ fn a_child_cannot_use_a_handle_the_parent_has_open() {
     assert_eq(std::fs::metadata(held.as_str()).unwrap().len(), 0)
 }
 
+#[test]
+fn the_long_of_c_has_the_size_of_the_system() {
+    let bytes = if cfg(target_os = "windows") {
+        4
+    } else {
+        8
+    }
+    assert_eq(std::mem::size_of::<std::ffi::CLong>(), bytes)
+    assert_eq(std::mem::size_of::<std::ffi::CULong>(), bytes)
+}
+
+#[test]
+fn wide_text_of_windows_comes_back_as_it_was() {
+    use std::ffi::OsStr
+    use std::ffi::OsString
+    use std::os::windows::ffi::OsStrExt
+    use std::os::windows::ffi::OsStringExt
+    let all: [&[u16]; 6] = [
+        &[],
+        &[0x61, 0],
+        &[0xe9, 0xd83d, 0xdd11],
+        &[0x61, 0xd800, 0x62],
+        &[0xdfff, 0xd800],
+        &[0xd800, 0xd83d, 0xdd11, 0xdbff],
+    ]
+    for wide in all {
+        let text = OsString::from_wide(wide)
+        assert_eq(text.encode_wide().collect::<Vec<u16>>(), wide)
+        assert_eq(text.to_str().is_some(), String::from_utf16(wide).is_ok())
+    }
+    assert_eq(OsString::from_wide(&[0xe9, 0xd83d, 0xdd11]), "\u{e9}\u{1f511}")
+    // Bytes that are no text of Windows.
+    let odd: [(&[u8], &[u16]); 3] = [
+        (&[0x61, 0xff, 0x62], &[0x61, 0xfffd, 0x62]),
+        (&[0xe2, 0x82], &[0xfffd]),
+        (&[0xed, 0xa0], &[0xfffd, 0xfffd]),
+    ]
+    for (bytes, wide) in odd {
+        assert_eq(OsStr::from_bytes(bytes).encode_wide().collect::<Vec<u16>>(), wide)
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn files_children_and_sockets_have_handles() {
+    use std::io::Read
+    use std::io::Write
+    use std::os::windows::io::AsRawHandle
+    use std::os::windows::io::AsRawSocket
+    use std::os::windows::io::FromRawHandle
+    use std::os::windows::io::IntoRawHandle
+    use std::os::windows::io::OwnedHandle
+    extern "system" {
+        #[export(name = "GetFileType")]
+        fn get_file_type(handle: *mut u8) -> u32
+        #[export(name = "GetExitCodeProcess")]
+        fn get_exit_code(handle: *mut u8, code: *mut u32) -> i32
+        #[export(name = "GetProcessId")]
+        fn get_process_id(handle: *mut u8) -> u32
+    }
+    let dir = std::fs::TempDir::new().unwrap()
+    let path = dir.path().join("a")
+    let mut file = std::fs::File::create(path.as_str()).unwrap()
+    file.write_all(b"one ").unwrap()
+    assert_eq(
+        unsafe {
+            get_file_type(file.as_raw_handle())
+        },
+        1,
+    )
+    // The place in the file stays the handle's.
+    let handle = file.into_raw_handle()
+    let mut file = unsafe {
+        std::fs::File::from_raw_handle(handle)
+    }
+    file.write_all(b"two").unwrap()
+    let owned = OwnedHandle::from(file)
+    let raw = owned.as_raw_handle()
+    drop(owned)
+    assert_eq(
+        unsafe {
+            get_file_type(raw)
+        },
+        0,
+    )
+    let mut text = String::new()
+    let mut file = std::fs::File::from(
+        OwnedHandle::from(std::fs::File::open(path.as_str()).unwrap()),
+    )
+    file.read_to_string(&mut text).unwrap()
+    assert_eq(text, "one two")
+    // No handle is no file.
+    let mut none = unsafe {
+        std::fs::File::from_raw_handle(std::ptr::null_mut())
+    }
+    assert(none.write_all(b"x").is_err())
+    assert(none.into_raw_handle().is_null())
+    let mut child = std::process::Command::new("cmd").arg("/c").arg("exit 3").spawn().unwrap()
+    assert_eq(
+        unsafe {
+            get_process_id(child.as_raw_handle())
+        },
+        child.id(),
+    )
+    assert_eq(child.wait().unwrap().code(), Some(3))
+    let mut code = 0u32
+    assert_eq(
+        unsafe {
+            get_exit_code(child.as_raw_handle(), &mut code)
+        },
+        1,
+    )
+    assert_eq(code, 3)
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    assert(listener.as_raw_socket() != 0)
+}
+
 #[cfg(target_os = "windows")]
 extern "c" {
     fn shiba_win_handle(fd: i32) -> usize
@@ -6862,6 +6979,20 @@ fn pty_console_output(master: &mut std::process::Pty, limit: i32) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// The next that a Windows console has to say; empty at its end, or after `limit` ms of
+/// silence.
+#[cfg(target_os = "windows")]
+fn pty_console_some(master: &mut std::process::Pty, limit: i32) -> String {
+    let mut buffer = vec![0u8; 4096]
+    if unsafe {
+        shiba_rt_poll_read(master.fd(), limit)
+    } <= 0 {
+        return ""
+    }
+    let count = master.read(buffer.as_mut_slice()).unwrap_or(0)
+    String::from_utf8_lossy(buffer.slice(0, count)).to_string()
+}
+
 /// Run `body` on a thread and wait at most `seconds` for it: a pty test that
 /// hangs must fail rather than hang the suite. A panic inside `body` is
 /// re-raised here, so the test fails with its own message.
@@ -6883,7 +7014,7 @@ fn pty_within<F>(seconds: u64, body: F) where F: FnOnce() + Send + std::marker::
         Err(why) => {
             // A panic in `body` ends the thread and drops the sender, which is
             // what the receiver reports: re-raise it rather than call it a hang.
-            if worker.is_finished() {
+            if why == std::sync::mpsc::RecvTimeoutError::Disconnected {
                 if let Err(inner) = worker.join() {
                     std::panic::resume_unwind(inner)
                 }
@@ -6963,12 +7094,13 @@ fn conpty_reader_gets_eof_after_the_child_exits() {
 #[test]
 fn conpty_wait_reports_the_exit_code() {
     pty_within(
-        30,
+        60,
         fn() {
             let mut pty = std::process::Command::new("powershell.exe").arg("-NoProfile").arg(
                 "-Command",
             ).arg("Write-Output hi; exit 3").spawn_pty(24, 80).unwrap()
-            let output = pty_console_output(&mut pty.master, 5000)
+            // The end comes with the exit: a busy machine takes seconds to start this.
+            let output = pty_console_output(&mut pty.master, 40_000)
             let status = pty.wait().unwrap()
             assert_eq(status.code(), Some(3))
             let text = pty_strip_vt(&output)
@@ -7024,22 +7156,24 @@ fn conpty_write_reaches_the_shell() {
 #[test]
 fn conpty_resize_sets_the_console_size() {
     pty_within(
-        40,
+        60,
         fn() {
+            // A resize before the console's client is attached is lost, so the
+            // child says when it is there, and waits for the new size.
+            let script = "'ready'; $ui = $Host.UI.RawUI; for ($i = 0; $i -lt 100 -and $ui.WindowSize.Width -eq 80; $i++) { Start-Sleep -Milliseconds 100 }; \"width $($ui.WindowSize.Width)\""
             let mut pty = std::process::Command::new("powershell.exe").arg("-NoProfile").arg(
                 "-Command",
-            ).arg("Start-Sleep -Milliseconds 2500; $Host.UI.RawUI.WindowSize.Width").spawn_pty(
-                24,
-                80,
-            ).unwrap()
-            // Twice, with a pause: the console's client (conhost) takes a moment
-            // to attach, and a resize before it does is lost.
+            ).arg(script).spawn_pty(24, 80).unwrap()
+            let mut output = String::new()
+            while !pty_strip_vt(&output).contains("ready") {
+                let more = pty_console_some(&mut pty.master, 40_000)
+                assert(more != "", &format("no `ready`: {output:?}"))
+                output += &more
+            }
             pty.master.resize(40, 100).unwrap()
-            std::thread::sleep(Duration::from_millis(400))
-            pty.master.resize(40, 100).unwrap()
-            let output = pty_console_output(&mut pty.master, 8000)
+            output += &pty_console_output(&mut pty.master, 40_000)
             let text = pty_strip_vt(&output)
-            assert(text.contains("100"), &format("the width: {text:?}"))
+            assert(text.contains("width 100"), &format("the width: {text:?}"))
             let _ = pty.child.kill()
             let _ = pty.wait().unwrap()
         },
@@ -8779,7 +8913,12 @@ fn components_and_borrowed_paths_join() {
     }
     assert_eq(whole, PathBuf::from("/a/b c"))
     assert_eq(whole.to_path_buf(), whole)
-    assert_eq(format("{:?} {}", whole.display(), whole.display()), "\"/a/b c\" /a/b c")
+    let text = if cfg(target_os = "windows") {
+        "\"\\\\a\\\\b c\" \\a\\b c"
+    } else {
+        "\"/a/b c\" /a/b c"
+    }
+    assert_eq(format("{:?} {}", whole.display(), whole.display()), text)
     let ends = [Path::new("x"), Path::new("b c")]
     assert(ends.iter().any(fn(end) { whole.ends_with(end) }))
 }

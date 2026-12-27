@@ -275,7 +275,8 @@ pub enum Command {
         #[arg(long = "member")]
         members: Vec<String>,
         /// Also read this directory outside the project, and convert the path
-        /// dependencies in it (repeatable). Without it none is read.
+        /// dependencies in it (repeatable). Without it none is read, except the
+        /// declarations of the crate `windows-sys` in cargo's cache.
         #[arg(long = "with", value_name = "DIR")]
         with: Vec<PathBuf>,
         /// Asked for what is the default now.

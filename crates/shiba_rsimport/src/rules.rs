@@ -16,9 +16,9 @@ use crate::locks::{self, Locals, Scope, Sort};
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    absent, anyhow, aspaths, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms,
-    futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects, serdes, spells,
-    sqlx, stds, tauri, threads, tracing, tree, turns, views,
+    absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, deps, elses, errors,
+    foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects,
+    serdes, spells, sqlx, stds, tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -67,7 +67,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 37] = [
+    let passes: [&Pass<'_>; 38] = [
         &|text, file, edits, out| spells::rewrite(text, file, crates, here, edits, out),
         // Before what writes or copies items.
         &wholes,
@@ -96,6 +96,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| guards::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| maxmind::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| bindings::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| foreign::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| views::rewrite(text, file, crates, edits, out),
         &forms::items,

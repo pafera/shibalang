@@ -251,6 +251,7 @@ every_package!(
     rs_webauthn_rs,
     rs_webauthn_rs_core,
     rs_webauthn_rs_proto,
+    rs_windows_native_keyring_store,
     rs_zeroize,
     rs_zip,
     sherpa,

@@ -1073,6 +1073,7 @@ impl Command {
         Ok(
             Child {
                 pid: out[0],
+                process: ProcessHandle::of(out[0]),
                 stdin: if out[1] >= 0 {
                     Some(ChildStdin { fd: out[1] })
                 } else {
@@ -1138,7 +1139,13 @@ impl Command {
         }
         Ok(
             PtyChild {
-                child: Child { pid: out[0], stdin: None, stdout: None, stderr: None },
+                child: Child {
+                    pid: out[0],
+                    process: ProcessHandle::of(out[0]),
+                    stdin: None,
+                    stdout: None,
+                    stderr: None,
+                },
                 master: Pty { fd: out[1] },
             },
         )
@@ -1431,6 +1438,39 @@ pub struct Child {
     /// The parent's end of the child's standard error, when it is piped.
     pub stderr: Option<ChildStderr>
     pid: i32
+    process: ProcessHandle
+}
+
+/// On Windows a handle of the child, for `AsRawHandle`: it outlives `wait`, and its
+/// number is no other process's while it is open. Elsewhere nothing.
+struct ProcessHandle { handle: usize }
+
+#[cfg(target_os = "windows")]
+extern "c" {
+    fn shiba_win_child_handle(pid: i32) -> usize
+    fn shiba_win_handle_close(handle: usize)
+}
+
+impl ProcessHandle {
+    #[cfg(target_os = "windows")]
+    fn of(pid: i32) -> ProcessHandle {
+        ProcessHandle { handle: unsafe {
+            shiba_win_child_handle(pid)
+        } }
+    }
+    #[cfg(not(target_os = "windows"))]
+    fn of(_pid: i32) -> ProcessHandle {
+        ProcessHandle { handle: 0 }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_win_handle_close(self.handle)
+        }
+    }
 }
 
 impl Debug for Child {
@@ -1447,6 +1487,11 @@ impl Debug for Child {
 }
 
 impl Child {
+    /// The handle of the process on Windows, which stays this value's.
+    #[cfg(target_os = "windows")]
+    pub(package) fn process_handle(&self) -> usize {
+        self.process.handle
+    }
     /// The child's process id.
     pub fn id(&self) -> u32 {
         self.pid as u32

@@ -146,7 +146,8 @@ Mapping rules:
 |---|---|
 | `int` | `i32` |
 | `char`, `unsigned char` | `i8`, `u8` |
-| `long`, `long long` | `i64` |
+| `long` | `i64`, on Windows `i32` |
+| `long long` | `i64` |
 | `float`, `double` | `f32`, `f64` |
 | `size_t` | `u64` |
 | `const char*`, `void*` | `*const u8`, `*mut u8`, with the helper `CStr` |
