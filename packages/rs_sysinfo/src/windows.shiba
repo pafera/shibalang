@@ -1,0 +1,612 @@
+//! Windows: the system's list of processes, and what each one tells.
+use std::collections::HashMap
+use std::ffi::OsString
+use std::fmt::Formatter
+use std::os::windows::ffi::OsStringExt
+use std::path::PathBuf
+
+use pkg::Found
+use pkg::ProcessStatus
+
+extern "c" {
+    #[export(name = "CreateToolhelp32Snapshot")]
+    fn create_snapshot(flags: u32, pid: u32) -> usize
+    #[export(name = "Process32FirstW")]
+    fn first_process(snapshot: usize, entry: *mut u8) -> i32
+    #[export(name = "Process32NextW")]
+    fn next_process(snapshot: usize, entry: *mut u8) -> i32
+    #[export(name = "OpenProcess")]
+    fn open_process(access: u32, inherit: i32, pid: u32) -> usize
+    #[export(name = "GetLastError")]
+    fn get_last_error() -> u32
+    #[export(name = "CloseHandle")]
+    fn close_handle(handle: usize) -> i32
+    #[export(name = "TerminateProcess")]
+    fn terminate_process(process: usize, code: u32) -> i32
+    #[export(name = "GetProcessTimes")]
+    fn get_process_times(
+        process: usize,
+        created: *mut u64,
+        ended: *mut u64,
+        kernel: *mut u64,
+        user: *mut u64,
+    ) -> i32
+    #[export(name = "K32GetProcessMemoryInfo")]
+    fn get_process_memory_info(process: usize, counters: *mut u8, size: u32) -> i32
+    #[export(name = "K32GetModuleFileNameExW")]
+    fn module_path(process: usize, module: usize, name: *mut u16, size: u32) -> u32
+    #[export(name = "ReadProcessMemory")]
+    fn read_process_memory(
+        process: usize,
+        from: usize,
+        to: *mut u8,
+        size: usize,
+        read: *mut usize,
+    ) -> i32
+    #[export(name = "VirtualQueryEx")]
+    fn virtual_query_ex(process: usize, address: usize, region: *mut u8, size: usize) -> usize
+    #[export(name = "NtQueryInformationProcess")]
+    fn nt_query_information_process(
+        process: usize,
+        what: i32,
+        out: *mut u8,
+        size: u32,
+        needed: *mut u32,
+    ) -> i32
+    #[export(name = "OpenProcessToken")]
+    fn open_process_token(process: usize, access: u32, token: *mut usize) -> i32
+    #[export(name = "GetTokenInformation")]
+    fn get_token_information(
+        token: usize,
+        what: i32,
+        out: *mut u8,
+        size: u32,
+        needed: *mut u32,
+    ) -> i32
+    #[export(name = "ConvertSidToStringSidW")]
+    fn convert_sid_to_string_sid(sid: usize, text: *mut *mut u16) -> i32
+    #[export(name = "CommandLineToArgvW")]
+    fn command_line_to_words(line: *const u16, count: *mut i32) -> *mut *mut u16
+    #[export(name = "LocalFree")]
+    fn local_free(memory: *mut u8) -> usize
+    #[export(name = "RegGetValueW")]
+    fn registry_value(
+        key: usize,
+        path: *const u16,
+        name: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut u8,
+        size: *mut u32,
+    ) -> i32
+    #[export(name = "GetTickCount64")]
+    fn get_tick_count() -> u64
+}
+
+const TH32CS_SNAPPROCESS: u32 = 2
+
+const PROCESS_TERMINATE: u32 = 0x1
+
+const PROCESS_VM_READ: u32 = 0x10
+
+const PROCESS_QUERY_INFORMATION: u32 = 0x400
+
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+
+const TOKEN_QUERY: u32 = 8
+
+const TOKEN_USER: i32 = 1
+
+const PROCESS_BASIC: i32 = 0
+
+const PROCESS_WOW64: i32 = 26
+
+const PROCESS_COMMAND_LINE: i32 = 60
+
+/// `open_process` for a number that no process has, and for 0.
+const ERROR_INVALID_PARAMETER: u32 = 87
+
+const HKEY_LOCAL_MACHINE: usize = 0xffff_ffff_8000_0002
+
+const REG_IS_TEXT: u32 = 0x2
+
+const REG_IS_U32: u32 = 0x10
+
+// Sizes and offsets from <tlhelp32.h>, <psapi.h>, <winnt.h> and <winternl.h>, 64-bit.
+const ENTRY_SIZE: usize = 568
+
+const ENTRY_PID: usize = 8
+
+const ENTRY_PARENT: usize = 32
+
+const ENTRY_NAME: usize = 44
+
+const COUNTERS_SIZE: usize = 80
+
+const COUNTERS_WORKING_SET: usize = 16
+
+const COUNTERS_PRIVATE: usize = 72
+
+const REGION_SIZE: usize = 48
+
+const REGION_LENGTH: usize = 24
+
+const REGION_STATE: usize = 32
+
+const MEM_COMMIT: u32 = 0x1000
+
+/// How much of an environment is read: the system has no limit.
+const ENVIRONMENT_LIMIT: usize = 1 << 26
+
+const BASIC_SIZE: usize = 48
+
+/// Seconds from 1601 to 1970.
+const EPOCH: u64 = 11644473600
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    let mut all = [0u8; 8]
+    all.copy_from_slice(&bytes[at..at + 8])
+    u64::from_le_bytes(all)
+}
+
+fn units(bytes: &[u8]) -> Vec<u16> {
+    (0..bytes.len() / 2).map(fn(at) { u16_at(bytes, at * 2) }).collect()
+}
+
+/// The text before the first zero.
+fn text(units: &[u16]) -> OsString {
+    let end = units.iter().position(fn(unit) { *unit == 0 }).unwrap_or(units.len())
+    OsString::from_wide(&units[..end])
+}
+
+/// `text` in UTF-16, with a zero at its end.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0u16]).collect()
+}
+
+/// The text at `from`, which ends in a zero.
+unsafe fn text_at(from: *const u16) -> OsString {
+    let mut all = Vec::new()
+    let mut at = 0
+    loop {
+        let unit = unsafe {
+            *from.add(at)
+        }
+        if unit == 0 {
+            return OsString::from_wide(&all)
+        }
+        all.push(unit)
+        at += 1
+    }
+}
+
+pub(package) struct Handle { raw: usize }
+
+impl Handle {
+    fn new(raw: usize) -> Option<Handle> {
+        // Functions fail with one or the other.
+        if raw == 0 || raw == usize::MAX {
+            None
+        } else {
+            Some(Handle { raw })
+        }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe {
+            close_handle(self.raw)
+        }
+    }
+}
+
+/// `pid`, with all rights that reading it needs.
+pub(package) fn readable(pid: u32) -> Option<Handle> {
+    Handle::new(
+        unsafe {
+            open_process(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid)
+        },
+    )
+}
+
+/// `pid`, with fewer rights if need be; or why not.
+fn open(pid: u32) -> Result<Handle, u32> {
+    if let Some(process) = readable(pid) {
+        return Ok(process)
+    }
+    let (raw, why) = unsafe {
+        let raw = open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+        (raw, get_last_error())
+    }
+    Handle::new(raw).ok_or(why)
+}
+
+/// What the list says of one process.
+struct Listed {
+    name: OsString
+    parent: u32
+}
+
+/// The list of processes, at one moment.
+pub(package) struct Look { listed: HashMap<u32, Listed> }
+
+pub(package) fn look() -> Look {
+    let mut listed = HashMap::new()
+    let Some(snapshot) = Handle::new(
+        unsafe {
+            create_snapshot(TH32CS_SNAPPROCESS, 0)
+        },
+    ) else {
+        return Look { listed }
+    }
+    let mut entry = vec![0u8; ENTRY_SIZE]
+    entry[..4].copy_from_slice(&(ENTRY_SIZE as u32).to_le_bytes())
+    let mut more = unsafe {
+        first_process(snapshot.raw, entry.as_mut_ptr())
+    }
+    while more != 0 {
+        let name = text(&units(&entry[ENTRY_NAME..]))
+        let parent = u32_at(&entry, ENTRY_PARENT)
+        listed.insert(u32_at(&entry, ENTRY_PID), Listed { name, parent })
+        more = unsafe {
+            next_process(snapshot.raw, entry.as_mut_ptr())
+        }
+    }
+    Look { listed }
+}
+
+pub(package) fn pids(look: &Look) -> Vec<u32> {
+    look.listed.keys().copied().collect()
+}
+
+pub(package) fn find(pid: u32, look: &Look) -> Option<Found<Sid>> {
+    let listed = look.listed.get(&pid)?
+    let mut found = Found {
+        name: listed.name.clone(),
+        parent: Some(listed.parent).filter(fn(parent) { *parent != 0 }),
+        // The list has only processes that run.
+        status: ProcessStatus::Run,
+        start_time: 0,
+        cpu_time: 0,
+        resident: 0,
+        virtual_size: 0,
+        user: None,
+        gone: false,
+    }
+    let process = match open(pid) {
+        Ok(process) => process
+        Err(why) => {
+            // Else it refuses, and may be another process than the last one of that number.
+            found.gone = why == ERROR_INVALID_PARAMETER
+            return Some(found)
+        }
+    }
+    let mut times = [0u64; 4]
+    let [created, ended, kernel, user] = &mut times
+    if unsafe {
+        get_process_times(process.raw, created, ended, kernel, user)
+    } != 0 {
+        // In units of 100 ns.
+        found.start_time = (times[0] / 10000000).saturating_sub(EPOCH)
+        found.cpu_time = (times[2] + times[3]) * 100
+    }
+    let mut counters = vec![0u8; COUNTERS_SIZE]
+    if unsafe {
+        get_process_memory_info(process.raw, counters.as_mut_ptr(), COUNTERS_SIZE as u32)
+    } != 0 {
+        found.resident = u64_at(&counters, COUNTERS_WORKING_SET)
+        found.virtual_size = u64_at(&counters, COUNTERS_PRIVATE)
+    }
+    found.user = user_of(&process)
+    Some(found)
+}
+
+/// A security identifier: `S-1-5-` and so on.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Sid { text: String }
+
+impl Display for Sid {
+    fn fmt(&self, formatter: &mut Formatter) {
+        formatter.write_str(&self.text)
+    }
+}
+
+/// The security identifier of the user whose rights the process has.
+fn user_of(process: &Handle) -> Option<Sid> {
+    let mut token = 0usize
+    if unsafe {
+        open_process_token(process.raw, TOKEN_QUERY, &mut token)
+    } == 0 {
+        return None
+    }
+    let token = Handle::new(token)?
+    // A pointer, attributes, and an identifier of 68 bytes at most.
+    let mut buffer = vec![0u8; 256]
+    let mut needed = 0u32
+    if unsafe {
+        get_token_information(token.raw, TOKEN_USER, buffer.as_mut_ptr(), 256, &mut needed)
+    } == 0 {
+        return None
+    }
+    let mut words: *mut u16 = std::ptr::null_mut()
+    if unsafe {
+        convert_sid_to_string_sid(usize::saturating_from(u64_at(&buffer, 0)), &mut words)
+    } == 0 {
+        return None
+    }
+    let text = unsafe {
+        text_at(words)
+    }
+    unsafe {
+        local_free(words.cast())
+    }
+    Some(Sid { text: text.to_string_lossy().to_string() })
+}
+
+/// End it at once.
+pub(package) fn end(pid: u32) -> bool {
+    Handle::new(
+        unsafe {
+            open_process(PROCESS_TERMINATE, 0, pid)
+        },
+    ).is_some_and(
+        fn(process) {
+            unsafe {
+                terminate_process(process.raw, 1) != 0
+            }
+        },
+    )
+}
+
+pub(package) fn exe(pid: u32) -> Option<PathBuf> {
+    let process = open(pid).ok()?
+    let mut buffer = vec![0u16; 32768]
+    let size = unsafe {
+        module_path(process.raw, 0, buffer.as_mut_ptr(), 32768)
+    }
+    if size == 0 {
+        return None
+    }
+    Some(PathBuf::from(OsString::from_wide(&buffer[..size as usize])))
+}
+
+/// What `NtQueryInformationProcess` says of `what`, in `size` bytes.
+fn query(process: &Handle, what: i32, size: usize) -> Option<Vec<u8>> {
+    let mut buffer = vec![0u8; size]
+    let status = unsafe {
+        nt_query_information_process(
+            process.raw,
+            what,
+            buffer.as_mut_ptr(),
+            u32::saturating_from(size),
+            std::ptr::null_mut(),
+        )
+    }
+    if status < 0 {
+        None
+    } else {
+        Some(buffer)
+    }
+}
+
+/// `size` bytes at `from` in the memory of the process.
+fn read(process: &Handle, from: u64, size: usize) -> Option<Vec<u8>> {
+    let mut buffer = vec![0u8; size]
+    let mut got = 0usize
+    let ok = unsafe {
+        read_process_memory(
+            process.raw,
+            usize::saturating_from(from),
+            buffer.as_mut_ptr(),
+            size,
+            &mut got,
+        )
+    } != 0
+    if ok && got == size {
+        Some(buffer)
+    } else {
+        None
+    }
+}
+
+/// A pointer in the memory of the process. It may hold anything.
+fn pointer(process: &Handle, from: u64, narrow: bool) -> Option<u64> {
+    if narrow {
+        Some(u64::from(u32_at(&read(process, from, 4)?, 0)))
+    } else {
+        Some(u64_at(&read(process, from, 8)?, 0))
+    }
+}
+
+/// Where the parameters of the process are, and whether it is a 32-bit one.
+pub(package) fn parameters(process: &Handle) -> Option<(u64, bool)> {
+    let block = u64_at(&query(process, PROCESS_WOW64, 8)?, 0)
+    if block != 0 {
+        return Some((pointer(process, block.checked_add(0x10)?, true)?, true))
+    }
+    let block = block_of(process)?
+    Some((pointer(process, block.checked_add(0x20)?, false)?, false))
+}
+
+/// Where the process environment block of a 64-bit process is.
+pub(package) fn block_of(process: &Handle) -> Option<u64> {
+    Some(u64_at(&query(process, PROCESS_BASIC, BASIC_SIZE)?, 8))
+}
+
+/// Where the folder is and what it is, as one look says.
+fn folder(process: &Handle) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (at, narrow) = parameters(process)?
+    // A length in bytes, and a pointer: read at once, so that they belong together.
+    let (head, size) = if narrow {
+        (0x24, 8)
+    } else {
+        (0x38, 16)
+    }
+    let head = read(process, at.checked_add(head)?, size)?
+    let buffer = if narrow {
+        u64::from(u32_at(&head, 4))
+    } else {
+        u64_at(&head, 8)
+    }
+    let path = read(process, buffer, usize::from(u16_at(&head, 0)))?
+    Some((head, path))
+}
+
+/// With the `\` that the system keeps at its end.
+pub(package) fn cwd(pid: u32) -> Option<PathBuf> {
+    let process = readable(pid)?
+    let mut last = folder(&process)?
+    // The process may change it at the same time: two looks have to agree.
+    for _ in 0..8 {
+        let again = folder(&process)?
+        if again == last {
+            return Some(PathBuf::from(text(&units(&last.1))))
+        }
+        last = again
+    }
+    None
+}
+
+pub(package) fn cmd(pid: u32) -> Vec<OsString> {
+    line(pid).map(fn(line) { split(&line) }).unwrap_or_default()
+}
+
+/// The command line, with a zero at its end.
+fn line(pid: u32) -> Option<Vec<u16>> {
+    let process = readable(pid)?
+    // The most that a command line has, with the string's head before it.
+    let buffer = query(&process, PROCESS_COMMAND_LINE, 65536 + 16)?
+    let size = u16_at(&buffer, 0) as usize
+    let at = usize::saturating_from(u64_at(&buffer, 8)).checked_sub(buffer.as_ptr() as usize)?
+    let mut line = units(buffer.get_range(at..at + size)?)
+    line.push(0)
+    Some(line)
+}
+
+fn split(line: &[u16]) -> Vec<OsString> {
+    // The system would take an empty one for this program's.
+    if line.first() == Some(&0) {
+        return Vec::new()
+    }
+    let mut count = 0i32
+    let words = unsafe {
+        command_line_to_words(line.as_ptr(), &mut count)
+    }
+    if words.is_null() {
+        return Vec::new()
+    }
+    let all = (0..usize::saturating_from(count)).map(
+        fn(at) {
+            unsafe {
+                text_at(*words.add(at))
+            }
+        },
+    ).collect()
+    unsafe {
+        local_free(words.cast())
+    }
+    all
+}
+
+pub(package) fn environ(pid: u32) -> Vec<OsString> {
+    block(pid).unwrap_or_default()
+}
+
+fn block(pid: u32) -> Option<Vec<OsString>> {
+    let process = readable(pid)?
+    let (at, narrow) = parameters(&process)?
+    let place = if narrow {
+        0x48
+    } else {
+        0x80
+    }
+    let from = pointer(&process, at.checked_add(place)?, narrow)?
+    // It ends somewhere in its region.
+    let mut region = vec![0u8; REGION_SIZE]
+    if unsafe {
+        virtual_query_ex(
+            process.raw,
+            usize::saturating_from(from),
+            region.as_mut_ptr(),
+            REGION_SIZE,
+        )
+    } == 0 ||
+        u32_at(&region, REGION_STATE) != MEM_COMMIT {
+        return None
+    }
+    let end = u64_at(&region, 0).checked_add(u64_at(&region, REGION_LENGTH))?
+    let size = usize::saturating_from(end.checked_sub(from)?).min(ENVIRONMENT_LIMIT)
+    let all = units(&read(&process, from, size)?)
+    let mut out = Vec::new()
+    for one in all.split(fn(unit) { *unit == 0 }) {
+        if !one.contains(&(b'=' as u16)) {
+            break
+        }
+        out.push(OsString::from_wide(one))
+    }
+    Some(out)
+}
+
+/// A value of the key that describes the system.
+fn fact(name: &str, kind: u32) -> Option<Vec<u8>> {
+    let path = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+    let name = wide(name)
+    let mut buffer = vec![0u8; 512]
+    let mut size = 512u32
+    let failed = unsafe {
+        registry_value(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            name.as_ptr(),
+            kind,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    }
+    if failed != 0 {
+        return None
+    }
+    buffer.truncate(size as usize)
+    Some(buffer)
+}
+
+pub(package) fn name() -> Option<String> {
+    Some("Windows".to_string())
+}
+
+/// "10 (19045)": Windows 11 calls itself 10 there.
+pub(package) fn os_version() -> Option<String> {
+    let build = kernel_version().unwrap_or_default()
+    let major = if build.parse::<u32>().unwrap_or(0) >= 22000 {
+        11
+    } else {
+        fact("CurrentMajorVersionNumber", REG_IS_U32).map_or(0, fn(bytes) { u32_at(&bytes, 0) })
+    }
+    Some(format("{major} ({build})"))
+}
+
+/// The number of the build.
+pub(package) fn kernel_version() -> Option<String> {
+    let value = fact("CurrentBuildNumber", REG_IS_TEXT)?
+    Some(text(&units(&value)).to_string_lossy().to_string())
+}
+
+pub(package) fn boot_time() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+    let up = std::time::Duration::from_millis(
+        unsafe {
+            get_tick_count()
+        },
+    )
+    now.saturating_sub(up).as_secs()
+}

@@ -78,7 +78,12 @@ fn text(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
-pub(package) fn pids() -> Vec<u32> {
+/// `find` needs nothing of the system.
+pub(package) type Look = ()
+
+pub(package) fn look() -> Look {}
+
+pub(package) fn pids(_look: &Look) -> Vec<u32> {
     // Room for the processes that start between the two calls.
     let count = unsafe {
         proc_listallpids(std::ptr::null_mut(), 0)
@@ -140,7 +145,7 @@ fn nanoseconds(units: u64) -> u64 {
     u64::saturating_from(units as u128 * ratio[0] as u128 / ratio[1] as u128)
 }
 
-pub(package) fn find(pid: u32, _boot: u64) -> Option<Found> {
+pub(package) fn find(pid: u32, _look: &Look) -> Option<Found<u32>> {
     let record = record(pid)?
     let parent = u32_at(&record, KINFO_PPID)
     // The record keeps 16 bytes of the name.
@@ -178,6 +183,7 @@ pub(package) fn find(pid: u32, _boot: u64) -> Option<Found> {
             virtual_size,
             // The crate has it only where `libproc` answers: not for another user's.
             user: info(pid, PROC_PIDTBSDINFO, BSD_SIZE).map(fn(_) { u32_at(&record, KINFO_RUID) }),
+            gone: false,
         },
     )
 }

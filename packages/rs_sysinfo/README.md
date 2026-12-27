@@ -1,7 +1,8 @@
 # rs_sysinfo
 
 Processes and facts about the system, with the API of the Rust crate `sysinfo`, for
-programs made by `shibac import`. Linux and macOS.
+programs made by `shibac import`. Linux, macOS and Windows. The Windows part follows
+version 0.39.6 of the crate.
 
 ```shiba
 use rs_sysinfo::ProcessesToUpdate
@@ -36,6 +37,20 @@ Differences from Rust:
     `cmd` and `environ` are empty.
   - The name is the program's file name, or the kernel's 16 bytes of it when the
     path cannot be read.
+- On Windows:
+  - `exe` is `None` where the crate has an empty path, and may be longer than 260
+    characters.
+  - `cpu_usage` is right from the second refresh on; the crate needs a third.
+  - `kill` does not use an administrator's right to end processes of the system.
+  - `cmd` is empty for an empty command line, where the crate gives this program's path.
+  - `cwd` is `None` while the process keeps changing it.
+  - At most 64 MB of an environment are read.
+  - A `Uid` cannot be made from a string.
 
-Left out: Windows, memory and processor totals, disks, networks, components, users and
+On Windows, as in the crate: `status` is always `Run`; a process that ended is not
+listed; `virtual_memory` is the memory that no other process shares; `user_id` is a
+security identifier; `cwd` ends in `\`; and where a process refuses access, `cmd` and
+`environ` are empty and `cwd` is `None`.
+
+Left out: memory and processor totals, disks, networks, components, users and
 groups.
