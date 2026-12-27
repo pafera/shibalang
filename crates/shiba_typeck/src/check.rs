@@ -1515,6 +1515,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
     /// Resolve every type recorded, so later stages never see a variable.
     fn finish_results(mut self) -> TypeckResults {
         let infcx = &self.infcx;
+        self.results.defaulted = infcx.defaulted();
         for ty in self.results.expr_ty.values_mut() {
             *ty = infcx.resolve(*ty);
         }

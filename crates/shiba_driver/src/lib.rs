@@ -1066,6 +1066,8 @@ pub struct Session {
     threads: usize,
     /// Types and definitions by span, when asked for.
     index: Option<Vec<IndexEntry>>,
+    /// With `index`: the integer literals that are `i64` for want of a type.
+    defaulted: Vec<Span>,
     /// Whether the package imports a Python module, which decides the link.
     python: bool,
     /// The C++ shims compiled for an `import cpp`, and the libraries it names.
@@ -1680,6 +1682,7 @@ impl Session {
             growing: FxHashMap::default(),
             threads: thread_count(),
             index: None,
+            defaulted: Vec::new(),
             python: false,
             cpp_objects: Vec::new(),
             cpp_libs: Vec::new(),
@@ -2373,6 +2376,12 @@ impl Session {
     #[must_use]
     pub fn index(&self) -> &[IndexEntry] {
         self.index.as_deref().unwrap_or_default()
+    }
+
+    /// The integer literals that are `i64` for want of a type, with the index on.
+    #[must_use]
+    pub fn defaulted(&self) -> &[Span] {
+        &self.defaulted
     }
 
     /// How many errors the limit suppressed.
@@ -5043,6 +5052,7 @@ impl Session {
             }
             elaborated.extend(checked.bodies);
             raw.extend(checked.index);
+            self.defaulted.extend(checked.defaulted);
         }
         replay(self, None);
         if indexing {
@@ -5743,6 +5753,7 @@ struct Checked {
     /// Closures whose bodies leave their environment to the caller.
     kept: Vec<DefId>,
     index: Vec<index::Raw>,
+    defaulted: Vec<Span>,
     digest: Option<Vec<String>>,
     /// How far its generic calls grow a type ([`shiba_mono::growth`]).
     growth: u32,
@@ -5791,6 +5802,7 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
         bodies: Vec::new(),
         kept: Vec::new(),
         index: Vec::new(),
+        defaulted: Vec::new(),
         digest: None,
         growth: 0,
     };
@@ -5800,6 +5812,7 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
     body_time(0, start);
     if indexing {
         checked.index = index::index_body(ctxt, def, &results);
+        checked.defaulted.clone_from(&results.defaulted);
     }
     // An unresolved name can leave a type unconstrained: not its own error.
     let sink = if poisoned {

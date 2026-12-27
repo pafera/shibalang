@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::process::Command;
 
-use crate::import::{findings, has, import, shibac, tree};
+use crate::import::{every_finding, findings, has, import, shibac, tree};
 
 const MANIFEST: (&str, &str) = (
     "rs/Cargo.toml",
@@ -647,7 +647,7 @@ fn json_reads_and_writes_what_serde_did() {
     assert_eq!(code, 0, "{all}\n{text}");
     let got: Vec<&str> = all.lines().take(wanted.len()).collect();
     assert_eq!(got, wanted, "{text}");
-    has(&findings(&data), "JSON objects keep insertion order");
+    has(&every_finding(&data), "JSON objects keep insertion order");
 }
 
 /// What stands in a `json!` is formatted too, and prints what it did.
@@ -3341,8 +3341,7 @@ fn the_rest_of_a_feature_of_another_member_stays_on() {
 /// beside a type with a `lock` of its own.
 #[test]
 fn a_lock_is_taken_apart_as_in_rust() {
-    let unknown = "if this is of a lock, write `into_inner_result()`";
-    same_but(
+    same(
         r#"
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -3379,8 +3378,6 @@ fn main() {
     println!("{}", Own(Mutex::new(1)).lock().unwrap_or_else(|e| e.into_inner()));
 }
 "#,
-        // What the locks held.
-        &[unknown, unknown],
     );
 }
 
@@ -3460,14 +3457,48 @@ fn main() {
 "#,
         ),
     ]);
-    let (data, _) = import(&dir);
+    let (data, files) = import(&dir);
     let found = findings(&data);
     has(
         &found,
         "src/main.rs:5 a call written as `lock_result` goes past this `lock`",
     );
-    has(&found, "src/main.rs:8 if this is of a lock");
-    has(&found, "src/main.rs:12 if this is of a lock");
+    // The check knows these.
+    let unknown = |found: &&String| found.contains("if this is of a lock");
+    assert_eq!(found.iter().find(unknown), None);
+    let text = &files["src/main.shiba"];
+    let calls = text.matches("m.into_inner_result().unwrap()").count();
+    assert_eq!(calls, 2, "{text}");
+}
+
+/// The check also knows what is no lock, and an `else` runs with the lock held.
+#[test]
+fn what_the_check_knows_of_a_lock_is_not_asked() {
+    same(
+        r#"
+use std::cell::Cell;
+use std::sync::Mutex;
+struct Loud(&'static str);
+impl Drop for Loud { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl Loud { fn get(&self, b: bool) -> Option<i32> { b.then_some(1) } }
+fn loud(name: &'static str) -> Loud { Loud(name) }
+fn held(m: &Mutex<Vec<i32>>) -> bool {
+    if let Some(a) = m.lock().unwrap().pop() { println!("{a}"); m.try_lock().is_err() } else { m.try_lock().is_err() }
+}
+fn main() {
+    for c in [Cell::new(Some(1))] { println!("{:?}", c.into_inner().unwrap()); }
+    for m in [Mutex::new(Some(2))] { println!("{:?}", m.into_inner().unwrap()); }
+    for (a, b) in [(Mutex::new(Some(2)), Mutex::new(Some(3)))] { println!("{:?} {:?}", a.into_inner().unwrap(), b.into_inner().unwrap()); }
+    let m = Mutex::new(vec![1]);
+    println!("{} {}", held(&m), held(&m));
+    for b in [true, false] {
+        let n = if let Some(n) = loud("a").get(b) { println!("then"); n } else { println!("else"); 0 };
+        println!("{n}");
+        if let Some(n) = loud("a").get(!b) { println!("{n}"); } else if let Some(1) = loud("b").get(b) { println!("b"); } else { println!("c"); }
+    }
+}
+"#,
+    );
 }
 
 /// A lock through a module of the project, or an `Err` that is not of a lock, is not known; one
@@ -3485,8 +3516,7 @@ fn a_lock_through_a_module_is_known_or_reported() {
         let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
         (findings(&data), all)
     };
-    let unknown = "if this is of a lock";
-    let (found, _) = run(
+    let (found, all) = run(
         "mod other;
 use other::Mutex;
 fn main() {
@@ -3496,8 +3526,9 @@ fn main() {
 ",
         "pub use std::sync::Mutex;\n",
     );
-    has(&found, &format!("src/main.rs:4 {unknown}"));
-    has(&found, &format!("src/main.rs:5 {unknown}"));
+    // The check knows both.
+    assert_eq!(found, [""; 0]);
+    assert!(all.starts_with("Some(1)\nErr(Some(2))\n"), "{all}");
     let (_, all) = run(
         "use tokio::sync::*;\nmod other;\nfn main() { println!(\"{}\", other::six()); }\n",
         "use super::*;\npub fn six() -> i32 { let m = Mutex::new(6); m.into_inner() }\n",
@@ -3526,7 +3557,7 @@ fn main() {{
             ),
         );
         assert!(all.starts_with("no\nSome(1) 6\n"), "{from}: {all}");
-        assert_eq!(found.len(), usize::from(from == "tokio"), "{found:#?}");
+        assert_eq!(found, [""; 0]);
     }
 }
 
@@ -3793,10 +3824,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 "#,
-        &[
-            "iterate in the order of insertion",
-            "a map or set here has a hasher of its own",
-        ],
+        &["a map or set here has a hasher of its own"],
     );
 }
 

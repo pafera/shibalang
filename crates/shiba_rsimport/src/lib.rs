@@ -49,6 +49,7 @@ mod sources;
 mod spells;
 mod sqlx;
 mod stds;
+mod sums;
 mod tauri;
 mod threads;
 mod tokios;
@@ -63,6 +64,21 @@ use std::path::{Path, PathBuf};
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use builds::{BuildScript, Builder, Built};
+pub use rules::APART;
+
+/// Whether many places have what a finding says, so that a few of them do.
+#[must_use]
+pub fn is_general(text: &str) -> bool {
+    [
+        behaviour::HASHED,
+        behaviour::TEMPORARIES,
+        layout::EXIT,
+        sums::OVERFLOW,
+        sums::SHIFT,
+    ]
+    .contains(&text)
+        || (deps::table().values()).any(|entry| entry.notes.iter().any(|note| note.text == text))
+}
 pub use cargo::Unmapped;
 pub use comments::code_only;
 pub use deps::{table, Changed, Entry};

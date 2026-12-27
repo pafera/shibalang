@@ -10,7 +10,8 @@
 # changed  items also rewritten whose signature differs: every old use is a
 #          type error. The text is for the port.
 # differs  what compiles and behaves differently
-# without  the same, when the crate lacks this feature
+# notes    the same, for code with one of the names or texts in `when`; `without` is a
+#          feature of the crate with which it does not differ
 # package  the bundled package to use
 # stands   the bundled package with the crate's paths, when it is not `rs_<crate>`
 # beside   the bundled package, by the crate's name, for what `items` lacks;
@@ -23,10 +24,17 @@
 to = "std::json"
 plain = ["Map", "map::Map"]
 drop = []
-differs = "JSON: `remove` keeps the rest of an object in order; `1 == 1.0`; `0.1f32` prints `0.1`; NaN is not null; `{:#}` is compact; typed reads accept a field twice and refuse an array for a struct; error texts differ; a `RawValue` holds the value without the spaces it was written with"
-
-[serde_json.without]
-preserve_order = "JSON objects keep insertion order; serde_json sorted their keys"
+notes = [
+    { text = "JSON objects keep insertion order; serde_json sorted their keys", when = ["Value", "Map", "json", "to_value"], without = "preserve_order" },
+    { text = "`remove` on a JSON object keeps the rest in order", when = ["remove"] },
+    { text = "`1` and `1.0` are equal as JSON values", when = ["Value", "Number", "json", "to_value"] },
+    { text = "An `f32` made a JSON value prints `0.1`, not `0.10000000149011612`", when = ["f32"] },
+    { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written", when = ["Value", "Number", "json", "to_value"] },
+    { text = "`{:#}` of a JSON value is compact", when = [":#}"] },
+    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["Deserialize"] },
+    { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"] },
+    { text = "A `RawValue` holds the value without the spaces it was written with", when = ["RawValue"] },
+]
 
 [serde_json.items]
 "Value" = "Value"
@@ -269,9 +277,15 @@ differs = "`plist`: an `Error` does not say where in a binary file; a date befor
 
 [axum]
 differs = "`axum`: HTTP/1 only, a thread for each connection; a request that no reader wants any more stops at its next wait; the texts of JSON and form errors may differ"
+notes = [
+    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["Json"] },
+]
 
 [reqwest]
 differs = "`reqwest`: HTTP/1.1 only; the addresses of a host are tried in turn; the texts of TLS and JSON errors differ; a charset it does not know is an error"
+notes = [
+    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["json"] },
+]
 
 [mockito]
 differs = "`mockito`: HTTP/1 only; a panic while a request is matched does not make later calls panic; a mock without `create` is not logged"

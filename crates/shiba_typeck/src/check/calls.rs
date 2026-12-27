@@ -3,7 +3,7 @@
 use super::{
     bit_method, codes, is_place, os_text_method, parse_template, probe, similar_name, std_fn,
     Checker, ClosureKind, Confidence, DefId, DefKind, Diagnostic, ExprKind, Fix, FloatTy, Folder,
-    GenericArg, GlobalCtxt, HirExpr, HirType, InferCtxt, IntTy, Lit, MethodKind, MethodResolution,
+    GenericArg, GlobalCtxt, HirExpr, HirType, InferCtxt, Lit, MethodKind, MethodResolution,
     Mutability, Piece, ReachFlags, Region, Res, SelectionError, Span, Spec, Substs, Symbol,
     TraitRef, Ty, TyCtxt, TyFlags, TyKind, UintTy, VarKind,
 };
@@ -1169,17 +1169,19 @@ impl Checker<'_, '_> {
             while let TyKind::Ref(_, _, inner) = self.tcx().kind(literal) {
                 literal = self.infcx.resolve(inner);
             }
-            let default = match self.infcx.var_kind_of(literal) {
-                Some(VarKind::Int) if literal == resolved => Some(
+            let kind = self.infcx.var_kind_of(literal);
+            let known = match kind {
+                Some(VarKind::Int) if literal == resolved => {
                     self.literal_receiver(expected, name.name)
-                        .unwrap_or_else(|| self.tcx().int(IntTy::I64)),
-                ),
-                Some(VarKind::Int) => Some(self.tcx().int(IntTy::I64)),
+                }
                 Some(VarKind::Float) => Some(self.tcx().float(FloatTy::F64)),
                 _ => None,
             };
-            if let Some(default) = default {
-                self.infcx.unify(literal, default);
+            if known.is_some() || kind == Some(VarKind::Int) {
+                match known {
+                    Some(known) => self.infcx.unify(literal, known),
+                    None => self.infcx.default_int(literal),
+                };
                 candidates =
                     self.solver()
                         .method_candidates(receiver_ty, name.name, &self.param_env);

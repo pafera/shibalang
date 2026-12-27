@@ -172,6 +172,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R49 | a list or a `const` array with `#[cfg]` before an element is written once for each case; `P if let Q = e` as the guard of a match arm tests `e` first and keeps what it gives; `file!()`, `line!()` and `column!()` become what they are in the Rust file's new place, and `PORT.md` says that `line!()` is the Rust line; a variable called `r#async` becomes `async_`, in format strings too; a value that Rust throws away at a block's end is bound to `_`; an array's length `T::ALL.len()` becomes the number; what inference needs is named: `Cow::<str>::Owned(s)`, `.map(|given| f(given))` for a closure `f`; the payload of a caught panic is a `Panic`; a test gets a snake_case name |
 | R50 | `Path` and `OsStr` are views passed by value: a map's `get(p)` and its like take `&p`, `Path::new` of an `OsStr` becomes a `PathBuf`, which keeps a name that is not UTF-8, `&*path` becomes `.as_path()`, and `.as_ref()` in a list of `&OsStr` or `&Path` names the view; a path's `strip_prefix` gives text, which becomes a `Path` again where the code goes on with a path; `Component::Normal(name)` and `file_name()` hold text |
 | R51 | the bound `AsRef<Path>` of a type parameter, of the `Path` of `std`, is `AsPath`, and `as_ref()` of such a parameter is `as_path()` |
+| R52 | before the 2024 edition, an `if let` with an `else` whose value may hold a lock or a borrow becomes a `match`, which holds it through the `else` as Rust did; one with a comment in its head stays, and so do all in a project with a package of the 2024 edition, whose macros bring its rules along; `PORT.md` has a line |
 
 R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
@@ -226,12 +227,16 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 
 - a future that is stored and awaited later now runs where it is created, unless R26 applies
 - `join!`, `select!`, `spawn` and `timeout`
-- integer overflow panics in release builds too
-- an integer literal with no other type is `i64`, not `i32`
-- a panic exits with 134, not 101, when panics abort
-- temporaries in a tail expression or an `if let` may drop at a different time, depending on the crate's edition
+- integer overflow panics in release builds too, unless `Cargo.toml` says what `overflow-checks` is
+- a shift by the type's width or more does not panic
+- an integer literal with no other type is `i64`, not `i32`: the check says which ones are
+- a panic of a program exits with 134, not 101, unless panics abort in Rust too
+- before the 2024 edition, temporaries in a tail expression drop at a different time; this line stays wherever a drop may have an effect, as the places named are only those that the import finds
+- before the 2024 edition, an `if let` that R52 cannot rewrite lets go of its lock before its `else`
 - a trait method can lose to a shiba method of the same name
-- JSON objects and hash maps keep insertion order
+- hash maps keep insertion order, and `notes` in `deps.toml` says what differs in JSON
+
+A line is written only when the code has something that it can apply to, with the places. Where that is not certain, such as for literals in code with errors, the line stays.
 
 It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 

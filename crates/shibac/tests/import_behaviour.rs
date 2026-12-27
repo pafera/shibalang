@@ -1,7 +1,7 @@
 //! What `shibac import` says may compile and behave differently: a fixture
 //! for each row of docs/design/importer.md §7.
 
-use crate::import::{findings, shibac, tree};
+use crate::import::{every_finding, shibac, tree};
 
 /// The findings of a program in `edition`, as `line text`.
 fn check(edition: &str, deps: &str, text: &str) -> Vec<String> {
@@ -12,7 +12,7 @@ fn check(edition: &str, deps: &str, text: &str) -> Vec<String> {
     let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--no-check", "--json"]);
     assert_eq!(code, 0, "{all}");
     assert!(json["data"]["errors"].is_null(), "{json:#}");
-    findings(&json["data"])
+    every_finding(&json["data"])
 }
 
 /// The lines of `main.rs` a finding with `text` is on.
@@ -77,27 +77,236 @@ fn main() {}
     }
 }
 
-#[test]
-fn what_every_program_is_told_once() {
-    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
-    let dir = tree(&[("rs/Cargo.toml", app), ("rs/src/main.rs", "fn main() {}\n")]);
+/// The section of `PORT.md` that says what to check.
+fn first(edition: &str, more: &str, text: &str) -> String {
+    let manifest =
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{more}");
+    let dir = tree(&[("rs/Cargo.toml", &manifest), ("rs/src/main.rs", text)]);
     let (_, files) = crate::import::import(&dir);
-    for text in [
+    let port = &files["PORT.md"];
+    let start = port.find("## Check these first").expect("the section");
+    let end = port[start + 3..].find("\n## ");
+    port[start..end.map_or(port.len(), |end| start + 3 + end)].to_string()
+}
+
+#[test]
+fn a_macro_of_a_later_edition_keeps_its_if_let() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n"),
+        (
+            "rs/a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "rs/a/src/lib.rs",
+            "#[macro_export]
+macro_rules! first {
+    ($m:expr) => {
+        if let Some(x) = $m.lock().unwrap().pop() { x } else { $m.lock().unwrap().len() }
+    };
+}
+",
+        ),
+        (
+            "rs/b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n
+[dependencies]\na = { path = \"../a\" }\n",
+        ),
+        (
+            "rs/b/src/main.rs",
+            "fn main() {
+    let m = std::sync::Mutex::new(Vec::<usize>::new());
+    let n = a::first!(m);
+    println!(\"{n}\");
+}
+",
+        ),
+    ]);
+    let (_, files) = crate::import::import(&dir);
+    let all: String = files.values().map(String::as_str).collect();
+    assert!(all.contains("if let Some(x) = m.lock()"), "{all}");
+}
+
+#[test]
+fn a_target_may_have_its_own_edition() {
+    let text = "fn main() {
+    let m = std::sync::Mutex::new(Vec::<usize>::new());
+    let n = if let Some(x) = m.lock().unwrap().pop() { x } else { m.lock().unwrap().len() };
+    println!(\"{n}\");
+}
+";
+    let app = |edition: &str, own: &str| {
+        let bin = format!("[[bin]]\nname = \"app\"\npath = \"src/main.rs\"\n{own}");
+        let manifest = format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{bin}"
+        );
+        let dir = tree(&[("rs/Cargo.toml", &manifest), ("rs/src/main.rs", text)]);
+        let (_, files) = crate::import::import(&dir);
+        files
+    };
+    let line = "A temporary value";
+    let files = app("2021", "");
+    assert!(files["src/main.shiba"].contains("match m.lock()"));
+    let files = app("2024", "");
+    assert!(!files["PORT.md"].contains(line), "{}", files["PORT.md"]);
+    for (edition, own) in [("2021", "2024"), ("2024", "2021")] {
+        let files = app(edition, &format!("edition = \"{own}\"\n"));
+        let main = &files["src/main.shiba"];
+        assert!(main.contains("if let Some(x) = m.lock()"), "{main}");
+        assert!(files["PORT.md"].contains(line), "{}", files["PORT.md"]);
+    }
+}
+
+/// Its crate is gone from the project once it was run.
+#[test]
+fn a_derive_of_another_edition_keeps_its_if_let() {
+    let derive = "use proc_macro::TokenStream;
+#[proc_macro_derive(First)]
+pub fn first(_: TokenStream) -> TokenStream {
+    \"impl Q { pub fn first(m: &std::sync::Mutex<Vec<usize>>) -> usize {
+        let n = if let Some(x) = m.lock().unwrap().pop() { x } else { m.lock().unwrap().len() };
+        n
+    } }\".parse().unwrap()
+}
+";
+    for (of_derive, of_app) in [("2024", "2021"), ("2021", "2024")] {
+        let package = |name: &str, edition: &str, more: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{more}")
+        };
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                "[workspace]\nmembers = [\"p\", \"b\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "rs/p/Cargo.toml",
+                &package("p", of_derive, "[lib]\nproc-macro = true\n"),
+            ),
+            ("rs/p/src/lib.rs", derive),
+            (
+                "rs/b/Cargo.toml",
+                &package("b", of_app, "[dependencies]\np = { path = \"../p\" }\n"),
+            ),
+            (
+                "rs/b/src/main.rs",
+                "use p::First;
+#[derive(First)]
+struct Q {}
+fn main() {
+    let m = std::sync::Mutex::new(Vec::new());
+    println!(\"{}\", Q::first(&m));
+}
+",
+            ),
+        ]);
+        let args = ["import", "--no-check", "--run-macros", "rs", "out"];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let read = |file: &str| std::fs::read_to_string(dir.path().join("out").join(file));
+        let main = read("b/src/main.shiba").or_else(|_| read("src/main.shiba"));
+        let main = main.expect("read main.shiba");
+        assert!(main.contains("if let Some(x) = m.lock()"), "{main}");
+        let port = read("PORT.md").expect("read PORT.md");
+        assert!(port.contains("A temporary value"), "{port}");
+    }
+}
+
+#[test]
+fn only_what_cargo_reads_for_all_packages_settles_the_profiles() {
+    let text = "fn main() { let n = std::env::args().count(); println!(\"{}\", n + 1); }\n";
+    let told = |more: &str| first("2021", more, text).contains("Integer overflow panics");
+    let set = "[profile.release]\noverflow-checks = true\n";
+    assert!(!told(set));
+    let other = "[profile.release.package.\"*\"]\noverflow-checks = false\n";
+    assert!(told(&format!("{set}{other}")));
+
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"
+[profile.dev]\npanic = \"abort\"\n[profile.release]\npanic = \"abort\"\noverflow-checks = true\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", manifest),
+        (
+            "rs/.cargo/config.toml",
+            "[profile.release]\npanic = \"unwind\"\n",
+        ),
+        ("rs/src/main.rs", text),
+    ]);
+    let (_, files) = crate::import::import(&dir);
+    let port = &files["PORT.md"];
+    for line in [
+        "Integer overflow panics",
+        "exit code 134",
+        "the profiles here are not read",
+    ] {
+        assert!(port.contains(line), "{port}");
+    }
+}
+
+#[test]
+fn what_is_true_of_all_code_is_told_with_its_places() {
+    const LINES: [&str; 6] = [
         "Integer overflow panics",
         "is `i64`, not `i32`",
         "A shift by the type's width",
         "exit code 134, not 101",
-        "dropped as in Rust's 2024 edition",
+        "in the order of insertion",
+        "A temporary value",
+    ];
+    let of = |port: &str| LINES.map(|line| port.contains(line));
+    let port = first("2021", "", "fn main() {}\n");
+    assert_eq!(
+        of(&port),
+        [false, false, false, true, false, false],
+        "{port}"
+    );
+    assert!(port.contains("not 101: `src/main.shiba:1`"), "{port}");
+
+    let text = "use std::collections::HashMap;
+struct D;
+impl Drop for D {
+    fn drop(&mut self) {}
+}
+impl D {
+    fn get(&self) -> &u8 { &1 }
+}
+fn made() -> D { D }
+fn temporary() -> u8 {
+    let a = D;
+    *made().get()
+}
+fn main() {
+    let a = 1;
+    let n = std::env::args().count();
+    let b = n + 1;
+    println!(\"{a} {b} {}\", 1u64 << n);
+    let c: i64 = 7;
+    let m: HashMap<i64, u8> = HashMap::new();
+    println!(\"{c} {} {}\", m.len(), temporary());
+}
+";
+    let port = first("2021", "", text);
+    assert_eq!(of(&port), [true; 6], "{port}");
+    for place in [
+        "`[profile.release]`: `src/main.shiba:27`\n",
+        "is positive: `src/main.shiba:25`\n",
     ] {
-        assert_eq!(files["PORT.md"].matches(text).count(), 1, "{text}");
+        assert!(port.contains(place), "{place}: {port}");
     }
-    let app = format!("{app}edition = \"2024\"\n");
-    let dir = tree(&[
-        ("rs/Cargo.toml", app.as_str()),
-        ("rs/src/main.rs", "fn main() {}\n"),
-    ]);
-    let (_, files) = crate::import::import(&dir);
-    assert!(!files["PORT.md"].contains("2024 edition"));
+    let more = "[profile.release]\noverflow-checks = false\npanic = \"abort\"\n\
+                [profile.dev]\npanic = \"abort\"\n";
+    let port = first("2024", more, text);
+    assert_eq!(of(&port), [false, true, true, false, true, false], "{port}");
+}
+
+/// Code with an error may have more of them.
+#[test]
+fn what_the_check_cannot_see_is_told_without_a_place() {
+    for text in [
+        "fn main() { missing(); }\n",
+        "#[cfg(windows)]\nfn f() { let a = 1; }\nfn main() {}\n",
+    ] {
+        let port = first("2021", "", text);
+        assert!(port.contains("`1 << 31` is positive\n"), "{port}");
+    }
 }
 
 #[test]
@@ -124,12 +333,18 @@ fn head(m: &Mutex<Vec<i64>>) {
     if let Some(x) = m.lock().unwrap().first() {
         println!(\"{x}\");
     }
+    if let Some(x) = /* c */ m.lock().unwrap().first() {
+        println!(\"{x}\");
+    } else {
+        println!(\"none\");
+    }
 }
 fn main() {}
 ";
     let old = check("2021", "", text);
     assert_eq!(lines(&old, "the value a block ends with"), [4], "{old:#?}");
-    assert_eq!(lines(&old, "before the `else`"), [15], "{old:#?}");
+    // The first is a `match` now.
+    assert_eq!(lines(&old, "before the `else`"), [23], "{old:#?}");
     let new = check("2024", "", text);
     assert_eq!(
         lines(&new, "the value a block ends with"),
@@ -182,12 +397,13 @@ fn main() {
 ";
     let found = check("2021", "serde_json = \"1\"\n", text);
     let count = |found: &[String], text: &str| found.iter().filter(|f| f.contains(text)).count();
-    assert_eq!(
-        count(&found, "iterate in the order of insertion"),
-        1,
-        "{found:#?}"
-    );
-    assert_eq!(count(&found, "JSON: `remove` keeps"), 1, "{found:#?}");
+    let order = "iterate in the order of insertion";
+    assert_eq!(lines(&found, order), [3, 4], "{found:#?}");
+    assert_eq!(lines(&found, "are equal as JSON"), [3], "{found:#?}");
+    assert_eq!(lines(&found, "made of NaN"), [3], "{found:#?}");
+    for text in ["`remove` on a JSON", "`f32`", "is compact", "RawValue"] {
+        assert_eq!(count(&found, text), 0, "{found:#?}");
+    }
     assert_eq!(
         count(&found, "JSON objects keep insertion order"),
         1,
@@ -300,7 +516,10 @@ impl Store {
         ("rs/src/store.rs", store),
     ]);
     let guessed = |json: &serde_json::Value| {
-        lines(&findings(&json["data"]), "if this is the project's `async`")
+        lines(
+            &every_finding(&json["data"]),
+            "if this is the project's `async`",
+        )
     };
     let (code, json, all) = shibac(dir.path(), &["import", "rs", "raw", "--no-check", "--json"]);
     assert_eq!(code, 0, "{all}");

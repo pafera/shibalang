@@ -120,8 +120,26 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
 }
 
 /// The `[profile.*]` tables of a library, for its own tests: Cargo's always unwind.
-pub const LIBRARY_PROFILES: &str =
-    "\n[profile.debug]\npanic = \"unwind\"\n\n[profile.release]\npanic = \"unwind\"\n";
+pub fn library_profiles(cargo: &Table) -> String {
+    let mut text = String::new();
+    for (cargo_name, name) in [("dev", "debug"), ("release", "release")] {
+        let _ = writeln!(text, "\n[profile.{name}]");
+        let table = cargo.get(cargo_name);
+        if let Some(Value::Boolean(on)) = table.and_then(|table| table.get("overflow-checks")) {
+            let _ = writeln!(text, "overflow-checks = {on}");
+        }
+        text.push_str("panic = \"unwind\"\n");
+    }
+    text
+}
+
+/// Whether `[profile.<name>]` says what `key` is, for all packages.
+pub fn is_set(cargo: &Table, name: &str, key: &str) -> bool {
+    let table = cargo.get(name);
+    let packages = table.and_then(|table| table.get("package")?.as_table());
+    table.is_some_and(|table| table.get(key).is_some())
+        && !packages.is_some_and(|all| all.values().any(|own| own.get(key).is_some()))
+}
 
 /// The `[profile.*]` tables of a program. Cargo unwinds unless told not to and
 /// shiba aborts, so `panic` is always written.
@@ -160,6 +178,7 @@ pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
                 ("lto", Value::String(kind)) if ["thin", "fat", "off"].contains(&kind.as_str()) => {
                     format!("lto = {}", quoted(kind))
                 }
+                ("overflow-checks", Value::Boolean(on)) => format!("overflow-checks = {on}"),
                 ("strip", Value::Boolean(on)) => format!("strip = {on}"),
                 ("strip", Value::String(kind))
                     if ["none", "debuginfo", "symbols"].contains(&kind.as_str()) =>

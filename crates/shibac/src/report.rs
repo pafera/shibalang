@@ -67,6 +67,8 @@ pub struct Report {
     pub digests: Vec<shiba_driver::BodyDigest>,
     /// Each name and where it is defined, when the check was asked for them.
     pub names: Vec<(Span, Span)>,
+    /// With them, the integer literals that are `i64` for want of a type.
+    pub defaulted: Vec<Span>,
     /// The diagnostics dropped as accepted spellings and idioms.
     pub accepted: usize,
     /// How many of those are `W0008` idioms, and how many of those
@@ -101,6 +103,7 @@ impl Report {
             lead: String::new(),
             digests: Vec::new(),
             names: Vec::new(),
+            defaulted: Vec::new(),
             accepted: 0,
             accepted_idioms: 0,
             accepted_fixable: 0,

@@ -64,7 +64,17 @@ pub fn import(dir: &TempDir) -> (Value, BTreeMap<String, String>) {
     (json["data"].clone(), files)
 }
 
+/// Without those that say what is true of much code.
 pub fn findings(data: &Value) -> Vec<String> {
+    let mut found = every_finding(data);
+    found.retain(|found| {
+        let text = found.split_once(' ').map_or("", |(_, text)| text);
+        !shiba_rsimport::is_general(text)
+    });
+    found
+}
+
+pub fn every_finding(data: &Value) -> Vec<String> {
     data["findings"]
         .as_array()
         .expect("findings")
