@@ -787,12 +787,14 @@ impl Checker<'_, '_> {
             .all(|reference| object_violation(self.ctxt, reference.trait_, &bound).is_none())
     }
 
-    /// Whether `concrete` implements every trait of a trait object.
-    pub(super) fn unsizes_to(&self, concrete: Ty, bounds: &[TraitRef]) -> bool {
+    /// Whether `concrete` implements every trait of a trait object. A search without an end is
+    /// an error at the end of the body.
+    fn unsizes_to(&mut self, concrete: Ty, bounds: &[TraitRef], span: Span) -> bool {
         if bounds.is_empty() {
             return false;
         }
-        bounds.iter().all(|reference| {
+        let mut endless = Vec::new();
+        let holds = bounds.iter().all(|reference| {
             let obligation = TraitRef {
                 trait_: reference.trait_,
                 self_ty: concrete,
@@ -809,10 +811,26 @@ impl Checker<'_, '_> {
                 Ok(ImplSource::Impl(id, substs)) => {
                     solver.params_are_sized(id, &substs, &self.param_env)
                 }
-                // Ambiguous or overflowing: undecided here, as before.
-                Ok(_) | Err(_) => true,
+                Err(SelectionError::Overflow) => {
+                    endless.push(reference);
+                    true
+                }
+                // Ambiguous: undecided here.
+                Ok(_) | Err(SelectionError::Ambiguous) => true,
             }
-        })
+        });
+        if holds {
+            for reference in endless {
+                // One with an associated type is asked for already.
+                let asked = self.obligations.iter().any(|(bound, at, ..)| {
+                    *at == span && bound.trait_ == reference.trait_ && bound.self_ty == concrete
+                });
+                if !asked {
+                    self.push_dyn_bound(concrete, reference, span);
+                }
+            }
+        }
+        holds
     }
 
     /// Whether `concrete` may be coerced to a `dyn` of `bounds`, recording the
@@ -946,7 +964,7 @@ impl Checker<'_, '_> {
                 self.emit(codes::E0744, span, message);
                 return false;
             }
-            return self.unsizes_to(concrete, bounds);
+            return self.unsizes_to(concrete, bounds, span);
         }
         // The other bounds decide now; the auto traits wait for the end of the
         // body, where the closure's captures are known.
@@ -954,7 +972,7 @@ impl Checker<'_, '_> {
             .iter()
             .cloned()
             .partition(|reference| self.is_auto_trait(reference.trait_));
-        if !others.is_empty() && !self.unsizes_to(concrete, &others) {
+        if !others.is_empty() && !self.unsizes_to(concrete, &others, span) {
             return false;
         }
         for reference in &autos {

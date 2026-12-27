@@ -1685,7 +1685,7 @@ impl Checker<'_, '_> {
             // A trait that is not met binds nothing: that is the error to report.
             let missing = matches!(
                 self.solver().select(&obligation, &self.param_env),
-                Err(SelectionError::NotImplemented)
+                Err(SelectionError::NotImplemented | SelectionError::Overflow)
             );
             if !missing {
                 if let Some(message) = self.binding_mismatch(&obligation, &bindings) {
@@ -1710,11 +1710,7 @@ impl Checker<'_, '_> {
             let message = match self.solver().select(&obligation, &self.param_env) {
                 Ok(_) | Err(SelectionError::Ambiguous) => continue,
                 Err(SelectionError::Overflow) => {
-                    let message = format!(
-                        "`{}: {}` needs itself",
-                        self.show(obligation.self_ty),
-                        obligation.display(tcx)
-                    );
+                    let message = crate::solve::endless_bound(self.ctxt, &obligation);
                     self.emit(codes::E0723, span, message);
                     continue;
                 }
