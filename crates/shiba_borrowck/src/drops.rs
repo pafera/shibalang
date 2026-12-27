@@ -231,8 +231,9 @@ fn needs_drop_in(
         }
         // A type parameter may need a drop once monomorphized, and the glue of
         // a concrete instantiation that does not is empty; so may an
-        // associated type (`Option<I::Item>`) or an `impl Trait`.
-        TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) => true,
+        // associated type (`Option<I::Item>`) or an `impl Trait`. One that is `Copy` never does.
+        TyKind::Projection { .. } | TyKind::Opaque(..) => !shiba_typeck::is_copy(ctxt, ty),
+        TyKind::Param(..) => true,
         _ => false,
     }
 }
@@ -341,6 +342,8 @@ fn parts_in(ctxt: &GlobalCtxt<'_>, whole: Ty, depth: usize) -> Vec<Ty> {
                     }
                 }
             }
+            // What is `Copy` has no drop, whatever it is.
+            TyKind::Projection { .. } | TyKind::Opaque(..) if shiba_typeck::is_copy(ctxt, ty) => {}
             // The regions it names are those that what it stands for may borrow for.
             TyKind::Projection { .. } => {
                 let infcx = shiba_typeck::InferCtxt::new(tcx);
