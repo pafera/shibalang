@@ -2,6 +2,7 @@
 //! (docs/design/importer.md §8, behaviour fixtures).
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::process::Command;
 
 use crate::import::{every_finding, findings, has, import, shibac, tree};
@@ -3346,6 +3347,215 @@ fn a_missing_crate_behind_an_optional_member() {
     let found = findings(&data);
     has(&found, "the default feature `quick` is off");
     assert!(!found.iter().any(|one| one.contains("`calm`")), "{found:?}");
+}
+
+/// What `cargo` and shiba print for the program of `dir`, with each of `features`.
+fn as_cargo(rust: &Path, out: &Path, features: &[&[&str]]) {
+    for more in features {
+        let said = Command::new("cargo")
+            .current_dir(rust)
+            .args(["run", "--quiet", "--offline"])
+            .args(*more)
+            .output()
+            .expect("run cargo");
+        assert!(said.status.success(), "{more:?}: {said:?}");
+        let mut args = vec!["run"];
+        args.extend(*more);
+        let (code, _, all) = shibac(out, &args);
+        assert_eq!(code, 0, "{more:?}: {all}");
+        let said = String::from_utf8_lossy(&said.stdout);
+        assert!(all.starts_with(&*said), "{more:?}\n{said}\n{all}");
+    }
+}
+
+/// `serde` stands in for itself in a build with no network.
+const SERDE: [(&str, &str); 4] = [
+    (
+        "rs/serde/Cargo.toml",
+        "[package]\nname = \"serde\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[features]\n\
+         derive = []\n[dependencies]\nserde_derive = { path = \"../serde_derive\" }\n",
+    ),
+    (
+        "rs/serde/src/lib.rs",
+        "pub use serde_derive::{Deserialize, Serialize};\n",
+    ),
+    (
+        "rs/serde_derive/Cargo.toml",
+        "[package]\nname = \"serde_derive\"\nversion = \"1.0.0\"\nedition = \"2021\"\n[lib]\n\
+         proc-macro = true\n",
+    ),
+    (
+        "rs/serde_derive/src/lib.rs",
+        "use proc_macro::TokenStream;\n\
+         #[proc_macro_derive(Serialize, attributes(serde))]\n\
+         pub fn serialize(_: TokenStream) -> TokenStream { TokenStream::new() }\n\
+         #[proc_macro_derive(Deserialize, attributes(serde))]\n\
+         pub fn deserialize(_: TokenStream) -> TokenStream { TokenStream::new() }\n",
+    ),
+];
+
+/// `cfg_attr` on items: the derives of `serde` that need no condition have none, and
+/// everything else is there for each case.
+#[test]
+fn an_item_with_a_cfg_attr_is_written_for_each_case() {
+    let main = r#"use std::fmt::Debug;
+
+/// A row.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", deny_unknown_fields))]
+pub struct Row {
+    pub row_id: u32,
+    #[cfg_attr(feature = "serde", serde(rename = "n", default))]
+    pub name: Option<String>,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(tag = "t"))]
+pub enum Kind { Small, #[cfg_attr(feature = "serde", serde(rename = "L"))] Large { size: u64 } }
+
+// Its impl is there only with the feature.
+pub struct Hand(u8);
+
+/// Not simple: a part has the traits only with the feature.
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Outer {
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub hand: Later,
+    pub n: u8,
+}
+
+pub struct Later(pub u8);
+impl Default for Later { fn default() -> Later { Later(9) } }
+
+#[cfg_attr(feature = "ord", derive(PartialEq, PartialOrd))]
+#[cfg_attr(not(feature = "loud"), derive(Debug))]
+pub struct Level(pub u8);
+
+#[cfg(feature = "loud")]
+impl Debug for Level {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("LEVEL") }
+}
+
+#[cfg_attr(feature = "loud", derive(Default))]
+pub struct Volume { pub at: u8 }
+
+impl Volume {
+    #[cfg_attr(feature = "loud", must_use, inline)]
+    pub fn at(&self) -> u8 { self.at }
+}
+
+#[cfg(feature = "ord")]
+fn less(a: &Level, b: &Level) -> bool { a < b }
+#[cfg(not(feature = "ord"))]
+fn less(a: &Level, b: &Level) -> bool { a.0 > b.0 }
+
+#[cfg(feature = "loud")]
+fn volume() -> Volume { Volume::default() }
+#[cfg(not(feature = "loud"))]
+fn volume() -> Volume { Volume { at: 3 } }
+
+fn main() {
+    let row = Row { row_id: 1, name: None, kind: Kind::Large { size: 2 } };
+    println!("{:?} {}", row, row == row.clone());
+    println!("{:?} {}", Level(1), less(&Level(1), &Level(2)));
+    let outer = Outer { hand: Later::default(), n: 4 };
+    println!("{} {} {}", volume().at(), outer.hand.0, outer.n);
+    println!("{}", Hand(5).0);
+}
+"#;
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [dependencies]\nserde = { path = \"../serde\", optional = true }\n\
+                    [features]\nord = []\nloud = []\n";
+    let mut files = vec![
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"serde\", \"serde_derive\"]\nresolver = \"2\"\n",
+        ),
+        ("rs/app/Cargo.toml", manifest),
+        ("rs/app/src/main.rs", main),
+    ];
+    files.extend(SERDE);
+    let rust = tree(&files);
+    // The importer knows `serde` as the crate that it is.
+    let real = manifest.replace("path = \"../serde\"", "version = \"1\"");
+    let dir = tree(&[("rs/Cargo.toml", &real), ("rs/src/main.rs", main)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let code = &files["src/main.shiba"];
+    assert!(!code.contains("cfg_attr"), "{code}");
+    // Once, without the condition.
+    assert_eq!(code.matches("pub struct Row").count(), 1, "{code}");
+    assert_eq!(code.matches("pub enum Kind").count(), 1, "{code}");
+    assert_eq!(code.matches("pub struct Outer").count(), 2, "{code}");
+    assert_eq!(code.matches("pub struct Level").count(), 4, "{code}");
+    let found = findings(&data);
+    has(&found, "the `serde` derives of 2 types are always there");
+    has(
+        &found,
+        "items with a `cfg_attr` are written once for each case",
+    );
+    let features: [&[&str]; 5] = [
+        &[],
+        &["--features", "serde"],
+        &["--features", "ord"],
+        &["--features", "loud"],
+        &["--features", "serde,ord,loud"],
+    ];
+    as_cargo(
+        &rust.path().join("rs/app"),
+        &dir.path().join("out"),
+        &features,
+    );
+}
+
+/// JSON of such types, with the feature that has it.
+#[test]
+fn conditional_serde_types_write_and_read_json() {
+    let main = r#"#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug)]
+struct Row { #[cfg_attr(feature = "json", serde(rename = "n"))] name: String, all: Vec<Part> }
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug)]
+struct Part { at: u8 }
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+struct Pair(u8, u8);
+
+#[cfg(feature = "json")]
+fn show(row: &Row) {
+    let text = serde_json::to_string(row).unwrap();
+    let back: Row = serde_json::from_str(&text).unwrap();
+    println!("{text} {back:?} {}", serde_json::to_string(&Pair(1, 2)).unwrap());
+}
+#[cfg(not(feature = "json"))]
+fn show(row: &Row) { println!("{row:?} {}", Pair(1, 2).0); }
+
+fn main() { show(&Row { name: "a".to_string(), all: vec![Part { at: 7 }] }); }
+"#;
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             serde = { version = \"1\", features = [\"derive\"], optional = true }\n\
+             serde_json = { version = \"1\", optional = true }\n\
+             [features]\njson = [\"dep:serde\", \"dep:serde_json\"]\n",
+        ),
+        ("rs/src/main.rs", main),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let out = dir.path().join("out");
+    let (code, _, all) = shibac(&out, &["run"]);
+    assert_eq!(code, 0, "{all}\n{}", files["src/main.shiba"]);
+    let off = "Row { name: \"a\", all: [Part { at: 7 }] } 1\n";
+    assert!(all.starts_with(off), "{all}");
+    let (code, _, all) = shibac(&out, &["run", "--features", "json"]);
+    assert_eq!(code, 0, "{all}\n{}", files["src/main.shiba"]);
+    // What cargo prints with the real crates.
+    let on =
+        "{\"n\":\"a\",\"all\":[{\"at\":7}]} Row { name: \"a\", all: [Part { at: 7 }] } [1,2]\n";
+    assert!(all.starts_with(on), "{all}");
 }
 
 /// A dependency that is optional in one table and not in another.
