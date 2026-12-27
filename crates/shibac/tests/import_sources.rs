@@ -1204,3 +1204,255 @@ fn a_long_table_is_judged_by_its_rows() {
         assert_eq!(*row, short[at % 4], "row {at}");
     }
 }
+
+/// `cfg!` in a function picks a value, not where it ends.
+#[test]
+fn a_function_that_asks_for_the_system_is_followed() {
+    let source = r#"use std::path::PathBuf;
+fn src() -> PathBuf {
+    let _ = if cfg!(windows) { "b" } else { "a" };
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+#[test]
+fn reads() {
+    assert!(src().join("lib.rs").exists());
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", MANIFEST), ("rs/src/lib.rs", source)]);
+    let (_, files) = import(&dir);
+    let text = &files["src/lib.shiba"];
+    assert!(text.contains("\"lib.shiba\""), "{text}");
+}
+
+const PATHS: &str = r#"use std::path::{Path, PathBuf};
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+pub fn src() -> PathBuf {
+    root().join("src")
+}
+"#;
+
+/// What a program reads of its own source by a way that is less direct: the new name, or a line
+/// in `PORT.md`.
+#[test]
+fn a_program_that_reads_its_source_in_other_ways() {
+    let main = r#"mod one;
+mod paths;
+use paths::root;
+use std::path::Path;
+
+fn here() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+fn numbered() -> bool {
+    let mut all = true;
+    for (_, (dir, name)) in [("src", "one.rs"), ("src", "paths.rs")].iter().enumerate() {
+        all &= Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(name).exists();
+    }
+    all
+}
+fn mapped() -> bool {
+    ["none.rs", "one.rs"].iter().map(|n| here().join(n)).any(|p| p.exists())
+}
+fn other_file() -> bool {
+    paths::src().join("one.rs").exists()
+}
+fn assigned(first: &Path) -> bool {
+    let (mut dir, mut name) = (first.to_path_buf(), "one.rs");
+    let old = dir.join(name).exists();
+    (dir, name) = (here(), "paths.rs");
+    old | dir.join(name).exists()
+}
+fn built(name: &str) -> bool {
+    root().join("src").join(format!("{name}.rs")).exists()
+}
+fn ended(name: &str) -> bool {
+    root().join("src").join(name).with_extension("rs").exists()
+}
+fn split() -> bool {
+    let parts = "src/one.rs,src/paths.rs".split(',');
+    parts.map(|part| root().join(part)).all(|part| part.exists())
+}
+fn main() {
+    println!("{}", numbered());
+    println!("{} {} {}", mapped(), other_file(), assigned(Path::new("/none")));
+    println!("{} {} {}", built("one"), ended("one"), split());
+    println!("{}", "other.rs".len());
+    println!("one.rs {}", if built("two") { "one.rs" } else { "paths.rs" });
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/one.rs", "pub fn one() -> i32 { 1 }\n"),
+        ("rs/src/paths.rs", PATHS),
+    ]);
+    let (data, files) = import(&dir);
+    let found = findings(&data);
+    let text = &files["src/main.shiba"];
+    let new = "(\"src\", \"one.shiba\"), (\"src\", \"paths.shiba\")";
+    assert!(text.contains(new), "{text}");
+    for line in [17, 20, 23, 25, 29, 35] {
+        has(
+            &found,
+            &format!("src/main.rs:{line} a string names a Rust file"),
+        );
+    }
+    has(&found, "src/main.rs:32 looks for files that end in `rs`");
+    // What is only printed.
+    for line in [42, 43] {
+        let one = format!("src/main.rs:{line} ");
+        assert!(
+            !found.iter().any(|found| found.starts_with(&one)),
+            "{found:?}"
+        );
+    }
+    let (_, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(all.starts_with("true\n"), "{all}");
+}
+
+/// A name below a directory of the user is left, whatever gives the directory.
+#[test]
+fn names_below_a_directory_that_may_be_another_stay() {
+    let main = r#"mod env;
+mod one;
+use std::path::{Path, PathBuf};
+
+const FILES: [&str; 2] = ["one.rs", "main.rs"];
+
+fn early(out: &Path, fresh: bool) -> usize {
+    let all = ["one.rs"].iter().map(|n| {
+        if fresh {
+            return out.join(n);
+        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src").join(n)
+    });
+    all.filter(|p| p.exists()).count()
+}
+fn picked(wanted: &str) -> bool {
+    FILES.iter().any(|n| *n == wanted && env::temp_dir().join(n).exists())
+}
+fn data() -> PathBuf {
+    #[cfg(any(unix, windows))]
+    {
+        std::env::temp_dir()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+    }
+}
+fn main() {
+    let _ = (early(Path::new("/none"), true), picked("one.rs"));
+    println!("{}", data().join("one.rs").exists());
+    println!("{}", std::env::temp_dir().join("one.rs").exists());
+}
+"#;
+    let other = r#"pub fn temp_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/one.rs", "pub fn one() -> i32 { 1 }\n"),
+        ("rs/src/env.rs", other),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    assert!(!text.contains(".shiba\""), "{text}");
+    let found = findings(&data);
+    for line in [5, 8, 30, 31] {
+        has(
+            &found,
+            &format!("src/main.rs:{line} a string names a Rust file"),
+        );
+    }
+}
+
+/// A directory in one file and a name in another, and an extension on a line of its own.
+#[test]
+fn names_apart_from_their_directory_are_listed_once() {
+    let main = r#"mod io;
+mod one;
+fn main() {
+    println!("{}", io::there("one.rs"));
+    let ends = std::path::Path::new("one.txt")
+        .extension()
+        .and_then(|one| one.to_str())
+        == Some("rs");
+    println!("{ends}");
+}
+"#;
+    let io = "pub fn there(name: &str) -> bool {\n    std::path::Path::new(\"src\").join(name).exists()\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/one.rs", "pub fn one() -> i32 { 1 }\n"),
+        ("rs/src/io.rs", io),
+    ]);
+    let found = findings(&import(&dir).0);
+    has(&found, "src/main.rs:4 a string names a Rust file");
+    let ends = found.iter().filter(|one| one.contains("end in `rs`"));
+    assert_eq!(ends.count(), 1, "{found:?}");
+}
+
+/// The directory may be in the string with the hole.
+#[test]
+fn a_directory_before_a_hole_counts() {
+    for (string, told) in [
+        ("src/{name}.rs", true),
+        ("./src/{name}.rs", true),
+        ("src/{name}.txt", false),
+        ("{name}.rs", false),
+        ("other/{name}.rs", false),
+    ] {
+        let main = format!(
+            "mod one;\nfn main() {{\n    let name = \"one\";\n    let path = format!(\"{string}\");\n    println!(\"{{}}\", std::path::Path::new(&path).exists());\n    println!(\"{{}}\", \"rs\");\n}}\n"
+        );
+        let dir = tree(&[
+            ("rs/Cargo.toml", MANIFEST),
+            ("rs/src/main.rs", &main),
+            ("rs/src/one.rs", "pub fn one() -> i32 { 1 }\n"),
+        ]);
+        let found = findings(&import(&dir).0);
+        let left: Vec<_> = found
+            .iter()
+            .filter(|one| one.contains("Rust file") || one.contains("end in `rs`"))
+            .collect();
+        assert_eq!(left.len(), usize::from(told), "{string}: {found:?}");
+        assert!(left.iter().all(|one| one.starts_with("src/main.rs:4 ")));
+    }
+}
+
+/// A program that never asks where its source is has such names as data.
+#[test]
+fn names_of_files_that_are_data_are_not_listed() {
+    let main = r#"mod one;
+fn kind(name: &str) -> &'static str {
+    match name {
+        "one.rs" | "main.rs" => "ours",
+        _ if name.ends_with(".md") => "text",
+        _ => "other",
+    }
+}
+fn main() {
+    let name = std::env::args().nth(1).unwrap_or("main.rs".to_string());
+    println!("{} {}", kind(&name), format!("{name}.rs"));
+    println!("{}", one::one());
+}
+"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", MANIFEST),
+        ("rs/src/main.rs", main),
+        ("rs/src/one.rs", "pub fn one() -> i32 { 1 }\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert!(files["src/main.shiba"].contains("\"one.rs\" | \"main.rs\""));
+    let found = findings(&data);
+    let listed = found
+        .iter()
+        .find(|one| one.contains("Rust file") || one.contains("end in `rs`"));
+    assert_eq!(listed, None, "{found:?}");
+}
