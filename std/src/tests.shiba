@@ -6862,6 +6862,20 @@ fn pty_console_output(master: &mut std::process::Pty, limit: i32) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// The next that a Windows console has to say; empty at its end, or after `limit` ms of
+/// silence.
+#[cfg(target_os = "windows")]
+fn pty_console_some(master: &mut std::process::Pty, limit: i32) -> String {
+    let mut buffer = vec![0u8; 4096]
+    if unsafe {
+        shiba_rt_poll_read(master.fd(), limit)
+    } <= 0 {
+        return ""
+    }
+    let count = master.read(buffer.as_mut_slice()).unwrap_or(0)
+    String::from_utf8_lossy(buffer.slice(0, count)).to_string()
+}
+
 /// Run `body` on a thread and wait at most `seconds` for it: a pty test that
 /// hangs must fail rather than hang the suite. A panic inside `body` is
 /// re-raised here, so the test fails with its own message.
@@ -6883,7 +6897,7 @@ fn pty_within<F>(seconds: u64, body: F) where F: FnOnce() + Send + std::marker::
         Err(why) => {
             // A panic in `body` ends the thread and drops the sender, which is
             // what the receiver reports: re-raise it rather than call it a hang.
-            if worker.is_finished() {
+            if why == std::sync::mpsc::RecvTimeoutError::Disconnected {
                 if let Err(inner) = worker.join() {
                     std::panic::resume_unwind(inner)
                 }
@@ -6963,12 +6977,13 @@ fn conpty_reader_gets_eof_after_the_child_exits() {
 #[test]
 fn conpty_wait_reports_the_exit_code() {
     pty_within(
-        30,
+        60,
         fn() {
             let mut pty = std::process::Command::new("powershell.exe").arg("-NoProfile").arg(
                 "-Command",
             ).arg("Write-Output hi; exit 3").spawn_pty(24, 80).unwrap()
-            let output = pty_console_output(&mut pty.master, 5000)
+            // The end comes with the exit: a busy machine takes seconds to start this.
+            let output = pty_console_output(&mut pty.master, 40_000)
             let status = pty.wait().unwrap()
             assert_eq(status.code(), Some(3))
             let text = pty_strip_vt(&output)
@@ -7024,22 +7039,24 @@ fn conpty_write_reaches_the_shell() {
 #[test]
 fn conpty_resize_sets_the_console_size() {
     pty_within(
-        40,
+        60,
         fn() {
+            // A resize before the console's client is attached is lost, so the
+            // child says when it is there, and waits for the new size.
+            let script = "'ready'; $ui = $Host.UI.RawUI; for ($i = 0; $i -lt 100 -and $ui.WindowSize.Width -eq 80; $i++) { Start-Sleep -Milliseconds 100 }; \"width $($ui.WindowSize.Width)\""
             let mut pty = std::process::Command::new("powershell.exe").arg("-NoProfile").arg(
                 "-Command",
-            ).arg("Start-Sleep -Milliseconds 2500; $Host.UI.RawUI.WindowSize.Width").spawn_pty(
-                24,
-                80,
-            ).unwrap()
-            // Twice, with a pause: the console's client (conhost) takes a moment
-            // to attach, and a resize before it does is lost.
+            ).arg(script).spawn_pty(24, 80).unwrap()
+            let mut output = String::new()
+            while !pty_strip_vt(&output).contains("ready") {
+                let more = pty_console_some(&mut pty.master, 40_000)
+                assert(more != "", &format("no `ready`: {output:?}"))
+                output += &more
+            }
             pty.master.resize(40, 100).unwrap()
-            std::thread::sleep(Duration::from_millis(400))
-            pty.master.resize(40, 100).unwrap()
-            let output = pty_console_output(&mut pty.master, 8000)
+            output += &pty_console_output(&mut pty.master, 40_000)
             let text = pty_strip_vt(&output)
-            assert(text.contains("100"), &format("the width: {text:?}"))
+            assert(text.contains("width 100"), &format("the width: {text:?}"))
             let _ = pty.child.kill()
             let _ = pty.wait().unwrap()
         },
@@ -8779,7 +8796,12 @@ fn components_and_borrowed_paths_join() {
     }
     assert_eq(whole, PathBuf::from("/a/b c"))
     assert_eq(whole.to_path_buf(), whole)
-    assert_eq(format("{:?} {}", whole.display(), whole.display()), "\"/a/b c\" /a/b c")
+    let text = if cfg(target_os = "windows") {
+        "\"\\\\a\\\\b c\" \\a\\b c"
+    } else {
+        "\"/a/b c\" /a/b c"
+    }
+    assert_eq(format("{:?} {}", whole.display(), whole.display()), text)
     let ends = [Path::new("x"), Path::new("b c")]
     assert(ends.iter().any(fn(end) { whole.ends_with(end) }))
 }
