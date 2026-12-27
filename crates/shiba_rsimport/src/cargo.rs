@@ -45,9 +45,10 @@ pub struct CargoPackage {
     /// Its build script.
     pub script: Option<PathBuf>,
     pub deps: Vec<Dep>,
+    /// As Cargo reads them, so with those that optional dependencies are.
     pub features: BTreeMap<String, Vec<String>>,
-    /// The optional dependencies each feature turns on itself.
-    pub needs: BTreeMap<String, BTreeSet<String>>,
+    /// The latter, which the manifest does not name.
+    pub implicit: BTreeSet<String>,
     /// What is left of `default`, if some of it was turned off.
     pub defaults: Option<Vec<String>>,
 }
@@ -58,6 +59,78 @@ pub struct Target {
     pub name: String,
     /// Relative to the source root.
     pub path: PathBuf,
+    /// Its `required-features`.
+    pub requires: Vec<String>,
+}
+
+/// One entry of a feature's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn<'a> {
+    Feature(&'a str),
+    /// `dep:name`.
+    Dep(&'a str),
+    /// `dep/feature` and `dep?/feature`.
+    In {
+        dep: &'a str,
+        feature: &'a str,
+        weak: bool,
+    },
+}
+
+impl Turn<'_> {
+    pub fn of(text: &str) -> Turn<'_> {
+        match text.split_once('/') {
+            Some((dep, feature)) => Turn::In {
+                dep: dep.trim_end_matches('?'),
+                feature,
+                weak: dep.ends_with('?'),
+            },
+            None => (text.strip_prefix("dep:")).map_or(Turn::Feature(text), Turn::Dep),
+        }
+    }
+}
+
+impl CargoPackage {
+    /// The optional dependency that a list calls `name`.
+    pub fn optional(&self, name: &str) -> Option<&Dep> {
+        let mut deps = self.deps.iter();
+        deps.find(|dep| dep.optional && dep.name() == name)
+    }
+
+    /// The features that the entries `on` turn on in the package, and the optional
+    /// dependencies.
+    pub fn turned_on(&self, on: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
+        let (mut features, mut deps) = (BTreeSet::new(), BTreeSet::new());
+        let mut queue: Vec<&str> = on.iter().map(String::as_str).collect();
+        while let Some(entry) = queue.pop() {
+            let feature = match Turn::of(entry) {
+                Turn::Feature(name) => name,
+                Turn::Dep(dep) => {
+                    deps.insert(dep.to_string());
+                    continue;
+                }
+                Turn::In { dep, weak, .. } => {
+                    if weak || self.optional(dep).is_none() {
+                        continue;
+                    }
+                    deps.insert(dep.to_string());
+                    // And the feature of its name.
+                    dep
+                }
+            };
+            if let Some(more) = self.features.get(feature) {
+                if features.insert(feature.to_string()) {
+                    queue.extend(more.iter().map(String::as_str));
+                }
+            }
+        }
+        (features, deps)
+    }
+
+    /// What is on by default.
+    pub fn defaults_on(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        self.turned_on(&["default".to_string()])
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -581,7 +654,7 @@ impl Reader<'_> {
         let text = |key: &str| self.field(package, key, &place);
         let lib = self.library(dir, &name, &table, findings);
         let bins = self.programs(dir, &name, &table);
-        let (deps, (features, needs)) = self.dependencies(dir, &table, &place, findings)?;
+        let (deps, features, implicit) = self.dependencies(dir, &table, &place, findings)?;
 
         for key in ["default-run", "links"] {
             if package.contains_key(key) {
@@ -635,7 +708,7 @@ impl Reader<'_> {
             script,
             deps,
             features,
-            needs,
+            implicit,
             defaults: None,
             name,
         })
@@ -678,6 +751,7 @@ impl Reader<'_> {
         Some(Target {
             name: of("name").map_or_else(|| name.replace('-', "_"), str::to_string),
             path,
+            requires: Vec::new(),
         })
     }
 
@@ -697,6 +771,7 @@ impl Reader<'_> {
                 Target {
                     name: name.to_string(),
                     path: main,
+                    requires: Vec::new(),
                 },
             );
         }
@@ -715,6 +790,7 @@ impl Reader<'_> {
             found.push(Target {
                 name: bin_name.to_string(),
                 path,
+                requires: strings(bin.get("required-features")),
             });
         }
         if auto {
@@ -756,6 +832,7 @@ impl Reader<'_> {
             found.push(Target {
                 name: name.to_string(),
                 path,
+                requires: strings(entry.get("required-features")),
             });
         }
         found
@@ -771,12 +848,14 @@ impl Reader<'_> {
                     return Some(Target {
                         name: stem.to_string(),
                         path,
+                        requires: Vec::new(),
                     });
                 }
                 let main = path.join("main.rs");
                 self.source.join(&main).is_file().then_some(Target {
                     name: entry,
                     path: main,
+                    requires: Vec::new(),
                 })
             })
             .collect()
@@ -808,14 +887,13 @@ impl Reader<'_> {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     fn dependencies(
         &self,
         dir: &Path,
         table: &Table,
         place: &str,
         findings: &mut Vec<Finding>,
-    ) -> Result<(Vec<Dep>, (Features, Needs)), String> {
+    ) -> Result<(Vec<Dep>, Features, BTreeSet<String>), String> {
         let mut deps = Vec::new();
         let mut tables = vec![(None, table)];
         if let Some(targets) = table.get("target").and_then(Value::as_table) {
@@ -846,8 +924,8 @@ impl Reader<'_> {
                 findings.push(note(dir, format!("build dependency `{key}` was left out")));
             }
         }
-        let features = features(dir, table, &deps, findings);
-        Ok((deps, features))
+        let (features, implicit) = features(dir, table, &deps, findings);
+        Ok((deps, features, implicit))
     }
 
     fn dependency(
@@ -960,17 +1038,15 @@ fn listed<'a>(table: &'a Table, kind: &str) -> impl Iterator<Item = &'a Table> {
 }
 
 type Features = BTreeMap<String, Vec<String>>;
-type Needs = BTreeMap<String, BTreeSet<String>>;
 
-/// `[features]` without the entries that turn on a dependency, plus the feature each
-/// optional dependency is. A `dep/feature` stays, for a dependency in the project.
+/// `[features]`, plus the feature that each optional dependency is, and the names of those.
 fn features(
     dir: &Path,
     table: &Table,
     deps: &[Dep],
     findings: &mut Vec<Finding>,
-) -> (Features, Needs) {
-    let mut features: BTreeMap<String, Vec<String>> = table
+) -> (Features, BTreeSet<String>) {
+    let mut features: Features = table
         .get("features")
         .and_then(Value::as_table)
         .into_iter()
@@ -983,48 +1059,23 @@ fn features(
         .flatten()
         .filter_map(|on| on.strip_prefix("dep:").map(str::to_string))
         .collect();
-    for dep in deps.iter().filter(|dep| dep.optional) {
-        let key = dep.name();
-        findings.push(note(
-            dir,
-            format!("`{key}` is optional in Cargo and always on here"),
-        ));
-        if !explicit.contains(key) {
-            features.entry(key.to_string()).or_default();
+    let mut implicit = BTreeSet::new();
+    for name in deps.iter().filter(|dep| dep.optional).map(Dep::name) {
+        if !explicit.contains(name) && !features.contains_key(name) {
+            implicit.insert(name.to_string());
         }
     }
-    let needs = (features.iter())
-        .map(|(name, on)| {
-            let on = on.iter().map(|on| match on.split_once('/') {
-                Some((dep, _)) => dep,
-                None => on.strip_prefix("dep:").unwrap_or_default(),
-            });
-            let own = Some(name.as_str()).filter(|name| !explicit.contains(*name));
-            let named: BTreeSet<&str> = on.chain(own).collect();
-            let deps = deps.iter().filter(|dep| dep.optional);
-            let all = deps.map(Dep::name).filter(|dep| named.contains(dep));
-            (name.clone(), all.map(str::to_string).collect())
-        })
-        .collect();
+    let own = |name: &String| (name.clone(), vec![format!("dep:{name}")]);
+    features.extend(implicit.iter().map(own));
     let known: BTreeSet<String> = features.keys().cloned().collect();
     for (name, on) in &mut features {
-        // `dep/feature` turns on the feature `dep` too, if that is one.
-        let more: Vec<String> = (on.iter())
-            .filter_map(|other| Some(other.split_once('/')?.0.to_string()))
-            .filter(|dep| known.contains(dep) && !on.contains(dep) && dep != name)
-            .filter(|dep| deps.iter().any(|other| other.optional && other.key == *dep))
-            .collect();
-        on.extend(more);
         on.retain(|other| {
-            if other.contains('/') {
-                return true;
-            }
-            // It is always there.
-            if (other.strip_prefix("dep:")).is_some_and(|dep| deps.iter().any(|it| it.key == dep)) {
-                return false;
-            }
             // An optional build dependency is a feature in Cargo; it is left out here.
-            let keep = known.contains(other);
+            let keep = match Turn::of(other) {
+                Turn::Feature(other) => known.contains(other),
+                Turn::Dep(dep) => deps.iter().any(|it| it.name() == dep),
+                Turn::In { .. } => true,
+            };
             if !keep {
                 findings.push(note(
                     dir,
@@ -1034,7 +1085,7 @@ fn features(
             keep
         });
     }
-    (features, needs)
+    (features, implicit)
 }
 
 #[cfg(test)]

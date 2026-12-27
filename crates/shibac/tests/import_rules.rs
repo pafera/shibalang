@@ -3180,6 +3180,287 @@ cold = []
     }
 }
 
+/// Optional dependencies stay optional: a member, a crate with a bundled package, one with
+/// none, a program and a test that need one. What Cargo gives for the same runs.
+#[test]
+fn optional_dependencies_stay_features() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let app = format!(
+        r#"[package]
+name = "app"
+{head}[dependencies]
+tool = {{ path = "../tool", optional = true }}
+net-lib = {{ path = "../net-lib", optional = true }}
+hex = {{ version = "0.4", optional = true }}
+nobody-has-this = {{ version = "1", optional = true }}
+[features]
+default = ["hexes"]
+hexes = ["dep:hex"]
+loud = ["tool/loud"]
+soft = ["tool?/loud"]
+model = ["dep:nobody-has-this", "tool"]
+[[bin]]
+name = "cli"
+required-features = ["tool"]
+[[test]]
+name = "gated"
+required-features = ["net-lib"]
+"#
+    );
+    let tool = format!("[package]\nname = \"tool\"\n{head}[features]\nloud = []\n");
+    let net = format!("[package]\nname = \"net-lib\"\n{head}");
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"tool\", \"net-lib\"]\nresolver = \"2\"\n",
+        ),
+        ("rs/tool/Cargo.toml", &tool),
+        (
+            "rs/tool/src/lib.rs",
+            "pub fn say() -> &'static str { if cfg!(feature = \"loud\") { \"LOUD\" } else { \"tool\" } }\n",
+        ),
+        ("rs/net-lib/Cargo.toml", &net),
+        ("rs/net-lib/src/lib.rs", "pub fn port() -> u16 { 80 }\n"),
+        ("rs/app/Cargo.toml", &app),
+        (
+            "rs/app/src/lib.rs",
+            r#"#[cfg(feature = "model")]
+pub fn model() -> String { nobody_has_this::find() }
+pub fn all() -> String {
+    let mut out = String::new();
+    #[cfg(feature = "hexes")]
+    out.push_str(&hex::encode([1u8, 255]));
+    #[cfg(feature = "tool")]
+    out.push_str(tool::say());
+    #[cfg(feature = "net-lib")]
+    { out.push_str(&net_lib::port().to_string()); }
+    out
+}
+"#,
+        ),
+        (
+            "rs/app/src/main.rs",
+            "fn main() { println!(\"[{}] {}\", app::all(), cfg!(feature = \"soft\")); }\n",
+        ),
+        (
+            "rs/app/src/bin/cli.rs",
+            "fn main() { println!(\"cli {} {}\", tool::say(), app::all()); }\n",
+        ),
+        (
+            "rs/app/tests/gated.rs",
+            "#[test]\nfn port() { assert_eq!(net_lib::port(), 80); }\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let manifest = &files["app/shiba.toml"];
+    for line in [
+        "tool = { path = \"../tool\", optional = true }",
+        "net_lib = { path = \"../net-lib\", optional = true }",
+        "package = \"rs_hex\", optional = true }",
+        "\"default\" = [\"hexes\"]",
+        "\"hexes\" = [\"dep:hex\"]",
+        "\"loud\" = [\"tool/loud\"]",
+        "\"soft\" = [\"tool?/loud\"]",
+        "\"model\" = [\"tool\"]",
+        "\"net-lib\" = [\"dep:net_lib\"]",
+    ] {
+        assert!(manifest.contains(line), "no `{line}` in {manifest}");
+    }
+    // The package manager gives `tool` its feature.
+    assert!(!manifest.contains("\"tool\" = ["), "{manifest}");
+    let port = &files["PORT.md"];
+    assert!(!port.contains("always on"), "{port}");
+    has(
+        &findings(&data),
+        "the program `cli` needs the feature `tool`, which is on by default in its package here",
+    );
+    let out = dir.path().join("out");
+    for (args, wanted) in [
+        (&["run"][..], "[01ff] false\n"),
+        (&["run", "--features", "tool"], "[01fftool] false\n"),
+        (&["run", "--features", "loud"], "[01ffLOUD] false\n"),
+        (&["run", "--features", "soft"], "[01ff] true\n"),
+        (&["run", "--features", "soft,tool"], "[01ffLOUD] true\n"),
+        (&["run", "--features", "net-lib"], "[01ff80] false\n"),
+        (&["run", "--no-default-features"], "[] false\n"),
+    ] {
+        let (code, _, all) = shibac(&out.join("app-bin"), args);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(wanted), "{args:?}: {all}");
+    }
+    let (code, _, all) = shibac(&out.join("app-bin-cli"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("cli tool 01fftool\n"), "{all}");
+    // Cargo leaves the test out without its feature.
+    for (args, wanted) in [
+        (&["test"][..], "0 passed"),
+        (&["test", "--features", "net-lib"], "1 passed"),
+    ] {
+        let (code, _, all) = shibac(&out.join("app"), args);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.contains(wanted), "{all}");
+    }
+    let (code, _, all) = shibac(&out.join("app"), &["check", "--features", "model"]);
+    assert_eq!(code, 1, "{all}");
+    assert!(all.contains("cannot find `nobody_has_this`"), "{all}");
+}
+
+/// A default feature is off if a dependency it turns on asks for a feature that needs a
+/// missing crate, but not for a `?` feature of one that is off.
+#[test]
+fn a_missing_crate_behind_an_optional_member() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let app = format!(
+        "[package]\nname = \"app\"\n{head}[dependencies]\n\
+         b = {{ path = \"../b\", optional = true, features = [\"fast\"] }}\n\
+         c = {{ path = \"../b\", package = \"b\", optional = true }}\n\
+         [features]\ndefault = [\"quick\", \"calm\"]\nquick = [\"dep:b\"]\n\
+         calm = [\"c?/fast\"]\n"
+    );
+    let b = format!(
+        "[package]\nname = \"b\"\n{head}[features]\nfast = [\"dep:nobody-has-this\"]\n\
+         [dependencies]\nnobody-has-this = {{ version = \"1\", optional = true }}\n"
+    );
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"b\"]\n",
+        ),
+        ("rs/app/Cargo.toml", &app),
+        (
+            "rs/app/src/main.rs",
+            "fn main() { println!(\"{} {}\", cfg!(feature = \"quick\"), cfg!(feature = \"calm\")); }\n",
+        ),
+        ("rs/b/Cargo.toml", &b),
+        (
+            "rs/b/src/lib.rs",
+            "#[cfg(feature = \"fast\")]\npub fn f() { nobody_has_this::f(); }\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let (code, _, all) = shibac(&dir.path().join("out/app"), &["run"]);
+    assert_eq!(code, 0, "{all}\n{}", files["app/shiba.toml"]);
+    assert!(all.starts_with("false true\n"), "{all}");
+    let found = findings(&data);
+    has(&found, "the default feature `quick` is off");
+    assert!(!found.iter().any(|one| one.contains("`calm`")), "{found:?}");
+}
+
+/// A dependency that is optional in one table and not in another.
+#[test]
+fn an_optional_dependency_with_another_entry() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let app = format!(
+        "[package]\nname = \"app\"\n{head}[dependencies]\n\
+         b = {{ path = \"../b\", optional = true }}\n\
+         hex = {{ version = \"0.4\", optional = true }}\n\
+         [target.'cfg(unix)'.dependencies]\nlow = {{ path = \"../low\", optional = true }}\n\
+         [target.'cfg(not(unix))'.dependencies]\nlow = {{ path = \"../low\" }}\n\
+         [dev-dependencies]\nb = {{ path = \"../b\", features = [\"loud\"] }}\nhex = \"0.4\"\n"
+    );
+    let b = format!("[package]\nname = \"b\"\n{head}[features]\nloud = []\n");
+    let c = format!("[package]\nname = \"low\"\n{head}");
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"b\", \"low\"]\n",
+        ),
+        ("rs/app/Cargo.toml", &app),
+        (
+            "rs/app/src/lib.rs",
+            "#[cfg(feature = \"hex\")]\npub fn text() -> String { hex::encode([1u8]) }\n\
+             #[cfg(feature = \"b\")]\npub fn b() -> bool { b::on() }\n\
+             pub fn is_b() -> bool { cfg!(feature = \"b\") }\n\
+             #[test]\nfn there() { assert!(b::on()); assert!(!is_b()); \
+             assert_eq!(hex::encode([2u8]), \"02\"); }\n",
+        ),
+        ("rs/b/Cargo.toml", &b),
+        (
+            "rs/b/src/lib.rs",
+            "pub fn on() -> bool { cfg!(feature = \"loud\") }\n",
+        ),
+        ("rs/low/Cargo.toml", &c),
+        ("rs/low/src/lib.rs", "pub fn c() {}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let manifest = &files["app/shiba.toml"];
+    for line in [
+        "\nb = { path = \"../b\", optional = true }",
+        "\nb = { path = \"../b\", features = [\"loud\"] }",
+        "\nlow = { path = \"../low\" }",
+    ] {
+        assert!(manifest.contains(line), "no `{line}` in {manifest}");
+    }
+    assert_eq!(manifest.matches("\nhex = ").count(), 2, "{manifest}");
+    assert_eq!(manifest.matches("optional = true").count(), 2, "{manifest}");
+    let found = findings(&data);
+    for name in ["b", "hex"] {
+        has(
+            &found,
+            &format!("the optional dependency `{name}` is always on: it is a dev-dependency too"),
+        );
+    }
+    has(
+        &found,
+        "the optional dependency `low` is always on: another entry of `Cargo.toml` for it is not",
+    );
+    for more in [&["test"][..], &["check", "--features", "b,low,hex"]] {
+        let (code, _, all) = shibac(&dir.path().join("out/app"), more);
+        assert_eq!(code, 0, "{more:?}: {all}\n{manifest}");
+    }
+}
+
+/// `required-features` with a dependency's feature, and a `dep:` in `default` of a crate
+/// that has no shiba package.
+#[test]
+fn required_and_default_features_of_a_dependency() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let app = format!(
+        "[package]\nname = \"app\"\n{head}[dependencies]\n\
+         nett = {{ path = \"../nett\", optional = true }}\n\
+         nobody = {{ version = \"1\", optional = true }}\n\
+         [features]\ndefault = [\"dep:nobody\", \"x\"]\nx = []\nquick = [\"nett/fast\"]\n\
+         [[test]]\nname = \"listed\"\nrequired-features = [\"nett/fast\"]\n\
+         [[test]]\nname = \"alone\"\nrequired-features = [\"nett/slow\"]\n"
+    );
+    let nett = format!("[package]\nname = \"nett\"\n{head}[features]\nfast = []\nslow = []\n");
+    let test = "#[test]\nfn there() { nett::go(); }\n";
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"nett\"]\n",
+        ),
+        ("rs/app/Cargo.toml", &app),
+        (
+            "rs/app/src/lib.rs",
+            "#[test]\nfn x() { assert!(cfg!(feature = \"x\")); }\n",
+        ),
+        ("rs/app/tests/listed.rs", test),
+        ("rs/app/tests/alone.rs", test),
+        ("rs/nett/Cargo.toml", &nett),
+        ("rs/nett/src/lib.rs", "pub fn go() {}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let listed = &files["app/src/listed_tests.shiba"];
+    assert!(listed.contains("feature = \"quick\""), "{listed}");
+    let found = findings(&data);
+    has(&found, "the test `alone` needs `nett/slow`");
+    has(&found, "`default` no longer turns on `dep:nobody`");
+    for (more, wanted) in [
+        (&["test"][..], "1 passed"),
+        (&["test", "--features", "nett"], "2 passed"),
+        (&["test", "--features", "quick"], "3 passed"),
+    ] {
+        let (code, _, all) = shibac(&dir.path().join("out/app"), more);
+        assert_eq!(code, 0, "{more:?}: {all}");
+        assert!(all.contains(wanted), "{more:?}: {all}");
+    }
+}
+
 /// Fields of a struct value under several conditions, two of them opposite.
 #[test]
 fn fields_under_more_than_one_condition() {

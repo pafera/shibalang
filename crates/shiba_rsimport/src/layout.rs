@@ -11,7 +11,7 @@ use shiba_diag::progress;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
-use crate::cargo::{CargoPackage, Dep, Project, Target, Unmapped};
+use crate::cargo::{CargoPackage, Dep, Project, Target, Turn, Unmapped};
 use crate::consts::{Items, Outcome};
 use crate::edits::Edits;
 use crate::manifest::{self, DepOut, ManifestOut};
@@ -652,6 +652,9 @@ fn convert<'env>(
             let dep = (package.deps.iter())
                 .find(|dep| dep.package == bindings::CRATE && self::head(dep) == head);
             let cargo = dep.map_or_else(|| head.clone(), |dep| dep.key.clone());
+            let mut same = (package.deps.iter())
+                .filter(|dep| dep.package == bindings::CRATE && self::head(dep) == head);
+            let optional = dep.is_some() && same.all(|dep| dep.optional);
             summary
                 .provided
                 .insert(bindings::CRATE.to_string(), name.clone());
@@ -661,6 +664,7 @@ fn convert<'env>(
                 key: head,
                 features: Vec::new(),
                 defaults: true,
+                optional,
                 dev: false,
                 cargo: Some(cargo),
                 stands: false,
@@ -668,7 +672,16 @@ fn convert<'env>(
             });
         }
         files.differences(package, &summary);
-        let features = features(package, &deps, files.findings);
+        // What its programs need is on in their package.
+        let needed: Vec<(&str, &String)> = (package.bins.iter())
+            .filter(|bin| !plan.library && plan.modules.iter().any(|it| it.module.rust == bin.path))
+            .flat_map(|bin| bin.requires.iter().map(|on| (bin.name.as_str(), on)))
+            .collect();
+        for text in always(package, &deps) {
+            let manifest = package.dir.join("Cargo.toml");
+            (files.findings).push(Finding::new(Kind::Manifest, &manifest, 0, text));
+        }
+        let features = features(package, &deps, &needed, files.findings);
         let text = manifest::write(&ManifestOut {
             name: &plan.name,
             version: &package.version,
@@ -1175,6 +1188,7 @@ impl Layout<'_> {
             beside: Vec::new(),
             apart: Vec::new(),
         };
+        let on = package.defaults_on().0;
         for bin in &package.bins {
             if !self.source.join(&bin.path).is_file() || !paths::inside(self.source, &bin.path) {
                 self.findings.push(Finding::new(
@@ -1192,7 +1206,11 @@ impl Layout<'_> {
                 children: PathBuf::new(),
             };
             let alone = tree::walk(self.source, &root, &mut Vec::new()).len() == 1;
-            if bin.name == package.name || (!alone && parts.primary.is_none()) {
+            // Its package has other features on by default than that of the others.
+            let more = package.bins.len() > 1 && !bin.requires.iter().all(|name| on.contains(name));
+            if more {
+                parts.apart.push(bin.clone());
+            } else if bin.name == package.name || (!alone && parts.primary.is_none()) {
                 if let Some(other) = parts.primary.replace(bin.clone()) {
                     parts.apart.push(other);
                 }
@@ -1509,6 +1527,7 @@ impl Layout<'_> {
             }
             let link = DepOut {
                 defaults: dep.defaults,
+                optional: dep.optional,
                 cargo: Some(dep.key.clone()),
                 known: target.features.keys().cloned().collect(),
                 ..self.link(at, to, &name, known, dep.dev)
@@ -1559,6 +1578,7 @@ impl Layout<'_> {
                     path: paths::reference(&from, &real),
                     features,
                     defaults: dep.defaults,
+                    optional: dep.optional,
                     dev: dep.dev,
                     cargo: Some(dep.key.clone()),
                     stands: false,
@@ -1586,6 +1606,7 @@ impl Layout<'_> {
             key,
             features,
             defaults: true,
+            optional: false,
             dev,
             cargo: None,
             stands: false,
@@ -1603,12 +1624,20 @@ fn mount(name: &str) -> String {
     key
 }
 
-/// Add `link` to `deps`, or to the one of its key.
+/// Add `link` to `deps`, or to the one of its key. A dev-dependency beside an optional
+/// one is its own entry.
 fn put(deps: &mut Vec<DepOut>, link: DepOut) {
-    let Some(other) = deps.iter_mut().find(|other| other.key == link.key) else {
+    let is_same = |other: &&mut DepOut| {
+        let normal = if other.dev { &link } else { &**other };
+        other.key == link.key && (other.dev == link.dev || !normal.optional)
+    };
+    let Some(other) = deps.iter_mut().find(is_same) else {
         return deps.push(link);
     };
+    other.dev &= link.dev;
     other.defaults |= link.defaults;
+    // One that is always there wins.
+    other.optional &= link.optional;
     for feature in link.features {
         if !other.features.contains(&feature) {
             other.features.push(feature);
@@ -1616,42 +1645,120 @@ fn put(deps: &mut Vec<DepOut>, link: DepOut) {
     }
 }
 
-/// `[features]`, with each `dep/feature` under the name the dependency has here. A
-/// program beside its package's library passes its features on.
+/// Say which optional dependencies of `package` are always there in `deps`.
+fn always(package: &CargoPackage, deps: &[DepOut]) -> Vec<String> {
+    let mut said = Vec::new();
+    for dep in package.deps.iter().filter(|dep| dep.optional) {
+        let mut here = deps.iter().filter(|to| to.cargo.as_ref() == Some(&dep.key));
+        let Some(to) = here.find(|to| !to.optional) else {
+            continue;
+        };
+        let why = if to.dev {
+            "it is a dev-dependency too, which shiba has in every build, with the features that asks for"
+        } else {
+            "another entry of `Cargo.toml` for it is not optional, and shiba has one entry for all systems"
+        };
+        let text = format!(
+            "the optional dependency `{}` is always on: {why}",
+            dep.name()
+        );
+        if !said.contains(&text) {
+            said.push(text);
+        }
+    }
+    said
+}
+
+/// `[features]`, with each dependency under the name it has here. A program beside its
+/// package's library passes its features on, and has those that it is `needed` with, by
+/// default. A dependency that is not here, or always, needs no feature.
 fn features(
     package: &CargoPackage,
     deps: &[DepOut],
+    needed: &[(&str, &String)],
     findings: &mut Vec<Finding>,
 ) -> Vec<(String, Vec<String>)> {
-    let own = deps.iter().find(|dep| dep.cargo.is_none());
-    let is_bindings = |key: &str| {
-        let mut all = package.deps.iter();
-        all.any(|dep| dep.key == key && dep.package == bindings::CRATE)
+    let manifest = package.dir.join("Cargo.toml");
+    let mut find = |text: String| {
+        let found = Finding::new(Kind::Manifest, &manifest, 0, text);
+        if !findings.contains(&found) {
+            findings.push(found);
+        }
     };
+    let own = deps.iter().find(|dep| dep.cargo.is_none());
+    // An entry's name for a dependency is its key in Cargo.toml.
+    let named = |name: &str| package.deps.iter().find(|dep| dep.name() == name);
+    let to = |name: &str| {
+        let key = named(name).map_or(name, |dep| &dep.key);
+        let all = deps.iter().filter(|to| to.cargo.as_deref() == Some(key));
+        all.min_by_key(|to| !to.optional)
+    };
+    let is_bindings = |name: &str| {
+        let mut all = package.deps.iter();
+        all.any(|dep| dep.name() == name && dep.package == bindings::CRATE)
+    };
+    let mut lists = package.features.clone();
+    let on = package.defaults_on().0;
+    for (program, feature) in needed {
+        if on.contains(*feature) {
+            continue;
+        }
+        let list = lists.entry("default".to_string()).or_default();
+        if !list.contains(feature) {
+            list.push((*feature).clone());
+        }
+        find(format!(
+            "the program `{program}` needs the feature `{feature}`, which is on by default in its \
+             package here"
+        ));
+    }
     let mut out = Vec::new();
-    for (name, on) in &package.features {
-        let mut new = Vec::new();
+    for (name, on) in &lists {
+        let mut new: Vec<String> = Vec::new();
         for other in on {
-            let Some((dep, feature)) = other.split_once('/') else {
-                new.push(other.clone());
-                continue;
+            let (dep, feature, weak) = match Turn::of(other) {
+                Turn::Feature(_) => {
+                    new.push(other.clone());
+                    continue;
+                }
+                Turn::Dep(dep) => {
+                    let to = to(dep).filter(|to| to.optional);
+                    new.extend(to.map(|to| format!("dep:{}", to.key)));
+                    continue;
+                }
+                Turn::In { dep, feature, weak } => (dep, feature, weak),
             };
-            let dep = dep.trim_end_matches('?');
-            let to = (deps.iter()).find(|to| to.cargo.as_deref() == Some(dep));
-            if let Some(to) = to.filter(|to| to.known.contains(feature)) {
-                new.push(format!("{}/{feature}", to.key));
+            let to = to(dep);
+            let is_optional = to.is_some_and(|to| to.optional);
+            let has = to.is_some_and(|to| to.known.contains(feature));
+            if let Some(to) = to.filter(|_| has) {
+                let mark = if weak && is_optional { "?" } else { "" };
+                new.push(format!("{}{mark}/{feature}", to.key));
             // A crate that a package stands in for has all it has, and of
             // `windows-sys` there is what is used.
             } else if to.is_none_or(|to| !to.stands) && !is_bindings(dep) {
-                let text = format!("feature `{name}` no longer turns on `{other}`");
-                let found = Finding::new(Kind::Manifest, &package.dir.join("Cargo.toml"), 0, text);
-                if !findings.contains(&found) {
-                    findings.push(found);
-                }
+                find(format!("feature `{name}` no longer turns on `{other}`"));
+            }
+            // It turns on the dependency too, and the feature of its name.
+            if weak || package.optional(dep).is_none() {
+                continue;
+            }
+            let is_feature = package.features.contains_key(dep);
+            if is_feature && !(has && is_optional && to.is_some_and(|to| to.key == dep)) {
+                new.push(dep.to_string());
+            } else if let Some(to) = to.filter(|_| is_optional && !has) {
+                new.push(format!("dep:{}", to.key));
             }
         }
+        let own = own.filter(|own| own.known.contains(name));
         new.extend(own.map(|own| format!("{}/{name}", own.key)));
-        out.push((name.clone(), new));
+        let mut seen = BTreeSet::new();
+        new.retain(|on| on != name && seen.insert(on.clone()));
+        // The package manager knows it by itself.
+        let is_same = package.implicit.contains(name) && new == [format!("dep:{name}")];
+        if !is_same {
+            out.push((name.clone(), new));
+        }
     }
     out
 }
@@ -1765,38 +1872,36 @@ fn stand_ins(
         };
         let known = offered(&dir);
         // By the name the code uses.
-        let mut deps: BTreeMap<String, DepOut> = BTreeMap::new();
+        let mut deps = Vec::new();
         for dep in (package.deps.iter()).filter(|dep| dep.is_crate() && dep.package == *name) {
             let key = head(dep);
             let key = crates.renamed.get(&key).cloned().unwrap_or(key);
             if !mounts(&key) {
                 continue;
             }
-            let out = deps.entry(key.clone()).or_insert_with(|| DepOut {
+            let order = "preserve_order";
+            let ordered = crates.ordered && name.starts_with("tauri") && known.contains(order);
+            let mut features: Vec<String> = ordered.then(|| order.to_string()).into_iter().collect();
+            for feature in dep.features.iter().filter(|one| known.contains(*one)) {
+                if !features.contains(feature) {
+                    features.push(feature.clone());
+                }
+            }
+            let link = DepOut {
                 key,
                 package: Some(own.clone()),
                 path: dir.to_string_lossy().into_owned(),
-                features: Vec::new(),
-                defaults: false,
-                dev: true,
+                features,
+                defaults: dep.defaults,
+                optional: dep.optional,
+                dev: dep.dev,
                 cargo: Some(dep.key.clone()),
                 stands: true,
                 known: known.clone(),
-            });
-            let order = "preserve_order";
-            if crates.ordered && name.starts_with("tauri") && known.contains(order) {
-                out.features = vec![order.to_string()];
-            }
-            // Dev only if every entry is.
-            out.dev &= dep.dev;
-            out.defaults |= dep.defaults;
-            for feature in dep.features.iter().filter(|one| known.contains(*one)) {
-                if !out.features.contains(feature) {
-                    out.features.push(feature.clone());
-                }
-            }
+            };
+            put(&mut deps, link);
         }
-        for dep in deps.into_values() {
+        for dep in deps {
             found.push((name.clone(), own.clone(), dep));
         }
     }
