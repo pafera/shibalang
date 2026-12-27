@@ -1,0 +1,189 @@
+//! stdout:
+//! number 7
+//! text a
+//! text b
+//! 1
+//! item
+//! 3 4
+//! 1
+//! 2
+//! 3
+//! 4
+//! 5
+//! 2
+//! none 5 4s4 s4!
+//! 6
+// What an impl for callable types may be called with, as written and through another impl.
+trait Call<A> {
+    fn call_with(&self, a: A)
+}
+
+impl<F> Call<u64> for F where F: Fn(u64) {
+    fn call_with(&self, a: u64) {
+        self(a)
+    }
+}
+
+impl<F> Call<String> for F where F: Fn(String) {
+    fn call_with(&self, a: String) {
+        self(a)
+    }
+}
+
+trait Pass<A> {
+    fn pass(&self, a: A)
+}
+
+impl<F, A> Pass<A> for F where F: Call<A> {
+    fn pass(&self, a: A) {
+        self.call_with(a)
+    }
+}
+
+// The lifetimes of a reference are not compared here.
+trait Look<A> {
+    fn look(&self, a: A)
+}
+
+impl<F, A> Look<A> for F where F: Fn(&A) {
+    fn look(&self, a: A) {
+        self(&a)
+    }
+}
+
+trait Measure {
+    fn measure(&self) -> usize
+}
+
+impl<F> Measure for F where F: Fn(&'static str) -> usize {
+    fn measure(&self) -> usize {
+        self("abc")
+    }
+}
+
+trait Any<A> {
+    fn any(&self, a: A)
+}
+
+impl<F, A> Any<A> for F where F: Fn(A) {
+    fn any(&self, a: A) {
+        self(a)
+    }
+}
+
+trait Trim {
+    fn trim_with(&self) -> usize
+}
+
+impl<F> Trim for F where F: Fn(fn(&str) -> &str) -> usize {
+    fn trim_with(&self) -> usize {
+        self(str::trim)
+    }
+}
+
+trait FromCode {
+    fn from_code(code: u8) -> Self
+}
+
+impl FromCode for u8 {
+    fn from_code(code: u8) -> u8 {
+        code
+    }
+}
+
+impl FromCode for String {
+    fn from_code(code: u8) -> String {
+        format("s{code}")
+    }
+}
+
+trait Handler<A> {
+    fn handle(&self, code: u8) -> String
+}
+
+impl<F, R> Handler<()> for F where F: Fn() -> R, R: Display {
+    fn handle(&self, _code: u8) -> String {
+        self().to_string()
+    }
+}
+
+impl<F, R, A> Handler<(A,)> for F where F: Fn(A) -> R, R: Display, A: FromCode {
+    fn handle(&self, code: u8) -> String {
+        self(A::from_code(code)).to_string()
+    }
+}
+
+impl<F, R, A, B> Handler<(A, B)> for F where F: Fn(A, B) -> R, R: Display, A: FromCode,
+    B: FromCode {
+    fn handle(&self, code: u8) -> String {
+        self(A::from_code(code), B::from_code(code)).to_string()
+    }
+}
+
+fn show(s: String) {
+    println("text {s}")
+}
+
+fn show_ref(s: &String) {
+    println("{s}")
+}
+
+fn length(s: &str) -> usize {
+    s.len()
+}
+
+fn trimmed(f: fn(&str) -> &str) -> usize {
+    f(" ab ").len()
+}
+
+fn everywhere<F>(f: F) where F: Fn(u8) {
+    let shared = &f
+    shared.any(1)
+    f.any(2)
+    let boxed = Box::new(f)
+    boxed.any(3)
+}
+
+fn answer<A, H>(handler: H) -> String where H: Handler<A> {
+    handler.handle(4)
+}
+
+fn nothing() -> &'static str {
+    "none"
+}
+
+fn next(n: u8) -> u8 {
+    n + 1
+}
+
+fn both(n: u8, s: String) -> String {
+    format("{n}{s}")
+}
+
+fn add(by: u8) -> impl Fn(u8) -> u8 {
+    move fn(n) { n + by }
+}
+
+fn main() {
+    Pass::<u64>::pass(&fn(n: u64) { println("number {n}") }, 7)
+    Pass::<String>::pass(&show, "a".to_string())
+    let pointer: fn(String) = show
+    Pass::<String>::pass(&pointer, "b".to_string())
+    Look::look(&fn(n: &u8) { println("{n}") }, 1)
+    show_ref.look("item".to_string())
+    println("{} {}", length.measure(), Measure::measure(&fn(s: &str) { s.len() + 1 }))
+    everywhere(fn(n) { println("{n}") })
+    let boxed: Box<dyn Fn(u8)> = Box::new(fn(n) { println("{n}") })
+    boxed.any(4)
+    let shared: &dyn Fn(u8) = &*boxed
+    shared.any(5)
+    println("{}", trimmed.trim_with())
+    println(
+        "{} {} {} {}",
+        answer(nothing),
+        answer(next),
+        answer(both),
+        answer(fn(s: String) { s + "!" }),
+    )
+    println("{}", answer(add(2)))
+}

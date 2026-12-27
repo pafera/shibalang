@@ -1585,10 +1585,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         found.ok_or(SelectionError::NotImplemented)
     }
 
-    /// Whether `bound` is an `Fn`-family one with another number of arguments than its
-    /// callable takes, or another kind of result than it gives. The first parts
-    /// `impl<F: Fn(A)> T<(A,)> for F` from the one of `Fn(A, B)`; selection itself lets a
-    /// result with an unknown part pass, as in `F: Fn(A) -> Result<T, E>`.
+    /// Whether `bound` is an `Fn`-family one whose callable takes or gives something else.
+    /// Selection itself only asks whether the type can be called, so without this
+    /// `impl<F: Fn(u64)> Tr for F` would be one for `fn(String)`. What is not known yet passes.
     fn call_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
         let is_fn = |trait_| {
             let name = self.ctxt.lang_name(trait_);
@@ -1597,34 +1596,58 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if !is_fn(bound.trait_) {
             return false;
         }
-        let count = |args: Option<&Ty>| {
-            args.and_then(|&args| match self.tcx().kind(self.infcx.resolve(args)) {
-                TyKind::Tuple(items) => Some(items.len()),
-                TyKind::Unit => Some(0),
+        let tcx = self.tcx();
+        let known = |ty: Ty| self.normalize(self.infcx.resolve(ty), param_env);
+        let inputs = |args: Option<&Ty>| {
+            args.and_then(|&args| match tcx.kind(self.infcx.resolve(args)) {
+                TyKind::Tuple(items) => Some(items),
+                TyKind::Unit => Some(Vec::new()),
                 _ => None,
             })
         };
-        let wanted = count(bound.substs.tys().next().as_ref());
-        let callable = self.infcx.resolve(bound.self_ty);
-        let taken =
-            match self.callable_sig(callable) {
-                Some(sig) => {
-                    if let (Some(wanted), Some(&given)) = (bound.substs.tys().nth(1), sig.get(1)) {
-                        if self.heads_differ(self.infcx.resolve(wanted), given) {
-                            return true;
-                        }
-                    }
-                    count(sig.first())
+        let fits = |have: Ty, want: Ty| {
+            let (have, want) = (known(have), known(want));
+            !self.heads_differ(want, have) && self.may_be(have, want)
+        };
+        let wanted: Vec<Ty> = bound.substs.tys().collect();
+        let differs = |have: &[Ty]| {
+            let is_other = match (inputs(wanted.first()), inputs(have.first())) {
+                (Some(wanted), Some(taken)) => {
+                    wanted.len() != taken.len()
+                        || (taken.iter().zip(&wanted)).any(|(&have, &want)| !fits(have, want))
                 }
-                // A parameter or an `impl Fn(..)` has a bound instead.
-                None => (self.opaque_env(callable).iter())
-                    .chain((param_env.iter()).filter(|have| {
-                        alike(self.tcx(), self.infcx.resolve(have.self_ty), callable)
-                    }))
-                    .find(|have| is_fn(have.trait_))
-                    .and_then(|have| count(have.substs.tys().next().as_ref())),
+                _ => false,
             };
-        matches!((wanted, taken), (Some(wanted), Some(taken)) if wanted != taken)
+            // One that never returns gives nothing that could be taken for another type.
+            is_other
+                || matches!((have.get(1), wanted.get(1)), (Some(&have), Some(&want))
+                    if !matches!(tcx.kind(known(have)), TyKind::Never) && !fits(have, want))
+        };
+        let mut callable = self.infcx.resolve(bound.self_ty);
+        if let Some(sig) = self.callable_sig(callable) {
+            return differs(&sig);
+        }
+        // `&F` and `Box<F>` are called as `F` is.
+        loop {
+            callable = match tcx.kind(callable) {
+                TyKind::Ref(_, _, inner) => self.infcx.resolve(inner),
+                TyKind::Adt(id, substs) if probe::is_box(self.ctxt, id) => match substs.ty(0) {
+                    Some(inner) => self.infcx.resolve(inner),
+                    None => break,
+                },
+                _ => break,
+            };
+        }
+        // A parameter or an `impl Fn(..)` has bounds instead, of which one is enough.
+        let opaque = self.opaque_env(callable);
+        let mut haves = (opaque.iter())
+            .chain(
+                (param_env.iter())
+                    .filter(|have| alike(tcx, self.infcx.resolve(have.self_ty), callable)),
+            )
+            .filter(|have| is_fn(have.trait_))
+            .peekable();
+        haves.peek().is_some() && haves.all(|have| differs(&have.substs.tys().collect::<Vec<_>>()))
     }
 
     /// Whether the associated types that impl `id`'s where-clauses bind are
