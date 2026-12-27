@@ -1,3 +1,4 @@
+use std::ffi::OsString
 use std::process::Command
 use std::time::Duration
 
@@ -21,13 +22,19 @@ fn this_process_is_described() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
     assert(process.start_time() <= now + 1 && process.start_time() + 600 > now)
     assert(process.parent().is_some() && process.status() != ProcessStatus::Zombie)
-    assert(process.memory() > 100000 && process.virtual_memory() >= process.memory())
+    assert(process.memory() > 100000 && process.virtual_memory() > 100000)
+    // On Windows it is the memory that no other process shares.
+    assert(cfg(target_os = "windows") || process.virtual_memory() >= process.memory())
     assert(process.exe() == std::env::current_exe().ok().as_ref().map(fn(path) { path.as_path() }))
-    assert(process.cwd() == std::env::current_dir().ok().as_ref().map(fn(path) { path.as_path() }))
+    let cwd = process.cwd().unwrap().to_string_lossy().to_string()
+    // Windows keeps a `\` at its end.
+    let expected = std::env::current_dir().unwrap().to_string_lossy().to_string()
+    assert_eq(cwd.trim_end_matches('\\'), expected.trim_end_matches('\\'))
     assert(!process.cmd().is_empty() && !process.name().is_empty())
     assert(process.user_id().is_some())
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn the_user_of_another_users_process() {
     let mut system = System::new()
@@ -41,6 +48,203 @@ fn the_user_of_another_users_process() {
     assert(user.is_none() == hidden, &format("{user:?}"))
 }
 
+/// Windows has no zombies: a process that ended is not listed.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_child_is_found_then_gone() {
+    // It waits for its input, and `rem` takes any words.
+    let mut child = Command::new("cmd").args(&["/k", "rem", "", "a \"b\" c\\"]).env(
+        "RS_SYSINFO",
+        "yes ß",
+    ).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap()
+    let pid = Pid::from_u32(child.id())
+    let mut system = System::new()
+    let all = ProcessRefreshKind::everything()
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, all)
+    let mine = system.process(me()).unwrap().user_id().cloned()
+    let process = system.process(pid).unwrap()
+    let path = process.exe().unwrap().to_string_lossy().to_lowercase()
+    assert(
+        path.ends_with("\\cmd.exe") && process.name().to_string_lossy().to_lowercase() == "cmd.exe",
+    )
+    assert(process.parent() == Some(me()) && process.status() == ProcessStatus::Run)
+    assert(mine.is_some() && process.user_id().cloned() == mine)
+    assert(mine.unwrap().to_string().starts_with("S-1-"))
+    let words: Vec<String> = process.cmd()[1..].iter().map(
+        fn(word) { word.to_string_lossy().to_string() },
+    ).collect()
+    assert_eq(words, vec!["/k", "rem", "", "a \"b\" c\\"])
+    assert(process.environ().iter().any(fn(word) { word.to_string_lossy() == "RS_SYSINFO=yes ß" }))
+    assert(process.kill())
+    assert_eq(child.wait().unwrap().code(), Some(1))
+    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true)
+    assert(system.process(pid).is_none())
+}
+
+#[cfg(target_os = "windows")]
+fn waiting() -> std::process::Child {
+    Command::new("cmd").arg("/k").stdin(std::process::Stdio::piped()).stdout(
+        std::process::Stdio::null(),
+    ).spawn().unwrap()
+}
+
+/// It is in the list, and has ended before it is asked.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_process_that_ends_during_a_refresh_stays_known() {
+    let mut child = waiting()
+    let pid = Pid::from_u32(child.id())
+    let mut system = System::new()
+    let kind = ProcessRefreshKind::everything().with_cmd(UpdateKind::Always)
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind)
+    let before = system.process(pid).unwrap().clone()
+    let look = pkg::windows::look()
+    child.kill().unwrap()
+    child.wait().unwrap()
+    // The last handle, which keeps the process known to the system.
+    drop(child)
+    let mut found = pkg::windows::find(pid.as_u32(), &look).unwrap()
+    for _ in 0..500 {
+        if found.gone {
+            break
+        }
+        // Another program looks at it.
+        std::thread::sleep(Duration::from_millis(10))
+        found = pkg::windows::find(pid.as_u32(), &look).unwrap()
+    }
+    assert(found.gone)
+    system.update(pid, found, kind)
+    let after = system.process(pid).unwrap()
+    assert(before.start_time() > 0 && after.start_time() == before.start_time())
+    assert(after.memory() == before.memory() && after.exe() == before.exe())
+    assert(!before.cmd().is_empty() && after.cmd() == before.cmd())
+    assert(after.user_id() == before.user_id())
+}
+
+/// The number of a process that ended may go to one that refuses.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_new_process_that_refuses_gets_nothing_of_the_old_one() {
+    let mut child = waiting()
+    let pid = Pid::from_u32(child.id())
+    let mut system = System::new()
+    let kind = ProcessRefreshKind::everything()
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind)
+    let before = system.process(pid).unwrap().clone()
+    child.kill().unwrap()
+    child.wait().unwrap()
+    let mut found = pkg::windows::find(4, &pkg::windows::look()).unwrap()
+    assert(!found.gone)
+    found.name = OsString::from(before.name())
+    found.parent = before.parent().map(fn(parent) { parent.as_u32() })
+    system.update(pid, found, kind)
+    let after = system.process(pid).unwrap()
+    assert(!before.cmd().is_empty() && after.cmd().is_empty())
+    assert(after.start_time() != before.start_time())
+}
+
+/// The folder is one it had, never the length of one with the text of another.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_folder_that_changes_is_read_whole() {
+    let root = std::env::temp_dir().join(format("shiba-sysinfo-{}", std::process::id()))
+    let names = ["b", "a-longer-folder"]
+    for name in names {
+        std::fs::create_dir_all(root.join(name)).unwrap()
+    }
+    // It ends by itself if this test does not end it.
+    let turn = "for /l %i in (1,1,1000000) do @(cd ..\\a-longer-folder & cd ..\\b)"
+    let mut child = Command::new("cmd").args(&["/c", turn]).current_dir(
+        root.join("b"),
+    ).spawn().unwrap()
+    let mut seen = [0, 0]
+    let mut wrong = Vec::new()
+    let start = std::time::Instant::now()
+    // A look that mixes the two is rare: one in some thousands.
+    while seen[0].min(seen[1]) < 20000 && start.elapsed() < Duration::from_secs(60) {
+        if let Some(path) = pkg::windows::cwd(child.id()) {
+            let path = path.to_string_lossy().to_string()
+            let last = path.trim_end_matches('\\').rsplit('\\').next().unwrap_or("")
+            match names.iter().position(fn(name) { *name == last }) {
+                Some(at) => seen[at] += 1
+                None => wrong.push(path.clone())
+            }
+        }
+    }
+    child.kill().unwrap()
+    child.wait().unwrap()
+    std::fs::remove_dir_all(&root).unwrap()
+    assert(seen[0].min(seen[1]) >= 300 && wrong.is_empty(), format("{seen:?} {wrong:?}"))
+}
+
+#[cfg(target_os = "windows")]
+extern "c" {
+    #[export(name = "WriteProcessMemory")]
+    fn write_process_memory(
+        process: usize,
+        to: usize,
+        from: *const u64,
+        size: usize,
+        written: *mut usize,
+    ) -> i32
+}
+
+/// Whether `child` tells nothing once its pointers are wrong.
+#[cfg(target_os = "windows")]
+fn silent_with_wrong_pointers(child: &std::process::Child) -> Option<bool> {
+    use std::os::windows::io::AsRawHandle
+    let handle = child.as_raw_handle() as usize
+    let pid = child.id()
+    let write = fn(to: u64, value: u64) {
+        unsafe {
+            write_process_memory(
+                handle,
+                usize::saturating_from(to),
+                &value,
+                8,
+                std::ptr::null_mut(),
+            ) != 0
+        }
+    }
+    let process = pkg::windows::readable(pid)?
+    let (parameters, _) = pkg::windows::parameters(&process)?
+    let mut good = !pkg::windows::environ(pid).is_empty()
+    // An environment in free memory.
+    good = write(parameters + 0x80, 0x200000000000) && good
+    good = pkg::windows::environ(pid).is_empty() && good
+    let block = pkg::windows::block_of(&process)?
+    for bad in [u64::MAX - 0x10, u64::MAX, 0, 0x10] {
+        good = write(block + 0x20, bad) && good
+        good = pkg::windows::cwd(pid).is_none() && good
+        good = pkg::windows::environ(pid).is_empty() && good
+    }
+    Some(good)
+}
+
+/// Any process can hold any pointer: it has no folder then, and nobody else suffers.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_process_with_wrong_pointers_does_no_harm() {
+    // Suspended: it must not use them itself, and does not end by itself.
+    let mut child = Command::new("cmd").creation_flags(0x4).spawn().unwrap()
+    let silent = silent_with_wrong_pointers(&child)
+    child.kill().unwrap()
+    child.wait().unwrap()
+    assert_eq(silent, Some(true))
+}
+
+/// The process of the system itself tells nothing, and cannot be ended.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_process_that_refuses_is_listed_all_the_same() {
+    let system = System::new_all()
+    let process = system.process(Pid::from_u32(4)).unwrap()
+    assert_eq(process.name().to_string_lossy(), "System")
+    assert(process.cmd().is_empty() && process.environ().is_empty() && process.cwd().is_none())
+    assert(system.process(Pid::from_u32(0)).is_some_and(fn(idle) { !idle.kill() }))
+}
+
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_child_is_found_then_a_zombie_then_gone() {
     let mut child = Command::new("sleep").arg("61.5").env("RS_SYSINFO", "yes").spawn().unwrap()
@@ -84,7 +288,19 @@ fn a_child_is_found_then_a_zombie_then_gone() {
 
 #[test]
 fn a_busy_process_uses_its_processor() {
-    let mut child = Command::new("sh").args(&["-c", "while :; do :; done"]).spawn().unwrap()
+    let mut command = if cfg(target_os = "windows") {
+        Command::new("cmd")
+    } else {
+        Command::new("sh")
+    }
+    command.args(
+        if cfg(target_os = "windows") {
+            &["/c", "for /l %i in (1,1,100000000) do @rem"]
+        } else {
+            &["-c", "while :; do :; done"]
+        },
+    )
+    let mut child = command.spawn().unwrap()
     let pid = Pid::from_u32(child.id())
     let kind = ProcessRefreshKind::nothing().with_cpu()
     let mut system = System::new()
@@ -101,6 +317,14 @@ fn a_busy_process_uses_its_processor() {
 #[test]
 fn the_system_is_named() {
     assert(System::name().is_some_and(fn(name) { !name.is_empty() }))
-    assert(System::kernel_version().is_some_and(fn(version) { version.contains(".") }))
+    assert(
+        System::kernel_version().is_some_and(
+            fn(version) {
+                // Windows: the number of the build.
+                version.contains(".") ||
+                    (cfg(target_os = "windows") && version.parse::<u32>().is_ok())
+            },
+        ),
+    )
     assert(System::boot_time() > 1000000000 && System::uptime() > 0)
 }

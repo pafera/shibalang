@@ -109,7 +109,7 @@ differs = "`chrono-tz`: `Europe::Berlin` is `europe::BERLIN` and `Tz::Europe__Be
 differs = "`rust_decimal`: no `MathematicalOps`, `dec!`, `{:e}`, `Num` or `CheckedAdd` and the like; in JSON a number is always a string"
 
 [sysinfo]
-differs = "`sysinfo`: on Linux threads are not listed; on macOS `status` is `Run` for sleeping processes too, and another user's process has no memory, processor time, folder or arguments; `exe` and `cwd` are `Path` values; no Windows, memory totals, disks or networks"
+differs = "`sysinfo`: on Linux threads are not listed; on macOS `status` is `Run` for sleeping processes too, and another user's process has no memory, processor time, folder or arguments; `exe` and `cwd` are `Path` values; no memory totals, disks or networks"
 
 [toml]
 differs = "`toml`: some error messages are worded differently; no `Spanned`, `toml!` or `Table::try_into`"

@@ -29,8 +29,15 @@ pub(package) fn end(pid: u32) -> bool {
         }
 }
 
+/// What `find` needs of the system: `boot_time()`.
+pub(package) type Look = u64
+
+pub(package) fn look() -> Look {
+    boot_time()
+}
+
 /// Every process, without threads.
-pub(package) fn pids() -> Vec<u32> {
+pub(package) fn pids(_look: &Look) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new()
     let Ok(entries) = fs::read_dir("/proc") else {
         return out
@@ -45,8 +52,8 @@ pub(package) fn pids() -> Vec<u32> {
     out
 }
 
-/// The process `pid`, if there is one. `boot` is `boot_time()`.
-pub(package) fn find(pid: u32, boot: u64) -> Option<Found> {
+/// The process `pid`, if there is one.
+pub(package) fn find(pid: u32, look: &Look) -> Option<Found<u32>> {
     let stat = fs::read(format("/proc/{pid}/stat")).ok()?
     // `pid (name) state ...`, where the name may hold spaces and `)`.
     let open = stat.iter().position(fn(b) { *b == b'(' })?
@@ -80,11 +87,12 @@ pub(package) fn find(pid: u32, boot: u64) -> Option<Found> {
             name: OsString::from_vec(stat[open + 1..close].to_vec()),
             parent: field(4).filter(fn(number) { *number != 0 }).map(fn(number) { number as u32 }),
             status,
-            start_time: boot + field(22)? / ticks,
+            start_time: *look + field(22)? / ticks,
             cpu_time: (field(14)? + field(15)?) * (1000000000 / ticks),
             resident: field(24)? * page,
             virtual_size: field(23)?,
             user: user(pid),
+            gone: false,
         },
     )
 }

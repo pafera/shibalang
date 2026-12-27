@@ -1,5 +1,5 @@
 //! Processes and facts about the system, with the API of the Rust crate
-//! `sysinfo`, on Linux and macOS.
+//! `sysinfo`, on Linux, macOS and Windows.
 //!
 //! What differs by system is in `platform`; each gives the same functions.
 use std::collections::HashMap
@@ -16,6 +16,8 @@ use std::time::Instant
 use linux as platform
 #[cfg(target_os = "macos")]
 use macos as platform
+#[cfg(target_os = "windows")]
+use windows as platform
 
 /// Refreshes closer together than this measure no processor use.
 pub const MINIMUM_CPU_UPDATE_INTERVAL: Duration = Duration::from_millis(200)
@@ -46,13 +48,26 @@ impl Display for Pid {
 }
 
 /// A user's number.
+#[cfg(not(target_os = "windows"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Uid { number: u32 }
+pub struct Uid { id: u32 }
+
+/// A user's security identifier.
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Uid { id: windows::Sid }
+
+/// What `platform` says of a user.
+#[cfg(not(target_os = "windows"))]
+type UserId = u32
+
+#[cfg(target_os = "windows")]
+type UserId = windows::Sid
 
 impl Deref for Uid {
-    type Target = u32
-    fn deref(&self) -> &u32 {
-        &self.number
+    type Target = UserId
+    fn deref(&self) -> &UserId {
+        &self.id
     }
 }
 
@@ -171,8 +186,9 @@ impl ProcessRefreshKind {
     }
 }
 
-/// What `platform` says of one process. A time is in seconds since the epoch.
-pub(package) struct Found {
+/// What `platform` says of one process. A time is in seconds since the epoch. `U` is
+/// what the system calls a user by.
+pub(package) struct Found<U> {
     pub(package) name: OsString
     pub(package) parent: Option<u32>
     pub(package) status: ProcessStatus
@@ -181,10 +197,12 @@ pub(package) struct Found {
     pub(package) cpu_time: u64
     /// Bytes of it in memory.
     pub(package) resident: u64
-    /// Bytes of address space.
+    /// Bytes of address space, on Windows of memory that is its own.
     pub(package) virtual_size: u64
     /// The user it was started by.
-    pub(package) user: Option<u32>
+    pub(package) user: Option<U>
+    /// Whether it ended after it was listed, so that only name and parent are known.
+    pub(package) gone: bool
 }
 
 /// A process, as it was at the last refresh.
@@ -238,7 +256,7 @@ impl Process {
     pub fn memory(&self) -> u64 {
         self.memory
     }
-    /// Bytes of address space.
+    /// Bytes of address space; on Windows of memory that is its own.
     pub fn virtual_memory(&self) -> u64 {
         self.virtual_memory
     }
@@ -324,16 +342,16 @@ impl System {
         remove_dead: bool,
         kind: ProcessRefreshKind,
     ) -> usize {
+        let look = platform::look()
         let pids: Vec<Pid> = match which {
             ProcessesToUpdate::All => {
-                platform::pids().iter().map(fn(number) { Pid::from_u32(*number) }).collect()
+                platform::pids(&look).iter().map(fn(number) { Pid::from_u32(*number) }).collect()
             }
             ProcessesToUpdate::Some(pids) => pids.to_vec()
         }
-        let boot = platform::boot_time()
         let mut read = 0
         for &pid in &pids {
-            match platform::find(pid.number, boot) {
+            match platform::find(pid.number, &look) {
                 Some(found) => {
                     self.update(pid, found, kind)
                     read += 1
@@ -359,9 +377,15 @@ impl System {
         }
         read
     }
-    fn update(&mut self, pid: Pid, found: Found, kind: ProcessRefreshKind) {
+    fn update(&mut self, pid: Pid, found: Found<UserId>, kind: ProcessRefreshKind) {
         // The same number with another start is another process.
-        let old = self.processes.remove(&pid).filter(fn(old) { old.start_time == found.start_time })
+        let parent = found.parent.map(Pid::from_u32)
+        let old = self.processes.remove(&pid).filter(
+            fn(old) {
+                old.start_time == found.start_time ||
+                    (found.gone && old.name == found.name && old.parent == parent)
+            },
+        )
         let mut process = old.unwrap_or(
             Process {
                 pid,
@@ -382,8 +406,13 @@ impl System {
             },
         )
         process.name = found.name
-        process.parent = found.parent.map(Pid::from_u32)
+        process.parent = parent
         process.status = found.status
+        if found.gone {
+            // What was read before stays.
+            self.processes.insert(pid, process)
+            return
+        }
         if kind.memory {
             process.memory = found.resident
             process.virtual_memory = found.virtual_size
@@ -407,7 +436,7 @@ impl System {
             }
         }
         if wanted(kind.user, process.user.is_some()) {
-            process.user = found.user.map(fn(number) { Uid { number } })
+            process.user = found.user.map(fn(id) { Uid { id } })
         }
         if wanted(kind.exe, process.exe.is_some()) {
             process.exe = platform::exe(pid.number)
@@ -423,11 +452,11 @@ impl System {
         }
         self.processes.insert(pid, process)
     }
-    /// The system's name: "Darwin", or the Linux distribution's.
+    /// The system's name: "Darwin", "Windows", or the Linux distribution's.
     pub fn name() -> Option<String> {
         platform::name()
     }
-    /// The version of the system: "15.5", or the distribution's.
+    /// The version of the system: "15.5", "11 (26100)", or the distribution's.
     pub fn os_version() -> Option<String> {
         platform::os_version()
     }

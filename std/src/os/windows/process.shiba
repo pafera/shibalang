@@ -1,0 +1,16 @@
+// `std::os::windows::process`, as Rust spells it. The method is inherent on
+// `Command` too, so importing the trait is harmless.
+use std::process::Command
+
+/// `Command::creation_flags`.
+#[not_prelude]
+pub trait CommandExt {
+    /// Flags for `CreateProcessW`, besides those that the runtime sets.
+    fn creation_flags(&mut self, flags: u32) -> &mut Self
+}
+
+impl CommandExt for Command {
+    fn creation_flags(&mut self, flags: u32) -> &mut Command {
+        Command::creation_flags(self, flags)
+    }
+}

@@ -1813,9 +1813,12 @@ mod tests {
             for scan in scans {
                 for declared in scan.types.iter().chain(&scan.traits) {
                     // Rust's `rc::Weak` and `sync::Weak`, the `Iter`s of `path` and `sync`, and the
-                    // two traits that `os::unix` and `os::windows` share: no lang lookup names them
+                    // traits that `os::unix` and `os::windows` share: no lang lookup names them
                     // or `Weak`, and that of `Iter` names its module too.
-                    if matches!(*declared, "Weak" | "Iter" | "OsStrExt" | "OsStringExt") {
+                    if matches!(
+                        *declared,
+                        "Weak" | "Iter" | "OsStrExt" | "OsStringExt" | "CommandExt"
+                    ) {
                         continue;
                     }
                     let owners = &owners[declared];
