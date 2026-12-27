@@ -124,3 +124,43 @@ fn a_skipped_field_with_a_default_of_its_own_is_left() {
         assert_eq!(told, left, "{text}");
     }
 }
+
+/// R49: `deserialize` of a type, of the trait and of a type as the trait, from a reader.
+#[test]
+fn values_are_read_from_a_json_reader() {
+    let source = r#"use serde::{de::DeserializeOwned, Deserialize};
+use serde_json::Value;
+
+#[derive(Debug, Deserialize)]
+struct Point {
+    x: i32,
+}
+
+fn whole(text: &str) -> Result<String, String> {
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let value: Value = serde::Deserialize::deserialize(&mut reader)
+        .map_err(|_| "bad".to_string())?;
+    reader.end().map_err(|_| "more".to_string())?;
+    Ok(value.to_string())
+}
+
+fn any<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let mut reader = serde_json::Deserializer::from_str(text);
+    T::deserialize(&mut reader).ok()
+}
+
+fn main() {
+    println!("{:?} {:?} {:?}", whole("[1]"), whole("[1"), whole("1 2"));
+    let mut reader = serde_json::Deserializer::from_str("{\"x\":4} 5");
+    let point = Point::deserialize(&mut reader).unwrap();
+    let five = <i32 as Deserialize>::deserialize(&mut reader).unwrap();
+    println!("{} {point:?} {five} {:?}", point.x, any::<Vec<u8>>("[7, 8]"));
+}
+"#;
+    let dir = tree(&[("rs/Cargo.toml", SKIPS), ("rs/src/main.rs", source)]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    let wanted = "Ok(\"[1]\") Err(\"bad\") Err(\"more\")\n4 Point { x: 4 } 5 Some([7, 8])\n";
+    assert!(all.starts_with(wanted), "{all}");
+}

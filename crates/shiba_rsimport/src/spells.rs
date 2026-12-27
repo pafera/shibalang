@@ -493,8 +493,13 @@ impl Spells<'_> {
         if !self.readers.contains(&reader) || last.is_none_or(|last| last.ident != "deserialize") {
             return;
         }
+        // `Deserialize::deserialize(..)` leaves the type to inference.
+        let of_trait = (path.path.segments.iter().rev().nth(1))
+            .is_some_and(|of| of.ident == "Deserialize" || of.ident == "DeserializeOwned");
         let ty = if let Some(of) = &path.qself {
             self.text[range(&*of.ty)].to_string()
+        } else if of_trait {
+            "_".to_string()
         } else {
             let end = range(&last.expect("a last part").ident).start;
             let whole = self.text[range(path).start..end].trim_end();
