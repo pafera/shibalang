@@ -9,7 +9,7 @@
 mod c {
     pub extern "c" {
         fn abs(x: i32) -> i32
-        fn labs(x: i64) -> i64
+        fn llabs(x: i64) -> i64
     }
 }
 
@@ -21,9 +21,9 @@ fn by_glob() -> i32 {
 }
 
 fn by_name() -> i64 {
-    use pkg::c::labs
+    use pkg::c::llabs
     unsafe {
-        labs(-6)
+        llabs(-6)
     }
 }
 
