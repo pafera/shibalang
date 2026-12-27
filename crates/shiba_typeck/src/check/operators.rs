@@ -276,14 +276,11 @@ impl Checker<'_, '_> {
         let tcx = self.tcx();
         let mut options = probe::literal_types(tcx, kind).unwrap_or_default();
         options.retain(|&ty| holds(self, ty));
-        let usual = if kind == VarKind::Int {
-            tcx.int(IntTy::I64)
-        } else {
-            tcx.float(FloatTy::F64)
-        };
+        let (int, float) = (tcx.int(IntTy::I64), tcx.float(FloatTy::F64));
         let found = match options[..] {
             [only] => only,
-            _ if options.contains(&usual) => usual,
+            _ if options.contains(&int) => return self.infcx.default_int(left),
+            _ if options.contains(&float) => float,
             _ => return false,
         };
         self.infcx.unify(left, found)
@@ -521,6 +518,13 @@ impl Checker<'_, '_> {
             if let Some(usual) = usual {
                 let found = self.solver().select(&usual, &self.param_env);
                 if found.is_ok() {
+                    for ty in std::iter::once(lhs).chain(args.iter().copied()) {
+                        for var in self.open_vars(ty) {
+                            if self.infcx.var_kind_of(var) == Some(VarKind::Int) {
+                                self.infcx.default_int(var);
+                            }
+                        }
+                    }
                     self.infcx.unify(lhs, usual.self_ty);
                     for (&given, usual) in args.iter().zip(usual.substs.tys()) {
                         self.infcx.unify(given, usual);

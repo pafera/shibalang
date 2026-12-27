@@ -19,9 +19,76 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, expand, foreign, paths, rules, shared, sources, tauri, turns, Error,
-    Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
+    behaviour, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums, tauri,
+    turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
 };
+
+/// Crates none of whose values does anything but free memory when it is dropped.
+const PLAIN: [&str; 14] = [
+    "base64",
+    "bitflags",
+    "cfg-if",
+    "hex",
+    "itoa",
+    "memchr",
+    "proc-macro2",
+    "quote",
+    "regex",
+    "ryu",
+    "serde",
+    "serde_derive",
+    "serde_json",
+    "syn",
+];
+
+/// Whether `text` may have a type whose drop does something: one of its own, or what these
+/// names of `std` lead to.
+fn drops(text: &str) -> bool {
+    const ACTING: [&str; 22] = [
+        "Arc",
+        "BinaryHeap",
+        "BufWriter",
+        "Drop",
+        "LineWriter",
+        "ManuallyDrop",
+        "Rc",
+        "Weak",
+        "cell",
+        "drain",
+        "extern",
+        "fs",
+        "io",
+        "libc",
+        "net",
+        "os",
+        "peek_mut",
+        "process",
+        "rc",
+        "sync",
+        "thread",
+        "windows",
+    ];
+    has(text, &ACTING)
+}
+
+/// The same of a type of the project's own, or of one whose owners are counted.
+const OWN: [&str; 5] = ["Drop", "Weak", "strong_count", "try_unwrap", "weak_count"];
+
+/// The traits of operators that give a value.
+const OPERATORS: [&str; 12] = [
+    "Add", "BitAnd", "BitOr", "BitXor", "Div", "Mul", "Neg", "Not", "Rem", "Shl", "Shr", "Sub",
+];
+
+/// Crates with a map whose `get` gives a lock.
+const LOCKING: [&str; 5] = ["dashmap", "flurry", "leapfrog", "papaya", "scc"];
+
+/// Whether one of `words` is in `text`.
+fn has(text: &str, words: &[&str]) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| words.contains(&word))
+}
+
+pub const EXIT: &str = "A panic ends the program with exit code 134, not 101";
 
 /// One shiba package being laid out.
 struct Plan {
@@ -147,9 +214,22 @@ pub fn build(
     }
 
     let profiles = manifest::profiles(&project.profiles, &mut findings);
+    let tests = manifest::library_profiles(&project.profiles);
     let mut out = Imported::default();
     let mut files = Files::new(source, &project.packages, &plans, &mut findings);
     let mut seen = BTreeSet::new();
+    files.words = (plans.iter().flat_map(|plan| &plan.modules))
+        .filter_map(|placed| tree::read(source, &placed.module.rust).ok())
+        .collect();
+    let configured = files.configured();
+    files.checked =
+        !configured && manifest::is_set(&project.profiles, "release", "overflow-checks");
+    files.unwinds = configured
+        || !["dev", "release"].iter().all(|name| {
+            let table = project.profiles.get(*name);
+            table.and_then(|table| table.get("panic")?.as_str()) == Some("abort")
+        });
+    files.pastes = project.editions.1;
     let (items, roots) = items(source, &project.packages, &plans);
     files.readers(&project.packages, &plans);
     let mut all: Vec<Crate> = (plans.iter())
@@ -185,6 +265,20 @@ pub fn build(
             summary.unmapped = unmapped(&package.deps);
         }
         crates.asyncs.clone_from(&items.asyncs);
+        let any = |wanted: &dyn Fn(&str) -> bool| files.words.iter().any(|text| wanted(text));
+        let deps = || project.packages.iter().flat_map(|one| &one.deps);
+        // Code of the user's that is not read.
+        let unread = deps().any(|dep| {
+            (dep.path.as_ref())
+                .is_some_and(|path| !project.packages.iter().any(|one| one.dir == *path))
+        });
+        crates.drops = unread
+            || any(&drops)
+            || deps().any(|dep| dep.path.is_none() && !PLAIN.contains(&dep.package.as_str()));
+        crates.owns = unread || any(&|text| has(text, &OWN));
+        crates.operates = unread || any(&|text| has(text, &OPERATORS));
+        crates.compares = unread || any(&|text| text.contains("PartialEq<"));
+        crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
         crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
@@ -198,7 +292,25 @@ pub fn build(
                 .filter(|_| plan.library)
                 .and_then(|first| roots[at].get(&first.walk).copied()),
         };
+        let before = files.findings.len();
         files.modules(plan, package, &names, &mut summary);
+        // Its `main` may be another file's, brought in by a `use`.
+        let is_program = !plan.library || !plan.bins.is_empty();
+        if is_program
+            && files.unwinds
+            && !files.findings[before..].iter().any(|one| one.text == EXIT)
+        {
+            files.finding_of(package, EXIT);
+        }
+        // Names do not tell all that a drop may do, so this is never left out by them.
+        if names.crates.drops
+            && project.editions.0
+            && !files.findings[before..]
+                .iter()
+                .any(|one| one.text == behaviour::TEMPORARIES)
+        {
+            files.finding_of(package, behaviour::TEMPORARIES);
+        }
         let mut deps = plan.deps.clone();
         for (name, new) in &names.crates.given {
             for dep in deps.iter_mut().filter(|dep| dep.key == mount(name)) {
@@ -221,11 +333,7 @@ pub fn build(
             deps,
             features,
             bins: plan.bins.clone(),
-            profiles: if plan.library {
-                manifest::LIBRARY_PROFILES
-            } else {
-                &profiles
-            },
+            profiles: if plan.library { &tests } else { &profiles },
         })
         .map_err(Error::Internal)?;
         files.add(plan.dir.join(shiba_pkg::MANIFEST), text.into_bytes());
@@ -1362,8 +1470,15 @@ struct Files<'a> {
     findings: &'a mut Vec<Finding>,
     out: BTreeMap<PathBuf, Vec<u8>>,
     extensions: Vec<Extension>,
-    /// The iteration order was said.
-    hashed: bool,
+    /// The Rust text of every file of the project.
+    words: Vec<String>,
+    /// Whether a package is of the 2024 edition: nothing tells what its macros wrote in an
+    /// older one from the code around it.
+    pastes: bool,
+    /// The project says whether an overflow panics in a release build.
+    checked: bool,
+    /// Whether a panic of a program unwinds in some build.
+    unwinds: bool,
     /// The Cargo packages with a rewritten `thiserror` derive.
     derived: BTreeSet<String>,
     /// Each converted file's places, with the package's index.
@@ -1465,7 +1580,10 @@ impl<'a> Files<'a> {
             findings,
             out: BTreeMap::new(),
             extensions: Vec::new(),
-            hashed: false,
+            words: Vec::new(),
+            pastes: false,
+            checked: false,
+            unwinds: true,
             derived: BTreeSet::new(),
             converted,
             moved,
@@ -1604,6 +1722,28 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// Whether a file of cargo's settings has profiles, which are then those that count.
+    fn configured(&mut self) -> bool {
+        let named = [".cargo/config.toml", ".cargo/config"].map(PathBuf::from);
+        let found = named.into_iter().find(|file| {
+            let text = std::fs::read_to_string(self.source.join(file)).unwrap_or_default();
+            text.contains("profile")
+        });
+        if let Some(file) = &found {
+            let text = "the profiles here are not read: put them in `shiba.toml`".to_string();
+            self.findings
+                .push(Finding::new(Kind::Manifest, file, 0, text));
+        }
+        found.is_some()
+    }
+
+    /// Something to check of the whole of `package`.
+    fn finding_of(&mut self, package: &CargoPackage, text: &str) {
+        let file = package.dir.join("Cargo.toml");
+        self.findings
+            .push(Finding::new(Kind::Check, &file, 0, text.to_string()));
+    }
+
     /// What a crate's stand-in does otherwise, once for each package.
     fn differences(&mut self, package: &CargoPackage, summary: &Package) {
         for name in summary.crates.keys() {
@@ -1616,14 +1756,31 @@ impl<'a> Files<'a> {
                 (package.deps.iter())
                     .any(|dep| dep.package == *name && dep.features.contains(feature))
             };
-            let without = entry.without.iter().filter(|(feature, _)| !has(feature));
-            for text in entry.differs.iter().chain(without.map(|(_, text)| text)) {
-                let found = Finding::new(
-                    Kind::Check,
-                    &package.dir.join("Cargo.toml"),
-                    0,
-                    text.clone(),
-                );
+            let whole = package.dir.join("Cargo.toml");
+            let mut found: Vec<Finding> = (entry.differs.iter())
+                .map(|text| Finding::new(Kind::Check, &whole, 0, text.clone()))
+                .collect();
+            let differ = |note: &&deps::Note| !note.without.as_ref().is_some_and(&has);
+            for note in entry.notes.iter().filter(differ) {
+                let of = |file: &PathBuf, text: &str| {
+                    let lines = note.lines(text).into_iter();
+                    lines.map(|at| (file.clone(), at)).collect::<Vec<_>>()
+                };
+                let files = summary.crates[name].files.iter();
+                let mut places: Vec<(PathBuf, usize)> = (files)
+                    .filter_map(|file| Some(of(file, &tree::read(self.source, file).ok()?)))
+                    .flatten()
+                    .collect();
+                // It may still meet a value of code that has one.
+                if places.is_empty() && (self.words.iter()).any(|text| !note.lines(text).is_empty())
+                {
+                    places.push((whole.clone(), 0));
+                }
+                for (file, at) in places {
+                    found.push(Finding::new(Kind::Check, &file, at, note.text.clone()));
+                }
+            }
+            for found in found {
                 if !self.findings.contains(&found) {
                     self.findings.push(found);
                 }
@@ -2106,19 +2263,27 @@ impl<'a> Files<'a> {
             *used.items.entry(item).or_default() += 1;
             used.files.insert(rust.clone());
         }
+        let held = (!self.pastes)
+            .then(|| elses::held(&text, crates, package.edition, &mut summary.rules))
+            .flatten();
+        let text = held.unwrap_or(text);
         let place = (known.roots[&placed.walk], placed.module.path.clone());
         let (differ, extended) =
             behaviour::find(&text, crates, known.here(&place), package.edition);
-        for (mut line, what) in differ {
-            let mut file = rust.as_path();
-            if what == behaviour::HASHED {
-                if std::mem::replace(&mut self.hashed, true) {
-                    continue;
-                }
-                (file, line) = (Path::new(""), 0);
+        let mut sums = Vec::new();
+        if let Ok(file) = tree::parse(&text, syn::parse_file) {
+            sums = sums::find(&file, crates, self.checked);
+            if placed.module.path.is_empty() && self.unwinds {
+                let main = file.items.iter().find_map(|item| match item {
+                    syn::Item::Fn(item) if item.sig.ident == "main" => Some(&item.sig.ident),
+                    _ => None,
+                });
+                sums.extend(main.map(|name| (name.span().start().line, EXIT.to_string())));
             }
+        }
+        for (line, what) in differ.into_iter().chain(sums) {
             self.findings
-                .push(Finding::new(Kind::Check, file, line, what));
+                .push(Finding::new(Kind::Check, rust, line, what));
         }
         for (ty, method, own, line) in extended {
             let text = format!("`{own}::{method}` on `{ty}`: `{ty}` has its own `{method}`, which a call by name takes");

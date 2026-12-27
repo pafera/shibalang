@@ -47,6 +47,8 @@ pub struct Asyncs {
     traits: BTreeSet<String>,
     /// The type of each constant, and the enum of each variant.
     consts: BTreeMap<String, BTreeSet<String>>,
+    /// All types in the type of each constant.
+    held: BTreeMap<String, BTreeSet<String>>,
     /// A type of the project is a future, so any function may give one.
     futures: bool,
     /// The types a function gives by value, and those of a type's fields or an alias.
@@ -106,6 +108,11 @@ impl Asyncs {
         self.reaches(Some(&BTreeSet::from([name.to_string()])), gives)
     }
 
+    /// Whether the project has a method `name`.
+    pub fn has_method(&self, name: &str) -> bool {
+        self.methods.contains_key(name)
+    }
+
     /// Whether a trait has a method `name`.
     pub fn in_trait(&self, name: &str) -> bool {
         self.traits.contains(name)
@@ -136,6 +143,67 @@ impl Asyncs {
             }
         }
         true
+    }
+
+    /// Whether a value that `path` makes, called, drops nothing but memory: one of a type of
+    /// the project or of an enum. `None`: it is of another.
+    pub fn makes_plain(&self, path: &syn::Path) -> Option<bool> {
+        let mut names = path
+            .segments
+            .iter()
+            .rev()
+            .map(|part| part.ident.to_string());
+        let name = names.next()?;
+        // `Self(a)`: of a type that is not known here.
+        if name == "Self" {
+            return Some(false);
+        }
+        if let Some(of) = names.next().filter(|of| self.fields.contains_key(of)) {
+            return Some(self.is_plain(&of));
+        }
+        // A struct and a variant may have one name.
+        let own = self.fields.contains_key(&name).then_some(&name);
+        let variants = self.consts.get(&name).into_iter().flatten();
+        let mut of = own.into_iter().chain(variants).peekable();
+        of.peek()?;
+        Some(of.all(|of| self.is_plain(of)))
+    }
+
+    /// Whether the project has a type `name`.
+    pub fn has_type(&self, name: &str) -> bool {
+        self.fields.contains_key(name)
+    }
+
+    /// Whether all types in `given` drop nothing but memory.
+    pub fn are_plain(&self, given: &syn::AngleBracketedGenericArguments) -> bool {
+        given.args.iter().all(|one| {
+            let mut words = BTreeSet::new();
+            if let syn::GenericArgument::Type(ty) = one {
+                owned(ty, None, &mut words);
+            }
+            words.iter().all(|word| self.is_plain(word))
+        })
+    }
+
+    /// Whether one of `given` is a type of the project.
+    pub fn has_own(&self, given: &syn::AngleBracketedGenericArguments) -> bool {
+        given.args.iter().any(|one| {
+            let mut words = BTreeSet::new();
+            if let syn::GenericArgument::Type(ty) = one {
+                owned(ty, None, &mut words);
+            }
+            words.iter().any(|word| self.fields.contains_key(word))
+        })
+    }
+
+    /// Whether `path` may be a constant or a variant, new wherever it is named, whose drop
+    /// does something.
+    pub fn is_acting(&self, path: &syn::Path) -> bool {
+        let Some(last) = path.segments.last().map(|last| last.ident.to_string()) else {
+            return false;
+        };
+        let types = self.consts.get(&last).into_iter().flatten();
+        (types.chain(self.held.get(&last).into_iter().flatten())).any(|of| !self.is_plain(of))
     }
 
     /// Whether the path `name` is a value whose drop does something.
@@ -262,10 +330,25 @@ fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
         fn visit_type_impl_trait(&mut self, _: &'ast syn::TypeImplTrait) {
             self.1.insert("impl".to_string());
         }
+        fn visit_type_infer(&mut self, _: &'ast syn::TypeInfer) {
+            self.1.insert("_".to_string());
+        }
+        fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+            if ty.qself.is_some() {
+                self.1.insert("impl".to_string());
+            }
+            visit::visit_type_path(self, ty);
+        }
         fn visit_type_macro(&mut self, _: &'ast syn::TypeMacro) {
             self.1.insert("macro".to_string());
         }
         fn visit_path(&mut self, path: &'ast syn::Path) {
+            // `Self::Value`, which is given elsewhere.
+            let is_type =
+                |first: &syn::PathSegment| first.ident.to_string().starts_with(char::is_uppercase);
+            if path.segments.len() > 1 && path.segments.first().is_some_and(is_type) {
+                self.1.insert("impl".to_string());
+            }
             if let Some(last) = path.segments.last() {
                 let name = last.ident.to_string();
                 let name = (self.0.filter(|_| name == "Self")).map_or(name, str::to_string);
@@ -331,6 +414,8 @@ impl<'ast> Visit<'ast> for Asyncs {
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         let words = self.consts.entry(item.ident.to_string()).or_default();
         words.extend(head(&item.ty, &BTreeSet::new()));
+        let words = self.held.entry(item.ident.to_string()).or_default();
+        owned(&item.ty, None, words);
         visit::visit_item_const(self, item);
     }
 
@@ -347,6 +432,11 @@ impl<'ast> Visit<'ast> for Asyncs {
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        // The name of a unit struct is a value too.
+        if matches!(item.fields, syn::Fields::Unit) {
+            let words = self.consts.entry(item.ident.to_string()).or_default();
+            words.insert(item.ident.to_string());
+        }
         let words = self.fields.entry(item.ident.to_string()).or_default();
         for field in &item.fields {
             owned(&field.ty, None, words);
@@ -388,6 +478,9 @@ impl<'ast> Visit<'ast> for Asyncs {
                 let ty = if own { &item.self_ty } else { &one.ty };
                 let words = self.consts.entry(one.ident.to_string()).or_default();
                 words.extend(head(ty, &BTreeSet::new()));
+                let owner = head(&item.self_ty, &BTreeSet::new());
+                let words = self.held.entry(one.ident.to_string()).or_default();
+                owned(&one.ty, owner.as_deref(), words);
             }
         }
         if item.trait_.is_some() {
@@ -446,6 +539,10 @@ const INNER: &str = "the value this block ends with holds a lock or a borrow, wh
                      at the end of the block, not of the statement it is in";
 const KEPT: &str =
     "a `thread_local!` value of the main thread is not dropped when the program ends";
+pub const TEMPORARIES: &str =
+    "A temporary value in the last expression of a block, or in an `if let` with an `else`, is \
+     dropped before the block's locals or the `else`, not after: it matters where a `Drop` has an \
+     effect, and there may be more places than the import finds";
 const SCRUTINEE: &str =
     "what this `if let` looks at, such as a lock, is let go before the `else`, not after";
 
@@ -510,6 +607,15 @@ pub fn find(text: &str, crates: &Crate, here: Here<'_>, edition: u16) -> (Found,
             found.push((line, text));
         }
     }
+    // A `use` says little where the code names it too.
+    let imports: BTreeSet<usize> = (file.items.iter())
+        .filter(|item| matches!(item, syn::Item::Use(_)))
+        .flat_map(|item| item.span().start().line..=item.span().end().line)
+        .collect();
+    let is_use = |found: &(usize, String)| found.1 == HASHED && imports.contains(&found.0);
+    if (found.iter()).any(|one| one.1 == HASHED && !is_use(one)) {
+        found.retain(|one| !is_use(one));
+    }
     found.sort();
     found.dedup();
     (found, extensions)
@@ -538,6 +644,15 @@ struct Finder<'a> {
 impl Finder<'_> {
     fn say(&mut self, at: &impl Spanned, text: &str) {
         self.found.push((at.span().start().line, text.to_string()));
+    }
+
+    /// A block ends with `value`, which is dropped earlier. `sure`: what to say of a lock.
+    fn tail(&mut self, value: &syn::Expr, sure: &str) {
+        if guards(value) {
+            self.say(value, sure);
+        } else if self.crates.drops && elses::keeps(value, self.crates) {
+            self.say(value, TEMPORARIES);
+        }
     }
 
     fn ends(&mut self, value: &syn::Expr) {
@@ -650,6 +765,17 @@ pub fn guards(expr: &syn::Expr) -> bool {
     found.0
 }
 
+/// Whether there are braces with something in them in `tokens`.
+fn has_block(tokens: &proc_macro2::TokenStream) -> bool {
+    tokens.clone().into_iter().any(|token| match token {
+        proc_macro2::TokenTree::Group(group) => {
+            let is_block = group.delimiter() == proc_macro2::Delimiter::Brace;
+            is_block && !group.stream().is_empty() || has_block(&group.stream())
+        }
+        _ => false,
+    })
+}
+
 /// Whether dropping a `ty` can do more than free memory, as far as names tell.
 fn may_act(ty: &syn::Type) -> bool {
     let mut words = BTreeSet::new();
@@ -710,7 +836,13 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         }
         let joins = (call.path.segments.last())
             .is_some_and(|last| last.ident == "join" || last.ident == "try_join");
-        for given in &arguments(call) {
+        let given = arguments(call);
+        // Nothing here sees the blocks in it.
+        let old = self.edition < 2024 && self.crates.drops;
+        if given.is_empty() && old && has_block(&call.tokens) {
+            self.say(call, TEMPORARIES);
+        }
+        for given in &given {
             if joins {
                 let place = given.span().byte_range();
                 self.awaited.insert((place.start, place.end));
@@ -741,8 +873,8 @@ impl<'ast> Visit<'ast> for Finder<'_> {
         {
             let place = value.span().byte_range();
             let locals = (before.iter()).any(|stmt| matches!(stmt, syn::Stmt::Local(_)));
-            if !locals && guards(tail) && !self.ends.contains(&(place.start, place.end)) {
-                self.say(tail, INNER);
+            if !locals && !self.ends.contains(&(place.start, place.end)) {
+                self.tail(tail, INNER);
             }
         }
         visit::visit_expr(self, value);
@@ -938,8 +1070,8 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             let locals = before
                 .iter()
                 .any(|stmt| matches!(stmt, syn::Stmt::Local(_)));
-            if locals && guards(tail) {
-                self.say(tail, TAIL);
+            if locals {
+                self.tail(tail, TAIL);
             }
         }
         self.within(|finder| visit::visit_block(finder, block));
@@ -1049,9 +1181,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
     }
 
     fn visit_ident(&mut self, name: &'ast syn::Ident) {
-        if (name == "HashMap" || name == "HashSet")
-            && !self.found.iter().any(|(_, text)| text == HASHED)
-        {
+        if name == "HashMap" || name == "HashSet" {
             self.say(name, HASHED);
         }
     }

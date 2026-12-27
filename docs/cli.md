@@ -179,7 +179,7 @@ A variable that is "on when set" is on for any value, even `0`.
 | `SHIBA_REPLAY` | `0` compiles even when nothing changed |
 | `SHIBA_LLVM_PARTIAL` | `0` makes a release rebuild process the whole program |
 | `SHIBA_SHARED_CACHE` | the shared object cache's directory; empty turns it off |
-| `SHIBA_SHARED_CACHE_MB` | its size limit in MiB; default 4096 |
+| `SHIBA_SHARED_CACHE_MB` | its size limit in MiB; default 4096; 0 still keeps up to one object for each directory |
 | `SHIBA_C_CACHE` | `0` turns off the C object cache |
 
 ### Daemon

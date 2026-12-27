@@ -41,6 +41,9 @@ pub fn range(node: &impl Spanned) -> Range<usize> {
     node.span().byte_range()
 }
 
+pub const APART: &str =
+    "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what the lock held";
+
 type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
 #[cfg(test)]
@@ -1261,12 +1264,10 @@ impl Names<'_> {
                 self.edits.after(range(&call.method).end, "_result");
                 self.count("R16 locks as a `Result`");
             }
-            Sort::Unknown if self.crates.locks => self.out.differ.push((
-                call.method.span().start().line,
-                "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what the \
-                 lock held"
-                    .to_string(),
-            )),
+            Sort::Unknown if self.crates.locks => self
+                .out
+                .differ
+                .push((call.method.span().start().line, APART.to_string())),
             _ => {}
         }
     }

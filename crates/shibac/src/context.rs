@@ -977,6 +977,7 @@ impl Context {
         report.names = (session.index().iter())
             .filter_map(|entry| Some((entry.span, entry.def?)))
             .collect();
+        report.defaulted = session.defaulted().to_vec();
         // A replay has no text, so the record's answer stands in for it.
         report.test_code = session.incremental_stats().test_code;
         shiba_driver::mark("report copy");

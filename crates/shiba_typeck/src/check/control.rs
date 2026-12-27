@@ -915,7 +915,7 @@ impl Checker<'_, '_> {
         if let Some(elem) = substs.ty(0) {
             let elem = self.infcx.resolve(elem);
             if self.infcx.var_kind_of(elem) == Some(VarKind::Int) {
-                self.infcx.unify(elem, self.tcx().int(IntTy::I64));
+                self.infcx.default_int(elem);
             }
         }
     }

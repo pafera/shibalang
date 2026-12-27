@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use shiba_rsimport::{code_only, words as words_of, Finding, Imported, CERTAIN, UNSURE};
+use shiba_rsimport::{code_only, words as words_of, Finding, Imported, APART, CERTAIN, UNSURE};
 
 use crate::port::{Checked, Places};
 use crate::report::Report;
@@ -109,6 +109,118 @@ pub fn calls(
             };
         }
     }
+}
+
+/// By shiba file and line, the calls of `into_inner` there: whether each is of a lock.
+pub type Inner = BTreeMap<(PathBuf, usize), BTreeMap<usize, bool>>;
+
+/// What the check behind `report` knows of numbers without a type and of `into_inner`.
+pub fn values(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Checked) {
+    let place = |span: &shiba_span::Span| {
+        let path = report.sources.path(span.file).strip_prefix(dest).ok()?;
+        let at = report.sources.lookup(*span);
+        Some((path.to_path_buf(), at.line as usize, at.col as usize))
+    };
+    for (file, line, _) in report.defaulted.iter().filter_map(place) {
+        into.defaulted.insert((file, line));
+    }
+    for (span, def) in &report.names {
+        if report.sources.snippet(*span) != "into_inner" {
+            continue;
+        }
+        let Some((file, line, col)) = place(span) else {
+            continue;
+        };
+        // A lock's `impl` has both; that of a `PoisonError` or a cell does not.
+        let text = report.sources.text(def.file);
+        let (before, after) = text.split_at(def.lo as usize);
+        let start = before.rfind("\nimpl").unwrap_or(0);
+        let end = after
+            .find("\nimpl")
+            .map_or(text.len(), |at| before.len() + at);
+        let is_std = std.is_some_and(|std| report.sources.path(def.file).starts_with(std));
+        let is_lock = is_std && text[start..end].contains("fn into_inner_result(");
+        *(into.inner.entry((file, line)).or_default())
+            .entry(col)
+            .or_default() |= is_lock;
+    }
+}
+
+/// Answer the findings on `into_inner` by what the check knows of it: write
+/// `into_inner_result` for a lock's, and say nothing of another's. Whether a file changed.
+pub fn unlock(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> bool {
+    let mut inner = Inner::new();
+    for (place, calls) in checked.iter().flat_map(|checked| &checked.inner) {
+        for (col, is_lock) in calls {
+            *(inner.entry(place.clone()).or_default())
+                .entry(*col)
+                .or_default() |= is_lock;
+        }
+    }
+    let places = Places::new(dest, imported);
+    // By function: how many findings it has, and each call there with what is known of it.
+    type Call = (usize, usize, Option<bool>);
+    let mut functions: BTreeMap<(PathBuf, usize), (usize, Vec<Call>)> = BTreeMap::new();
+    let within: Vec<Option<(PathBuf, usize)>> = (imported.findings.iter())
+        .map(|found| {
+            let (source, _) = (found.text == APART).then(|| places.line(found))??;
+            let (lines, first) = places.function(source, found)?;
+            let key = (source.out.clone(), first);
+            let (findings, calls) = functions.entry(key.clone()).or_default();
+            *findings += 1;
+            if *findings == 1 {
+                let code = code_only(&lines.join("\n"));
+                for (line, text) in (first + 1..).zip(code.split('\n')) {
+                    let there = inner.get(&(source.out.clone(), line));
+                    for (col, _) in called(text, &BTreeSet::from(["into_inner"])) {
+                        let known = there.and_then(|there| there.get(&col).copied());
+                        calls.push((line, col, known));
+                    }
+                }
+            }
+            Some(key)
+        })
+        .collect();
+    drop(places);
+    let mut locks = BTreeSet::new();
+    // Every call is known, and is none of a lock or one that a finding is about: a lock's
+    // `into_inner` that a rule wrote is right as it is.
+    functions.retain(|(file, _), (findings, calls)| {
+        let is_lock = |call: &&Call| call.2 == Some(true);
+        let all = !calls.is_empty() && calls.iter().all(|call| call.2.is_some());
+        if !all || calls.iter().any(|call| is_lock(&call)) && calls.len() != *findings {
+            return false;
+        }
+        let own = calls.iter().filter(is_lock);
+        locks.extend(own.map(|(line, col, _)| (file.clone(), *line, *col)));
+        true
+    });
+    let answers: Vec<bool> = (within.iter())
+        .map(|key| (key.as_ref()).is_some_and(|key| functions.contains_key(key)))
+        .collect();
+    let mut answers = answers.into_iter();
+    let mut kept = std::mem::take(&mut imported.findings);
+    let mut changed = false;
+    let mut failed = false;
+    // From the end, so that the columns stay right.
+    for (file, line, col) in locks.iter().rev() {
+        let path = dest.join(file);
+        let done = std::fs::read_to_string(&path).ok().and_then(|text| {
+            let start: usize = (text.split_inclusive('\n').take(line - 1).map(str::len)).sum();
+            let own = text[start..].char_indices().nth(col - 1)?.0;
+            let end = start + own + "into_inner".len();
+            let is_it = text.get(start + own..end) == Some("into_inner");
+            is_it.then(|| format!("{}_result{}", &text[..end], &text[end..]))
+        });
+        if done.is_some_and(|text| std::fs::write(&path, text).is_ok()) {
+            changed = true;
+        } else {
+            failed = true;
+        }
+    }
+    kept.retain(|_| !answers.next().unwrap_or(false) || failed);
+    imported.findings = kept;
+    changed
 }
 
 /// Whether `rest`, which follows a name, makes it a call.

@@ -2,9 +2,9 @@
 
 use super::{
     codes, probe, Checker, DefId, DefKind, ExprKind, FloatTy, Folder, GenericArg, HirExpr, HirType,
-    ImplSource, InferCtxt, IntTy, ItemKind, Lit, Mutability, Paths, Pick, Region, Res,
-    SelectionError, Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy,
-    VarKind, VariantKind, Visitor,
+    ImplSource, InferCtxt, ItemKind, Lit, Mutability, Paths, Pick, Region, Res, SelectionError,
+    Span, StructKind, Substs, Symbol, TraitRef, Ty, TyCtxt, TyKind, UintTy, VarKind, VariantKind,
+    Visitor,
 };
 use shiba_types::{fold_ty, TyFlags};
 
@@ -35,7 +35,7 @@ impl Checker<'_, '_> {
                         {
                             expected
                         }
-                        _ => self.infcx.var_at(VarKind::Int, span),
+                        _ => self.infcx.int_literal(span),
                     };
                     self.int_lits.push((ty, *value, neg, span));
                     ty
@@ -1145,12 +1145,13 @@ impl Checker<'_, '_> {
                 // Another call's result, or a literal.
                 self.settle_waiting_result(arg);
                 for var in self.open_vars(arg) {
-                    let default = match self.infcx.var_kind_of(var) {
-                        Some(VarKind::Int) => self.tcx().int(IntTy::I64),
-                        Some(VarKind::Float) => self.tcx().float(FloatTy::F64),
+                    match self.infcx.var_kind_of(var) {
+                        Some(VarKind::Int) => self.infcx.default_int(var),
+                        Some(VarKind::Float) => {
+                            self.infcx.unify(var, self.tcx().float(FloatTy::F64))
+                        }
                         _ => continue,
                     };
-                    self.infcx.unify(var, default);
                 }
             }
             let known = self.normalize(call.1);
@@ -1163,7 +1164,7 @@ impl Checker<'_, '_> {
     }
 
     /// The variables in `ty`.
-    fn open_vars(&self, ty: Ty) -> Vec<Ty> {
+    pub(super) fn open_vars(&self, ty: Ty) -> Vec<Ty> {
         let mut found = Vec::new();
         let mut stack = vec![self.infcx.resolve(ty)];
         while let Some(ty) = stack.pop() {

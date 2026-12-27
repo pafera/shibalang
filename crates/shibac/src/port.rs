@@ -53,6 +53,10 @@ pub struct Checked {
     /// How many of the errors are in test code, if it was checked too.
     pub in_tests: Option<usize>,
     pub calls: Calls,
+    /// The lines of the new files with an integer that is `i64` for want of a type.
+    pub defaulted: BTreeSet<(PathBuf, usize)>,
+    /// Where `into_inner` is called, and whether that is of a lock.
+    pub inner: settle::Inner,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
 }
@@ -189,6 +193,7 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
             &report,
             &mut out.calls,
         );
+        settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
         let found = problems(dest, &ctx, &report);
         let mut count = Ok(found.len());
         if found.is_empty() && report.has_errors() {
@@ -230,11 +235,14 @@ fn check_one(dest: &Path, imported: &Imported, package: &Package, globals: &Glob
                 &report,
                 &mut out.calls,
             );
+            settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
             let found = problems(dest, &ctx, &report);
             known &= !found.is_empty() || !report.has_errors();
             all.extend(found);
         }
         out.in_tests = known.then_some(all.len());
+    } else if clean {
+        out.in_tests = Some(0);
     }
     *ctx.parses.borrow_mut() = None;
     out.errors = all.into_iter().collect();
@@ -525,20 +533,8 @@ pub fn hidden(imported: &mut Imported, std: Option<&Path>) {
     }
 }
 
-/// True of every program, so said once.
-const ALWAYS: [&str; 4] = [
-    "Integer overflow panics in a release build too: use `wrapping_`, `checked_` or `saturating_` \
-     where Rust's release build was meant to wrap",
-    "An integer that nothing gives a type is `i64`, not `i32`: `1 << 31` is positive",
-    "A shift by the type's width or more does not panic",
-    "A panic ends the program with exit code 134, not 101; with `panic = \"abort\"` nothing is \
-     dropped, `main`'s values included",
-];
-
-/// True of every program before Rust's 2024 edition.
-const EDITION_2021: &str = "Temporary values are dropped as in Rust's 2024 edition: those of an \
-     `if let` before its `else` runs, and those of a block's last expression before its locals. \
-     It matters where a `Drop` has an effect, such as a lock's; the places known are listed";
+const LITERAL: &str = "An integer that nothing gives a type is `i64`, not `i32`: `1 << 31` is \
+     positive";
 
 /// Why an error is there.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -744,24 +740,32 @@ pub fn write(
     let mut first = Vec::new();
     let mut not = Vec::new();
     let mut searches = Vec::new();
+    let mut general = Vec::new();
     for finding in &imported.findings {
         match finding.kind {
+            Kind::Check if shiba_rsimport::is_general(&finding.text) => general.push(finding),
             Kind::Check => first.push(finding),
             Kind::Search => searches.push(finding),
             Kind::NotConverted | Kind::Manifest => not.push(finding),
         }
     }
+    // The places of tests come last.
+    let in_tests = |file: &Path| (file.iter()).any(|part| part == "tests" || part == "benches");
+    general.sort_by_key(|finding| in_tests(&finding.file));
     let places = Places::new(dest, imported);
-    let old = imported.packages.iter().any(|one| one.edition < 2024);
-    let edition = old.then_some(&EDITION_2021);
+    let literals = literals(dest, imported, checked);
+    let whole = (places.cut(&general, FEW).into_iter())
+        .chain(literals.iter().filter_map(|(_, whole)| whole.clone()))
+        .chain(places.cut(&first, PLACES));
     sections.push(Section {
         title: "Check these first",
         intro: "This code may compile and behave differently from the Rust.".to_string(),
-        lines: (ALWAYS.iter().chain(edition).map(|text| format!("- {text}")))
+        whole: whole.collect(),
+        lines: (places.lines(&general, FEW).into_iter())
+            .chain(literals.map(|(line, _)| line))
             .chain(places.lines(&first, PLACES))
             .collect(),
-        limit: 3584,
-        whole: places.cut(&first),
+        limit: 4096,
         ..Section::default()
     });
     let causes = checked
@@ -780,7 +784,7 @@ pub fn write(
         title: "Not converted",
         intro: String::new(),
         lines: places.lines(&not, PLACES),
-        whole: places.cut(&not),
+        whole: places.cut(&not, PLACES),
         limit: 2048,
         ..Section::default()
     });
@@ -790,7 +794,7 @@ pub fn write(
                 Each needs a person: change the text, or drop the test."
             .to_string(),
         lines: places.lines(&searches, PLACES),
-        whole: places.cut(&searches),
+        whole: places.cut(&searches, PLACES),
         limit: 1024,
         ..Section::default()
     });
@@ -1079,6 +1083,8 @@ impl<'a> Places<'a> {
     /// One line for each different text, with its places.
     fn lines(&self, found: &[&Finding], most: usize) -> Vec<String> {
         let mut texts: Vec<(&str, Vec<String>)> = Vec::new();
+        // Of these there are many, so the new place says enough.
+        let brief = |finding: &Finding| shiba_rsimport::is_general(&finding.text);
         let mut index: HashMap<&str, usize> = HashMap::new();
         for finding in found {
             let rust = slashed(&finding.file);
@@ -1095,6 +1101,7 @@ impl<'a> Places<'a> {
                     };
                     match at {
                         _ if line == 0 => format!("`{out}`"),
+                        Some(at) if brief(finding) => format!("`{out}:{at}`"),
                         Some(at) => format!("`{out}:{at}` (Rust {from})"),
                         None => format!("`{out}` (Rust {from})"),
                     }
@@ -1125,8 +1132,8 @@ impl<'a> Places<'a> {
     }
 
     /// The lines that name only some of their places, whole.
-    fn cut(&self, found: &[&Finding]) -> Vec<String> {
-        let short = self.lines(found, PLACES);
+    fn cut(&self, found: &[&Finding], most: usize) -> Vec<String> {
+        let short = self.lines(found, most);
         let whole = self.lines(found, usize::MAX);
         (short.iter().zip(whole))
             .filter(|(short, whole)| *short != whole)
@@ -1137,6 +1144,66 @@ impl<'a> Places<'a> {
 
 /// How many places a line of `PORT.md` names.
 const PLACES: usize = 8;
+
+/// The same for what may be true of much of the code.
+const FEW: usize = 3;
+
+/// The line on integers that nothing gives a type, and the same with every place if that has
+/// more. `None` when the check knows that there is none.
+fn literals(
+    dest: &Path,
+    imported: &Imported,
+    checked: Option<&[Checked]>,
+) -> Option<(String, Option<String>)> {
+    let found: BTreeSet<&(PathBuf, usize)> = (checked.iter().flat_map(|checked| *checked))
+        .flat_map(|checked| &checked.defaulted)
+        .collect();
+    let mut unsure = (imported.packages.iter().enumerate()).filter(|(at, _)| {
+        // What the check did not reach.
+        let whole = checked.map(|checked| &checked[*at]).is_some_and(|checked| {
+            checked.errors.is_empty()
+                && checked.failed.is_none()
+                && checked.programs.iter().all(|(_, count)| count.is_ok())
+                && checked.in_tests.is_some()
+        });
+        !whole
+    });
+    let sources = || {
+        imported
+            .packages
+            .iter()
+            .flat_map(|package| &package.sources)
+    };
+    let unseen = || {
+        sources().any(|source| {
+            let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+            text.contains("cfg(") && text.replace("cfg(test)", "").contains("cfg(")
+        })
+    };
+    if found.is_empty() {
+        let any = unsure.next().is_some() || unseen();
+        return any.then(|| (format!("- {LITERAL}"), None));
+    }
+    let rest = if unsure.next().is_some() || unseen() {
+        "; there may be more in what the check did not reach"
+    } else {
+        ""
+    };
+    let place = |(file, line): &&(PathBuf, usize)| format!("`{}:{line}`", slashed(file));
+    let all = |most: usize| {
+        let places: Vec<String> = found.iter().take(most).map(place).collect();
+        format!("- {LITERAL}: {}", places.join(", "))
+    };
+    if found.len() <= FEW {
+        return Some((all(FEW) + rest, None));
+    }
+    let short = format!(
+        "{} and {} more, in `{REST}`{rest}",
+        all(FEW),
+        found.len() - FEW
+    );
+    Some((short, Some(all(usize::MAX))))
+}
 
 /// The outside crates, the ones with most errors first.
 fn decisions(

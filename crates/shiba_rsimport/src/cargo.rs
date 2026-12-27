@@ -16,6 +16,9 @@ pub const MACRO_CRATE: &str = "a proc-macro crate: shiba has no macros";
 pub struct Project {
     pub packages: Vec<CargoPackage>,
     pub profiles: Table,
+    /// Whether a target is older than the 2024 edition, and whether one is not. A crate of
+    /// macros counts too: what they write keeps its edition, and the crate itself may go.
+    pub editions: (bool, bool),
     /// The directories to name to read the path dependencies that were left out.
     pub left: Vec<PathBuf>,
 }
@@ -30,6 +33,8 @@ pub struct CargoPackage {
     pub version: String,
     pub description: Option<String>,
     pub edition: u16,
+    /// That, and those that its targets set for themselves.
+    pub editions: Vec<u16>,
     pub license: Option<String>,
     pub lib: Option<Target>,
     /// Whether that is a library of procedural macros.
@@ -196,7 +201,12 @@ pub fn read(
         .and_then(Value::as_table)
         .cloned()
         .unwrap_or_default();
+    let mut editions = packages.iter().flat_map(|package| &package.editions);
     Ok(Project {
+        editions: (
+            editions.clone().any(|&edition| edition < 2024),
+            editions.any(|&edition| edition >= 2024),
+        ),
         packages,
         profiles,
         left,
@@ -597,14 +607,24 @@ impl Reader<'_> {
         };
         let script = script.filter(|script| self.source.join(script).is_file());
         self.left_out(dir, script.as_deref(), &table, findings);
+        let edition = text("edition")?
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(2015);
+        let own = ["lib", "bin", "test", "example", "bench"].map(|kind| match table.get(kind) {
+            Some(Value::Array(all)) => all.iter().collect(),
+            one => one.into_iter().collect::<Vec<_>>(),
+        });
+        let own = own.iter().flatten().filter_map(|target| {
+            let edition = target.get("edition")?.as_str()?;
+            edition.parse().ok()
+        });
         Ok(CargoPackage {
+            editions: own.chain([edition]).collect(),
             dir: dir.to_path_buf(),
             workspace: self.base.to_path_buf(),
             version: text("version")?.unwrap_or_else(|| "0.0.0".to_string()),
             description: text("description")?,
-            edition: text("edition")?
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(2015),
+            edition,
             license: text("license")?,
             lib,
             macros,

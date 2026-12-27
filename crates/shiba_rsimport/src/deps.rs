@@ -26,7 +26,7 @@ pub struct Entry {
     pub changed: BTreeMap<String, Changed>,
     pub plain: Vec<String>,
     pub differs: Option<String>,
-    pub without: BTreeMap<String, String>,
+    pub notes: Vec<Note>,
     pub package: Option<String>,
     pub stands: Option<String>,
     /// The crate's name in code, when its package's name is another one.
@@ -36,6 +36,43 @@ pub struct Entry {
     /// What of `std` replaces it, for `shibac api`.
     pub api: Vec<String>,
     pub advice: Option<String>,
+}
+
+/// Something that differs only for code with one of these.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub text: String,
+    /// Names, or parts of the text.
+    pub when: Vec<String>,
+    /// A feature that makes it the same.
+    pub without: Option<String>,
+}
+
+impl Note {
+    /// The lines of `text`, from 1, it is about.
+    pub fn lines(&self, text: &str) -> Vec<usize> {
+        let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let has = |line: &str| {
+            self.when.iter().any(|wanted| {
+                if wanted.chars().all(is_name) {
+                    line.split(|ch| !is_name(ch)).any(|word| {
+                        // `0.1f32` and `1_f32` too.
+                        word == wanted
+                            || word.starts_with(|ch: char| ch.is_ascii_digit())
+                                && word.ends_with(wanted.as_str())
+                    })
+                } else {
+                    line.contains(wanted.as_str())
+                }
+            })
+        };
+        let lines = text.lines().enumerate();
+        lines
+            .filter(|(_, line)| has(line))
+            .map(|(at, _)| at + 1)
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]

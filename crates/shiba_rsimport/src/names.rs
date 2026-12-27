@@ -272,6 +272,15 @@ pub fn is_quoted(tokens: &[TokenTree], at: usize) -> bool {
 /// What the rules must know of the whole crate.
 #[derive(Debug, Default, Clone)]
 pub struct Crate {
+    /// Whether some value of the project may do more than free memory when it is dropped.
+    pub drops: bool,
+    /// Whether that may be one of any type, not only a lock or a file.
+    pub owns: bool,
+    /// Whether an operator, and whether a comparison of two types, may be the project's own.
+    pub operates: bool,
+    pub compares: bool,
+    /// Whether the `get` of a map may give a lock.
+    pub lends: bool,
     /// The Cargo package's name and version.
     pub name: String,
     pub version: String,

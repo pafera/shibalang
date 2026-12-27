@@ -96,7 +96,10 @@ pub fn import(
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
     own.scripts_in = (!macros).then_some(options.bundled);
-    let checked = port::check(&dest, &imported, &own, fix);
+    let mut checked = port::check(&dest, &imported, &own, fix);
+    if settle::unlock(&dest, &mut imported, &checked) {
+        checked = port::check(&dest, &imported, &own, fix);
+    }
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
         return Report::internal(why.text);

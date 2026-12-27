@@ -33,6 +33,10 @@ pub struct InferCtxt<'a, 'pkg> {
     tcx: &'a TyCtxt<'pkg>,
     vars: RefCell<Vec<VarState>>,
     spans: RefCell<FxHashMap<u32, Span>>,
+    /// Those of integer literals, in the order they are read.
+    literals: RefCell<Vec<u32>>,
+    /// Those that became `i64` for want of anything that says what they are.
+    defaulted: RefCell<FxHashSet<u32>>,
 }
 
 impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
@@ -41,7 +45,49 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             tcx,
             vars: RefCell::new(Vec::new()),
             spans: RefCell::new(FxHashMap::default()),
+            literals: RefCell::new(Vec::new()),
+            defaulted: RefCell::new(FxHashSet::default()),
         }
+    }
+
+    /// The type of an integer literal without a suffix.
+    pub fn int_literal(&self, span: Span) -> Ty {
+        let ty = self.var_at(VarKind::Int, span);
+        if let TyKind::Infer(var) = self.tcx.kind(ty) {
+            self.literals.borrow_mut().push(var.0);
+        }
+        ty
+    }
+
+    /// Give the open integer variable `ty` its default, `i64`.
+    pub fn default_int(&self, ty: Ty) -> bool {
+        let ty = self.shallow(ty);
+        if let TyKind::Infer(var) = self.tcx.kind(ty) {
+            self.defaulted.borrow_mut().insert(var.0);
+        }
+        self.unify(ty, self.tcx.int(IntTy::I64))
+    }
+
+    /// The integer literals that took the default: rustc makes each an `i32`.
+    pub fn defaulted(&self) -> Vec<Span> {
+        let (vars, spans) = (self.vars.borrow(), self.spans.borrow());
+        let defaulted = self.defaulted.borrow();
+        let is_default = |mut var: u32| loop {
+            if defaulted.contains(&var) {
+                return true;
+            }
+            match vars[var as usize] {
+                VarState::Value(ty) => match self.tcx.kind(ty) {
+                    TyKind::Infer(next) => var = next.0,
+                    _ => return false,
+                },
+                VarState::Unbound(_) => return false,
+            }
+        };
+        (self.literals.borrow().iter())
+            .filter(|&&var| is_default(var))
+            .filter_map(|var| spans.get(var).copied())
+            .collect()
     }
 
     /// A fresh variable that remembers where it came from.
@@ -348,7 +394,10 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
         for index in 0..count {
             let state = self.vars.borrow()[index];
             let ty = match state {
-                VarState::Unbound(VarKind::Int) => self.tcx.int(IntTy::I64),
+                VarState::Unbound(VarKind::Int) => {
+                    self.defaulted.borrow_mut().insert(index as u32);
+                    self.tcx.int(IntTy::I64)
+                }
                 VarState::Unbound(VarKind::Float) => self.tcx.float(FloatTy::F64),
                 _ => continue,
             };
@@ -368,7 +417,10 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
                 continue;
             };
             let default = match kind {
-                VarKind::Int => Some(self.tcx.int(IntTy::I64)),
+                VarKind::Int => {
+                    self.defaulted.borrow_mut().insert(index as u32);
+                    Some(self.tcx.int(IntTy::I64))
+                }
                 VarKind::Float => Some(self.tcx.float(FloatTy::F64)),
                 VarKind::Unit => Some(self.tcx.unit()),
                 VarKind::General => None,
@@ -450,6 +502,8 @@ pub struct MethodResolution {
 /// What checking one body learned.
 #[derive(Debug, Default)]
 pub struct TypeckResults {
+    /// The integer literals that are `i64` for want of a type.
+    pub defaulted: Vec<Span>,
     pub expr_ty: FxHashMap<HirId, Ty>,
     pub pat_ty: FxHashMap<HirId, Ty>,
     /// The type of each local, indexed by [`LocalId`].
