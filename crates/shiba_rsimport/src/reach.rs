@@ -36,8 +36,8 @@ pub struct Used {
 
 #[derive(Default)]
 pub struct Scopes {
-    /// Per file, in the order Rust reads them.
-    pub seen: HashMap<PathBuf, Vec<Seen>>,
+    /// Per file, for each crate it is in, in the order Rust reads them.
+    pub seen: HashMap<PathBuf, Vec<Vec<Seen>>>,
     /// The crates, by number, that a file is in.
     pub crates: HashMap<PathBuf, Vec<usize>>,
     pub uses: HashMap<PathBuf, Vec<Used>>,
@@ -158,10 +158,8 @@ impl Scopes {
             seen: &mut there,
         };
         read.nodes(&nodes, dir, &all, known);
-        if first {
-            there.extend(inner);
-            self.seen.insert(file.to_path_buf(), there);
-        }
+        there.extend(inner);
+        self.seen.entry(file.to_path_buf()).or_default().push(there);
     }
 
     fn names(&mut self, file: &Path, parsed: &syn::File) {

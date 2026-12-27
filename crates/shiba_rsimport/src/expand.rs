@@ -31,6 +31,8 @@ const MARK: &str = "__shiba_mark";
 /// Starts the name of a macro around a fragment that is given on to another
 /// macro, which sees it as one piece. Its kind ends the name.
 const PIECE: &str = "__shiba_piece_";
+const DIFFERS: &str = "the crates that share this file do not all have the same macro";
+
 /// Macros that every Rust file knows.
 const RUSTS: [&str; 32] = [
     "assert",
@@ -395,6 +397,8 @@ struct Macro {
     /// Where it can be called, when it is inside a function.
     scope: Option<Range<usize>>,
     exported: bool,
+    /// Its rules as text, to compare.
+    text: String,
     rules: Result<Vec<Rule>, String>,
 }
 
@@ -427,6 +431,7 @@ impl Macros {
                     .attrs
                     .iter()
                     .any(|attribute| attribute.path().is_ident("macro_export")),
+                text: item.mac.tokens.to_string(),
                 rules: rules(text, trees(item.mac.tokens.clone())),
             });
         }
@@ -477,18 +482,38 @@ impl Macros {
                 _ => None,
             };
         }
-        // The last one that Rust read before this place.
-        let known: Vec<_> = (self.scopes.seen.get(file).into_iter().flatten())
-            .filter(|seen| {
-                seen.name == name && seen.from <= offset && seen.within.contains(&offset)
-            })
-            .collect();
-        if let Some((_, last)) = known.iter().enumerate().max_by_key(|(at, m)| (m.from, *at)) {
-            if last.cfg && (known.len() > 1 || RUSTS.contains(&name)) {
+        // The last one that Rust read before this place, in each crate with the file.
+        let mut last: Option<&Macro> = None;
+        let mut absent = false;
+        for seen in self.scopes.seen.get(file).into_iter().flatten() {
+            let known: Vec<_> = (seen.iter())
+                .filter(|seen| {
+                    seen.name == name && seen.from <= offset && seen.within.contains(&offset)
+                })
+                .collect();
+            let Some((_, one)) = known.iter().enumerate().max_by_key(|(at, m)| (m.from, *at))
+            else {
+                absent = true;
+                continue;
+            };
+            if one.cfg && (known.len() > 1 || RUSTS.contains(&name)) {
                 return Some(Err("a `cfg` chooses which macro this is".to_string()));
             }
-            let found = (named.iter())
-                .find(|m| m.file == last.defined.0 && m.at.start == last.defined.1)?;
+            let found =
+                (named.iter()).find(|m| m.file == one.defined.0 && m.at.start == one.defined.1)?;
+            if last.is_some_and(|last| last.text != found.text) {
+                return Some(Err(DIFFERS.to_string()));
+            }
+            last = last.or(Some(found));
+        }
+        if let Some(found) = last {
+            // A crate without it can only import it.
+            let imported = (found.exported || self.passed_on(found))
+                && !RUSTS.contains(&name)
+                && named.iter().all(|m| m.text == found.text);
+            if absent && !imported {
+                return Some(Err(DIFFERS.to_string()));
+            }
             return Some(Ok(found));
         }
         // Then what the file imports.
@@ -2300,6 +2325,47 @@ mod tests {
             expanded,
             findings.into_iter().map(|found| found.text).collect(),
         )
+    }
+
+    #[test]
+    fn a_file_of_several_crates_has_the_macro_of_each() {
+        let shared = Path::new("tests/common/mod.rs");
+        let expanded = |name: &str, a: &str, b: &str| {
+            let common = format!("fn c() -> i32 {{ {name}!() }}\n");
+            let texts = [
+                (Path::new("tests/a.rs"), a),
+                (Path::new("tests/b.rs"), b),
+                (shared, common.as_str()),
+            ];
+            let mut macros = Macros::default();
+            for (file, text) in texts {
+                macros.collect(0, "app", file, text);
+            }
+            for (root, _) in &texts[..2] {
+                macros.scopes.walk(root, &texts.into_iter().collect());
+            }
+            let mut findings = Vec::new();
+            let new = macros.file(0, shared, &common, &mut findings);
+            assert_eq!(new.is_none(), findings.len() == 1, "{findings:?}");
+            new.map(|new| new.text)
+        };
+        let one = "macro_rules! m { () => { 1 }; }\nmod common;\n";
+        let again = "// Same.\nmacro_rules! m { () => { 1 }; }\nmod common;\n";
+        let two = "macro_rules! m { () => { 2 }; }\nmod common;\n";
+        let none = "#[macro_use]\nextern crate other;\nmod common;\n";
+        let wanted = Some("fn c() -> i32 { 1 }\n".to_string());
+        assert_eq!(expanded("m", one, one), wanted);
+        assert_eq!(expanded("m", one, again), wanted);
+        assert_eq!(expanded("m", one, two), None);
+        assert_eq!(expanded("m", one, none), None);
+        assert_eq!(expanded("m", none, one), None);
+        // The other crate has it from this one.
+        let exported = format!("#[macro_export]\n{one}");
+        assert_eq!(expanded("m", &exported, none), wanted);
+        assert_eq!(expanded("m", none, &exported), wanted);
+        // Rust's own, in one of them.
+        let exported = exported.replace(" m ", " line ");
+        assert_eq!(expanded("line", &exported, "mod common;\n"), None);
     }
 
     /// The expansion, spaces and lines aside.
