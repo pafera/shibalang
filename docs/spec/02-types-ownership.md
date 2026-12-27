@@ -159,7 +159,7 @@ Shibalang has ownership and borrowing with fewer rules than Rust.
 
 1. Every value has exactly one owner. Assignment and pass-by-value move unless the type is `Copy`, except that a `&mut` place is reborrowed where a `&mut` is expected (§5.8).
 2. At any time a value has either any number of `&T` or exactly one `&mut T`.
-3. A reference may not outlive its referent. Dropping a value reads the borrows held by each part of it that has a `Drop` impl, is a trait object or is of an unknown type (a type parameter, `impl Trait`). Those referents must then outlive the value's scope, not only its last use, as in rustc's dropck; the other borrows in the value may end before (`&text` in `(&text, guard)`). std's containers and smart pointers (`Vec`, `VecDeque`, `Map`, `Box`, `Rc`, `Arc`, `Mutex`, `RwLock`, ...) only drop their contents, as with Rust's `#[may_dangle]`.
+3. A reference may not outlive its referent. Dropping a value reads the borrows held by each part of it that has a `Drop` impl, is a trait object or is of an unknown type (a type parameter, or an `impl Trait` or associated type that is not `Copy`). Those referents must then outlive the value's scope, not only its last use, as in rustc's dropck; the other borrows in the value may end before (`&text` in `(&text, guard)`). std's containers and smart pointers (`Vec`, `VecDeque`, `Map`, `Box`, `Rc`, `Arc`, `Mutex`, `RwLock`, ...) only drop their contents, as with Rust's `#[may_dangle]`. Unlike in rustc, that also holds for contents of an `impl Copy` type: an unused `Box` of one holds no borrow to the end of its scope.
 4. A borrow ends at its last use, or when the reference it used is reassigned.
 
 ### 4.2 Lifetimes
