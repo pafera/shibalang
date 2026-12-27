@@ -325,14 +325,15 @@ fn check_assoc_bounds(
         ctxt.own_bindings(wanted),
         substs,
     );
-    check_bounds(ctxt, id, reference, wanted, value, what, span, sink);
+    check_bounds(ctxt, id, reference, wanted, value, None, what, span, sink);
 }
 
 /// Bounds, their bindings, and the arguments they are read at.
 type Wanted<'a> = (&'a [TraitRef], &'a [Binding], shiba_types::Substs);
 
 /// [`check_assoc_bounds`] for given bounds and bindings, in terms of
-/// `substs`' parameters, under `env`'s where-clauses.
+/// `substs`' parameters, under `env`'s where-clauses. `own` is the `impl Trait` that `value`
+/// stands for, if any.
 #[allow(clippy::too_many_arguments)]
 fn check_bounds(
     ctxt: &GlobalCtxt<'_>,
@@ -340,6 +341,7 @@ fn check_bounds(
     reference: &TraitRef,
     (bounds, bindings, substs): Wanted<'_>,
     value: Ty,
+    own: Option<Ty>,
     what: &str,
     span: Span,
     sink: &mut ErrorSink,
@@ -354,6 +356,11 @@ fn check_bounds(
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
     let solver = Solver::new(ctxt, &infcx, &closures);
+    // `-> impl PartialEq` is `PartialEq` of the type itself.
+    let put = |ty: Ty| match own {
+        Some(own) if crate::global::same_opaque(tcx, ty, own) => value,
+        _ => substs.subst(tcx, ty),
+    };
     for bound in bounds {
         let obligation = TraitRef {
             trait_: bound.trait_,
@@ -362,11 +369,7 @@ fn check_bounds(
                 bound
                     .substs
                     .tys()
-                    .map(|ty| {
-                        shiba_types::GenericArg::Ty(
-                            solver.normalize(substs.subst(tcx, ty), &param_env),
-                        )
-                    })
+                    .map(|ty| shiba_types::GenericArg::Ty(solver.normalize(put(ty), &param_env)))
                     .collect(),
             ),
         };
@@ -402,7 +405,7 @@ fn check_bounds(
                 obligation
                     .substs
                     .tys()
-                    .map(|ty| shiba_types::GenericArg::Ty(substs.subst(tcx, ty)))
+                    .map(|ty| shiba_types::GenericArg::Ty(put(ty)))
                     .collect(),
             ),
         };
@@ -617,6 +620,7 @@ fn check_method(
             reference,
             wanted,
             have.output,
+            Some(want.output),
             &what,
             span,
             sink,

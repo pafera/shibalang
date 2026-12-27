@@ -1,0 +1,65 @@
+//! stdout:
+//! true false
+//! true
+//! 7 true
+//! true
+// A trait method's `impl PartialEq` is that of the type each impl returns.
+trait M {
+    fn m(&self) -> impl PartialEq {
+        1i32
+    }
+    fn with<T>(&self, _t: &T) -> impl PartialEq
+}
+
+struct Own
+
+impl M for Own {
+    fn m(&self) -> impl PartialEq {
+        "a"
+    }
+    fn with<T>(&self, _t: &T) -> impl PartialEq {
+        2.5
+    }
+}
+
+struct Plain<T>(T)
+
+impl<T> M for Plain<T> where T: Copy + PartialEq {
+    fn m(&self) -> impl PartialEq {
+        self.0
+    }
+    fn with<U>(&self, _t: &U) -> impl PartialEq {
+        Some(self.0)
+    }
+}
+
+trait K<R = Self> {
+    fn k(&self, other: &R) -> bool
+}
+
+impl K for i64 {
+    fn k(&self, other: &i64) -> bool {
+        self == other
+    }
+}
+
+trait Make {
+    fn make(&self) -> impl K + Copy {
+        7
+    }
+}
+
+impl Make for Own {}
+
+impl Make for Plain<i64> {
+    fn make(&self) -> i64 {
+        self.0
+    }
+}
+
+fn main() {
+    println("{} {}", Own.m() == Own.m(), Plain(1).m() == Plain(2).m())
+    println("{}", Own.with(&1) == Own.with(&2))
+    println("{} {}", Plain(7).make(), Own.make().k(&Own.make()))
+    println("{}", Plain('a').with(&1) == Plain('a').with(&2))
+}

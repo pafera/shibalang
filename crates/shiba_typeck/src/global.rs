@@ -167,7 +167,7 @@ impl OpaqueBounds {
 }
 
 /// Whether both are one `impl Trait` of one function, at any arguments.
-fn same_opaque(tcx: &TyCtxt<'_>, a: Ty, b: Ty) -> bool {
+pub(crate) fn same_opaque(tcx: &TyCtxt<'_>, a: Ty, b: Ty) -> bool {
     matches!((tcx.kind_ref(a), tcx.kind_ref(b)),
         (TyKind::Opaque(a, i, _), TyKind::Opaque(b, j, _)) if (a, i) == (b, j))
 }
