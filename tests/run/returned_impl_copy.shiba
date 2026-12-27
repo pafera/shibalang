@@ -7,6 +7,7 @@
 //! ab ab
 //! abc
 //! abc
+//! abcd
 // What a function returns as `impl Copy` is copied, as any other `Copy` type.
 use std::convert::AsRef
 use std::ops::{Add, Sub}
@@ -92,5 +93,9 @@ fn main() {
     s.push('c')
     println("{s}")
     let _held = same(&mut s)
+    println("{s}")
+    // Nor does a box of it, which only frees its memory.
+    let _boxed = Box::new(text(&s))
+    s.push('d')
     println("{s}")
 }

@@ -18,24 +18,43 @@ fn other<'a>(s: &'a String) -> impl Clone {
 
 fn take<T>(_x: T) {}
 
+struct Guard<T>(T)
+
+impl<T> Drop for Guard<T> {
+    fn drop(&mut self) {}
+}
+
 fn twice() {
     let a = cloned()
     take(a)
     take(a)
-//~ E0801 24:5
+//~ E0801 30:5
 }
 
 fn used_after(mut s: String) {
     let t = text(&s)
     s.push('c')
-//~ E0802 30:5
+//~ E0802 36:5
     take(t)
 }
 
 fn dropped_after(mut s: String) {
     let _t = other(&s)
     s.push('c')
-//~ E0802 37:5
+//~ E0802 43:5
+}
+
+// The `drop` of `Guard` may read it.
+fn guarded(mut s: String) {
+    let _g = Box::new(Guard(text(&s)))
+    s.push('c')
+//~ E0802 50:5
+}
+
+fn guarded_in_list(mut s: String) {
+    let _g = vec![Guard(text(&s))]
+    s.push('c')
+//~ E0802 56:5
 }
 
 fn main() {
@@ -43,4 +62,6 @@ fn main() {
     let _h = hidden()
     used_after(String::new())
     dropped_after(String::new())
+    guarded(String::new())
+    guarded_in_list(String::new())
 }
