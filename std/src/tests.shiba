@@ -8011,6 +8011,29 @@ fn command_with_no_window_flag_runs_and_returns_its_status() {
     assert_eq(status.code(), Some(3))
 }
 
+// `std::os::windows::process::CommandExt`, for `spawn`, `output` and `status`: the child
+// has a console without the flag, and none with `DETACHED_PROCESS`.
+#[cfg(target_os = "windows")]
+#[test]
+fn creation_flags_of_the_extension_trait_reach_the_child() {
+    fn flagged<C>(command: &mut C, flags: u32) where C: std::os::windows::process::CommandExt {
+        command.creation_flags(flags)
+    }
+    // `con` can be opened only with a console.
+    let make = fn(flags: u32) -> std::process::Command {
+        let mut command = std::process::Command::new("cmd")
+        command.args(&["/c", "type nul > con && exit 5 || exit 6"])
+        flagged(&mut command, flags)
+        command
+    }
+    let no_window = 0x08000000
+    let detached = 0x00000008
+    assert_eq(make(no_window).status().unwrap().code(), Some(5))
+    assert_eq(make(detached).status().unwrap().code(), Some(6))
+    assert_eq(make(detached).output().unwrap().status.code(), Some(6))
+    assert_eq(make(detached).spawn().unwrap().wait().unwrap().code(), Some(6))
+}
+
 // The caller's flags are ORed into the runtime's own, not substituted for
 // them: without CREATE_UNICODE_ENVIRONMENT the wide environment block would be
 // misread and the variable would not reach the child; with a new process group

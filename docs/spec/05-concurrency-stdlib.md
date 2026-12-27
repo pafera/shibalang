@@ -102,7 +102,7 @@ std::normalize nfc, nfd, is_nfc, fold_name (NFC then lowercase), UnicodeNormaliz
 std::include   include_bytes, include_str
 std::test      assert, assert_eq, assert_ne, assert_err, bench
 std::ffi       CStr, CString, CInt, CChar, OsStr
-std::os        unix (also on Windows), fd; windows: ffi (encode_wide, from_wide), io (handles)
+std::os        unix (also on Windows), fd; windows: ffi (encode_wide, from_wide), io (handles), process (creation_flags)
 std::python    Interpreter, PyObject, Gil (feature "python")
 ```
 
