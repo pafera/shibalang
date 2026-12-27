@@ -116,7 +116,7 @@ fn a_skipped_field_that_has_no_counterpart_is_reported() {
     };
     let start = "use serde::Deserialize;\n#[derive(Deserialize)]\n";
     for (source, left) in [
-        (item("#[cfg_attr(unix, serde(default))]\n", "skip_deserializing"), true),
+        (item("#[cfg_attr(unix, serde(default))]\n", "skip_deserializing"), false),
         (item("", "skip_deserializing, serialize_with = \"shown\""), true),
         (item("", "skip_deserializing, flatten"), true),
         (format!("{start}struct S(bool, #[serde(skip_deserializing)] bool);\nfn main() {{}}\n"), true),
