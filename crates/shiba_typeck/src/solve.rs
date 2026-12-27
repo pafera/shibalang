@@ -4373,19 +4373,25 @@ fn unmet_supertraits(
                     found => found,
                 }
             };
-            if !matches!(found, Err(SelectionError::NotImplemented)) {
-                continue;
-            }
+            let endless = match found {
+                Err(SelectionError::NotImplemented) => false,
+                Err(SelectionError::Overflow) => true,
+                _ => continue,
+            };
             let span = match ctxt.pkg().item(id) {
                 Some(ItemKind::Impl(def)) => def.self_ty.span,
                 _ => ctxt.pkg().def(id).span,
             };
-            let code = if Some(bound.trait_) == static_ {
+            let code = if endless {
+                codes::E0723
+            } else if Some(bound.trait_) == static_ {
                 codes::E0748
             } else {
                 codes::E0744
             };
-            let message = if is_own {
+            let message = if endless {
+                endless_bound(ctxt, &bound)
+            } else if is_own {
                 format!(
                     "`{}` is not `{}`, which the `where` clause of `{}` requires",
                     bound.self_ty.display(ctxt.tcx()),
@@ -4404,6 +4410,15 @@ fn unmet_supertraits(
             break;
         }
     }
+}
+
+/// What to say of a bound whose search has no end.
+pub(crate) fn endless_bound(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> String {
+    format!(
+        "`{}: {}` needs itself",
+        bound.self_ty.display(ctxt.tcx()),
+        bound.display(ctxt.tcx())
+    )
 }
 
 /// What `reference`'s type has for an associated type that a supertrait binds

@@ -1,0 +1,52 @@
+// The `where` clause of the impl asks for a larger type each time, so nothing has a table for it.
+trait Kind {
+    fn kind(&self) -> u8 {
+        1
+    }
+}
+
+struct Wrap<T>(Option<T>)
+
+impl<T> Kind for Wrap<T> where Wrap<Vec<T>>: Kind {}
+
+struct Pair<T>(Option<T>)
+
+impl<T> Kind for Pair<T> where Pair<(T, T)>: Kind {}
+
+struct Fine<T>(Option<T>)
+
+impl<T> Kind for Fine<T> where T: Kind {}
+
+impl Kind for u8 {}
+
+trait Of {
+    type Out
+    fn of(&self) -> u8 {
+        1
+    }
+}
+
+struct Bound<T>(Option<T>)
+
+impl<T> Of for Bound<T> where Bound<Vec<T>>: Of {
+    type Out = u8
+}
+
+fn show(kind: &dyn Kind) {
+    println("{}", kind.kind())
+}
+
+fn main() {
+    let a: Box<dyn Kind> = Box::new(Wrap::<u8>(None))
+//~ E0723 40:28
+    println("{}", a.kind())
+    show(&Pair::<u8>(None))
+//~ E0723 43:10
+    let c: Box<dyn Kind + Send> = Box::new(Pair::<u8>(None))
+//~ E0723 45:35
+    println("{}", c.kind())
+    show(&Fine::<u8>(None))
+    let d: Box<dyn Of<Out = u8>> = Box::new(Bound::<u8>(None))
+//~ E0723 49:36
+    println("{}", d.of())
+}

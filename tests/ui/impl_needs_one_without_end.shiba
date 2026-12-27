@@ -1,0 +1,39 @@
+// What an impl needs of its type is never decided, as the `where` clause goes on for ever.
+trait Kind {
+    fn kind(&self) -> u8 {
+        1
+    }
+}
+
+struct Wrap<T>(Option<T>)
+
+impl<T> Kind for Wrap<T> where Wrap<Vec<T>>: Kind {}
+
+trait Base {
+    fn base(&self) -> u8 {
+        5
+    }
+}
+
+trait Over: Base {}
+
+struct Under<T>(Option<T>)
+
+impl<T> Base for Under<T> where Under<Vec<T>>: Base {}
+
+impl Over for Under<u8> {}
+//~ E0723 24:15
+
+impl<T> Over for Under<(T, T)> {}
+//~ E0723 27:18
+
+trait Has {
+    type Out: Kind
+}
+
+impl Has for u8 {
+    type Out = Wrap<u8>
+//~ E0723 35:5
+}
+
+fn main() {}
