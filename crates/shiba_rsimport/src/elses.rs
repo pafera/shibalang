@@ -18,7 +18,7 @@ use crate::tree;
 const RULE: &str = "R30 values in their own block";
 
 /// Functions and methods whose value drops nothing but memory.
-const QUIET: [&str; 69] = [
+const QUIET: [&str; 71] = [
     "as_bytes",
     "as_deref",
     "as_millis",
@@ -70,6 +70,7 @@ const QUIET: [&str; 69] = [
     "split_ascii_whitespace",
     "split_whitespace",
     "splitn",
+    "strong_count",
     "sum",
     "temp_dir",
     "to_lowercase",
@@ -85,6 +86,7 @@ const QUIET: [&str; 69] = [
     "trim_matches",
     "trim_start",
     "values",
+    "weak_count",
     "windows",
     "with_extension",
     "write_all",
@@ -414,13 +416,9 @@ fn named(given: &Expr) -> &Expr {
 /// Whether `both` borrows its sides, and one may do something when it is dropped.
 fn compares(both: &syn::ExprBinary, crates: &Crate) -> bool {
     let is_literal = |side: &Expr| matches!(bare(side), Expr::Lit(_));
-    let is_test = matches!(
-        both.op,
-        BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
-    );
     // `1` is compared with a number.
     let plain = is_literal(&both.left) || is_literal(&both.right);
-    is_test && crates.owns && (crates.compares || !plain)
+    is_test(&both.op) && crates.owns && (crates.compares || !plain)
 }
 
 /// Whether `on`, borrowed or looked at, is a temporary whose drop may do something.
@@ -436,30 +434,29 @@ fn remains(value: &Expr, crates: &Crate) -> bool {
     match bare(value) {
         // `Value::from(a)` of `serde_json` holds only such.
         Expr::Call(call) if is_value(call, crates) => false,
-        Expr::Binary(both) => {
-            let gives_bool = matches!(
-                both.op,
-                BinOp::Eq(_)
-                    | BinOp::Ne(_)
-                    | BinOp::Lt(_)
-                    | BinOp::Le(_)
-                    | BinOp::Gt(_)
-                    | BinOp::Ge(_)
-            );
-            !gives_bool && !is_lazy(&both.op) && crates.asyncs.operates_acting()
-        }
-        Expr::Unary(one) if !matches!(one.op, syn::UnOp::Deref(_)) => {
-            crates.asyncs.operates_acting()
-        }
+        Expr::Binary(both) => !is_test(&both.op) && !is_lazy(&both.op) && crates.sums,
+        Expr::Unary(one) if !matches!(one.op, syn::UnOp::Deref(_)) => crates.sums,
         value => leaves(value, crates),
     }
 }
 
-/// Whether `call` makes a `Value` that is not the project's own.
+/// Whether `call` makes a `Value` of `serde_json`.
 fn is_value(call: &syn::ExprCall, crates: &Crate) -> bool {
-    matches!(&*call.func, Expr::Path(path)
-        if path.path.segments.iter().rev().nth(1).is_some_and(|of| of.ident == "Value"))
-        && !crates.asyncs.names("Value")
+    const MADE: [&str; 6] = ["Array", "Bool", "Number", "Object", "String", "from"];
+    let Expr::Path(path) = &*call.func else {
+        return false;
+    };
+    let mut names = path
+        .path
+        .segments
+        .iter()
+        .rev()
+        .map(|part| part.ident.to_string());
+    names.next().is_some_and(|name| MADE.contains(&name.as_str()))
+        && names.next().is_some_and(|of| of == "Value")
+        // `Self::Value` is given elsewhere.
+        && !names.next().is_some_and(|of| of.starts_with(char::is_uppercase))
+        && !crates.asyncs.has_value()
 }
 
 /// Whether `value`, moved into a temporary, may do something when that is dropped.
@@ -523,6 +520,14 @@ fn is_quiet(value: &Expr, crates: &Crate) -> bool {
         Expr::Cast(_) => true,
         _ => false,
     }
+}
+
+/// Whether `op` compares.
+fn is_test(op: &BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
+    )
 }
 
 fn is_lazy(op: &BinOp) -> bool {
@@ -924,7 +929,8 @@ mod tests {
                 ..Crate::default()
             };
             crates.asyncs.add(&syn::parse_file(&text).expect("Rust"));
-            crates.writes = crates.asyncs.writes_acting();
+            crates.writes = crates.asyncs.writes_acting(true);
+            crates.sums = crates.asyncs.operates_acting();
             let new = rewrite(&text, &crates).expect("Rust").expect("Rust still");
             new.text.contains("made = json!")
         };
@@ -939,6 +945,11 @@ mod tests {
             "#[derive(Serialize)] struct Row { #[serde(skip_serializing_if = \"none\")] a: Url }",
             "#[derive(Serialize)] struct Row { #[serde(skip)] a: u8, b: Url }",
             "struct Id(u8); impl Serialize for Id { }",
+            "struct Id(Uuid); impl Serialize for Id { }",
+            "#[derive(Serialize)] struct Row { #[serde(with = \"seconds\")] at: DateTime<Utc> }",
+            "#[derive(Serialize)] struct Row { #[serde(skip)] a: Mutex<PhantomData<u8>> }",
+            "#[derive(Serialize)] struct Row { #[sqlx(skip)] a: Handle }",
+            "bitflags! { #[derive(Serialize)] struct Row: u8 { const A = 1; } }",
             "#[derive(Entity)] struct Row { a: Arc<u8> }",
         ] {
             for value in ["get(&r, \"id\")", "self.x.clone()", "make()", "Kind::A"] {
@@ -1000,6 +1011,9 @@ mod tests {
             ),
             ("enum Value { Object(Loud) }", "Value::Object(a.clone())"),
             ("use rows::Row as Value;", "Value::Object(a.clone())"),
+            ("trait Value { }", "Value::from(a.clone())"),
+            ("", "Self::Value::from(a.clone())"),
+            ("", "Value::other(a.clone())"),
         ] {
             assert!(is_put(&format!("{types}{more}"), value), "{more}");
         }

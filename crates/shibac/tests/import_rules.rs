@@ -742,14 +742,28 @@ fn main() {
     println!("{v}");
 }
 "#;
-    for (main, blocks, wanted) in [
+    // Its count is read, and a feature lets `serde` write it.
+    let shared = r#"use serde_json::json;
+use std::sync::Arc;
+#[derive(serde::Serialize)]
+struct Row { n: u8 }
+fn main() {
+    let row = Arc::new(Row { n: 1 });
+    println!("{}", json!({"a": row.clone(), "n": Arc::strong_count(&row)}));
+}
+"#;
+    let more = format!("{manifest}[features]\ndefault = [\"shared\"]\nshared = [\"serde/rc\"]\n");
+    for (manifest, main, blocks, wanted) in [
+        (&more[..], shared, 1, "{\"a\":{\"n\":1},\"n\":1}\n"),
         (
+            manifest,
             quiet,
             2,
             "let go of 1\nlet go of 2\n{\"row\":{\"n\":1,\"all\":[]},\"again\":{\"n\":2,\"all\":[]},\
              \"map\":{},\"n\":8,\"less\":-4,\"name\":\"x\",\"list\":[\"a\",\"b\"],\"len\":2,\"sum\":3}\n",
         ),
         (
+            manifest,
             loud,
             2,
             "made 1\nlet go of 1\nmade 2\nlet go of 2\n{\"a\":1,\"b\":2}\n",

@@ -278,6 +278,8 @@ pub struct Crate {
     pub owns: bool,
     /// Whether that may be one that `serde` writes.
     pub writes: bool,
+    /// Whether an operator may give one.
+    pub sums: bool,
     /// Whether an operator, and whether a comparison of two types, may be the project's own.
     pub operates: bool,
     pub compares: bool,

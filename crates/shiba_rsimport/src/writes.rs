@@ -58,17 +58,115 @@ const OTHERS: [&str; 40] = [
 ];
 
 /// What in a `serde` attribute lets a type be written though a part of it is not `Serialize`.
-const PARTS: [&str; 9] = [
+const PARTS: [&str; 8] = [
     "bound",
     "getter",
     "into",
     "remote",
     "serialize_with",
-    "serde_as",
     "skip",
     "skip_serializing",
     "with",
 ];
+
+/// Types of `std` and of common crates whose drop only frees memory, but for what is in them.
+const HARMLESS: [&str; 73] = [
+    "AtomicBool",
+    "AtomicI32",
+    "AtomicI64",
+    "AtomicU32",
+    "AtomicU64",
+    "AtomicU8",
+    "AtomicUsize",
+    "BigDecimal",
+    "BigInt",
+    "BigUint",
+    "BinaryHeap",
+    "Bytes",
+    "CompactString",
+    "Cow",
+    "CString",
+    "Date",
+    "DateTime",
+    "Decimal",
+    "Error",
+    "FixedOffset",
+    "HeaderMap",
+    "HeaderName",
+    "HeaderValue",
+    "IndexMap",
+    "IndexSet",
+    "IpAddr",
+    "IpNet",
+    "Ipv4Addr",
+    "Ipv6Addr",
+    "Local",
+    "Map",
+    "Method",
+    "Month",
+    "Mutex",
+    "NaiveDate",
+    "NaiveDateTime",
+    "NaiveTime",
+    "NonZeroU32",
+    "NonZeroU64",
+    "NonZeroUsize",
+    "Number",
+    "OffsetDateTime",
+    "OnceCell",
+    "OnceLock",
+    "OrderedFloat",
+    "OsString",
+    "ParseBoolError",
+    "ParseFloatError",
+    "ParseIntError",
+    "Path",
+    "PhantomData",
+    "PrimitiveDateTime",
+    "Range",
+    "RangeInclusive",
+    "Regex",
+    "Result",
+    "Reverse",
+    "RwLock",
+    "SmallVec",
+    "SmolStr",
+    "SocketAddr",
+    "StatusCode",
+    "SystemTime",
+    "TimeDelta",
+    "Ulid",
+    "Uri",
+    "Url",
+    "Utc",
+    "Utf8Error",
+    "Uuid",
+    "Value",
+    "Version",
+    "Wrapping",
+];
+
+/// What is known of a type that has no declaration here.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Of {
+    /// It may be any.
+    Any,
+    /// `serde` writes it, so it is none that holds something open.
+    Written,
+    /// Whether `serde` writes it is not known; it only counts if a `Drop` is seen.
+    Unknown,
+}
+
+impl Of {
+    /// Whether the drop of a type `word` may show; `quiet`: it is of `std` and does not.
+    pub fn acts(self, word: &str, quiet: bool) -> bool {
+        match self {
+            Self::Any => !quiet && !HARMLESS.contains(&word),
+            Self::Written => ["_", "dyn", "impl", "macro"].contains(&word),
+            Self::Unknown => false,
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct Writes {
@@ -80,6 +178,8 @@ pub struct Writes {
     pub parts: BTreeSet<String>,
     /// A macro, or another name for the trait, may make more of them.
     pub hidden: bool,
+    /// The project has a trait or an associated type `Value`.
+    pub is_value: bool,
     /// What the operators of the project give, and whether a macro may make more of them.
     pub given: BTreeSet<String>,
     pub operates: bool,
@@ -96,6 +196,24 @@ fn words(tokens: TokenStream, into: &mut BTreeSet<String>) {
             _ => {}
         }
     }
+}
+
+/// Whether an attribute of `serde` in `attributes` lets a part be none that it writes.
+fn is_loose(attributes: &[syn::Attribute]) -> bool {
+    attributes.iter().any(|one| {
+        let mut found = BTreeSet::new();
+        if let syn::Meta::List(list) = &one.meta {
+            words(list.tokens.clone(), &mut found);
+        }
+        let is = |name: &str| {
+            one.path()
+                .segments
+                .last()
+                .is_some_and(|last| last.ident == name)
+        };
+        is("serde_as")
+            || (is("serde") || is("cfg_attr")) && PARTS.iter().any(|part| found.contains(*part))
+    })
 }
 
 /// The names in `attributes`, and whether one is not known.
@@ -119,7 +237,6 @@ fn named(attributes: &[syn::Attribute]) -> (BTreeSet<String>, bool) {
             });
         } else {
             is_other |= !is_known(&list.path);
-            found.extend(list.path.segments.iter().map(|part| part.ident.to_string()));
         }
         found.extend(inside);
     }
@@ -140,10 +257,9 @@ impl Writes {
             self.given.insert(name.clone());
         }
         let is_written = own.iter().any(|word| word.starts_with("Serialize"));
-        let is_loose = |words: &BTreeSet<String>| PARTS.iter().any(|part| words.contains(*part));
         if is_written {
             for (variant, field) in fields {
-                if [&own, &named(variant).0, &named(&field.attrs).0]
+                if [attributes, variant, &field.attrs]
                     .into_iter()
                     .any(is_loose)
                 {
@@ -168,7 +284,6 @@ impl<'ast> Visit<'ast> for Writes {
         let fields = (item.variants.iter())
             .flat_map(|one| one.fields.iter().map(|field| (&one.attrs[..], field)));
         self.add(&item.ident, &item.attrs, fields);
-        visit::visit_item_enum(self, item);
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
@@ -195,6 +310,11 @@ impl<'ast> Visit<'ast> for Writes {
         visit::visit_item_impl(self, item);
     }
 
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.is_value |= item.ident == "Value";
+        visit::visit_item_trait(self, item);
+    }
+
     fn visit_use_rename(&mut self, name: &'ast syn::UseRename) {
         let is = |names: &[&str]| names.iter().any(|one| name.ident == one);
         self.hidden |= is(&["Drop", "Serialize"]) && name.rename != "_";
@@ -208,6 +328,10 @@ impl<'ast> Visit<'ast> for Writes {
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        // Its types are numbers.
+        if (call.path.segments.last()).is_some_and(|last| last.ident == "bitflags") {
+            return;
+        }
         let mut inside = BTreeSet::new();
         words(call.tokens.clone(), &mut inside);
         let has = |word: &str| inside.contains(word);

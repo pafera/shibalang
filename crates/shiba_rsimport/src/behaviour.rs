@@ -8,7 +8,7 @@ use syn::visit::{self, Visit};
 use crate::names::Crate;
 use crate::rules::arguments;
 use crate::scopes::{picked, Called, Here, Ty};
-use crate::writes::Writes;
+use crate::writes::{self, Writes};
 use crate::{deps, elses, futures, scopes, tree};
 
 /// A line and what may differ there.
@@ -79,15 +79,15 @@ impl Asyncs {
     }
 
     /// Whether dropping a value that `serde` writes may do something, as far as the project's
-    /// types tell.
-    pub fn writes_acting(&self) -> bool {
+    /// types tell. `counted`: it reads how many owners an `Arc` has.
+    pub fn writes_acting(&self, counted: bool) -> bool {
         let writes = &self.writes;
         writes.hidden
             // `type A = B; impl Drop for A`.
             || (self.drops.iter()).any(|name| self.aliases.contains_key(name))
-            || writes.parts.iter().any(|word| !self.is_plain(word))
-            || writes.types.iter().any(|word| self.leads(word, &SHARED))
-            || writes.maybe.iter().any(|word| self.leads(word, &[]))
+            || writes.parts.iter().any(|word| self.leads(word, counted, writes::Of::Any))
+            || writes.types.iter().any(|word| self.leads(word, counted, writes::Of::Written))
+            || writes.maybe.iter().any(|word| self.leads(word, false, writes::Of::Unknown))
     }
 
     /// Whether what an operator of the project gives may do something when it is dropped.
@@ -95,13 +95,17 @@ impl Asyncs {
         self.writes.operates || self.writes.given.iter().any(|word| !self.is_plain(word))
     }
 
-    /// Whether a value of `word` may have one with a `Drop` or one of `others` in it. A type of
-    /// another crate has none.
-    fn leads(&self, word: &str, others: &[&str]) -> bool {
+    /// Whether a value of `word`, one of `of`, may have something in it whose drop shows.
+    fn leads(&self, word: &str, counted: bool, of: writes::Of) -> bool {
         let mut seen = BTreeSet::new();
         let mut left = vec![word];
         while let Some(word) = left.pop() {
-            if self.drops.contains(word) || others.contains(&word) {
+            let is_known = self.fields.contains_key(word) || self.aliases.contains_key(word);
+            let is_shared = word == "Arc" || word == "Rc";
+            if self.drops.contains(word)
+                || is_shared && counted
+                || !is_known && !is_shared && of.acts(word, is_quiet(word))
+            {
                 return true;
             }
             if seen.insert(word) {
@@ -211,9 +215,9 @@ impl Asyncs {
         self.fields.contains_key(name)
     }
 
-    /// Whether `name` is a type of the project or a new name for another.
-    pub fn names(&self, name: &str) -> bool {
-        self.has_type(name) || self.aliases.contains_key(name)
+    /// Whether `Value` is a type or a trait of the project, or a new name for another.
+    pub fn has_value(&self) -> bool {
+        self.writes.is_value || self.has_type("Value") || self.aliases.contains_key("Value")
     }
 
     /// Whether all types in `given` drop nothing but memory.
@@ -301,9 +305,6 @@ impl Asyncs {
         self.mutable.contains(name)
     }
 }
-
-/// What may be of any type, and what has a count that can be read.
-const SHARED: [&str; 6] = ["Arc", "Rc", "_", "dyn", "impl", "macro"];
 
 /// The names of types that can be awaited.
 const AWAITED: [&str; 4] = ["JoinHandle", "Receiver", "KeptTask", "impl"];

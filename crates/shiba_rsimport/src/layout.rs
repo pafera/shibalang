@@ -75,6 +75,25 @@ fn drops(text: &str) -> bool {
 /// The same of a type of the project's own, or of one whose owners are counted.
 const OWN: [&str; 5] = ["Drop", "Weak", "strong_count", "try_unwrap", "weak_count"];
 
+/// Whether `text` may read how many owners an `Arc` has.
+fn counts(text: &str) -> bool {
+    const COUNTS: [&str; 6] = [
+        "Weak",
+        "make_mut",
+        "strong_count",
+        "try_unwrap",
+        "unwrap_or_clone",
+        "weak_count",
+    ];
+    let taking = [
+        "Arc::get_mut",
+        "Rc::get_mut",
+        "Arc::into_inner",
+        "Rc::into_inner",
+    ];
+    has(text, &COUNTS) || taking.iter().any(|one| text.contains(one))
+}
+
 /// Crates with a map whose `get` gives a lock.
 const LOCKING: [&str; 5] = ["dashmap", "flurry", "leapfrog", "papaya", "scc"];
 
@@ -273,8 +292,13 @@ pub fn build(
             || deps().any(|dep| dep.path.is_none() && !PLAIN.contains(&dep.package.as_str()));
         crates.owns = unread || any(&|text| has(text, &OWN));
         // `serde` writes an `Arc` with this feature.
-        let shares = |dep: &Dep| dep.package == "serde" && dep.features.iter().any(|on| on == "rc");
-        crates.writes = unread || crates.asyncs.writes_acting() || deps().any(shares);
+        let is_rc = |dep: &Dep| dep.features.iter().any(|on| on == "rc");
+        let turns_on =
+            |one: &CargoPackage| (one.features.values().flatten()).any(|on| on.ends_with("/rc"));
+        let shares = deps().any(is_rc) || project.packages.iter().any(turns_on);
+        let counted = any(&counts);
+        crates.writes = unread || counted && shares || crates.asyncs.writes_acting(counted);
+        crates.sums = unread || crates.asyncs.operates_acting();
         crates.operates = unread || any(&|text| has(text, &OPERATORS));
         crates.compares = unread || any(&|text| text.contains("PartialEq<"));
         crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
