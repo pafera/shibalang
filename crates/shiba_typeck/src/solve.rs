@@ -3278,6 +3278,14 @@ pub fn is_copy_cx(ctxt: &GlobalCtxt<'_>, ty: Ty, cx: &CopyCx<'_>) -> bool {
         TyKind::Adt(def, _) => memo(&|| has_copy_impl(ctxt, *def, ty, cx)),
         TyKind::Infer(_) => cx.lit.is_some_and(|lit| lit(ty).is_some()),
         TyKind::Projection { trait_, name, .. } => declared_copy(ctxt, *trait_, *name),
+        // `-> impl Copy`, or a trait that needs it.
+        TyKind::Opaque(def, index, substs) => {
+            let bounds = ctxt.opaque_bounds(*def, *index, substs).traits;
+            // The bounds have the lifetimes of the function.
+            let is_it = |bound: &TraitRef| crate::global::same_opaque(tcx, bound.self_ty, ty);
+            (crate::check::elaborate(ctxt, bounds).iter())
+                .any(|bound| ctxt.lang_name(bound.trait_) == Some("Copy") && is_it(bound))
+        }
         _ => false,
     }
 }

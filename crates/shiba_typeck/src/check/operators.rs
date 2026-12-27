@@ -616,7 +616,7 @@ impl Checker<'_, '_> {
     }
 
     /// The one bound on `lhs` that can take `rhs` decides its open types
-    /// (`t * 2.0` with `T: Mul<f64>`).
+    /// (`t * 2.0` with `T: Mul<f64>`, or with a `t` that is an `impl Mul<f64>`).
     fn bound_decides(&mut self, name: &str, lhs: Ty, rhs: Ty) {
         let rhs = self.infcx.resolve(rhs);
         if !rhs.has_infer(self.tcx()) {
@@ -626,7 +626,8 @@ impl Checker<'_, '_> {
             return;
         };
         let lhs = self.infcx.resolve(lhs);
-        let mut fits: Vec<Ty> = (self.param_env.iter())
+        let promised = self.solver().opaque_env(lhs);
+        let mut fits: Vec<Ty> = (self.param_env.iter().chain(&promised))
             .filter(|bound| {
                 bound.trait_ == obligation.trait_
                     && crate::impls::alike(self.tcx(), bound.self_ty, lhs)

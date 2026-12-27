@@ -1,0 +1,46 @@
+// Only a bound that says so makes it `Copy`, and a borrow in it lasts to its last use.
+fn cloned() -> impl Clone {
+    7 as u8
+}
+
+fn hidden() -> impl Copy {
+//~ E0744 6:16
+    String::new()
+}
+
+fn text<'a>(s: &'a String) -> impl Copy {
+    s
+}
+
+fn other<'a>(s: &'a String) -> impl Clone {
+    s
+}
+
+fn take<T>(_x: T) {}
+
+fn twice() {
+    let a = cloned()
+    take(a)
+    take(a)
+//~ E0801 24:5
+}
+
+fn used_after(mut s: String) {
+    let t = text(&s)
+    s.push('c')
+//~ E0802 30:5
+    take(t)
+}
+
+fn dropped_after(mut s: String) {
+    let _t = other(&s)
+    s.push('c')
+//~ E0802 37:5
+}
+
+fn main() {
+    twice()
+    let _h = hidden()
+    used_after(String::new())
+    dropped_after(String::new())
+}

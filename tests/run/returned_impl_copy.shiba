@@ -1,0 +1,96 @@
+//! stdout:
+//! 7 7
+//! 6 7
+//! 3.5 7
+//! 5 5
+//! 9 9 9
+//! ab ab
+//! abc
+//! abc
+// What a function returns as `impl Copy` is copied, as any other `Copy` type.
+use std::convert::AsRef
+use std::ops::{Add, Sub}
+
+trait Small: Copy {
+    fn value(&self) -> u8
+}
+
+impl Small for u8 {
+    fn value(&self) -> u8 {
+        *self
+    }
+}
+
+fn small() -> impl Small {
+    7 as u8
+}
+
+fn value<T>(x: T) -> u8 where T: Small {
+    x.value()
+}
+
+fn sum() -> impl Copy + Add<i32, Output = i32> {
+    5 as i32
+}
+
+fn less() -> impl Copy + Sub<f64, Output = f64> {
+    5.0
+}
+
+fn adder(n: i32) -> impl Fn(i32) -> i32 + Copy {
+    move fn(x) { x + n }
+}
+
+fn call<F>(f: F) -> i32 where F: Fn(i32) -> i32 {
+    f(1)
+}
+
+fn text<'a>(s: &'a String) -> impl Copy + AsRef<str> {
+    s
+}
+
+fn show<T>(x: T) -> String where T: AsRef<str> {
+    x.as_ref().to_string()
+}
+
+fn same<'a>(s: &'a mut String) -> (impl Copy, u8) {
+    let whole: &'a String = s
+    (whole, 1)
+}
+
+trait Give {
+    fn give(&self) -> impl Small
+}
+
+impl Give for u8 {
+    fn give(&self) -> impl Small {
+        *self
+    }
+}
+
+fn thrice<T>(t: T) where T: Give {
+    let a = t.give()
+    let pair = (a, a)
+    println("{} {} {}", value(a), value(pair.0), value(pair.1))
+}
+
+fn main() {
+    let a = small()
+    println("{} {}", value(a), value(a))
+    // The bound says what type the literal has.
+    let b = sum()
+    println("{} {}", b + 1, b + 2)
+    let c = less()
+    println("{} {}", c - 1.5, c - -2.0)
+    let f = adder(4)
+    println("{} {}", call(f), call(f))
+    thrice(9 as u8)
+    let mut s = "ab".to_string()
+    let t = text(&s)
+    println("{} {}", show(t), show(t))
+    // Nothing is dropped at the end, so the borrow ends with its last use.
+    s.push('c')
+    println("{s}")
+    let _held = same(&mut s)
+    println("{s}")
+}
