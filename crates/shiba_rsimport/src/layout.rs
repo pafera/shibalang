@@ -72,8 +72,34 @@ fn drops(text: &str) -> bool {
     has(text, &ACTING)
 }
 
-/// Whether `text` may read how many owners an `Arc` has.
-fn counts(text: &str) -> bool {
+/// Types that are no `Arc`, with functions of the same names.
+const OTHERS: [&str; 10] = [
+    "BTreeMap",
+    "Cell",
+    "Cursor",
+    "HashMap",
+    "Mutex",
+    "OnceCell",
+    "OnceLock",
+    "PoisonError",
+    "RefCell",
+    "RwLock",
+];
+
+/// Whether `text` gives something the name of one of them.
+fn renames(text: &str) -> bool {
+    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+    ["type ", " as "].iter().any(|word| {
+        text.match_indices(word).any(|(at, _)| {
+            let rest = text[at + word.len()..].trim_start();
+            OTHERS.contains(&&rest[..rest.find(|ch| !is_name(ch)).unwrap_or(rest.len())])
+        })
+    })
+}
+
+/// Whether `text` may read how many owners an `Arc` has. Any name but those in `others` may be
+/// one of `Arc`.
+fn counts(text: &str, others: &[&str]) -> bool {
     const COUNTS: [&str; 7] = [
         "Weak",
         "downgrade",
@@ -83,27 +109,17 @@ fn counts(text: &str) -> bool {
         "unwrap_or_clone",
         "weak_count",
     ];
-    // Any other name may be an alias of `Arc`.
-    const OTHERS: [&str; 10] = [
-        "BTreeMap",
-        "Cell",
-        "Cursor",
-        "HashMap",
-        "Mutex",
-        "OnceCell",
-        "OnceLock",
-        "PoisonError",
-        "RefCell",
-        "RwLock",
-    ];
     let takes = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
-            let before = &text[..at];
+            let Some(before) = text[..at].trim_end().strip_suffix("::") else {
+                return false;
+            };
+            let before = before.trim_end();
             let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
-            !OTHERS.contains(&&before[before.trim_end_matches(is_name).len()..])
+            !others.contains(&&before[before.trim_end_matches(is_name).len()..])
         })
     };
-    has(text, &COUNTS) || takes("::get_mut") || takes("::into_inner")
+    has(text, &COUNTS) || takes("get_mut") || takes("into_inner")
 }
 
 /// Crates with a map whose `get` gives a lock.
@@ -302,7 +318,8 @@ pub fn build(
         crates.drops = unread
             || any(&drops)
             || deps().any(|dep| dep.path.is_none() && !PLAIN.contains(&dep.package.as_str()));
-        let counted = any(&counts);
+        let others: &[&str] = if any(&renames) { &[] } else { &OTHERS };
+        let counted = any(&|text| counts(text, others));
         // One of the project's own, or one whose owners are counted.
         crates.owns = unread || counted || any(&|text| has(text, &["Drop"]));
         // `serde` writes an `Arc` with this feature.

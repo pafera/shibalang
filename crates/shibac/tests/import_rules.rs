@@ -768,12 +768,14 @@ fn main() {
     println!("{}", json!({"a": lease(&s), "b": Shared::get_mut(&mut s).is_some()}));
 }
 "#;
-    let named = alias.replace("Shared::get_mut", "Arc::get_mut");
+    let named = alias.replace("Shared::get_mut", "Arc:: get_mut");
+    let hiding = alias.replace("Shared", "Cell");
     let more = format!("{manifest}[features]\ndefault = [\"shared\"]\nshared = [\"serde/rc\"]\n");
     for (manifest, main, blocks, wanted) in [
         (&more[..], shared, 1, "{\"a\":{\"n\":1},\"n\":1}\n"),
         (manifest, alias, 2, "{\"a\":{\"n\":1},\"b\":true}\n"),
         (manifest, &named, 2, "{\"a\":{\"n\":1},\"b\":true}\n"),
+        (manifest, &hiding, 2, "{\"a\":{\"n\":1},\"b\":true}\n"),
         (
             manifest,
             quiet,
