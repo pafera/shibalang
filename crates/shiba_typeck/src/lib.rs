@@ -51,7 +51,7 @@ pub use infer::{
 };
 pub use lower::{assoc_params, trait_self};
 pub use method_regions::{
-    chosen_result, invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
+    compares_result, invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
 };
 pub use probe::match_ty;
 pub use sized::{frozen, grows, type_size};

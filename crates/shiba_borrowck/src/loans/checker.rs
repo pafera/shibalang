@@ -69,8 +69,8 @@ impl LoanChecker<'_, '_> {
         if own.inputs.len() != trait_sig.inputs.len() {
             return;
         }
-        // What the impl chooses is compared with the types.
-        if shiba_typeck::chosen_result(ctxt, method) {
+        // What the impl chooses, or an associated type holds, is compared with the types.
+        if shiba_typeck::compares_result(ctxt, method, def) {
             return;
         }
         let allowed = tied_inputs(

@@ -551,7 +551,7 @@ fn check_method(
     let count = want.inputs.len();
     let mut broken = None;
     // The other results are borrowck's.
-    let chosen = crate::method_regions::chosen_result(ctxt, wanted);
+    let chosen = crate::method_regions::compares_result(ctxt, wanted, method);
     let receiver = want.has_self
         && matches!(
             want.inputs.first().map(|&ty| tcx.kind(ty)),
@@ -564,16 +564,7 @@ fn check_method(
             && !marked.has_error(tcx)
             && !h.has_error(tcx)
         {
-            let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
-                let mut named = Named {
-                    ctxt,
-                    solver: &solver,
-                    env: &param_env,
-                };
-                solver.normalize(named.fold_ty(tcx, h), &param_env)
-            } else {
-                h
-            };
+            let have = Named::put(ctxt, &solver, &param_env, h);
             if index < count {
                 regions.param(marked, have);
             } else {
@@ -758,6 +749,18 @@ struct ToImpl<'a, 'pkg> {
 }
 
 impl ToImpl<'_, '_> {
+    /// `ty` with what its associated types are.
+    fn put(&self, ty: Ty) -> Ty {
+        if !(self.ctxt.tcx().flags(ty)).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        solved();
+        let infcx = InferCtxt::new(self.ctxt.tcx());
+        let closures = FxHashMap::default();
+        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
+        Named::put(self.ctxt, &solver, self.impl_env, ty)
+    }
+
     /// The impl's value for the associated type `name` of the trait or of a
     /// supertrait, which another impl for the same type may define.
     fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
@@ -767,7 +770,8 @@ impl ToImpl<'_, '_> {
                 above: self.ctxt.lifetimes_above(Some(self.impl_id)),
                 regions: own.to_vec(),
             };
-            return Some(own.fold_ty(self.ctxt.tcx(), value));
+            let value = own.fold_ty(self.ctxt.tcx(), value);
+            return Some(self.put(value));
         }
         solved();
         let infcx = InferCtxt::new(self.ctxt.tcx());
@@ -812,12 +816,7 @@ impl Folder for ToImpl<'_, '_> {
             }
             // `<I as Iterator>::Item` with `I` one of the impl's parameters is
             // decided by the impl's own where-clauses.
-            solved();
-            let infcx = InferCtxt::new(self.ctxt.tcx());
-            let closures = FxHashMap::default();
-            let solver =
-                Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
-            return solver.normalize(ty, self.impl_env);
+            return self.put(ty);
         };
         if index < self.trait_own {
             return self.reference.substs.ty(index as usize).unwrap_or(ty);
@@ -834,16 +833,41 @@ impl Folder for ToImpl<'_, '_> {
     }
 }
 
-/// Puts in each associated type with the lifetimes of its impl's header, which
+/// Puts in each associated type with its lifetimes and those of its impl's header, which
 /// `normalize` erases.
 struct Named<'s, 'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
+    /// How many are around the one at hand, each the value of the one before.
+    depth: u32,
+}
+
+impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
+    fn put(
+        ctxt: &'a GlobalCtxt<'pkg>,
+        solver: &'s Solver<'a, 'pkg>,
+        env: &'s [TraitRef],
+        ty: Ty,
+    ) -> Ty {
+        if !ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        let mut named = Named {
+            ctxt,
+            solver,
+            env,
+            depth: 0,
+        };
+        solver.normalize(named.fold_ty(ctxt.tcx(), ty), env)
+    }
 }
 
 impl Folder for Named<'_, '_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
         let ty = fold_ty(self, tcx, ty);
         let TyKind::Projection {
             trait_,
@@ -862,7 +886,16 @@ impl Folder for Named<'_, '_, '_> {
             self_ty: *self_ty,
             substs: Substs(rest.to_vec()),
         };
-        (self.solver.assoc_type_in(&reference, name, own, self.env)).unwrap_or(ty)
+        match self.solver.assoc_type_in(&reference, name, own, self.env) {
+            // `type A<'x> = <T as Tr>::B<'x>`; one that never ends is `normalize`'s to tell.
+            Some(value) if value != ty && self.depth < 16 => {
+                self.depth += 1;
+                let value = self.fold_ty(tcx, value);
+                self.depth -= 1;
+                value
+            }
+            value => value.unwrap_or(ty),
+        }
     }
 }
 

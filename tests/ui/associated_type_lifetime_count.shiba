@@ -1,0 +1,16 @@
+// An associated type gets all its lifetimes or none, as a missing one is not told apart.
+trait Two {
+    type P<'a, 'b>
+}
+
+struct Path<'a, T> where T: Two {
+    one: T::P<'a>
+}
+
+struct Qualified<'a, T> where T: Two {
+    one: <T as Two>::P<'a>
+}
+
+fn main() {}
+//~ E0702 7:10
+//~ E0702 11:10

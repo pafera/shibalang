@@ -332,6 +332,34 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                     }
                 }
             }
+            // One of a type parameter: what it is may hold its lifetimes in any way.
+            (
+                TyKind::Projection {
+                    trait_: x,
+                    substs: xs,
+                    name: a,
+                },
+                TyKind::Projection {
+                    trait_: y,
+                    substs: ys,
+                    name: b,
+                },
+            ) if (x, a) == (y, b) => {
+                let outside = self.within.take();
+                for (x, y) in xs.0.iter().zip(&ys.0) {
+                    match (x, y) {
+                        (GenericArg::Region(x), GenericArg::Region(y)) => {
+                            self.region(*x, *y, flip, true);
+                        }
+                        (GenericArg::Ty(x), GenericArg::Ty(y)) => {
+                            self.relate(*x, *y, flip);
+                            self.relate(*x, *y, !flip);
+                        }
+                        _ => {}
+                    }
+                }
+                self.within = outside;
+            }
             _ => {}
         }
     }
@@ -671,10 +699,24 @@ pub(crate) fn says_self(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
     find.0
 }
 
+/// Whether the result of the impl's `method` is compared with that of the trait's, `wanted`,
+/// here. Otherwise borrowck compares which parameters the two may borrow, and it does not see
+/// into an associated type.
+pub fn compares_result(ctxt: &GlobalCtxt<'_>, wanted: DefId, method: DefId) -> bool {
+    let tcx = ctxt.tcx();
+    let projects = |def| {
+        ctxt.fn_sig(def).is_some_and(|sig| {
+            (sig.inputs.iter().chain([&sig.output]))
+                .any(|&ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
+        })
+    };
+    chosen_result(ctxt, wanted) || projects(wanted) || projects(method)
+}
+
 /// Whether the trait's `method` gives a result that the impl chooses a part of: `Self`, a
 /// parameter, an associated type or a lifetime of the trait's. Or one with a `'static`
 /// part: `Option<&(dyn Error + 'static)>` borrows what `Option<&dyn Error>` does.
-pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
+fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
     let tcx = ctxt.tcx();
     let Some(sig) = ctxt.fn_sig(method) else {
         return false;

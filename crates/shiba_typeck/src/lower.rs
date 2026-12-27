@@ -385,13 +385,10 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 self.slots = slots;
                 let mut args = vec![GenericArg::Ty(self_ty)];
                 args.extend(reference.substs.0.iter().copied());
-                let lifetimes = self.ctxt.generics_of(*assoc).lifetimes.len();
-                let named = |arg: &&HirType| matches!(arg.kind, TypeKind::Lifetime(_));
-                if own.len() > lifetimes || !own.iter().all(|arg| named(&arg)) {
-                    let plural = if lifetimes == 1 { "" } else { "s" };
-                    let message = format!("expected {lifetimes} lifetime argument{plural}");
-                    self.sink
-                        .emit(Diagnostic::error(codes::E0702, ty.span, message));
+                let count = self.ctxt.generics_of(*assoc).lifetimes.len();
+                let given = lifetime_count(own);
+                if given != own.len() || given != 0 && count == 0 {
+                    self.wrong_lifetimes(count, given, ty.span);
                 }
                 args.extend(self.item_regions(owner, *assoc, own, ty.span));
                 self.ctxt.tcx().intern(TyKind::Projection {
@@ -576,6 +573,13 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         }
     }
 
+    fn wrong_lifetimes(&mut self, count: usize, given: usize, span: Span) {
+        let plural = if count == 1 { "" } else { "s" };
+        let message = format!("expected {count} lifetime argument{plural}, found {given}");
+        self.sink
+            .emit(Diagnostic::error(codes::E0702, span, message));
+    }
+
     /// The lifetimes that `args` give the associated type `item`.
     fn item_regions(
         &mut self,
@@ -585,6 +589,11 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         span: Span,
     ) -> Vec<GenericArg> {
         let count = self.ctxt.generics_of(item).lifetimes.len();
+        // None at all are elided ones. The types are those of the path before its name.
+        let given = lifetime_count(args);
+        if given != 0 && count != 0 && given != count {
+            self.wrong_lifetimes(count, given, span);
+        }
         let mut names = args.iter().filter_map(|arg| match arg.kind {
             TypeKind::Lifetime(name) => Some((arg.span, name)),
             _ => None,
@@ -1611,6 +1620,12 @@ fn has_supertrait(pkg: &shiba_hir::Package, trait_: DefId, wanted: DefId, depth:
     depth < 64
         && (def.supertraits.iter())
             .any(|of| of.trait_ == wanted || has_supertrait(pkg, of.trait_, wanted, depth + 1))
+}
+
+fn lifetime_count(args: &[HirType]) -> usize {
+    (args.iter())
+        .filter(|arg| matches!(arg.kind, TypeKind::Lifetime(_)))
+        .count()
 }
 
 /// Puts `regions` in place of the lifetimes an impl's `type Item<'x> = ..` declares.
