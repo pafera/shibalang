@@ -594,6 +594,10 @@ pub const TEMPORARIES: &str =
     "A temporary value in the last expression of a block, or in an `if let` with an `else`, is \
      dropped before the block's locals or the `else`, not after: it matters where a `Drop` has an \
      effect, and there may be more places than the import finds";
+pub const IN_JSON: &str =
+    "A value in a `json!` object may be dropped after the whole object, not before the next \
+     value: it matters where a `Drop` has an effect or the owners of an `Arc` are counted, and \
+     the import does not find every such place";
 const SCRUTINEE: &str =
     "what this `if let` looks at, such as a lock, is let go before the `else`, not after";
 

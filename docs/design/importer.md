@@ -233,6 +233,7 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - an integer literal with no other type is `i64`, not `i32`: the check says which ones are
 - a panic of a program exits with 134, not 101, unless panics abort in Rust too
 - before the 2024 edition, temporaries in a tail expression drop at a different time; this line stays wherever a drop may have an effect, as the places named are only those that the import finds
+- a value in a `json!` object may be dropped after the whole object where R30 does not see that this shows, in every edition; the line stays wherever the project uses `json!` and a drop may have an effect
 - before the 2024 edition, an `if let` that R52 cannot rewrite lets go of its lock before its `else`
 - a trait method can lose to a shiba method of the same name
 - hash maps keep insertion order, and `notes` in `deps.toml` says what differs in JSON

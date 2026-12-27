@@ -297,6 +297,26 @@ fn main() {
     assert_eq!(of(&port), [false, true, true, false, true, false], "{port}");
 }
 
+#[test]
+fn a_late_drop_in_json_is_told_where_it_may_show() {
+    let line = "A value in a `json!` object";
+    let json = "fn main() { println!(\"{}\", serde_json::json!({ \"a\": 1 })); }\n";
+    let plain = "fn main() { println!(\"1\"); }\n";
+    let dropped = "struct D;\nimpl Drop for D {\n    fn drop(&mut self) {}\n}\n";
+    let counted = "fn n(a: &std::sync::Arc<u8>) -> usize { std::sync::Arc::strong_count(a) }\n";
+    // Its receiver sees when it goes.
+    let sent = "struct S {\n    to: std::sync::mpsc::Sender<u8>,\n}\n";
+    let more = "[dependencies]\nserde_json = \"1\"\n";
+    for edition in ["2021", "2024"] {
+        let told = |text: &str| first(edition, more, text).contains(line);
+        assert!(told(&format!("{dropped}{json}")));
+        assert!(told(&format!("{counted}{json}")));
+        assert!(told(&format!("{sent}{json}")));
+        assert!(!told(json));
+        assert!(!told(&format!("{dropped}{plain}")));
+    }
+}
+
 /// Code with an error may have more of them.
 #[test]
 fn what_the_check_cannot_see_is_told_without_a_place() {
