@@ -316,6 +316,73 @@ fn a_moved_test_reports_the_names_it_cannot_keep() {
     );
 }
 
+/// The `#![cfg(..)]` of a crate's root is for the modules in other files too.
+#[test]
+fn a_condition_on_a_root_is_on_its_modules() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[features]\nslow = []\n",
+        ),
+        (
+            "rs/src/lib.rs",
+            "#[cfg(not(miri))]\nuse std::io::Result;\npub fn one() -> Result<i32> {\n    Ok(1)\n}\n",
+        ),
+        (
+            "rs/tests/it.rs",
+            "#![cfg(feature = \"slow\")]\n#[path = \"it/cases.rs\"]\nmod cases;\n#[test]\nfn top() {}\n",
+        ),
+        ("rs/tests/it/cases.rs", "#[test]\nfn inner() {\n    panic!()\n}\n"),
+    ]);
+    let (data, _) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data}");
+    let found = findings(&data);
+    assert!(
+        !found.iter().any(|one| one.contains("importer bug")),
+        "{found:?}"
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert_eq!(code, 0, "{all}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["test", "--features", "slow"]);
+    assert!(code != 0 && all.contains("inner"), "{all}");
+}
+
+/// A package calls the foreign functions of another by their new names.
+#[test]
+fn a_foreign_function_has_its_new_name_in_every_package() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"sys\", \"app\"]\nresolver = \"2\"\n",
+        ),
+        ("rs/sys/Cargo.toml", "[package]\nname = \"sys\"\nversion = \"0.1.0\"\n"),
+        (
+            "rs/sys/src/lib.rs",
+            "pub mod of {\n    extern \"C\" {\n        pub fn GetIt(a: i32) -> i32;\n        \
+             pub fn TakeIt(a: i32) -> i32;\n    }\n}\n",
+        ),
+        (
+            "rs/app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nsys = { path = \"../sys\" }\n",
+        ),
+        (
+            "rs/app/src/lib.rs",
+            "use sys::of::GetIt;\npub fn a() -> i32 {\n    unsafe { GetIt(1) + sys::of::GetIt(2) }\n}\n\
+             pub fn take_it() -> i32 {\n    unsafe { sys::of::TakeIt(3) }\n}\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let text = &files["app/src/lib.shiba"];
+    assert!(
+        !text.contains("GetIt") && text.contains("sys::of::get_it(2)"),
+        "{text}"
+    );
+    has(
+        &findings(&data),
+        "`TakeIt` of `sys` has a new name, `take_it`: this package may use the old one",
+    );
+}
+
 #[test]
 fn odd_layouts_and_operators_mean_the_same() {
     same(
@@ -2307,13 +2374,15 @@ fn main() {
         (read("src/main.shiba"), read("PORT.md"))
     };
     let (text, said) = port("out");
-    let real = dir.path().join("rs").canonicalize().expect("rs");
-    let real = real.to_string_lossy().replace(r"\\?\", "");
+    // What the script's own `canonicalize` gives, on Windows with `\\?\`.
+    let whole = dir.path().join("rs").canonicalize().expect("rs");
+    let whole = whole.to_string_lossy();
+    let real = whole.replace(r"\\?\", "");
     assert!(
         text.contains(&format!("{:?}", format!("{real}/assets"))),
         "{text}"
     );
-    assert!(text.contains(&format!("{real:?}")), "{text}");
+    assert!(text.contains(&format!("{whole:?}")), "{text}");
     assert!(!text.contains("shibac-build-"), "{text}");
     assert!(
         said.contains("writes in `gone.rs` the path of a directory"),
@@ -2341,8 +2410,8 @@ fn an_include_outside_the_project_is_named() {
     ]);
     let found = findings(&import(&dir).0);
     let far = dir.path().join("far away").canonicalize().expect("far");
-    let quoted = shiba_rsimport::argument(&far);
-    let far = far.display().to_string();
+    let far = far.display().to_string().replace(r"\\?\", "");
+    let quoted = shiba_rsimport::argument(far.as_ref());
     has(&found, &format!("`--with {quoted}` lets it be read"));
     let args = ["import", "--no-check", "--with", &far, "rs", "with"];
     let (code, _, all) = shibac(dir.path(), &args);
@@ -2466,7 +2535,9 @@ fn main() {
     let names: Vec<&OsStr> = ["x", "yz"].iter().map(OsStr::new).collect();
     println!("{} {}", paths.len(), lens(&names));
     let canon = Path::new("/").canonicalize();
-    println!("{}", canon.as_deref().unwrap_or(Path::new("no")).display());
+    let shown = canon.as_deref().unwrap_or(Path::new("no")).display().to_string();
+    // Rust's has `\\?\` on Windows, and shiba's has not.
+    println!("{}", shown.trim_start_matches("\\\\?\\"));
     let mut list = vec![0];
     println!("{} {list:?}", bump(Some(&mut list)));
 }

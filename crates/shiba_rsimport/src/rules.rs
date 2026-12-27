@@ -16,9 +16,9 @@ use crate::locks::{self, Locals, Scope, Sort};
 use crate::names::Crate;
 use crate::scopes::Here;
 use crate::{
-    absent, anyhow, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms, futures,
-    guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects, serdes, spells, sqlx,
-    stds, tauri, threads, tracing, tree, turns, views,
+    absent, anyhow, aspaths, axum, blocks, bounds, comments, deps, elses, errors, foreign, forms,
+    futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects, serdes, spells,
+    sqlx, stds, tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -64,10 +64,13 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 35] = [
+    let passes: [&Pass<'_>; 37] = [
         &|text, file, edits, out| spells::rewrite(text, file, crates, here, edits, out),
+        // Before what writes or copies items.
+        &wholes,
         &blocks::rewrite,
         &|text, file, edits, out| bounds::rewrite(text, file, crates, edits, out),
+        &|_, file, edits, out| aspaths::rewrite(file, crates, edits, out),
         &|text, file, edits, out| serdes::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| absent::rewrite(text, file, crates, edits, out),
         // Before `thread_local!` changes.
@@ -339,6 +342,12 @@ fn names(
         scope: Scope::of(file),
         poison: BTreeSet::new(),
         errs: false,
+        head: file
+            .attrs
+            .iter()
+            .map(|attribute| range(attribute).end)
+            .max()
+            .unwrap_or(0),
         program: here.program
             && (file.items.iter())
                 .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
@@ -367,6 +376,8 @@ struct Names<'a> {
     poison: BTreeSet<usize>,
     /// Whether an `Err(..)` pattern here is of what a lock gave.
     errs: bool,
+    /// Where the attributes of the whole file end.
+    head: usize,
     /// Whether it is a program's main file, with a `main`.
     program: bool,
     /// The type whose `impl` this is.
@@ -464,9 +475,11 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
 
 /// Whether shiba knows every predicate of `meta`, or a later rule rewrites it.
 fn is_known(meta: &syn::Meta) -> bool {
-    const KNOWN: [&str; 16] = [
+    const KNOWN: [&str; 18] = [
         "debug_assertions",
+        "doc",
         "docsrs",
+        "doctest",
         "feature",
         "miri",
         "panic",
@@ -537,7 +550,169 @@ fn is_idle_attribute(attribute: &syn::Attribute) -> bool {
     is_idle(path) || (path.is_ident("cfg_attr") && is_idle_condition(attribute))
 }
 
+/// shiba has no `#![cfg(..)]`: that of a file goes to each item, and an item's own before it.
+/// Every line stays where it is, for what later rules report.
+fn wholes(text: &str, file: &syn::File, edits: &mut Edits, out: &mut Rewritten) {
+    let mut wholes = Wholes {
+        text,
+        edits,
+        done: 0,
+    };
+    let whole = wholes.inner(&file.attrs);
+    for item in &file.items {
+        wholes.give(item, &whole);
+    }
+    wholes.visit_file(file);
+    let done = wholes.done;
+    count(&mut out.counts, "R3 attributes", done);
+}
+
+struct Wholes<'a> {
+    text: &'a str,
+    edits: &'a mut Edits,
+    done: usize,
+}
+
+impl Wholes<'_> {
+    /// Take the `#![cfg(..)]` out of `attributes`, as `#[cfg(..)]`.
+    fn inner(&mut self, attributes: &[syn::Attribute]) -> Vec<String> {
+        let mut found = Vec::new();
+        for attribute in attributes {
+            if matches!(attribute.style, syn::AttrStyle::Inner(_))
+                && attribute.path().is_ident("cfg")
+            {
+                let place = range(attribute);
+                let text = &self.text[place.clone()];
+                found.push(if text.contains('\n') {
+                    format!("#[{}]", attribute.meta.to_token_stream())
+                } else {
+                    text.replacen('!', "", 1)
+                });
+                self.edits
+                    .replace(place, "\n".repeat(text.matches('\n').count()));
+                self.done += 1;
+            }
+        }
+        found
+    }
+
+    /// Write `cfgs` before `item`, after its doc comment.
+    fn give(&mut self, item: &syn::Item, cfgs: &[String]) {
+        if cfgs.is_empty() {
+            return;
+        }
+        let docs = (attributes(item).iter())
+            .filter(|attribute| matches!(attribute.style, syn::AttrStyle::Outer))
+            .map(range)
+            .filter(|place| !self.text[place.clone()].starts_with('#'));
+        let at = docs
+            .map(|place| place.end)
+            .max()
+            .map_or(range(item).start, |end| {
+                let rest = &self.text[end..];
+                end + rest.len() - rest.trim_start().len()
+            });
+        self.edits.before(at, format!("{} ", cfgs.join(" ")));
+    }
+}
+
+impl<'ast> Visit<'ast> for Wholes<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let own = self.inner(attributes(item));
+        self.give(item, &own);
+        visit::visit_item(self, item);
+    }
+}
+
+/// Whether it turns on what only a nightly compiler has.
+fn is_unstable(attribute: &syn::Attribute) -> bool {
+    let path = attribute.path();
+    path.is_ident("feature")
+        || path.is_ident("cfg_attr")
+            && attribute
+                .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|metas| {
+                    metas.len() > 1
+                        && metas
+                            .iter()
+                            .skip(1)
+                            .all(|meta| meta.path().is_ident("feature"))
+                })
+}
+
+/// Whether it is `#[cfg(doctest)]`.
+fn is_doctest(attribute: &syn::Attribute) -> bool {
+    attribute.path().is_ident("cfg")
+        && attribute
+            .parse_args::<syn::Path>()
+            .is_ok_and(|path| path.is_ident("doctest"))
+}
+
+/// What `shiba_link` gives every Windows program.
+const LINKED: [&str; 7] = [
+    "advapi32", "bcrypt", "kernel32", "ntdll", "shell32", "userenv", "ws2_32",
+];
+
+/// Whether it links a library that shiba gives every Windows program.
+fn is_linked(attribute: &syn::Attribute) -> bool {
+    attribute.path().is_ident("link")
+        && attribute
+            .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|metas| {
+                metas.iter().any(|meta| {
+                    let syn::Meta::NameValue(pair) = meta else {
+                        return false;
+                    };
+                    let Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(name),
+                        ..
+                    }) = &pair.value
+                    else {
+                        return false;
+                    };
+                    let name = name.value().to_ascii_lowercase();
+                    pair.path.is_ident("name")
+                        && LINKED.contains(&name.strip_suffix(".dll").unwrap_or(&name))
+                })
+            })
+}
+
+fn attributes(item: &syn::Item) -> &[syn::Attribute] {
+    match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Enum(item) => &item.attrs,
+        syn::Item::ExternCrate(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::ForeignMod(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
+        syn::Item::Macro(item) => &item.attrs,
+        syn::Item::Mod(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        syn::Item::Trait(item) => &item.attrs,
+        syn::Item::TraitAlias(item) => &item.attrs,
+        syn::Item::Type(item) => &item.attrs,
+        syn::Item::Union(item) => &item.attrs,
+        syn::Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
 impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        // Only `rustdoc` ever has it, or does something with the macro.
+        let is_docs = matches!(item, syn::Item::Macro(item)
+            if last_name(&item.mac.path) == "doctest"
+                && (item.mac.path.segments[0].ident == "doc_comment"
+                    || self.crates.crates.values().any(|name| name == "doc-comment")));
+        if is_docs || attributes(item).iter().any(is_doctest) {
+            self.drop(range(item));
+            self.count("R3 attributes");
+            return;
+        }
+        visit::visit_item(self, item);
+    }
+
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         self.ignored_there(item);
         self.paused(item);
@@ -615,9 +790,11 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     .to_string(),
             ));
         } else if inner && path.is_ident("cfg") {
-            // Only a module's own file gets here; the rest moved to its `mod`.
+            // `wholes` moved it where shiba has a place for it.
             return;
-        } else if !is_idle_attribute(attribute) {
+        } else if inner && (is_lint(path) && place.start >= self.head || is_unstable(attribute)) {
+            // shiba has no `#![..]` inside a `mod` or a function.
+        } else if !is_idle_attribute(attribute) && !is_linked(attribute) {
             let last = last_name(path);
             if path.segments.len() == 2 && last == "test" {
                 if starts_paused(attribute) && !self.stands("tokio") {
@@ -653,16 +830,7 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        if module.content.is_some() {
-            // shiba has no `#![..]` inside a `mod { }`.
-            for attribute in &module.attrs {
-                if matches!(attribute.style, syn::AttrStyle::Inner(_)) && is_lint(attribute.path())
-                {
-                    self.drop(range(attribute));
-                    self.count("R3 attributes");
-                }
-            }
-        } else {
+        if module.content.is_none() {
             // shiba has no `mod name;`: its doc comment would go to the next item.
             for attribute in &module.attrs {
                 let place = range(attribute);
@@ -1229,11 +1397,16 @@ impl Names<'_> {
             let (there, ignore) = (&self.text[range(there)], &self.text[range(ignore)]);
             let name = &item.sig.ident;
             let place = range(attribute);
+            // The conditions it has besides hold for both.
+            let also: String = (item.attrs.iter())
+                .filter(|one| one.path().is_ident("cfg"))
+                .map(|one| format!("{}\n", &self.text[range(one)]))
+                .collect();
             self.edits
                 .replace(place.clone(), format!("#[cfg(not({there}))]"));
             self.edits.before(
                 range(item).start,
-                format!("#[cfg({there})]\n#[test]\n#[{ignore}]\nfn {name}() {{}}\n\n"),
+                format!("{also}#[cfg({there})]\n#[test]\n#[{ignore}]\nfn {name}() {{}}\n\n"),
             );
             self.count("R3 attributes");
             self.out.differ.push((
@@ -1593,6 +1766,18 @@ impl Breaks<'_> {
         self.count("R1 line breaks");
     }
 
+    /// Put `word` and what is around it on one line; whether it could.
+    fn word(&mut self, start: usize, word: Range<usize>, end: usize) -> bool {
+        let blank = |gap: Range<usize>| self.text[gap].trim().is_empty();
+        if !self.breaks(&(start..end)) || !blank(start..word.start) || !blank(word.end..end) {
+            return false;
+        }
+        let word = format!(" {} ", &self.text[word]);
+        self.edits.replace(start..end, word);
+        self.count("R1 line breaks");
+        true
+    }
+
     /// `keyword value`, whose value is on the next line.
     fn value(&mut self, keyword: usize, value: &Expr) {
         let value = range(value);
@@ -1750,11 +1935,6 @@ impl<'ast> Visit<'ast> for Breaks<'_> {
         self.value(range(&again.while_token).end, &again.cond);
     }
 
-    fn visit_expr_for_loop(&mut self, all: &'ast syn::ExprForLoop) {
-        visit::visit_expr_for_loop(self, all);
-        self.value(range(&all.in_token).end, &all.expr);
-    }
-
     fn visit_expr_match(&mut self, of: &'ast syn::ExprMatch) {
         visit::visit_expr_match(self, of);
         self.value(range(&of.match_token).end, &of.expr);
@@ -1797,6 +1977,21 @@ impl<'ast> Visit<'ast> for Breaks<'_> {
         if before.into_iter().chain(after).any(|gap| self.breaks(&gap)) {
             self.parens(range(span));
             self.count("R1 line breaks");
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
+        visit::visit_expr_for_loop(self, each);
+        let (pattern, word) = (range(&*each.pat).end, range(&each.in_token));
+        if !self.word(pattern, word.clone(), range(&*each.expr).start) {
+            self.value(word.end, &each.expr);
+        }
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        visit::visit_item_impl(self, item);
+        if let Some((path, word)) = &item.trait_ {
+            self.word(range(path).end, range(word), range(&*item.self_ty).start);
         }
     }
 
@@ -2189,6 +2384,66 @@ mod tests {
             (new.text.as_str(), new.findings.len()),
             ("fn main() {}\n", 1)
         );
+    }
+
+    #[test]
+    fn attributes_of_a_whole_file() {
+        let cases = [
+            // `rustdoc` alone has it.
+            (
+                "#[cfg(doctest)]\ndoc_comment::doctest!(\"README.md\");\nfn a() {}\n",
+                "fn a() {}\n",
+            ),
+            (
+                "#![cfg(windows)]\n\nuse b::c;\n/// D.\n#[test]\nfn a() {}\n#[cfg(doctest)]\nmod d {}\n",
+                "\n\n#[cfg(windows)] use b::c;\n/// D.\n#[cfg(windows)] #[test]\nfn a() {}\n",
+            ),
+            (
+                "#![allow(dead_code)]\n#![feature(x)]\n#![cfg_attr(y, feature(x))]\nfn a() {\n    #![allow(unused)]\n    b();\n}\n",
+                "#![allow(dead_code)]\nfn a() {\n    b();\n}\n",
+            ),
+            (
+                "mod a {\n    #![allow(unused)]\n    fn b() {}\n}\n",
+                "mod a {\n    fn b() {}\n}\n",
+            ),
+            (
+                "/// D.\nmod a {\n    //! E.\n    #![cfg(unix)]\n    fn b() {\n        #![cfg(test)]\n    }\n}\n",
+                "/// D.\n#[cfg(unix)] mod a {\n    //! E.\n    \n    #[cfg(test)] fn b() {\n        \n    }\n}\n",
+            ),
+            (
+                "#![cfg(unix)]\n#[test]\n#[cfg_attr(windows, ignore)]\nfn a() {}\n",
+                "\n#[cfg(unix)]\n#[cfg(windows)]\n#[test]\n#[ignore]\nfn a() {}\n\n#[cfg(unix)] #[test]\n#[cfg(not(windows))]\nfn a() {}\n",
+            ),
+            (
+                "fn a() {\n    for b\n        in [1]\n    {}\n}\n",
+                "fn a() {\n    for b in [1]\n    {}\n}\n",
+            ),
+            // Every Windows program has the first, and not the second.
+            (
+                "#[link(name = \"kernel32.dll\", kind = \"raw-dylib\")]\nextern \"C\" {}\n#[link(name = \"z\")]\nextern \"C\" {}\n",
+                "extern \"C\" {}\n#[link(name = \"z\")]\nextern \"C\" {}\n",
+            ),
+            (
+                "impl<T: Clone> Iterator\n    for A<T>\n{\n    type Item = T;\n}\n",
+                "impl<T: Clone> Iterator for A<T>\n{\n    type Item = T;\n}\n",
+            ),
+            (
+                "fn a() {\n    for b in\n        [1, 2]\n    {}\n}\n",
+                "fn a() {\n    for b in [1, 2]\n    {}\n}\n",
+            ),
+            (
+                "#[cfg(test)]\ndoc_comment::doctest!(\"a.md\");\n#[cfg(any(doc, target_env = \"sgx\"))]\nuse b::c;\n",
+                "#[cfg(any(any(), any()))]\nuse b::c;\n",
+            ),
+            (
+                "#[cfg(target_env = \"p1\")]\nfn a() {}\n",
+                "#[cfg(target_os = \"wasi\")]\nfn a() {}\n",
+            ),
+        ];
+        for (rust, wanted) in cases {
+            let new = rewrite(rust).expect("Rust").expect("still Rust");
+            assert_eq!(new.text, wanted, "from {rust}");
+        }
     }
 
     #[test]

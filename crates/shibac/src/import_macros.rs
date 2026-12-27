@@ -194,7 +194,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
     let whole = |path: &Path| {
         let path = given.source.join(path);
-        fs::canonicalize(&path).map_err(|why| show(&path, why))
+        shiba_pkg::physical(&path).map_err(|why| show(&path, why))
     };
     let dir = tempfile::Builder::new()
         .prefix("shibac-build-")
@@ -277,7 +277,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let mut files = BTreeMap::new();
     texts(&out, "", &mut files)?;
     let real = whole(Path::new(""))?;
-    let canonical = |path: &Path| fs::canonicalize(path).map_err(|why| show(path, why));
+    let canonical = |path: &Path| shiba_pkg::physical(path).map_err(|why| show(path, why));
     // The whole one first, as it may end in the other.
     let (roots, gone) = (
         [canonical(&root)?, root],
@@ -304,8 +304,6 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
 /// `path` as it is, and as in a string of Rust, which is longer or the same.
 fn spelled(path: &Path) -> [String; 3] {
     let path = path.to_string_lossy();
-    // What `canonicalize` gives on Windows.
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let debug = format!("{path:?}");
     [
         path.escape_default().to_string(),

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use shiba_pkg::physical;
 use shiba_rsimport::{Imported, Package, Source};
 
 use crate::harness::{interrupted, outlive_signals, outlive_signals_end, spawn_output, Ran};
@@ -98,13 +99,11 @@ pub fn run(
     let mut notes = Vec::new();
     let made = private("shibac-tests-", &std::env::temp_dir());
     let compared = made.map_err(|why| why.to_string()).and_then(|made| {
-        let run = made
-            .path()
-            .canonicalize()
+        let run = physical(made.path())
             .map_err(|why| why.to_string())
             .and_then(|at| {
                 let near = |package: &Package| {
-                    let dir = source.join(&package.rust).canonicalize().ok()?;
+                    let dir = physical(&source.join(&package.rust)).ok()?;
                     (!dir.starts_with(source)).then_some(dir)
                 };
                 let outside: Vec<PathBuf> = imported.packages.iter().filter_map(near).collect();
@@ -230,7 +229,7 @@ struct Run<'a> {
     imported: &'a Imported,
     std: Option<&'a Path>,
     limit: Duration,
-    /// A temporary directory, canonical.
+    /// A temporary directory, physical.
     at: PathBuf,
     /// The copy of the project in it.
     copy: PathBuf,
@@ -692,10 +691,7 @@ impl Run<'_> {
                 }
                 if changed {
                     // Never through a link out of the copy.
-                    if !file
-                        .canonicalize()
-                        .is_ok_and(|real| real.starts_with(&self.at))
-                    {
+                    if !physical(&file).is_ok_and(|real| real.starts_with(&self.at)) {
                         return Err(format!("`{}` leads out of the copy", file.display()));
                     }
                     // The original may be read-only, and so its copy.
@@ -1491,7 +1487,7 @@ fn links_back(
             if kind.is_dir() {
                 queue.push(entry.path());
             } else if kind.is_symlink() {
-                all.extend(entry.path().canonicalize().map(|real| (entry.path(), real)));
+                all.extend(physical(&entry.path()).map(|real| (entry.path(), real)));
             }
         }
     }
@@ -1631,7 +1627,7 @@ fn duplicate(
                 room.take(&path)?;
             }
             fs::copy(&path, &new).map_err(|why| show(&path, why))?;
-        } else if let Some(real) = path.canonicalize().ok().filter(|_| kind.is_symlink()) {
+        } else if let Some(real) = physical(&path).ok().filter(|_| kind.is_symlink()) {
             if real.starts_with(&room.own) {
                 continue;
             }

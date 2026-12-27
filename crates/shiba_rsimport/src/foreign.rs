@@ -29,14 +29,17 @@ pub fn rewrite(
     let mut fields = Fields(Vec::new());
     fields.visit_file(file);
     fields.tokens(file.to_token_stream());
+    let shared = renamed(crates);
+    let mut done = BTreeSet::new();
     for (name, place) in fields.0 {
         let new = snake(&name);
         let own = crates.typed.contains_key(&format!(".{name}"));
         if new != name
             && !own
-            && !found.names.contains_key(&name)
+            && (shared.contains(&name) || !found.names.contains_key(&name))
             && syn::parse_str::<syn::Ident>(&new).is_ok()
         {
+            done.insert(place.start);
             edits.replace(place, new);
             count(&mut out.counts, RULE, 1);
         }
@@ -58,16 +61,36 @@ pub fn rewrite(
             count(&mut out.counts, RULE, 1);
         }
     }
-    if found.names.is_empty() && found.links.is_empty() {
+    if found.names.is_empty() && found.links.is_empty() && shared.is_empty() {
         return;
     }
     let mut words = BTreeSet::new();
     names::words(file.to_token_stream(), &mut words);
     let mut uses = Uses::default();
     uses.tokens(file.to_token_stream());
+    let elsewhere = |head: &String| {
+        crates.crates.contains_key(head) || matches!(head.as_str(), "std" | "core" | "alloc")
+    };
+    for name in &shared {
+        let mut places = uses.places.remove(name).unwrap_or_default();
+        places.retain(|place| {
+            !done.contains(&place.start) && !uses.heads.get(&place.start).is_some_and(elsewhere)
+        });
+        count(&mut out.counts, RULE, usize::from(!places.is_empty()));
+        for place in places {
+            edits.replace(place, snake(name));
+        }
+        for (at, linked) in found.names.remove(name).unwrap_or_default() {
+            if !linked {
+                edits.before(at, format!("#[export(name = \"{name}\")]\n"));
+            }
+        }
+    }
     for (name, places) in found.names {
         let new = snake(&name);
-        if uses.pathed.contains(&name)
+        // Another file may name one that is not private.
+        if found.shared.contains(&name)
+            || uses.pathed.contains(&name)
             || words.contains(&new)
             || syn::parse_str::<syn::Ident>(&new).is_err()
         {
@@ -87,6 +110,118 @@ pub fn rewrite(
         edits.replace(place, format!("export(name = {symbol})"));
         count(&mut out.counts, RULE, 1);
     }
+}
+
+/// Put the functions with upper case of `file` in `crates`: those of `extern` blocks that are
+/// not private, and what else gives a name to something. Another file may be parsed since, so
+/// no place counts.
+pub fn shared(file: &syn::File, crates: &mut Crate) {
+    struct Shared<'a>(&'a mut Crate);
+    impl Shared<'_> {
+        fn other(&mut self, name: &syn::Ident) {
+            let name = name.to_string();
+            if has_upper(&name) {
+                self.0.bodies.insert(name);
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Shared<'_> {
+        fn visit_foreign_item_fn(&mut self, item: &'ast syn::ForeignItemFn) {
+            let name = item.sig.ident.to_string();
+            if !matches!(item.vis, Visibility::Inherited) && has_upper(&name) {
+                self.0.foreign.insert(name);
+            }
+        }
+
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.other(&item.sig.ident);
+            visit::visit_item_fn(self, item);
+        }
+
+        fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+            self.other(&name.ident);
+            visit::visit_pat_ident(self, name);
+        }
+
+        fn visit_use_rename(&mut self, name: &'ast syn::UseRename) {
+            self.other(&name.rename);
+        }
+
+        fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+            self.other(&item.ident);
+            visit::visit_item_const(self, item);
+        }
+
+        fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+            self.other(&item.ident);
+            visit::visit_item_static(self, item);
+        }
+
+        fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+            self.other(&item.ident);
+        }
+
+        fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+            self.other(&item.ident);
+            visit::visit_impl_item_const(self, item);
+        }
+
+        fn visit_impl_item_type(&mut self, item: &'ast syn::ImplItemType) {
+            self.other(&item.ident);
+        }
+
+        fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+            self.other(&item.ident);
+            visit::visit_trait_item_const(self, item);
+        }
+
+        fn visit_trait_item_type(&mut self, item: &'ast syn::TraitItemType) {
+            self.other(&item.ident);
+        }
+
+        fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+            self.other(&param.ident);
+            visit::visit_type_param(self, param);
+        }
+
+        fn visit_const_param(&mut self, param: &'ast syn::ConstParam) {
+            self.other(&param.ident);
+        }
+
+        fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+            item.ident.iter().for_each(|name| self.other(name));
+        }
+    }
+    Shared(crates).visit_file(file);
+}
+
+fn has_upper(name: &str) -> bool {
+    name.contains(|ch: char| ch.is_ascii_uppercase())
+}
+
+/// The functions of `crates.foreign` that get a new name in the whole crate.
+pub fn renamed(crates: &Crate) -> BTreeSet<String> {
+    let all = crates.foreign.iter();
+    all.filter(|name| is_own(name, crates)).cloned().collect()
+}
+
+/// Whether `name` is of one function of the crate alone, whose new name is free.
+fn is_own(name: &str, crates: &Crate) -> bool {
+    let outside = |path: &Vec<String>| {
+        path.first()
+            .is_some_and(|head| crates.crates.contains_key(head))
+    };
+    let new = snake(name);
+    let same = crates.foreign.iter().filter(|one| snake(one) == new);
+    same.count() == 1
+        && ![&crates.defined, &crates.variants, &crates.methods, &crates.bodies]
+            .iter()
+            .any(|names| names.contains(name))
+        && !crates.typed.contains_key(&format!(".{name}"))
+        // It could be taken for what has the name already.
+        && !crates.words.contains(&new)
+        && !(crates.imported.get(name)).is_some_and(|paths| paths.iter().any(outside))
+        && syn::parse_str::<syn::Ident>(&new).is_ok()
 }
 
 /// The names of fields where they are used: `a.b`, `S { b: 1 }`.
@@ -141,9 +276,11 @@ impl<'ast> Visit<'ast> for Fields {
 
 #[derive(Default)]
 struct Foreign {
-    /// Private functions with upper case: where each starts, and whether it
-    /// has a `link_name`.
+    /// Functions with upper case: where each starts, and whether it has a
+    /// `link_name`.
     names: BTreeMap<String, Vec<(usize, bool)>>,
+    /// Those that are not private.
+    shared: BTreeSet<String>,
     links: Vec<(std::ops::Range<usize>, String)>,
     /// The `extern "C" ` of each function type.
     callbacks: Vec<std::ops::Range<usize>>,
@@ -241,9 +378,12 @@ impl<'ast> Visit<'ast> for Foreign {
                 }
             }
             let name = item.sig.ident.to_string();
-            let private = matches!(item.vis, Visibility::Inherited);
-            if private && name.contains(|ch: char| ch.is_ascii_uppercase()) {
-                let start = range(&item.sig).start;
+            if has_upper(&name) {
+                let mut start = range(&item.sig).start;
+                if !matches!(item.vis, Visibility::Inherited) {
+                    self.shared.insert(name.clone());
+                    start = range(&item.vis).start;
+                }
                 self.names.entry(name).or_default().push((start, linked));
             }
         }
@@ -257,6 +397,8 @@ struct Uses {
     places: BTreeMap<String, Vec<std::ops::Range<usize>>>,
     /// The names next to a `.` or a `:`, which may be something else.
     pathed: BTreeSet<String>,
+    /// What the path to a place starts with.
+    heads: BTreeMap<usize, String>,
 }
 
 impl Uses {
@@ -267,8 +409,14 @@ impl Uses {
                 |token| matches!(token, TokenTree::Punct(mark) if ".:".contains(mark.as_char())),
             )
         };
+        let quoted = |at: usize| {
+            let before = at.checked_sub(2).map(|at| tokens[at].to_string());
+            matches!(before.as_deref(), Some("stringify" | "concat"))
+                && tokens[at - 1].to_string() == "!"
+        };
         for (at, token) in tokens.iter().enumerate() {
             match token {
+                TokenTree::Group(_) if quoted(at) => {}
                 TokenTree::Group(group) => self.tokens(group.stream()),
                 TokenTree::Ident(name) => {
                     let name = name.to_string();
@@ -276,6 +424,18 @@ impl Uses {
                         self.pathed.insert(name.clone());
                     }
                     let place = token.span().byte_range();
+                    let colon = |at: usize| matches!(&tokens[at], TokenTree::Punct(mark) if mark.as_char() == ':');
+                    let mut first = at;
+                    while first >= 3
+                        && colon(first - 1)
+                        && colon(first - 2)
+                        && matches!(tokens[first - 3], TokenTree::Ident(_))
+                    {
+                        first -= 3;
+                    }
+                    if first < at {
+                        self.heads.insert(place.start, tokens[first].to_string());
+                    }
                     self.places.entry(name).or_default().push(place);
                 }
                 _ => {}
@@ -285,7 +445,7 @@ impl Uses {
 }
 
 /// `SetHTTPName` as `set_http_name`.
-fn snake(name: &str) -> String {
+pub fn snake(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     let mut out = String::new();
     for (at, ch) in chars.iter().enumerate() {
@@ -313,6 +473,74 @@ mod tests {
             .unwrap()
             .unwrap()
             .text
+    }
+
+    fn after_in(text: &str, crates: &Crate) -> String {
+        crate::rules::rewrite(text, crates).unwrap().unwrap().text
+    }
+
+    #[test]
+    fn public_foreign_functions() {
+        let of = "#[cfg(windows)]\nextern \"system\" {\n    /// D.\n    pub fn GetIt(a: i32);\n    pub static X: i32;\n}\n";
+        let user = "use crate::of::GetIt;\nfn a() { of::GetIt(1); GetIt(2) }\n";
+        let mut crates = Crate::default();
+        for text in [of, user] {
+            let file: syn::File = syn::parse_str(text).unwrap();
+            let tokens = quote::ToTokens::to_token_stream(&file);
+            crates.add(&file, tokens);
+        }
+        let new = |text: &str| crate::rules::rewrite(text, &crates).unwrap().unwrap().text;
+        assert_eq!(
+            new(of),
+            "#[cfg(windows)]\nextern \"system\" {\n    /// D.\n    #[export(name = \"GetIt\")]\npub fn get_it(a: i32);\n    pub static X: i32;\n}\n"
+        );
+        assert_eq!(new(user), user.replace("GetIt", "get_it"));
+        let quoted = "fn a() { b(stringify!(GetIt)) }\n";
+        assert_eq!(new(quoted), quoted);
+        // A field, another function or one with a body has the name too.
+        for other in [
+            "struct S { pub GetIt: i32 }",
+            "extern \"C\" { pub fn GetIT(); }",
+            "extern \"C\" fn GetIt() {}",
+            "use a::B as GetIt;",
+            "impl S { const GetIt: i32 = 1; }",
+            "fn f() { let GetIt = 1; g!(\"{GetIt}\"); }",
+        ] {
+            let mut more = Crate::default();
+            for text in [of, other] {
+                let file: syn::File = syn::parse_str(text).unwrap();
+                more.add(&file, quote::ToTokens::to_token_stream(&file));
+            }
+            assert_eq!(
+                crate::rules::rewrite(user, &more).unwrap().unwrap().text,
+                user
+            );
+        }
+        // The new name would be that of something else.
+        let mut taken = Crate::default();
+        taken.foreign.insert("GetIt".into());
+        taken.words.insert("get_it".into());
+        assert_eq!(
+            crate::rules::rewrite(user, &taken).unwrap().unwrap().text,
+            user
+        );
+        // A field of a type from elsewhere, once.
+        assert_eq!(
+            new("fn a(t: T) { t.GetIt = 1; }\n"),
+            "fn a(t: T) { t.get_it = 1; }\n"
+        );
+        // One of another crate has the name too.
+        crates.crates.insert("b".into(), "b".into());
+        assert_eq!(
+            after_in("fn a() { b::c::GetIt(); GetIt() }\n", &crates),
+            "fn a() { b::c::GetIt(); get_it() }\n"
+        );
+        let theirs = crates.imported.entry("GetIt".into()).or_default();
+        theirs.insert(vec!["b".into(), "GetIt".into()]);
+        assert_eq!(
+            crate::rules::rewrite(user, &crates).unwrap().unwrap().text,
+            user
+        );
     }
 
     #[test]

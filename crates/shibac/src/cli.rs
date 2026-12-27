@@ -930,21 +930,6 @@ pub fn run(cli: Cli) -> u8 {
     code
 }
 
-/// `path` made physical, as a process's working directory is: symlinks
-/// resolved, and on Windows without the `\\?\` prefix `canonicalize` adds
-/// to a drive path (a diagnostic names `C:\x`, not `\\?\C:\x`).
-fn physical(path: &Path) -> std::io::Result<PathBuf> {
-    let path = path.canonicalize()?;
-    #[cfg(windows)]
-    if let Some(plain) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        let drive = plain.as_bytes();
-        if drive.len() >= 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == b":\\" {
-            return Ok(PathBuf::from(plain));
-        }
-    }
-    Ok(path)
-}
-
 /// Run `args` (no `shibac`) in the package at `root` in this process
 /// and return what the binary would print; `Err` names a command line it
 /// does not run. Only `check` of the whole package and `fix` are served:
@@ -961,7 +946,7 @@ pub fn run_in(root: &Path, args: &[&str], threads: Option<usize>) -> Result<Rend
         return Err("`--sanitize` and `--update-lint` change the process".into());
     }
     // The binary's working directory is a physical path.
-    let root = &physical(root).map_err(|why| format!("{}: {why}", root.display()))?;
+    let root = &shiba_pkg::physical(root).map_err(|why| format!("{}: {why}", root.display()))?;
     globals.stdout_tty = Some(false);
     globals.in_process = true;
     globals.threads = threads;

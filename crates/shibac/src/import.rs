@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 use shiba_diag::ErrorSink;
-use shiba_pkg::{resolve_in, Locked, ResolveOptions};
+use shiba_pkg::{physical, resolve_in, Locked, ResolveOptions};
 use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
 use shiba_span::SourceMap;
 
@@ -48,7 +48,7 @@ pub fn import(
         shibac: env!("CARGO_PKG_VERSION").to_string(),
         // Absolute: the manifests are written elsewhere.
         bundled: (crate::commands::bundled_dir(globals).iter())
-            .filter_map(|dir| std::path::absolute(dir).ok())
+            .filter_map(|dir| physical(dir).or_else(|_| std::path::absolute(dir)).ok())
             .collect(),
         with,
         dest: dest.clone(),
@@ -111,20 +111,16 @@ pub fn import(
     report(&dest, &imported, &checked, ran.as_ref())
 }
 
-/// Both directories, canonical, once they are fit to use.
+/// Both directories, physical, once they are fit to use.
 fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
     let shown = dest.display();
-    let source = source
-        .canonicalize()
-        .map_err(|why| format!("`{}`: {why}", source.display()))?;
+    let source = physical(source).map_err(|why| format!("`{}`: {why}", source.display()))?;
     if !source.join("Cargo.toml").is_file() {
         return Err(format!("`{}` has no `Cargo.toml`", source.display()));
     }
     // `symlink_metadata` also sees a link that leads nowhere.
     let dest = if fs::symlink_metadata(dest).is_ok() {
-        let dest = dest
-            .canonicalize()
-            .map_err(|why| format!("`{shown}`: {why}"))?;
+        let dest = physical(dest).map_err(|why| format!("`{shown}`: {why}"))?;
         let mut entries = fs::read_dir(&dest).map_err(|why| format!("`{shown}`: {why}"))?;
         if entries.next().is_some() {
             return Err(format!("`{shown}` is not empty"));
@@ -138,8 +134,7 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
             Some(parent) if parent != Path::new("") => parent,
             _ => Path::new("."),
         };
-        parent
-            .canonicalize()
+        physical(parent)
             .map_err(|why| format!("`{}`: {why}", parent.display()))?
             .join(name)
     };
@@ -153,12 +148,10 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((source, dest))
 }
 
-/// A directory of `--with`, canonical.
+/// A directory of `--with`, physical.
 fn readable(dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
     let shown = dir.display();
-    let real = dir
-        .canonicalize()
-        .map_err(|why| format!("`--with {shown}`: {why}"))?;
+    let real = physical(dir).map_err(|why| format!("`--with {shown}`: {why}"))?;
     if !real.is_dir() {
         return Err(format!("`--with {shown}` is not a directory"));
     }

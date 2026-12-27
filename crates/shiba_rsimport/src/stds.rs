@@ -135,12 +135,18 @@ fn cfgs(tokens: &[TokenTree], at: usize) -> Option<(Range<usize>, &'static str)>
             let place = range(name).start..range(value?).end;
             return Some((place, "target_os = \"macos\""));
         }
-        // No other Windows target; which Linux it is stays open.
+        // No other Windows target.
         "target_env" if is("msvc") => {
             let place = range(name).start..range(value?).end;
             return Some((place, "target_os = \"windows\""));
         }
-        "target_vendor" | "target_feature" | "miri" | "docsrs" => false,
+        "target_env" if is("p1") => {
+            let place = range(name).start..range(value?).end;
+            return Some((place, "target_os = \"wasi\""));
+        }
+        // None of shiba's; which Linux it is stays open.
+        "target_env" if !is("") && !is("gnu") && !is("musl") => false,
+        "target_vendor" | "target_feature" | "miri" | "doc" | "docsrs" | "doctest" => false,
         _ => return None,
     };
     let end = value.map_or(range(name).end, |value| range(value).end);
@@ -476,6 +482,9 @@ impl<'ast> Visit<'ast> for Stds<'_> {
                 }
             }
             self.unuse(&item.tree, &mut Vec::new());
+        }
+        for attribute in &item.attrs {
+            self.visit_attribute(attribute);
         }
         for (old, new) in LAYOUTS {
             Renamed {

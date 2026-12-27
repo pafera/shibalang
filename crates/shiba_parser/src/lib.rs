@@ -1225,7 +1225,8 @@ impl<'a> Parser<'a> {
         let lo = self.lo();
         let doc = self.take_doc();
         let attrs = self.parse_attrs();
-        let vis = self.parse_vis();
+        let mut vis = self.parse_vis();
+        let head = self.lo();
 
         let mut is_unsafe = false;
         if self.at_kw(Keyword::Unsafe) {
@@ -1257,7 +1258,8 @@ impl<'a> Parser<'a> {
                 self.error_expected(TokenKind::Str);
             }
             if self.at_punct(Punct::LBrace) {
-                let items = self.parse_extern_items(abi.as_deref().unwrap_or_default())?;
+                let abi = abi.as_deref().unwrap_or_default();
+                let items = self.parse_extern_items(abi, head, &mut vis)?;
                 return Some(Item {
                     id: self.ids.next_id(),
                     span: self.span_from(lo),
@@ -1265,7 +1267,7 @@ impl<'a> Parser<'a> {
                     attrs,
                     vis,
                     kind: ItemKind::Extern(ExternBlock {
-                        abi: abi.unwrap_or_default(),
+                        abi: abi.to_string(),
                         items,
                         span: self.span_from(lo),
                     }),
@@ -2396,9 +2398,31 @@ impl<'a> Parser<'a> {
         self.expect_any_ident()
     }
 
-    fn parse_extern_items(&mut self, abi: &str) -> Option<Vec<Item>> {
+    /// `extern_item_pub`: a foreign block has the visibility for its items,
+    /// where Rust writes it on each: the widest of `found` goes to `head`.
+    fn extern_item_vis(&mut self, head: u32, vis: &mut Vis, found: &[(Span, Vis)]) {
+        let message = "a foreign block has the visibility of its items: `pub extern`";
+        let public = found.iter().any(|(_, own)| *own == Vis::Public);
+        if *vis == Vis::Private && !found.is_empty() {
+            let at = Span::new(self.file, head, head);
+            let (own, word) = if public {
+                (Vis::Public, "pub ")
+            } else {
+                (Vis::Package, "pub(package) ")
+            };
+            let fix = Fix::insert(at, word);
+            self.rust_spelling("extern_item_pub", at, message, vec![fix]);
+            *vis = own;
+        }
+        for (word, _) in found {
+            self.rust_spelling("extern_item_pub", *word, message, vec![Fix::delete(*word)]);
+        }
+    }
+
+    fn parse_extern_items(&mut self, abi: &str, head: u32, vis: &mut Vis) -> Option<Vec<Item>> {
         self.expect(LBRACE)?;
         let mut items = Vec::new();
+        let mut found = Vec::new();
         loop {
             self.skip_newlines();
             if self.at_punct(Punct::RBrace) || self.at_eof() {
@@ -2408,6 +2432,11 @@ impl<'a> Parser<'a> {
             let item_lo = self.lo();
             let doc = self.take_doc();
             let attrs = self.parse_attrs();
+            let vis_lo = self.lo();
+            let own = self.parse_vis();
+            if own != Vis::Private {
+                found.push((Span::new(self.file, vis_lo, self.lo()), own));
+            }
             let kind = match self.peek() {
                 TokenKind::Kw(Keyword::Fn) => self
                     .parse_fn(false, Some(abi.to_string()))
@@ -2436,6 +2465,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        self.extern_item_vis(head, vis, &found);
         self.expect(RBRACE);
         Some(items)
     }

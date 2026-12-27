@@ -429,7 +429,7 @@ pub fn sandbox() -> PathBuf {
     dirs::enter()
 }
 "#;
-    let dirs = "pub fn enter() -> std::path::PathBuf {\n    let dir = std::env::temp_dir().join(format!(\"own-far-{}\", std::process::id()));\n    std::fs::create_dir_all(dir.join(\"src\")).unwrap();\n    std::env::set_current_dir(&dir).unwrap();\n    dir\n}\n";
+    let dirs = "pub fn enter() -> std::path::PathBuf {\n    let dir = std::env::temp_dir().join(format!(\"own-far-{}\", std::process::id()));\n    std::fs::create_dir_all(dir.join(\"src\")).unwrap();\n    std::env::set_current_dir(&dir).unwrap();\n    dir\n}\npub fn leave(dir: &std::path::Path) {\n    // Windows removes no current directory.\n    std::env::set_current_dir(std::env::temp_dir()).unwrap();\n    std::fs::remove_dir_all(dir).unwrap();\n}\n";
     let a = r#"mod common;
 use std::fs;
 
@@ -440,7 +440,7 @@ fn other_directory() {
     fs::write("src/lib.shiba", "x").unwrap();
     assert_eq!(fs::read_to_string("src/lib.rs").unwrap(), "x");
     assert_eq!(common::Tree.rust_files(&dir.join("src")), 1);
-    fs::remove_dir_all(&dir).unwrap();
+    common::dirs::leave(&dir);
 }
 "#;
     let b = r#"use std::fs;

@@ -337,6 +337,12 @@ pub struct Crate {
     pub aliases: BTreeMap<String, BTreeSet<String>>,
     /// The last name of each type with an `impl From<S>`, and `S` as written.
     pub froms: BTreeSet<(String, String)>,
+    /// The foreign functions with upper case that other files may name.
+    pub foreign: BTreeSet<String>,
+    /// What else has a name with upper case: functions with a body, locals, constants.
+    pub bodies: BTreeSet<String>,
+    /// Every word of the code.
+    pub words: BTreeSet<String>,
 }
 
 struct Lengths<'a>(&'a mut BTreeMap<String, Option<usize>>);
@@ -378,6 +384,7 @@ impl Crate {
     /// Add one file of the crate.
     pub fn add(&mut self, file: &syn::File, tokens: TokenStream) {
         let text = tokens.to_string();
+        words(tokens.clone(), &mut self.words);
         self.locks |= text.contains("Mutex") || text.contains("RwLock");
         let uses = uses(file);
         let skip: Vec<_> = uses.iter().map(|item| item.place.clone()).collect();
@@ -400,6 +407,7 @@ impl Crate {
         }
         .visit_file(file);
         Variants(&mut self.variants).visit_file(file);
+        crate::foreign::shared(file, self);
         Lengths(&mut self.lengths).visit_file(file);
         Typed(self).visit_file(file);
         let mut sorts = Sorts {

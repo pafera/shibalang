@@ -19,8 +19,8 @@ use crate::oracle::{self, Unformatted};
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::{
-    behaviour, deps, errors, expand, paths, rules, sources, tauri, turns, Error, Extension,
-    Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
+    behaviour, deps, errors, expand, foreign, paths, rules, sources, tauri, turns, Error,
+    Extension, Finding, Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// One shiba package being laid out.
@@ -57,6 +57,51 @@ struct Placed {
     test: Option<String>,
     /// Where in the plan's modules its crate root is.
     walk: usize,
+}
+
+/// Give each package the new names of the foreign functions of those it uses.
+fn foreign_names(
+    all: &mut [Crate],
+    plans: &[Plan],
+    packages: &[CargoPackage],
+    findings: &mut Vec<Finding>,
+) {
+    let own: Vec<BTreeSet<String>> = all.iter().map(foreign::renamed).collect();
+    for (at, crates) in all.iter_mut().enumerate() {
+        let user = &packages[plans[at].cargo];
+        for (names, plan) in own
+            .iter()
+            .zip(plans)
+            .enumerate()
+            .filter_map(|(of, pair)| (of != at).then_some(pair))
+        {
+            let used = packages[plan.cargo].dir == user.dir
+                || (user.deps.iter())
+                    .any(|dep| dep.path.as_ref() == Some(&packages[plan.cargo].dir));
+            if !plan.library || !used {
+                continue;
+            }
+            let named: Vec<&String> = names.intersection(&crates.words).collect();
+            let theirs: Vec<String> = (named.iter())
+                .filter(|name| !crates.foreign.contains(**name))
+                .map(ToString::to_string)
+                .collect();
+            crates.foreign.extend(theirs);
+            let done = foreign::renamed(crates);
+            for name in named.into_iter().filter(|name| !done.contains(*name)) {
+                findings.push(Finding::new(
+                    Kind::NotConverted,
+                    &user.dir.join("Cargo.toml"),
+                    0,
+                    format!(
+                        "`{name}` of `{}` has a new name, `{}`: this package may use the old one",
+                        plan.name,
+                        foreign::snake(name)
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 pub fn build(
@@ -107,7 +152,14 @@ pub fn build(
     let mut seen = BTreeSet::new();
     let (items, roots) = items(source, &project.packages, &plans);
     files.readers(&project.packages, &plans);
-    for (at, plan) in plans.iter().enumerate() {
+    let mut all: Vec<Crate> = (plans.iter())
+        .map(|plan| {
+            let package = &project.packages[plan.cargo];
+            files.names(plan, package, &project.packages, &options.bundled)
+        })
+        .collect();
+    foreign_names(&mut all, &plans, &project.packages, files.findings);
+    for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
         let package = &project.packages[plan.cargo];
         let mut summary = Package {
             name: plan.name.clone(),
@@ -132,7 +184,6 @@ pub fn build(
         if seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
-        let mut crates = files.names(plan, package, &project.packages, &options.bundled);
         crates.asyncs.clone_from(&items.asyncs);
         crates.wires.clone_from(&items.wires);
         summary.externs = (crates.crates.iter())
@@ -735,7 +786,7 @@ impl Layout<'_> {
         let stem = if package.dir == Path::new("") {
             package.name.clone()
         } else {
-            slashed(&paths::placed(&package.dir))
+            paths::slashed(&paths::placed(&package.dir))
         };
         if parts.primary.is_some() || !parts.beside.is_empty() {
             let dir = if package.lib.is_some() {
@@ -1144,11 +1195,6 @@ fn features(
 /// The most that a string's directory may hold to be copied.
 const MOST_BYTES: u64 = 32 << 20;
 const MOST_FILES: usize = 4000;
-
-/// `path` as the findings write it, on Windows too.
-fn slashed(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
-}
 
 /// Whether a file's name is one that private keys have.
 fn is_key(file: &Path) -> bool {
@@ -2061,7 +2107,7 @@ impl<'a> Files<'a> {
     /// What to name for a file outside the project that `rust` includes.
     fn outside(&self, rust: &Path, value: &str) -> Option<String> {
         let file = rust.parent()?.join(value);
-        let real = self.source.join(&file).canonicalize().ok()?;
+        let real = shiba_pkg::physical(&self.source.join(&file)).ok()?;
         let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
         (!known).then(|| {
             let dir = paths::argument(real.parent().unwrap_or(&real));
@@ -2134,7 +2180,7 @@ impl<'a> Files<'a> {
                 line,
                 format!(
                     "{what} reads `{value}`, now `{}`: the import writes that name itself",
-                    slashed(&place)
+                    paths::slashed(&place)
                 ),
             ));
         }
@@ -2165,7 +2211,7 @@ impl<'a> Files<'a> {
         let find = |dir: &Path| {
             paths::known(&dir.join(below)).filter(|path| {
                 // Where a link on the way leads.
-                let real = self.source.join(path).canonicalize().ok();
+                let real = shiba_pkg::physical(&self.source.join(path)).ok();
                 let real = (real.as_deref()).and_then(|real| real.strip_prefix(&top).ok());
                 !package.dir.starts_with(path)
                     && paths::root(path) == root
@@ -2212,8 +2258,8 @@ impl<'a> Files<'a> {
             if size > MOST_BYTES || files.len() + pending.len() > MOST_FILES {
                 let text = format!(
                     "`{value}` is too much to copy: copy or link `{}` to `{}` if the program reads it there",
-                    slashed(&path),
-                    slashed(&place(&path).unwrap_or_default())
+                    paths::slashed(&path),
+                    paths::slashed(&place(&path).unwrap_or_default())
                 );
                 let found = Finding::new(Kind::Check, rust, line, text);
                 self.findings.push(found);
@@ -2234,7 +2280,7 @@ impl<'a> Files<'a> {
                 if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(&file) {
                     let text = format!(
                         "`{}` was not copied: a build runs a file of that name",
-                        slashed(&file)
+                        paths::slashed(&file)
                     );
                     self.finding(rust, line, text);
                 }
@@ -2244,7 +2290,7 @@ impl<'a> Files<'a> {
                 if is_key(&file) {
                     let text = format!(
                         "`{}` may hold a private key: it was copied because `{value}` names it",
-                        slashed(&file)
+                        paths::slashed(&file)
                     );
                     let found = Finding::new(Kind::Check, rust, line, text);
                     self.findings.push(found);
