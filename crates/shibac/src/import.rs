@@ -66,8 +66,8 @@ pub fn import(
     };
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,
-        Err(shiba_rsimport::Error::Project(why)) => return Report::usage(why),
-        Err(shiba_rsimport::Error::Internal(why)) => return Report::internal(why),
+        Err(shiba_rsimport::Error::Project(why)) => return Report::usage(lines(&why)),
+        Err(shiba_rsimport::Error::Internal(why)) => return Report::internal(lines(&why)),
     };
     let std = globals.std_path.clone().or_else(default_std);
     if let Some(std) = std.as_deref().filter(|std| !std.join("src").is_dir()) {
@@ -92,7 +92,7 @@ pub fn import(
         if !why.foreign {
             let _ = fs::remove_dir_all(&staging);
         }
-        return Report::internal(why.text);
+        return Report::internal(lines(&why.text));
     }
     if !check {
         return report(
@@ -114,7 +114,7 @@ pub fn import(
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
-        return Report::internal(why.text);
+        return Report::internal(lines(&why.text));
     }
     if tests {
         progress::step(import_tests::TESTING, "", 0, 0);
@@ -123,7 +123,7 @@ pub fn import(
         tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
     if ran.is_some() {
         if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
-            return Report::internal(why.text);
+            return Report::internal(lines(&why.text));
         }
     }
     report(&dest, &imported, &checked, ran.as_ref(), started.elapsed())
@@ -147,6 +147,12 @@ fn steps(macros: bool, check: bool, fix: bool, tests: bool) -> Vec<(&'static str
     ];
     let wanted = all.into_iter().filter(|(on, ..)| *on);
     wanted.map(|(_, label, share)| (label, share)).collect()
+}
+
+/// `text`, which may quote the project, with only its line breaks as control characters.
+fn lines(text: &str) -> String {
+    let all: Vec<String> = text.split('\n').map(printable).collect();
+    all.join("\n")
 }
 
 /// Both directories, physical, once they are fit to use.

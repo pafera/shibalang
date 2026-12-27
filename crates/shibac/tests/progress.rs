@@ -440,4 +440,19 @@ fn an_import_prints_no_escapes_of_the_project() {
     let all = run.stdout + &run.stderr;
     assert!(!all.contains('\u{1b}'), "{all:?}");
     assert!(run.code != 0 || all.contains("`o?[2Jdd`"), "{all:?}");
+
+    // Nor does one that fails.
+    for (text, at) in [
+        (
+            "[package]\nname = \"a\\u001b[31mb\"\nversion = \"0.1.0\"\n",
+            "a?[31mb",
+        ),
+        ("[package]\nname = \"a\"\n\u{1b}[31m = 1\n", "?[31m"),
+    ] {
+        fs::write(root.join("Cargo.toml"), text).expect("write");
+        let run = shibac(dir.path(), &["import", "rs", "other"], &[]);
+        let all = run.stdout + &run.stderr;
+        assert_ne!(run.code, 0, "{all}");
+        assert!(all.contains(at) && !all.contains('\u{1b}'), "{all:?}");
+    }
 }
