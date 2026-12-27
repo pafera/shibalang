@@ -8,6 +8,7 @@ use syn::visit::{self, Visit};
 use crate::names::Crate;
 use crate::rules::arguments;
 use crate::scopes::{picked, Called, Here, Ty};
+use crate::writes::Writes;
 use crate::{deps, elses, futures, scopes, tree};
 
 /// A line and what may differ there.
@@ -56,6 +57,7 @@ pub struct Asyncs {
     fields: BTreeMap<String, BTreeSet<String>>,
     /// The type of the `impl` being read.
     owner: Option<String>,
+    writes: Writes,
 }
 
 impl Asyncs {
@@ -73,6 +75,41 @@ impl Asyncs {
 
     pub fn add(&mut self, file: &syn::File) {
         self.visit_file(file);
+        self.writes.visit_file(file);
+    }
+
+    /// Whether dropping a value that `serde` writes may do something, as far as the project's
+    /// types tell.
+    pub fn writes_acting(&self) -> bool {
+        let writes = &self.writes;
+        writes.hidden
+            // `type A = B; impl Drop for A`.
+            || (self.drops.iter()).any(|name| self.aliases.contains_key(name))
+            || writes.parts.iter().any(|word| !self.is_plain(word))
+            || writes.types.iter().any(|word| self.leads(word, &SHARED))
+            || writes.maybe.iter().any(|word| self.leads(word, &[]))
+    }
+
+    /// Whether what an operator of the project gives may do something when it is dropped.
+    pub fn operates_acting(&self) -> bool {
+        self.writes.operates || self.writes.given.iter().any(|word| !self.is_plain(word))
+    }
+
+    /// Whether a value of `word` may have one with a `Drop` or one of `others` in it. A type of
+    /// another crate has none.
+    fn leads(&self, word: &str, others: &[&str]) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut left = vec![word];
+        while let Some(word) = left.pop() {
+            if self.drops.contains(word) || others.contains(&word) {
+                return true;
+            }
+            if seen.insert(word) {
+                let inside = [self.fields.get(word), self.aliases.get(word)];
+                left.extend(inside.into_iter().flatten().flatten().map(String::as_str));
+            }
+        }
+        false
     }
 
     /// Whether every method `name` is `async`, and there is one.
@@ -174,6 +211,11 @@ impl Asyncs {
         self.fields.contains_key(name)
     }
 
+    /// Whether `name` is a type of the project or a new name for another.
+    pub fn names(&self, name: &str) -> bool {
+        self.has_type(name) || self.aliases.contains_key(name)
+    }
+
     /// Whether all types in `given` drop nothing but memory.
     pub fn are_plain(&self, given: &syn::AngleBracketedGenericArguments) -> bool {
         given.args.iter().all(|one| {
@@ -260,6 +302,9 @@ impl Asyncs {
     }
 }
 
+/// What may be of any type, and what has a count that can be read.
+const SHARED: [&str; 6] = ["Arc", "Rc", "_", "dyn", "impl", "macro"];
+
 /// The names of types that can be awaited.
 const AWAITED: [&str; 4] = ["JoinHandle", "Receiver", "KeptTask", "impl"];
 
@@ -319,7 +364,7 @@ fn head(ty: &syn::Type, params: &BTreeSet<String>) -> Option<String> {
 }
 
 /// The names in `ty`, but for what is behind a `&`. `owner` is `Self`.
-fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
+pub fn owned(ty: &syn::Type, owner: Option<&str>, words: &mut BTreeSet<String>) {
     struct Owned<'a>(Option<&'a str>, &'a mut BTreeSet<String>);
     impl<'ast> Visit<'ast> for Owned<'_> {
         fn visit_type_reference(&mut self, _: &'ast syn::TypeReference) {}

@@ -330,7 +330,8 @@ pub fn keeps(value: &Expr, crates: &Crate) -> bool {
                     (!takes).then_some(&*call.receiver)
                 }
                 Expr::Reference(value) => Some(&*value.expr),
-                Expr::Field(_) | Expr::Index(_) | Expr::Unary(_) => Some(value),
+                Expr::Field(_) | Expr::Index(_) => Some(value),
+                Expr::Unary(one) if matches!(one.op, syn::UnOp::Deref(_)) => Some(value),
                 Expr::Match(choice) => Some(&*choice.expr),
                 Expr::Let(test) => Some(&*test.expr),
                 // A closure that holds something.
@@ -428,6 +429,37 @@ fn leaves(on: &Expr, crates: &Crate) -> bool {
         Expr::Path(path) => crates.asyncs.is_acting(&path.path),
         on => is_made(on) && !is_quiet(on, crates),
     }
+}
+
+/// Whether `value`, one of a `json!`, may do something when it is dropped.
+fn remains(value: &Expr, crates: &Crate) -> bool {
+    match bare(value) {
+        // `Value::from(a)` of `serde_json` holds only such.
+        Expr::Call(call) if is_value(call, crates) => false,
+        Expr::Binary(both) => {
+            let gives_bool = matches!(
+                both.op,
+                BinOp::Eq(_)
+                    | BinOp::Ne(_)
+                    | BinOp::Lt(_)
+                    | BinOp::Le(_)
+                    | BinOp::Gt(_)
+                    | BinOp::Ge(_)
+            );
+            !gives_bool && !is_lazy(&both.op) && crates.asyncs.operates_acting()
+        }
+        Expr::Unary(one) if !matches!(one.op, syn::UnOp::Deref(_)) => {
+            crates.asyncs.operates_acting()
+        }
+        value => leaves(value, crates),
+    }
+}
+
+/// Whether `call` makes a `Value` that is not the project's own.
+fn is_value(call: &syn::ExprCall, crates: &Crate) -> bool {
+    matches!(&*call.func, Expr::Path(path)
+        if path.path.segments.iter().rev().nth(1).is_some_and(|of| of.ident == "Value"))
+        && !crates.asyncs.names("Value")
 }
 
 /// Whether `value`, moved into a temporary, may do something when that is dropped.
@@ -598,7 +630,7 @@ impl<'ast> Visit<'ast> for Early<'_> {
         // Each value of an object is a statement of its own, which borrows it.
         let name = &self.text[range(&call.mac.path)];
         for given in &given {
-            let acts = self.crates.owns && leaves(given, self.crates);
+            let acts = self.crates.owns && self.crates.writes && remains(given, self.crates);
             if keeps(given, self.crates) || guards(given) || acts {
                 self.put(given, format!("({{ let made = {name}!("), "); made })");
             } else {
@@ -875,6 +907,102 @@ mod tests {
         }
         crates.lends = true;
         assert!(keeps("m.get(k).is_some()", &crates));
+    }
+
+    /// `Loud` has a `Drop`; `line` stands in a `json!` with `types` beside it.
+    #[test]
+    fn a_value_of_an_object_that_does_nothing_stays() {
+        let is_put = |types: &str, value: &str| {
+            let loud = "struct Loud(u8); impl Drop for Loud { fn drop(&mut self) {} }";
+            let text = format!(
+                "{loud}\n{types}\nfn f() {{\n    let a = json!({{ \"a\": {value} }});\n}}\n"
+            );
+            let mut crates = Crate {
+                drops: true,
+                owns: true,
+                operates: true,
+                ..Crate::default()
+            };
+            crates.asyncs.add(&syn::parse_file(&text).expect("Rust"));
+            crates.writes = crates.asyncs.writes_acting();
+            let new = rewrite(&text, &crates).expect("Rust").expect("Rust still");
+            new.text.contains("made = json!")
+        };
+        // None of these types lets a value do something.
+        for types in [
+            "",
+            "struct Has(Loud);",
+            "#[derive(Debug, Clone, Deserialize)] struct Has(Loud, Arc<u8>);",
+            "#[derive(Serialize)] struct Row { at: DateTime<Utc>, n: Option<Kind> } \
+             #[derive(Debug, serde::Serialize)] enum Kind { A, B(String) }",
+            "#[derive(Serialize)] struct Page<T> { #[serde(rename = \"with\")] all: Vec<T> }",
+            "#[derive(Serialize)] struct Row { #[serde(skip_serializing_if = \"none\")] a: Url }",
+            "#[derive(Serialize)] struct Row { #[serde(skip)] a: u8, b: Url }",
+            "struct Id(u8); impl Serialize for Id { }",
+            "#[derive(Entity)] struct Row { a: Arc<u8> }",
+        ] {
+            for value in ["get(&r, \"id\")", "self.x.clone()", "make()", "Kind::A"] {
+                assert!(!is_put(types, value), "{types}: {value}");
+            }
+            // What it leaves is of any type.
+            for value in ["n().len()", "m.lock().unwrap().len()", "Loud(1).0"] {
+                assert!(is_put(types, value), "{types}: {value}");
+            }
+        }
+        for types in [
+            "#[derive(Serialize)] struct Row(Loud);",
+            "#[derive(Serialize)] struct Row(Vec<Mid>); struct Mid { a: Loud }",
+            "#[cfg_attr(feature = \"serde\", derive(Serialize))] struct Row(Loud);",
+            "#[derive(Serialize)] struct Row { #[serde(skip)] a: Loud }",
+            "#[derive(Serialize)] struct Row { #[serde(skip)] a: Handle }",
+            "#[derive(Serialize)] struct Page<T> { #[serde(skip)] a: T }",
+            "#[derive(Serialize)] enum Row { #[serde(skip)] A(Handle), B }",
+            "#[derive(Serialize)] #[serde(into = \"u8\")] struct Row(Handle);",
+            "#[derive(Serialize)] struct Row { a: Box<dyn Any> }",
+            "#[derive(Serialize)] struct Row { a: Shared } type Shared = Arc<u8>;",
+            "impl Serialize for Loud { }",
+            "struct Page<T>(T); impl<T> serde::Serialize for Page<T> { }",
+            "impl Serialize for dyn Shape { }",
+            "#[derive(Entity)] struct Row { a: Loud }",
+            "#[model] struct Row { a: Loud }",
+            "macro_rules! row { ($a:ident) => { #[derive(Serialize)] struct $a(Loud); } }",
+            "macro_rules! row { ($a:ident) => { impl Drop for $a { fn drop(&mut self) {} } } }",
+            "macro_rules! json { ($($a:tt)*) => { 1 } }",
+            "use serde::Serialize as Written;",
+            "struct B(u8); type A = B; impl Drop for A { fn drop(&mut self) {} }",
+        ] {
+            assert!(is_put(types, "make()"), "{types}");
+            assert!(is_put(types, "self.x.clone()"), "{types}");
+            assert!(!is_put(types, "s.len()"), "{types}");
+        }
+        // Where a value may do something, these still do not.
+        let types = "impl Serialize for Loud { } ";
+        for value in [
+            "i * 2",
+            "-i",
+            "a == b",
+            "a && b",
+            "Value::Object(self.x.clone())",
+            "serde_json::Value::from(self.x.clone())",
+        ] {
+            assert!(!is_put(types, value), "{value}");
+            let plain = "impl Add for Id { type Output = Self; } struct Id(u8);";
+            assert!(!is_put(&format!("{types}{plain}"), value), "{value}");
+        }
+        for (more, value) in [
+            ("impl Mul<u8> for Loud { type Output = Self; }", "i * 2"),
+            ("impl Neg for u8 { type Output = Loud; }", "-i"),
+            ("impl<T> Add for W<T> { type Output = T; }", "a + b"),
+            ("#[derive(Add)] struct Two(Loud);", "a + b"),
+            (
+                "macro_rules! op { ($a:ty) => { impl Add for $a { } } }",
+                "a + b",
+            ),
+            ("enum Value { Object(Loud) }", "Value::Object(a.clone())"),
+            ("use rows::Row as Value;", "Value::Object(a.clone())"),
+        ] {
+            assert!(is_put(&format!("{types}{more}"), value), "{more}");
+        }
     }
 
     fn new(text: &str) -> String {
