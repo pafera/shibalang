@@ -365,6 +365,8 @@ run_job() { # run_job <job>
 # runner cannot fail it alone. Locally the base is `origin/main` when it differs
 # from HEAD, else the tree itself.
 bench_ci() {
+  # `if run_job` turns `set -e` off here, so each status is kept.
+  failed=0
   base=""
   if [ -n "${SHIBA_CI_BASE:-}" ]; then
     base=$SHIBA_CI_BASE
@@ -377,14 +379,15 @@ bench_ci() {
     rm -rf "$worktree"
     git worktree add --detach "$worktree" "$base" &&
       ( cd "$worktree" && cargo build --release --locked -p shibac --no-default-features ) &&
-      sh bench/run.sh --baseline "$worktree/target/release/shibac" 1.25
+      sh bench/run.sh --baseline "$worktree/target/release/shibac" 1.25 || failed=1
     git worktree remove --force "$worktree"
   else
     echo "ci: no base branch differs from HEAD; comparing the tree against itself"
-    sh bench/run.sh --baseline "$root/target/clif/release/shibac" 1.25
+    sh bench/run.sh --baseline "$root/target/clif/release/shibac" 1.25 || failed=1
   fi
   # Absolute, so looser than the local 0.2 s on a slower shared runner.
-  sh bench/run.sh --incremental 1.5
+  sh bench/run.sh --incremental 1.5 || failed=1
+  return "$failed"
 }
 
 for job in $requested; do

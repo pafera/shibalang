@@ -59,7 +59,7 @@ export SHIBA_DAEMON=0
 seconds() {
   if ! /usr/bin/time -p "$@" >/dev/null 2>"$tmp"; then
     cat "$tmp" >&2
-    echo "bench: `$*` failed" >&2
+    echo "bench: \`$*\` failed" >&2
     exit 1
   fi
   awk '$1 == "real" { print $2 }' "$tmp"
