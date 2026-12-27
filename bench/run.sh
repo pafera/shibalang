@@ -11,7 +11,9 @@
 #                                          over LIMIT s
 #
 # `check` is run three times and the fastest counts, which keeps a noisy
-# machine from failing the gate. A command that fails fails the script.
+# machine from failing the gate. It runs without the incremental cache: with it,
+# the second and third would only print what the first one stored. A command that
+# fails fails the script.
 set -eu
 (set -o pipefail) 2>/dev/null && set -o pipefail
 
@@ -123,7 +125,7 @@ fi
 best_check() {
   best=""
   for _ in 1 2 3; do
-    t=$(seconds "$1" check)
+    t=$(seconds env SHIBA_INCREMENTAL=0 "$1" check)
     if [ -z "$best" ] || awk -v t="$t" -v best="$best" 'BEGIN { exit !(t + 0 < best + 0) }'; then
       best=$t
     fi
