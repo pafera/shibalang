@@ -5072,7 +5072,7 @@ int shiba_rt_hostname(char *out, size_t cap) {
   static const char unsupported[] = "hostname is not supported on wasm32-wasip1";
   shiba_rt_panic("P0007", unsupported, sizeof unsupported - 1, "", 0, 0);
 #else
-  if (cap == 0) {
+  if (!out || cap == 0) {
     return -EINVAL;
   }
   if (gethostname(out, cap) != 0) {
