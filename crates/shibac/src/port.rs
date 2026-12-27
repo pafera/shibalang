@@ -1313,6 +1313,18 @@ fn outside<'a>(
     used
 }
 
+/// Whether nothing is left to do for a crate once what was used of it is dropped.
+fn is_dropped(name: &str, used: &CrateUse) -> bool {
+    let drops = |entry: &shiba_rsimport::Entry| {
+        let mut all = used.items.keys().chain(used.dropped.keys());
+        entry.package.is_none()
+            && entry.advice.is_none()
+            && !used.dropped.is_empty()
+            && all.all(|item| entry.drop.contains(item))
+    };
+    shiba_rsimport::table().get(name).is_some_and(drops)
+}
+
 /// The outside crates that the code uses and nothing here replaces, or not all of it.
 pub fn undecided<'a>(imported: &'a Imported, causes: &[(Cause, Vec<&Problem>)]) -> Vec<&'a str> {
     let provided = |name: &str| {
@@ -1324,7 +1336,7 @@ pub fn undecided<'a>(imported: &'a Imported, causes: &[(Cause, Vec<&Problem>)]) 
             let entry = shiba_rsimport::table().get(*name);
             let replaced = provided(name) || entry.is_some_and(|entry| entry.to.is_some());
             let is_used = !used.items.is_empty() || !used.dropped.is_empty();
-            *errors > 0 || !replaced && is_used
+            *errors > 0 || !replaced && is_used && !is_dropped(name, used)
         })
         .map(|(_, name, _)| name)
         .collect()
@@ -1343,7 +1355,7 @@ fn decisions(
     for (errors, name, (used, dev)) in outside(imported, causes) {
         let entry = shiba_rsimport::table().get(name);
         let stand_in = provided.get(&name.to_string());
-        if errors == 0 && stand_in.is_some() {
+        if errors == 0 && (stand_in.is_some() || is_dropped(name, &used)) {
             continue;
         }
         if errors == 0 && used.items.is_empty() && used.dropped.is_empty() {

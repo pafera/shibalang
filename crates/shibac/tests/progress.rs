@@ -456,3 +456,23 @@ fn an_import_prints_no_escapes_of_the_project() {
         assert!(all.contains(at) && !all.contains('\u{1b}'), "{all:?}");
     }
 }
+
+/// Only what needs a decision is named.
+#[test]
+fn an_import_names_the_crates_that_are_left() {
+    let dir = cargo_project();
+    let root = dir.path().join("rs");
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+        [dependencies]\nasync-trait = \"0.1\"\nodd = \"1\"\n";
+    fs::write(root.join("Cargo.toml"), manifest).expect("write");
+    let code = "use async_trait::async_trait;\n\n#[async_trait]\npub trait Get {\n    \
+        async fn get(&self) -> i32;\n}\n\npub fn one() -> i32 { odd::one() }\n";
+    fs::write(root.join("src/lib.rs"), code).expect("write");
+    let run = shibac(dir.path(), &["import", "rs", "out", "--no-check"], &[]);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    let wanted = "replace or drop these crates: `odd`\n";
+    assert!(run.stdout.contains(wanted), "{}", run.stdout);
+    let port = fs::read_to_string(dir.path().join("out/PORT.md")).expect("read");
+    assert!(port.contains("- **`odd`**"), "{port}");
+    assert!(!port.contains("**`async-trait`**"), "{port}");
+}
