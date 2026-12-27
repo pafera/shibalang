@@ -47,7 +47,7 @@ impl Session {
             .zip(plain)
             .map(|(symbol, key)| partial::unwind_key(key, unwinds.digest(symbol)))
             .collect();
-        let statics = shiba_codegen::statics(instances);
+        let statics = self.statics(ctxt, instances);
         let held = partial::static_items(ctxt, package, keys, name, statics);
         Some((each, partial::llvm_world(keys.interface, &held), unwinds))
     }
@@ -332,6 +332,8 @@ impl Session {
             if llvm {
                 // Its kept closures as mono left them, a whole list's included.
                 let mut llvm = self.llvm_options(&options.package, options.is_program, true);
+                llvm.kept_statics.clone_from(&options.kept_statics);
+                (llvm.calling_statics).clone_from(&options.calling_statics);
                 if let Some(cache) = &mut llvm.cache {
                     if let Some(sparse) = sparse {
                         let key: FxHashMap<&str, [u8; 32]> = sparse
@@ -353,7 +355,7 @@ impl Session {
                         cache.statics.clone_from(&sparse.statics);
                         cache.sparse = Some(sparse.items.clone());
                     } else {
-                        cache.statics = shiba_codegen::statics(instances);
+                        cache.statics = self.statics(ctxt, instances);
                         let keyed = match keyed {
                             Some(keyed) => Some(keyed),
                             None => self.instance_keys(ctxt, package, instances, &options.package),
@@ -546,7 +548,7 @@ impl Session {
             package,
             keys,
             &options.package,
-            shiba_codegen::statics(instances),
+            self.statics(ctxt, instances),
         );
         let table = partial::unit_table(
             keys,

@@ -487,35 +487,43 @@ fn emit_package(
         )?;
     }
     mark!("bodies");
-    // The bodies a rebuilt partition copies, until none is missing.
-    if let Some(reuse) = &reuse {
-        // A written static its owner defines, whether or not a body here
-        // names it; first, so the copies below cover what it names.
-        let statics = options
-            .cache
-            .as_ref()
-            .map_or(&[][..], |cache| &cache.statics[..]);
-        if let (false, Some(((body, _), _))) = (statics.is_empty(), fns().next()) {
-            let mut lower = BodyLower::new(
-                &context,
-                ctxt,
-                &builder,
-                &module,
-                &options.package,
-                &options.sources,
-                body,
-            );
-            lower.vtable = on_demand;
-            for &def in statics {
-                let symbol =
-                    shiba_mono::symbol(ctxt, &options.package, def, &shiba_types::Substs::empty());
+    // A static its owner defines whether or not a body here names it: each
+    // one a library exports, and in a rebuild each one of a rebuilt partition;
+    // first, so the copies below cover what it names.
+    let statics = match (&reuse, &options.cache) {
+        (Some(_), Some(cache)) => &cache.statics,
+        _ => &options.kept_statics,
+    };
+    if !statics.is_empty() {
+        let nowhere = no_body();
+        let mut lower = BodyLower::new(
+            &context,
+            ctxt,
+            &builder,
+            &module,
+            &options.package,
+            &options.sources,
+            &nowhere,
+        );
+        lower.vtable = on_demand;
+        for &def in statics {
+            let symbol =
+                shiba_mono::symbol(ctxt, &options.package, def, &shiba_types::Substs::empty());
+            let owned = reuse.as_ref().is_none_or(|reuse| {
                 let part =
                     (stable_hash(symbol.as_bytes()) % reuse.state.plan.count as u64) as usize;
-                if reuse.dirty[part] && module.get_global(&symbol).is_none() {
-                    lower.static_addr(def);
-                }
+                reuse.dirty[part]
+            });
+            if owned && module.get_global(&symbol).is_none() {
+                lower.static_addr(def);
             }
         }
+        if let Some(message) = lower.failed {
+            return Err(message);
+        }
+    }
+    // The bodies a rebuilt partition copies, until none is missing.
+    if let Some(reuse) = &reuse {
         let mut copies: Vec<&String> = reuse
             .state
             .plan
@@ -4860,6 +4868,23 @@ fn write_piece(
     })
 }
 
+/// A body of nothing, for lowering what is in none.
+fn no_body() -> Body {
+    Body {
+        locals: Vec::new(),
+        blocks: Vec::new(),
+        arg_count: 0,
+        span: shiba_span::Span::DUMMY,
+        guard_views: Box::default(),
+        fake_borrows: Box::default(),
+        annotated: Vec::new(),
+        unwind: Vec::new(),
+        promoted: Vec::new(),
+        user_fns: Box::default(),
+        deaths: Box::default(),
+    }
+}
+
 /// The object bytes of `module`.
 fn write_object(
     module: &Module<'_>,
@@ -4879,8 +4904,9 @@ fn write_object(
 }
 
 /// Refer to the runtime's panic flags in an object that defines a plain-named function, which
-/// foreign code may call. In a static library the flags are an archive member of their own
-/// (`panic_unit` in `shiba_driver`), which a linker takes only for a symbol it still misses.
+/// foreign code may call, or a plain-named static that points at one. In a static library the
+/// flags are an archive member of their own (`panic_unit` in `shiba_driver`), which a linker
+/// takes only for a symbol it still misses.
 /// `llvm.compiler.used`: the symbols stay in the object, and a linker may drop the data.
 /// Apple's may load the runtime, whose own are weak zeros, first: there the object defines them,
 /// also weak, and the first definition counts.
@@ -4890,6 +4916,8 @@ fn name_panic_flags(module: &Module<'_>, options: &Options, unwinds: bool) {
             && function.get_linkage() == Linkage::External
             && function.get_name().to_bytes() != ENTRY.as_bytes()
             && !mangled(function.get_name())
+    }) || options.calling_statics.iter().any(|name| {
+        (module.get_global(name)).is_some_and(|global| global.get_initializer().is_some())
     });
     if !exports {
         return;
@@ -5654,6 +5682,8 @@ attributes #0 = { nounwind }
             lto: true,
             sources: shiba_span::SourceMap::default(),
             kept_closures: rustc_hash::FxHashSet::default(),
+            kept_statics: Vec::new(),
+            calling_statics: Vec::new(),
             overflow_checks: true,
             target_cpu: None,
             unwinds: None,
@@ -5701,6 +5731,8 @@ attributes #0 = { nounwind }
                 lto: false,
                 sources: shiba_span::SourceMap::default(),
                 kept_closures: rustc_hash::FxHashSet::default(),
+                kept_statics: Vec::new(),
+                calling_statics: Vec::new(),
                 overflow_checks: true,
                 target_cpu: None,
                 unwinds: None,
@@ -5915,6 +5947,8 @@ define i64 @g(i64 %x) {\n  %y = call i64 @f1(i64 %x)\n  ret i64 %y\n}\n";
             lto: true,
             sources: shiba_span::SourceMap::default(),
             kept_closures: rustc_hash::FxHashSet::default(),
+            kept_statics: Vec::new(),
+            calling_statics: Vec::new(),
             overflow_checks: true,
             target_cpu: None,
             unwinds: None,

@@ -86,13 +86,18 @@ pub fn roots(ctxt: &GlobalCtxt<'_>) -> Vec<DefId> {
 }
 
 /// [`roots`], and for a library (`library`) every non-generic
-/// `#[unsafe_no_mangle]` function too: it exports them, as Rust's `#[no_mangle]`.
+/// `#[unsafe_no_mangle]` function and every static with a plain name too: it
+/// exports them, as Rust's `#[no_mangle]`.
 /// An executable keeps only what it reaches, so an unused one (a `malloc` of
 /// its own) never reaches the link.
 pub fn roots_with(ctxt: &GlobalCtxt<'_>, library: bool) -> Vec<DefId> {
     ctxt.pkg()
         .iter_defs()
         .filter(|(id, data)| {
+            if data.kind == DefKind::Static {
+                return library
+                    && (has_attr(ctxt, *id, "export") || has_attr(ctxt, *id, "unsafe_no_mangle"));
+            }
             let entry = ctxt.pkg().is_program_main(*id);
             matches!(data.kind, DefKind::Fn | DefKind::AssocFn)
                 && (entry
@@ -224,7 +229,7 @@ pub fn collect_instances_keeping<'a>(
     let mut collector = Collector::new(ctxt, elaborated.into());
     collector.kept.clone_from(kept);
     for &def in roots {
-        collector.enqueue(def, ctxt.generics_of(def).identity(ctxt.tcx()));
+        collector.seed(def, ctxt.generics_of(def).identity(ctxt.tcx()));
     }
     collector.run();
     (collector.instances, collector.sink)
@@ -319,7 +324,7 @@ pub fn collect_instances_lazy<'a>(
     collector.kept.clone_from(kept);
     collector.provide = Some(provide);
     for &def in roots {
-        collector.enqueue(def, ctxt.generics_of(def).identity(ctxt.tcx()));
+        collector.seed(def, ctxt.generics_of(def).identity(ctxt.tcx()));
     }
     collector.run();
     (collector.instances, collector.sink)
@@ -375,7 +380,7 @@ pub fn collect_recording<'a>(
     collector.record = true;
     collector.known = known;
     for (def, substs) in seeds {
-        collector.enqueue(*def, substs.clone());
+        collector.seed(*def, substs.clone());
     }
     collector.run();
     let mut uses = collector.uses;
@@ -609,6 +614,22 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     fn tcx(&self) -> &'a TyCtxt<'pkg> {
         self.ctxt.tcx()
+    }
+
+    /// Start from `def`. A static has no body: what its value points at is needed.
+    fn seed(&mut self, def: DefId, substs: Substs) {
+        if self.ctxt.pkg().def(def).kind != DefKind::Static {
+            self.enqueue(def, substs);
+            return;
+        }
+        let mut fns = Vec::new();
+        if let Ok(value) = shiba_typeck::eval_const(self.ctxt, def) {
+            const_fns(&value, &mut fns);
+        }
+        for (callee, substs) in fns {
+            self.enqueue(callee, substs);
+        }
+        self.const_vtables(def);
     }
 
     fn enqueue(&mut self, def: DefId, substs: Substs) {
@@ -1981,22 +2002,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             self.named_glue(constant.ty);
             // A constant `&dyn Trait` points at its type's vtable.
             if let ConstKind::Static(def) | ConstKind::ConstData(def, _) = &constant.kind {
-                let def = *def;
-                let ctxt = self.ctxt;
-                let dyns = self.const_dyns.entry(def).or_insert_with(|| {
-                    let mut found = Vec::new();
-                    if let Ok(value) = shiba_typeck::eval_const(ctxt, def) {
-                        const_dyns(&value, &mut found);
-                    }
-                    let mut seen = FxHashSet::default();
-                    found.retain(|&pair| seen.insert(pair));
-                    found.into()
-                });
-                for &(source, object) in dyns.clone().iter() {
-                    if let TyKind::Dyn(refs, ..) = self.tcx().kind(object) {
-                        self.vtables_of(source, refs);
-                    }
-                }
+                self.const_vtables(*def);
             }
             // A callee may drop its type arguments (`drop_in_place::<T>`),
             // and nothing else in this body need name them.
@@ -2010,6 +2016,25 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                         self.named_glue(ty);
                     }
                 }
+            }
+        }
+    }
+
+    /// The vtables the value of the constant or static `def` points at.
+    fn const_vtables(&mut self, def: DefId) {
+        let ctxt = self.ctxt;
+        let dyns = self.const_dyns.entry(def).or_insert_with(|| {
+            let mut found = Vec::new();
+            if let Ok(value) = shiba_typeck::eval_const(ctxt, def) {
+                const_dyns(&value, &mut found);
+            }
+            let mut seen = FxHashSet::default();
+            found.retain(|&pair| seen.insert(pair));
+            found.into()
+        });
+        for &(source, object) in dyns.clone().iter() {
+            if let TyKind::Dyn(refs, ..) = self.tcx().kind(object) {
+                self.vtables_of(source, refs);
             }
         }
     }
@@ -2584,6 +2609,16 @@ fn builtin_rvalue(
         Builtin::Bin(op) => Rvalue::BinOp(op, first, operands.next().unwrap_or_else(unit)),
         Builtin::Copy => Rvalue::Use(first),
     }
+}
+
+/// Whether the value of the constant or static `def` holds a function or a vtable.
+pub fn points_at_code(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let (mut fns, mut dyns) = (Vec::new(), Vec::new());
+    if let Ok(value) = shiba_typeck::eval_const(ctxt, def) {
+        const_fns(&value, &mut fns);
+        const_dyns(&value, &mut dyns);
+    }
+    !fns.is_empty() || !dyns.is_empty()
 }
 
 /// The functions `body` uses as values (`let f: fn() = g`, an argument, a
