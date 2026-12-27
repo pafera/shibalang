@@ -2064,7 +2064,7 @@ impl<'a> Files<'a> {
         let real = self.source.join(&file).canonicalize().ok()?;
         let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
         (!known).then(|| {
-            let dir = real.parent().unwrap_or(&real).display();
+            let dir = paths::argument(real.parent().unwrap_or(&real));
             format!("; it is outside the project: `--with {dir}` lets it be read")
         })
     }

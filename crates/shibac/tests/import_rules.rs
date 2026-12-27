@@ -2335,14 +2335,15 @@ fn an_include_outside_the_project_is_named() {
         MANIFEST,
         (
             "rs/src/main.rs",
-            "include!(\"../../far/a.in\");\nfn main() {}\n",
+            "include!(\"../../far away/a.in\");\nfn main() {}\n",
         ),
-        ("far/a.in", "fn a() {}\n"),
+        ("far away/a.in", "fn a() {}\n"),
     ]);
     let found = findings(&import(&dir).0);
-    let far = dir.path().join("far").canonicalize().expect("far");
+    let far = dir.path().join("far away").canonicalize().expect("far");
+    let quoted = shiba_rsimport::argument(&far);
     let far = far.display().to_string();
-    has(&found, &format!("`--with {far}` lets it be read"));
+    has(&found, &format!("`--with {quoted}` lets it be read"));
     let args = ["import", "--no-check", "--with", &far, "rs", "with"];
     let (code, _, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
