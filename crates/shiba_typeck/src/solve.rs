@@ -108,11 +108,16 @@ pub enum BuiltinImpl {
 pub enum SelectionError {
     /// More than one impl applies, so the choice would be arbitrary.
     Ambiguous,
+    /// It rests on a question with an unknown argument that is still being answered. The
+    /// outermost `select` never gives this.
+    Unknown,
     /// The search recursed past [`DEPTH_LIMIT`].
     Overflow,
     /// No impl and no built-in rule applies.
     NotImplemented,
 }
+
+type Selected = Result<ImplSource, SelectionError>;
 
 /// A recursive matcher over the impl list, with a depth limit.
 pub struct Solver<'a, 'pkg> {
@@ -139,17 +144,28 @@ pub struct Solver<'a, 'pkg> {
     /// The pairs shown to hold under `auto_stack`'s assumptions, in order: each part of a
     /// type is looked at once, however many fields lead to it.
     auto_held: RefCell<Vec<(DefId, Ty)>>,
-    auto_known: RefCell<FxHashSet<(DefId, Ty)>>,
+    auto_known: RefCell<FxHashMap<(DefId, Ty), bool>>,
+    /// How many answers were taken from what `auto_stack` assumes.
+    assumed: Cell<u32>,
     /// The goals the outermost `select` running has answered, all under
     /// the environment at `memo_env` (address and length); nothing binds a
     /// variable meanwhile. A nested `Chain` asks for each level's impl twice.
-    memo: RefCell<FxHashMap<TraitRef, Result<ImplSource, SelectionError>>>,
+    memo: RefCell<FxHashMap<TraitRef, Selected>>,
     memo_env: Cell<(*const TraitRef, usize)>,
     /// The last answers of [`Self::impls_named`] and [`Self::defaults_named`].
     named: RefCell<Option<(Symbol, NamedMethods)>>,
     defaults: RefCell<Option<(Symbol, NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
+    /// Which of `asking` came back to themselves in what is being answered, a bit for each.
+    rests_on: Cell<u128>,
+    /// Those of them without which another answer than "unknown" could be a different one.
+    relies_on: Cell<u128>,
+    /// Like `memo`, for what takes some of `asking` as unknown: which, and the answer.
+    resting: RefCell<FxHashMap<TraitRef, (u128, Selected)>>,
+    /// The questions with an unknown argument that [`Self::select`] is answering, with the
+    /// environment of each.
+    asking: RefCell<Vec<(TraitRef, (*const TraitRef, usize))>>,
     /// The associated types that [`Self::normalize`] is replacing, each met in the last.
     expanding: RefCell<Vec<Ty>>,
     /// They have no end: the rest is left as it is.
@@ -202,11 +218,16 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             auto_stack: RefCell::new(Vec::new()),
             auto_held: RefCell::default(),
             auto_known: RefCell::default(),
+            assumed: Cell::new(0),
             memo: RefCell::default(),
             memo_env: Cell::new((std::ptr::null(), 0)),
             named: RefCell::default(),
             defaults: RefCell::default(),
             overflowed: Cell::new(false),
+            rests_on: Cell::new(0),
+            relies_on: Cell::new(0),
+            resting: RefCell::default(),
+            asking: RefCell::default(),
             expanding: RefCell::default(),
             endless: Cell::new(false),
             no_end: Cell::new(None),
@@ -700,14 +721,28 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self.substs_of(id, &bindings)
     }
 
-    /// Bind the impl parameters its header leaves open from its where-clauses:
-    /// `impl<T, B, I, F> Iterator for Map<I, F> where I: IterExt<T>,
-    /// F: FnMut(T) -> B` learns `T` from `I`'s impl and `B` from `F`.
+    /// [`Self::infer_from_others`] from all where-clauses.
     fn infer_from_predicates(
         &self,
         id: DefId,
         bindings: &mut [Option<Ty>],
         param_env: &[TraitRef],
+    ) {
+        self.infer_from_others(id, bindings, param_env, None, false);
+    }
+
+    /// Bind the impl parameters its header leaves open from its where-clauses:
+    /// `impl<T, B, I, F> Iterator for Map<I, F> where I: IterExt<T>,
+    /// F: FnMut(T) -> B` learns `T` from `I`'s impl and `B` from `F`. Those of the trait
+    /// `but` tell nothing, and with `is_certain` only what a function takes and gives and
+    /// what an associated type is does.
+    fn infer_from_others(
+        &self,
+        id: DefId,
+        bindings: &mut [Option<Ty>],
+        param_env: &[TraitRef],
+        but: Option<DefId>,
+        is_certain: bool,
     ) {
         /// Puts what `to` says in the place of each projection of `known` types.
         struct Settle<'a> {
@@ -735,80 +770,181 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             }
             false
         };
-        loop {
-            if bindings.iter().all(Option::is_some) {
-                return;
+        let params_in = |types: &[Ty]| {
+            let mut params = Vec::new();
+            let mut stack = types.to_vec();
+            while let Some(ty) = stack.pop() {
+                if matches!(tcx.kind_ref(ty), TyKind::Param(..)) {
+                    params.push(ty);
+                }
+                stack.extend(ty.walk(tcx));
             }
-            let mut progress = false;
-            for predicate in self.ctxt.predicates_of(id) {
-                if open(predicate.self_ty, bindings)
-                    || !predicate.substs.tys().any(|ty| open(ty, bindings))
-                {
-                    continue;
-                }
-                let substs = self.substs_of(id, bindings);
-                let goal = self.substitute(predicate, &substs);
-                let Some(actual) = self.trait_args_of(&goal, goal.self_ty, param_env) else {
-                    continue;
-                };
-                // `S::Item` in `F: FnMut(S::Item) -> T` is what the known `S` makes it.
-                let mut settle = Settle {
-                    known: &|ty| !open(ty, bindings),
-                    to: &|ty| self.normalize(substs.subst(tcx, ty), param_env),
-                };
-                let pattern: Vec<Ty> = (predicate.substs.tys())
-                    .map(|ty| settle.fold_ty(tcx, ty))
-                    .collect();
-                if pattern.len() != actual.len() {
-                    continue;
-                }
-                let mut trial = bindings.to_vec();
-                // An impl for any argument (`impl<N> Shl<N> for i64`) does not decide that.
-                if (pattern.into_iter().zip(actual))
-                    .filter(|(_, actual)| !actual.has_error(tcx))
-                    .all(|(pattern, actual)| {
-                        probe::match_ty(self.ctxt, pattern, actual, &mut trial)
-                    })
-                {
-                    progress |= trial.iter().flatten().count() > bindings.iter().flatten().count();
-                    bindings.copy_from_slice(&trial);
+            params
+        };
+        // Takes over what `trial` found, and with `known` only what has nothing open: `|x| x`
+        // does not tell what it takes. Whether that is more than before.
+        let take = |mut trial: Vec<Option<Ty>>, bindings: &mut [Option<Ty>], known: bool| {
+            if known {
+                for (new, old) in trial.iter_mut().zip(bindings.iter()) {
+                    let is_open = |ty: Ty| self.infcx.resolve(ty).has_infer(tcx);
+                    if old.is_none() && new.is_some_and(is_open) {
+                        *new = None;
+                    }
                 }
             }
-            // A parameter only a binding names: `T` in `where I: Iterator<Item = T>`.
-            for binding in self.ctxt.bindings_of(id) {
-                let value = binding.value;
-                if open(binding.bound.self_ty, bindings) || !open(value, bindings) {
-                    continue;
+            let is_more = trial.iter().flatten().count() > bindings.iter().flatten().count();
+            bindings.copy_from_slice(&trial);
+            is_more
+        };
+        // The parameters that each bound names: one that it tells may tell the others.
+        let links = std::cell::LazyCell::new(|| {
+            let of = |own: Ty, args: &Substs, value: Option<Ty>| {
+                let all = std::iter::once(own).chain(args.tys()).chain(value);
+                params_in(&all.collect::<Vec<_>>())
+            };
+            let bounds = self.ctxt.predicates_of(id).iter();
+            let mut links: Vec<Vec<Ty>> =
+                (bounds.map(|bound| of(bound.self_ty, &bound.substs, None))).collect();
+            links.extend((self.ctxt.bindings_of(id).iter()).map(|binding| {
+                let bound = &binding.bound;
+                of(bound.self_ty, &bound.substs, Some(binding.value))
+            }));
+            links
+        });
+        // The parameters that something still being asked may tell, with what is asked. Where
+        // another bound tells one of them, or one that they may tell, the answer relies on that.
+        let unsure = RefCell::new(Vec::<(Vec<Ty>, u128)>::new());
+        let heed =
+            |from: &[Ty], bindings: &mut [Option<Ty>], tell: &dyn Fn(&mut [Option<Ty>]) -> bool| {
+                let before = (self.rests_on.replace(0), self.relies_on.replace(0));
+                let was = (!unsure.borrow().is_empty()).then(|| bindings.to_vec());
+                let is_told = tell(bindings);
+                let seen = self.rests_on.get();
+                let mut relies_on = if is_told { seen } else { 0 };
+                if let Some(was) = was.filter(|_| is_told) {
+                    let now_known = |ty: &Ty| open(*ty, &was) && !open(*ty, bindings);
+                    for (types, asked) in unsure.borrow().iter() {
+                        let mut reached = types.clone();
+                        reached.retain(|&ty| open(ty, &was));
+                        let mut at = 0;
+                        while let Some(&param) = reached.get(at) {
+                            at += 1;
+                            for link in links.iter().filter(|link| link.contains(&param)) {
+                                for &next in link {
+                                    if open(next, &was) && !reached.contains(&next) {
+                                        reached.push(next);
+                                    }
+                                }
+                            }
+                        }
+                        if reached.iter().any(now_known) {
+                            relies_on |= asked;
+                        }
+                    }
+                } else if !is_told && seen != 0 {
+                    unsure.borrow_mut().push((params_in(from), seen));
                 }
-                let data = self.ctxt.pkg().def(binding.assoc);
-                let Some(predicate) = binding.reference(self.ctxt) else {
-                    continue;
-                };
-                if predicate.substs.tys().any(|ty| open(ty, bindings)) {
-                    continue;
-                }
-                let reference = self.substitute(&predicate, &self.substs_of(id, bindings));
-                // `I: Iterator` with no `Item = …`: `T` is `<I as Iterator>::Item`.
-                let Some(actual) = self
-                    .assoc_type_of(&reference, data.name.as_str(), param_env)
-                    .or_else(|| self.param_projection(&reference, data.name, param_env))
-                else {
-                    continue;
-                };
-                let actual = self.normalize(self.infcx.resolve(actual), param_env);
-                if actual.has_error(tcx) {
-                    continue;
-                }
-                let mut trial = bindings.to_vec();
-                if probe::match_ty(self.ctxt, value, actual, &mut trial) {
-                    progress |= trial.iter().flatten().count() > bindings.iter().flatten().count();
-                    bindings.copy_from_slice(&trial);
-                }
+                self.rests_on.set(before.0 | seen);
+                self.relies_on.set(before.1 | relies_on);
+                is_told
+            };
+        let tell_bound = |predicate: &TraitRef, bindings: &mut [Option<Ty>], known: bool| {
+            if but == Some(predicate.trait_)
+                || open(predicate.self_ty, bindings)
+                || !predicate.substs.tys().any(|ty| open(ty, bindings))
+            {
+                return false;
             }
-            if !progress {
-                return;
+            let substs = self.substs_of(id, bindings);
+            let goal = self.substitute(predicate, &substs);
+            let Some(actual) = self.trait_args_of(&goal, goal.self_ty, param_env) else {
+                return false;
+            };
+            // `S::Item` in `F: FnMut(S::Item) -> T` is what the known `S` makes it.
+            let mut settle = Settle {
+                known: &|ty| !open(ty, bindings),
+                to: &|ty| self.normalize(substs.subst(tcx, ty), param_env),
+            };
+            let pattern: Vec<Ty> = (predicate.substs.tys())
+                .map(|ty| settle.fold_ty(tcx, ty))
+                .collect();
+            if pattern.len() != actual.len() {
+                return false;
             }
+            let mut trial = bindings.to_vec();
+            // An impl for any argument (`impl<N> Shl<N> for i64`) does not decide that.
+            let fits = (pattern.into_iter().zip(actual))
+                .filter(|(_, actual)| !actual.has_error(tcx))
+                .all(|(pattern, actual)| probe::match_ty(self.ctxt, pattern, actual, &mut trial));
+            fits && take(trial, bindings, known)
+        };
+        let tell = |predicate: &TraitRef, bindings: &mut [Option<Ty>], known: bool| {
+            let from: Vec<Ty> = predicate.substs.tys().collect();
+            heed(&from, bindings, &|bindings| {
+                tell_bound(predicate, bindings, known)
+            })
+        };
+        if bindings.iter().all(Option::is_some) {
+            return;
         }
+        let is_fn = |trait_| matches!(self.ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce"));
+        let (certain, others): (Vec<&TraitRef>, Vec<&TraitRef>) =
+            (self.ctxt.predicates_of(id).iter()).partition(|predicate| is_fn(predicate.trait_));
+        // A parameter only a binding names: `T` in `where I: Iterator<Item = T>`.
+        let tell_binding = |binding: &crate::binding::Binding,
+                            bindings: &mut [Option<Ty>],
+                            known: bool| {
+            let value = binding.value;
+            if open(binding.bound.self_ty, bindings) || !open(value, bindings) {
+                return false;
+            }
+            let data = self.ctxt.pkg().def(binding.assoc);
+            let Some(predicate) = binding.reference(self.ctxt) else {
+                return false;
+            };
+            if predicate.substs.tys().any(|ty| open(ty, bindings)) {
+                return false;
+            }
+            let reference = self.substitute(&predicate, &self.substs_of(id, bindings));
+            // `I: Iterator` with no `Item = …`: `T` is `<I as Iterator>::Item`.
+            let Some(actual) = self
+                .assoc_type_of(&reference, data.name.as_str(), param_env)
+                .or_else(|| self.param_projection(&reference, data.name, param_env))
+            else {
+                return false;
+            };
+            let actual = self.normalize(self.infcx.resolve(actual), param_env);
+            if actual.has_error(tcx) {
+                return false;
+            }
+            let mut trial = bindings.to_vec();
+            probe::match_ty(self.ctxt, value, actual, &mut trial) && take(trial, bindings, known)
+        };
+        let tell_certain = |bindings: &mut [Option<Ty>], known: bool| {
+            let mut progress = false;
+            for predicate in &certain {
+                progress |= tell(predicate, bindings, known);
+            }
+            for binding in self.ctxt.bindings_of(id) {
+                progress |= heed(&[binding.value], bindings, &|bindings| {
+                    tell_binding(&binding, bindings, known)
+                });
+            }
+            progress
+        };
+        if is_certain {
+            while bindings.iter().any(Option::is_none) && tell_certain(bindings, false) {}
+            return;
+        }
+        // What a function takes and gives, and what a type is, is certain. Of another trait the
+        // one impl that is found may not be the one: it tells only what those leave open.
+        while bindings.iter().any(Option::is_none)
+            && (tell_certain(bindings, true)
+                || others
+                    .iter()
+                    .any(|predicate| tell(predicate, bindings, false))
+                || tell_certain(bindings, false))
+        {}
     }
 
     fn tcx(&self) -> &'a shiba_types::TyCtxt<'pkg> {
@@ -852,30 +988,112 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.memo.borrow_mut().clear();
             self.memo_env.set(env);
             self.overflowed.set(false);
+            self.rests_on.set(0);
+            self.relies_on.set(0);
+            self.resting.borrow_mut().clear();
         }
         if self.overflowed.get() || depth >= DEPTH_LIMIT {
             self.overflowed.set(true);
             return Err(SelectionError::Overflow);
         }
-        // An answer under `auto_stack` may rest on what it assumes.
-        let key = (depth > 0 && self.memo_env.get() == env && self.auto_stack.borrow().is_empty())
-            .then(|| self.resolved(obligation));
+        let key = (depth > 0 && self.memo_env.get() == env).then(|| self.resolved(obligation));
         if let Some(found) = key
             .as_ref()
             .and_then(|key| self.memo.borrow().get(key).cloned())
         {
             return found;
         }
+        if let Some((rests_on, found)) = key
+            .as_ref()
+            .and_then(|key| self.resting.borrow().get(key).cloned())
+        {
+            self.rest_on(rests_on);
+            return found;
+        }
+        // `impl<T, N> Tr<S<N>> for T where T: Tr<N>` asks `u8: Tr<_>` for an unknown `N`, and
+        // that the same again.
+        let asked = (obligation.substs.tys())
+            .any(|ty| self.infcx.resolve(ty).has_error(self.tcx()))
+            .then(|| (self.resolved(obligation), env));
+        let count = self.asking.borrow().len();
+        let own = if asked.is_some() { 1 << count } else { 0 };
+        if let Some(asked) = asked {
+            let mut asking = self.asking.borrow_mut();
+            if let Some(at) = asking.iter().position(|one| *one == asked) {
+                self.rest_on(1 << at);
+                return Err(SelectionError::Unknown);
+            }
+            asking.push(asked);
+        }
+        let assumed = self.assumed.get();
+        let outer = (self.rests_on.replace(0), self.relies_on.replace(0));
         self.depth.set(depth + 1);
         let selected = self.select_inner(obligation, param_env);
         self.depth.set(depth);
+        self.asking.borrow_mut().truncate(count);
+        let is_unknown = matches!(selected, Err(SelectionError::Unknown));
+        let rests_on = if is_unknown {
+            &self.rests_on
+        } else {
+            &self.relies_on
+        }
+        .get()
+            & !own;
+        self.settle(own, is_unknown.then_some(rests_on));
+        self.rests_on.set(outer.0);
+        self.relies_on.set(outer.1);
+        self.rest_on(rests_on);
         if self.overflowed.get() {
             return Err(SelectionError::Overflow);
         }
-        if let Some(key) = key {
-            self.memo.borrow_mut().insert(key, selected.clone());
+        if depth == 0 && matches!(selected, Err(SelectionError::Unknown)) {
+            // With nothing left to learn, it needs itself.
+            let tcx = self.tcx();
+            let is_open = std::iter::once(obligation.self_ty)
+                .chain(obligation.substs.tys())
+                .map(|ty| self.infcx.resolve(ty))
+                .any(|ty| ty.has_infer(tcx) || ty.has_error(tcx));
+            return Err(if is_open {
+                SelectionError::Ambiguous
+            } else {
+                SelectionError::Overflow
+            });
+        }
+        // An answer that rests on what `auto_stack` assumes holds only there.
+        if let Some(key) = key.filter(|_| self.assumed.get() == assumed) {
+            if rests_on == 0 {
+                self.memo.borrow_mut().insert(key, selected.clone());
+            } else {
+                let found = (rests_on, selected.clone());
+                self.resting.borrow_mut().insert(key, found);
+            }
         }
         selected
+    }
+
+    /// What is being answered took these of `asking` as unknown.
+    fn rest_on(&self, asked: u128) {
+        self.rests_on.set(self.rests_on.get() | asked);
+        self.relies_on.set(self.relies_on.get() | asked);
+    }
+
+    /// The question `own` of `asking` is answered. Where it stays unknown, as was assumed, what
+    /// rests on it now rests on `instead`; otherwise that has to be asked again.
+    fn settle(&self, own: u128, instead: Option<u128>) {
+        let mut memo = self.memo.borrow_mut();
+        self.resting.borrow_mut().retain(|key, (rests_on, found)| {
+            if *rests_on & own == 0 {
+                return true;
+            }
+            let Some(instead) = instead else {
+                return false;
+            };
+            *rests_on = *rests_on & !own | instead;
+            if *rests_on == 0 {
+                memo.insert(key.clone(), found.clone());
+            }
+            *rests_on != 0
+        });
     }
 
     /// `reference` with every known variable replaced.
@@ -1194,7 +1412,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             };
             match self.select(&self.known_args(&want, param_env), param_env) {
                 Ok(_) => {}
-                Err(SelectionError::Overflow) => return Some(Err(SelectionError::Overflow)),
+                Err(error @ (SelectionError::Overflow | SelectionError::Unknown)) => {
+                    return Some(Err(error));
+                }
                 Err(SelectionError::Ambiguous) if self.holds_at_default(&want, param_env) => {}
                 Err(_) => return Some(Err(SelectionError::NotImplemented)),
             }
@@ -1337,22 +1557,30 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.auto_held.borrow_mut().clear();
             self.auto_known.borrow_mut().clear();
         }
-        if self.auto_stack.borrow().contains(&pair) || self.auto_known.borrow().contains(&pair) {
+        let known = self.auto_known.borrow().get(&pair).copied();
+        if self.auto_stack.borrow().contains(&pair) || known == Some(true) {
+            self.assumed.set(self.assumed.get() + 1);
             return Some(true);
         }
+        if known.is_some() {
+            return Some(true);
+        }
+        let assumed = self.assumed.get();
         let before = self.auto_held.borrow().len();
         self.auto_stack.borrow_mut().push(pair);
         let holds = self.auto_structural(trait_, name, ty, param_env);
         self.auto_stack.borrow_mut().pop();
-        // Below the top it may rest on a type that is not decided yet.
-        if holds && shared && self.auto_stack.borrow().is_empty() {
+        // Below the top it may rest on a type that is not decided yet, and within a question
+        // for an unknown argument on that one.
+        let is_final = self.auto_stack.borrow().is_empty() && self.asking.borrow().is_empty();
+        if holds && shared && is_final {
             self.ctxt.auto_held(pair);
         }
         let mut held = self.auto_held.borrow_mut();
         let mut known = self.auto_known.borrow_mut();
         if holds {
             held.push(pair);
-            known.insert(pair);
+            known.insert(pair, self.assumed.get() != assumed);
         } else {
             // What held under it may rest on it.
             for pair in held.drain(before..) {
@@ -1552,6 +1780,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             else {
                 continue;
             };
+            let mut is_unknown = false;
+            let mut is_ambiguous = false;
             let mut satisfied = true;
             for predicate in self.ctxt.predicates_of(id) {
                 let predicate = self.substitute(predicate, &substs);
@@ -1559,14 +1789,32 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     satisfied = false;
                     break;
                 }
+                let relies_on = self.relies_on.get();
                 match self.select(&predicate, param_env) {
                     Ok(_) => {}
                     Err(SelectionError::Overflow) => return Err(SelectionError::Overflow),
+                    // Another bound may still tell that this is no impl, whatever this one is.
+                    Err(SelectionError::Unknown) => {
+                        is_unknown = true;
+                        self.relies_on.set(relies_on);
+                    }
                     // `&{integer}: PartialOrd` is ambiguous until the literal
                     // defaults; it holds if it does at the default.
                     Err(SelectionError::Ambiguous)
                         if self.holds_at_default(&predicate, param_env) => {}
-                    Err(_) => {
+                    Err(error) => {
+                        // For an unknown argument that is no for good only if nothing tells it.
+                        if (predicate.substs.tys())
+                            .chain([predicate.self_ty])
+                            .any(|ty| ty.has_error(self.tcx()))
+                        {
+                            self.relies_on.set(self.rests_on.get());
+                            // And with several that it may be, this may well be an impl.
+                            if matches!(error, SelectionError::Ambiguous) {
+                                is_ambiguous = true;
+                                continue;
+                            }
+                        }
                         satisfied = false;
                         break;
                     }
@@ -1588,7 +1836,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             if !self.trait_args_are_sized(obligation, param_env) {
                 continue;
             }
-            if found.is_some() {
+            // Nor is it known whether another impl is the only one.
+            if is_unknown {
+                return Err(SelectionError::Unknown);
+            }
+            if is_ambiguous || found.is_some() {
                 return Err(SelectionError::Ambiguous);
             }
             found = Some(ImplSource::Impl(id, substs));
@@ -1929,13 +2181,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         {
             return None;
         }
+        if self.depth.get() == 0 {
+            self.overflowed.set(false);
+        } else if self.overflowed.get() {
+            // For another impl: that is the answer for all.
+            return None;
+        }
         let mut bindings = vec![None; self.ctxt.generics_of(id).params.len()];
         if !probe::match_ty(self.ctxt, reference.self_ty, self_ty, &mut bindings)
             || self.literal_clash(reference.self_ty, self_ty)
         {
             return None;
         }
-        self.infer_from_predicates(id, &mut bindings, param_env);
         let declared: Vec<Ty> = reference.substs.tys().collect();
         let wanted: Vec<Ty> = obligation
             .substs
@@ -1945,13 +2202,34 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if declared.len() != wanted.len() {
             return None;
         }
-        for (pattern, actual) in declared.into_iter().zip(wanted) {
-            if self.literal_clash(pattern, actual) {
-                return None;
+        let fits = |bindings: &mut Vec<Option<Ty>>| {
+            (declared.iter().zip(&wanted)).all(|(&pattern, &actual)| {
+                !self.literal_clash(pattern, actual)
+                    && probe::match_ty(self.ctxt, pattern, actual, bindings)
+            })
+        };
+        let tcx = self.tcx();
+        let is_known = !(wanted.iter()).any(|ty| ty.has_infer(tcx) || ty.has_error(tcx));
+        // For `T: Tr<S<Z>>` the header of `impl<T, N> Tr<S<N>> for T where T: Tr<N>` tells the
+        // `N`. Its bound may tell another one, or have no end.
+        let own = (is_known && self_ty.has_infer(tcx)).then(|| bindings.clone());
+        if is_known && !fits(&mut bindings) {
+            return None;
+        }
+        // An open literal behind a parameter that the header tells is to be of that type: whoever
+        // asked learns it from the parameter.
+        if let Some(mut told) = own.filter(|own| *own != bindings) {
+            self.infer_from_others(id, &mut told, param_env, Some(obligation.trait_), true);
+            for (binding, told) in bindings.iter_mut().zip(told) {
+                if let Some(told) = told.filter(|&ty| self.infcx.resolve(ty).has_infer(tcx)) {
+                    *binding = Some(told);
+                }
             }
-            if !probe::match_ty(self.ctxt, pattern, actual, &mut bindings) {
-                return None;
-            }
+        }
+        let of_itself = is_known.then_some(obligation.trait_);
+        self.infer_from_others(id, &mut bindings, param_env, of_itself, false);
+        if !fits(&mut bindings) || self.overflowed.get() {
+            return None;
         }
         self.infer_from_predicates(id, &mut bindings, param_env);
         Some(self.substs_of(id, &bindings))

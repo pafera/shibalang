@@ -1,0 +1,109 @@
+//! stdout:
+//! 5
+//! 5
+//! first
+//! second
+// A parameter that a bound cannot tell yet may tell another one through a further bound: what
+// is guessed for that one meanwhile is not remembered.
+struct Zero
+
+struct Next<N>(N)
+
+struct Leaf<T>(T)
+
+struct First<T>(T)
+
+struct Second<T>(T)
+
+trait Never {}
+
+trait Pre<N> {}
+
+trait Bar<X> {}
+
+trait Rel<M> {}
+
+trait Guess<M> {}
+
+trait Any<X> {}
+
+trait Sel<M> {}
+
+impl Rel<Next<Zero>> for Zero {}
+
+impl<T> Any<Zero> for Leaf<T> {}
+
+impl<T> Any<Next<Zero>> for Leaf<T> {}
+
+impl<T> Guess<Zero> for Leaf<T> {}
+
+impl<T, X> Guess<Next<X>> for Leaf<T> where Leaf<T>: Any<X> {}
+
+impl<T> Sel<Next<Zero>> for Leaf<T> {}
+
+impl<T> Pre<Zero> for Leaf<T> {}
+
+impl<T, X> Pre<(X,)> for Leaf<T> where Leaf<T>: Bar<X>, Leaf<T>: Never {}
+
+impl<T, N, M> Bar<(N, M)> for Leaf<T> where Leaf<T>: Pre<N>, N: Rel<M>, Leaf<T>: Guess<M>,
+    Leaf<T>: Sel<M> {}
+
+trait Ask<X, Y> {
+    fn ask(&self) -> String
+}
+
+impl<T, X, Y> Ask<X, Y> for First<T> where T: Pre<X>, T: Bar<Y> {
+    fn ask(&self) -> String {
+        "first".to_string()
+    }
+}
+
+impl<T, X, Y> Ask<X, Y> for Second<T> where T: Bar<Y>, T: Pre<X> {
+    fn ask(&self) -> String {
+        "second".to_string()
+    }
+}
+
+fn ask<X, Y, I>(x: I) -> String where I: Ask<X, Y> {
+    x.ask()
+}
+
+// The header tells `U`; that the literal has this type is known from the bound.
+struct Pair<T>(T)
+
+struct Item<T>(T)
+
+struct Two<T>(T)
+
+trait Has {
+    type Out
+}
+
+impl<T> Has for Item<T> {
+    type Out = T
+}
+
+trait Takes<X> {}
+
+impl<T> Takes<u8> for Two<T> {}
+
+impl<T> Takes<u16> for Two<T> {}
+
+trait Go<V, U> {
+    fn go(&self) -> u8 {
+        5
+    }
+}
+
+impl<T, V, U> Go<V, U> for Pair<T> where Two<T>: Takes<V>, T: Has<Out = U> {}
+
+fn go<V, U, G>(g: G) -> u8 where G: Go<V, U> {
+    g.go()
+}
+
+fn main() {
+    println("{}", go::<u8, u16, _>(Pair(Item(1))))
+    println("{}", go::<u16, u8, _>(Pair(Item(1))))
+    println("{}", ask(First(Leaf(1 as u8))))
+    println("{}", ask(Second(Leaf(1 as u8))))
+}

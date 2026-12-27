@@ -1,0 +1,103 @@
+//! stdout:
+//! 301 301
+//! 301
+//! 8 8
+//! [] None
+//! clicked
+//! 2.5
+// What a closure does not say of its type, another bound of the impl tells, in either order.
+trait Read<X> {
+    fn read(&self) -> X
+}
+
+impl Read<u16> for u8 {
+    fn read(&self) -> u16 {
+        300
+    }
+}
+
+trait Go<X, Y> {
+    fn go(&self) -> Y
+}
+
+struct Then<T, F>(T, F)
+
+impl<T, F, M, Y> Go<M, Y> for Then<T, F> where T: Read<M>, F: Fn(M) -> Y {
+    fn go(&self) -> Y {
+        self.1(self.0.read())
+    }
+}
+
+struct Before<T, F>(T, F)
+
+impl<T, F, M, Y> Go<M, Y> for Before<T, F> where F: Fn(M) -> Y, T: Read<M> {
+    fn go(&self) -> Y {
+        self.1(self.0.read())
+    }
+}
+
+fn gone<X, Y, G>(g: G) -> Y where G: Go<X, Y> {
+    g.go()
+}
+
+// What it gives.
+trait Want<Y> {}
+
+impl Want<Option<u8>> for char {}
+
+impl Want<Vec<u8>> for bool {}
+
+impl Want<f32> for i8 {}
+
+struct Make<T, F>(T, F)
+
+impl<T, F, Y> Go<T, Y> for Make<T, F> where T: Want<Y>, F: Fn() -> Y {
+    fn go(&self) -> Y {
+        self.1()
+    }
+}
+
+// A handler of an event.
+trait Event<M> {
+    fn event(&self) -> M
+}
+
+struct Clicks
+
+struct Click
+
+impl Event<Click> for Clicks {
+    fn event(&self) -> Click {
+        Click
+    }
+}
+
+struct On<T, F>(T, F)
+
+trait Start<M> {
+    fn start(self)
+}
+
+impl<T, F, M> Start<M> for On<T, F> where T: Event<M>, F: Fn(M) {
+    fn start(self) {
+        self.1(self.0.event())
+    }
+}
+
+fn start<M, S>(one: S) where S: Start<M> {
+    one.start()
+}
+
+fn main() {
+    println("{} {}", gone(Then(1 as u8, fn(x) { x + 1 })), gone(Before(1 as u8, fn(x) { x + 1 })))
+    let add = fn(x) { x + 1 }
+    println("{}", gone(Then(1 as u8, add)))
+    println(
+        "{} {}",
+        gone(Then(1 as u8, fn(_) { 8 as u8 })),
+        gone(Before(1 as u8, fn(_) { 8 as u8 })),
+    )
+    println("{:?} {:?}", gone(Make(true, fn() { Vec::new() })), gone(Make('a', fn() { None })))
+    start(On(Clicks, fn(_) { println("clicked") }))
+    println("{}", gone(Make(1 as i8, fn() { 2.5 })))
+}

@@ -1,0 +1,57 @@
+// An impl for functions is only for those whose signature its bound has.
+use std::iter_ext::FromIterator
+
+trait Handle<A> {
+    fn handle(&self, a: A)
+}
+
+impl<F, A> Handle<A> for F where F: Fn(A) {
+    fn handle(&self, a: A) {
+        self(a)
+    }
+}
+
+trait Give<R> {
+    fn give(&self) -> R
+}
+
+impl<F, R> Give<R> for F where F: Fn() -> R {
+    fn give(&self) -> R {
+        self()
+    }
+}
+
+// The other bound does not tell what the function gives.
+trait Gather<C> {
+    fn gather(&self) -> C
+}
+
+impl<F, R, C> Gather<C> for F where C: FromIterator<R>, F: Fn() -> Vec<R> {
+    fn gather(&self) -> C {
+        self().into_iter().collect()
+    }
+}
+
+fn numbers() -> Vec<u64> {
+    vec![65, 66]
+}
+
+fn show(s: String) {
+    println("{s}")
+}
+
+fn some() -> Option<u8> {
+    Some(1)
+}
+
+fn main() {
+    Handle::<u64>::handle(&show, 77)
+//~ E0744 48:5
+    let texts: fn(Vec<String>) = fn(_) {}
+    Handle::<Vec<u8>>::handle(&texts, vec![1])
+//~ E0744 51:5
+    let given: Option<String> = Give::give(&some)
+//~ E0710 53:33
+    let gathered = Gather::<Vec<String>>::gather(&numbers)
+//~ E0744 55:20
+}

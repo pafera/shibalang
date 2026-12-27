@@ -559,7 +559,7 @@ impl Checker<'_, '_> {
                     (None, _) => lhs,
                 }
             }
-            Err(SelectionError::Overflow) => {
+            Err(SelectionError::Overflow | SelectionError::Unknown) => {
                 let message = format!("`{name}` for `{}` needs itself", self.show(lhs));
                 self.emit(codes::E0723, span, message);
                 self.error_ty()

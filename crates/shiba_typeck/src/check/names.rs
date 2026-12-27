@@ -218,7 +218,7 @@ impl Checker<'_, '_> {
             let may = match self.solver().select(&obligation, &self.param_env) {
                 Ok(ImplSource::Impl(imp, _)) => Some(Some(imp)),
                 Ok(_) | Err(SelectionError::Ambiguous) => Some(None),
-                Err(SelectionError::NotImplemented | SelectionError::Overflow) => None,
+                Err(_) => None,
             };
             // Used by this question alone.
             for var in vars {

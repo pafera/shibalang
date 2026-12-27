@@ -1818,7 +1818,7 @@ impl Checker<'_, '_> {
             }
             let message = match self.solver().select(&obligation, &self.param_env) {
                 Ok(_) | Err(SelectionError::Ambiguous) => continue,
-                Err(SelectionError::Overflow) => {
+                Err(SelectionError::Overflow | SelectionError::Unknown) => {
                     let message = crate::solve::endless_bound(self.ctxt, &obligation);
                     self.emit(codes::E0723, span, message);
                     continue;

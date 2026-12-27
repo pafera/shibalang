@@ -1,0 +1,30 @@
+// Bounds that need themselves: the search has two tries at each level, and still ends at once.
+struct Zero
+
+trait Mark<N> {}
+
+trait Same<N> {}
+
+impl<T> Mark<Zero> for T where T: Same<Zero> {}
+
+impl<T, N> Same<N> for T where T: Mark<N>, Vec<T>: Same<N> {}
+
+trait Note<N> {}
+
+trait Wide<N> {}
+
+impl<T> Note<Zero> for T where Vec<T>: Wide<Zero> {}
+
+impl<T, N> Wide<N> for T where T: Wide<N>, T: Note<N> {}
+
+fn same<T>(t: T) where T: Same<Zero> {}
+
+fn wide<T>(t: T) where T: Wide<Zero> {}
+
+fn main() {
+    let one: u8 = 1
+    same(one)
+//~ E0723 26:5
+    wide(one)
+//~ E0723 28:5
+}

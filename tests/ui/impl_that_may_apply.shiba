@@ -1,0 +1,55 @@
+// `Leaf<u8>: Pre<_>` has two impls. Whether the second one is one is not known, as `Guess<M>` for
+// the open `M` has several: that is no reason to take the first.
+struct Zero
+
+struct Next<N>(N)
+
+struct Leaf<T>(T)
+
+struct First<T>(T)
+
+trait Pre<N> {}
+
+trait Bar<X> {}
+
+trait Rel<M> {}
+
+trait Guess<M> {}
+
+trait Any<X> {}
+
+trait Sel<M> {}
+
+impl Rel<Next<Zero>> for Zero {}
+
+impl<T> Any<Zero> for Leaf<T> {}
+
+impl<T> Any<Next<Zero>> for Leaf<T> {}
+
+impl<T> Guess<Zero> for Leaf<T> {}
+
+impl<T, X> Guess<Next<X>> for Leaf<T> where Leaf<T>: Any<X> {}
+
+impl<T> Sel<Next<Zero>> for Leaf<T> {}
+
+impl<T> Pre<Zero> for Leaf<T> {}
+
+impl<T, X> Pre<(X,)> for Leaf<T> where Leaf<T>: Bar<X> {}
+
+impl<T, N, M> Bar<(N, M)> for Leaf<T> where Leaf<T>: Pre<N>, N: Rel<M>, Leaf<T>: Guess<M>,
+    Leaf<T>: Sel<M> {}
+
+trait Ask<X, Y> {
+    fn ask(&self) {}
+}
+
+impl<T, X, Y> Ask<X, Y> for First<T> where T: Pre<X>, T: Bar<Y> {}
+
+fn ask<X, Y, I>(x: I) where I: Ask<X, Y> {
+    x.ask()
+}
+
+fn main() {
+    ask(First(Leaf(1 as u8)))
+//~ E0722 53:5
+}

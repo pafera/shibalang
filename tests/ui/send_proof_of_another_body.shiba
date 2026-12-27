@@ -1,0 +1,80 @@
+// What `guesses` finds of `Raw` while a type is not known there is no proof for `sends`.
+struct Zero
+
+struct Next<N>(N)
+
+struct Leaf<T>(T)
+
+struct First<T>(T)
+
+struct Raw(*const u8)
+
+struct Hold<T>(T)
+
+trait Never {}
+
+trait Pre<N> {}
+
+trait Bar<X> {}
+
+trait Rel<M> {}
+
+trait Guess<M> {}
+
+trait Any<X> {}
+
+trait Sel<M> {}
+
+trait Own {}
+
+impl Rel<Next<Zero>> for Zero {}
+
+impl<T> Any<Zero> for Leaf<T> {}
+
+impl<T> Any<Next<Zero>> for Leaf<T> {}
+
+impl<T> Guess<Zero> for Leaf<T> {}
+
+impl<T, X> Guess<Next<X>> for Leaf<T> where Leaf<T>: Any<X> {}
+
+impl<T> Sel<Next<Zero>> for Leaf<T> {}
+
+impl<T> Pre<Zero> for Leaf<T> {}
+
+impl<T, X> Pre<(X,)> for Leaf<T> where Hold<Raw>: Send, Leaf<T>: Bar<X>, Leaf<T>: Never {}
+
+impl<T, N, M> Bar<(N, M)> for Leaf<T> where Leaf<T>: Pre<N>, N: Rel<M>, Leaf<T>: Guess<M>,
+    Leaf<T>: Sel<M> {}
+
+impl<T> Bar<Next<Zero>> for Leaf<T> {}
+
+impl<T, Y> Own for Leaf<T> where Leaf<T>: Bar<Y> {}
+
+unsafe impl Send for Raw where Leaf<u8>: Own {}
+
+trait Ask<X, Y> {
+    fn ask(&self) {}
+}
+
+impl<T, X, Y> Ask<X, Y> for First<T> where T: Pre<X>, T: Bar<Y> {}
+
+fn ask<X, Y, I>(x: I) where I: Ask<X, Y> {
+    x.ask()
+}
+
+fn send<T>(_t: T) where T: Send {}
+
+fn guesses() {
+    ask(First(Leaf(1 as u8)))
+//~ E0722 68:5
+}
+
+fn sends() {
+    send(Hold(Raw(std::ptr::null())))
+//~ E0747 73:5
+}
+
+fn main() {
+    guesses()
+    sends()
+}

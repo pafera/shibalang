@@ -1,0 +1,239 @@
+//! stdout:
+//! 1
+// Thirty traits that ask for each other, each with an answer of its own: one that is found
+// stays, and is not looked for again when the next one is.
+struct Zero
+
+struct Leaf<T>(T)
+
+trait Never {}
+
+trait T0<N> {}
+
+trait T1<N> {}
+
+trait T2<N> {}
+
+trait T3<N> {}
+
+trait T4<N> {}
+
+trait T5<N> {}
+
+trait T6<N> {}
+
+trait T7<N> {}
+
+trait T8<N> {}
+
+trait T9<N> {}
+
+trait T10<N> {}
+
+trait T11<N> {}
+
+trait T12<N> {}
+
+trait T13<N> {}
+
+trait T14<N> {}
+
+trait T15<N> {}
+
+trait T16<N> {}
+
+trait T17<N> {}
+
+trait T18<N> {}
+
+trait T19<N> {}
+
+trait T20<N> {}
+
+trait T21<N> {}
+
+trait T22<N> {}
+
+trait T23<N> {}
+
+trait T24<N> {}
+
+trait T25<N> {}
+
+trait T26<N> {}
+
+trait T27<N> {}
+
+trait T28<N> {}
+
+trait T29<N> {}
+
+impl<T, A, B, C, D> T0<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T1<A>,
+    Leaf<T>: T2<B>, Leaf<T>: T29<C>, Leaf<T>: T28<D> {}
+
+impl<T> T0<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T1<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T2<A>,
+    Leaf<T>: T3<B>, Leaf<T>: T0<C>, Leaf<T>: T29<D> {}
+
+impl<T> T1<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T2<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T3<A>,
+    Leaf<T>: T4<B>, Leaf<T>: T1<C>, Leaf<T>: T0<D> {}
+
+impl<T> T2<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T3<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T4<A>,
+    Leaf<T>: T5<B>, Leaf<T>: T2<C>, Leaf<T>: T1<D> {}
+
+impl<T> T3<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T4<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T5<A>,
+    Leaf<T>: T6<B>, Leaf<T>: T3<C>, Leaf<T>: T2<D> {}
+
+impl<T> T4<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T5<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T6<A>,
+    Leaf<T>: T7<B>, Leaf<T>: T4<C>, Leaf<T>: T3<D> {}
+
+impl<T> T5<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T6<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T7<A>,
+    Leaf<T>: T8<B>, Leaf<T>: T5<C>, Leaf<T>: T4<D> {}
+
+impl<T> T6<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T7<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T8<A>,
+    Leaf<T>: T9<B>, Leaf<T>: T6<C>, Leaf<T>: T5<D> {}
+
+impl<T> T7<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T8<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T9<A>,
+    Leaf<T>: T10<B>, Leaf<T>: T7<C>, Leaf<T>: T6<D> {}
+
+impl<T> T8<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T9<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T10<A>,
+    Leaf<T>: T11<B>, Leaf<T>: T8<C>, Leaf<T>: T7<D> {}
+
+impl<T> T9<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T10<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T11<A>,
+    Leaf<T>: T12<B>, Leaf<T>: T9<C>, Leaf<T>: T8<D> {}
+
+impl<T> T10<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T11<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T12<A>,
+    Leaf<T>: T13<B>, Leaf<T>: T10<C>, Leaf<T>: T9<D> {}
+
+impl<T> T11<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T12<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T13<A>,
+    Leaf<T>: T14<B>, Leaf<T>: T11<C>, Leaf<T>: T10<D> {}
+
+impl<T> T12<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T13<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T14<A>,
+    Leaf<T>: T15<B>, Leaf<T>: T12<C>, Leaf<T>: T11<D> {}
+
+impl<T> T13<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T14<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T15<A>,
+    Leaf<T>: T16<B>, Leaf<T>: T13<C>, Leaf<T>: T12<D> {}
+
+impl<T> T14<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T15<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T16<A>,
+    Leaf<T>: T17<B>, Leaf<T>: T14<C>, Leaf<T>: T13<D> {}
+
+impl<T> T15<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T16<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T17<A>,
+    Leaf<T>: T18<B>, Leaf<T>: T15<C>, Leaf<T>: T14<D> {}
+
+impl<T> T16<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T17<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T18<A>,
+    Leaf<T>: T19<B>, Leaf<T>: T16<C>, Leaf<T>: T15<D> {}
+
+impl<T> T17<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T18<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T19<A>,
+    Leaf<T>: T20<B>, Leaf<T>: T17<C>, Leaf<T>: T16<D> {}
+
+impl<T> T18<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T19<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T20<A>,
+    Leaf<T>: T21<B>, Leaf<T>: T18<C>, Leaf<T>: T17<D> {}
+
+impl<T> T19<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T20<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T21<A>,
+    Leaf<T>: T22<B>, Leaf<T>: T19<C>, Leaf<T>: T18<D> {}
+
+impl<T> T20<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T21<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T22<A>,
+    Leaf<T>: T23<B>, Leaf<T>: T20<C>, Leaf<T>: T19<D> {}
+
+impl<T> T21<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T22<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T23<A>,
+    Leaf<T>: T24<B>, Leaf<T>: T21<C>, Leaf<T>: T20<D> {}
+
+impl<T> T22<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T23<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T24<A>,
+    Leaf<T>: T25<B>, Leaf<T>: T22<C>, Leaf<T>: T21<D> {}
+
+impl<T> T23<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T24<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T25<A>,
+    Leaf<T>: T26<B>, Leaf<T>: T23<C>, Leaf<T>: T22<D> {}
+
+impl<T> T24<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T25<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T26<A>,
+    Leaf<T>: T27<B>, Leaf<T>: T24<C>, Leaf<T>: T23<D> {}
+
+impl<T> T25<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T26<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T27<A>,
+    Leaf<T>: T28<B>, Leaf<T>: T25<C>, Leaf<T>: T24<D> {}
+
+impl<T> T26<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T27<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T28<A>,
+    Leaf<T>: T29<B>, Leaf<T>: T26<C>, Leaf<T>: T25<D> {}
+
+impl<T> T27<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T28<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T29<A>,
+    Leaf<T>: T0<B>, Leaf<T>: T27<C>, Leaf<T>: T26<D> {}
+
+impl<T> T28<Zero> for Leaf<T> {}
+
+impl<T, A, B, C, D> T29<(A, B, C, D)> for Leaf<T> where Leaf<T>: Never, Leaf<T>: T0<A>,
+    Leaf<T>: T1<B>, Leaf<T>: T28<C>, Leaf<T>: T27<D> {}
+
+impl<T> T29<Zero> for Leaf<T> {}
+
+trait Ask<M> {
+    fn ask(&self) -> u8
+}
+
+struct First<T>(T)
+
+impl<T, M> Ask<M> for First<T> where T: T0<M> {
+    fn ask(&self) -> u8 {
+        1
+    }
+}
+
+fn ask<M, X>(x: X) -> u8 where X: Ask<M> {
+    x.ask()
+}
+
+fn main() {
+    println("{}", ask(First(Leaf(1 as u8))))
+}

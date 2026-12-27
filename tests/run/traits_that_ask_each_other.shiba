@@ -1,0 +1,104 @@
+//! stdout:
+//! 1 2
+// Sixteen traits that ask for each other: each is asked once, not once on every way to it.
+struct Zero
+
+struct Next<N>(N)
+
+struct Leaf<T>(T)
+
+trait Never {}
+
+trait T0<N> {}
+
+trait T1<N> {}
+
+trait T2<N> {}
+
+trait T3<N> {}
+
+trait T4<N> {}
+
+trait T5<N> {}
+
+trait T6<N> {}
+
+trait T7<N> {}
+
+trait T8<N> {}
+
+trait T9<N> {}
+
+trait T10<N> {}
+
+trait T11<N> {}
+
+trait T12<N> {}
+
+trait T13<N> {}
+
+trait T14<N> {}
+
+trait T15<N> {}
+
+impl<T, N> T0<Next<N>> for Leaf<T> where Leaf<T>: T1<N>, Leaf<T>: T2<N>, Leaf<T>: Never {}
+
+impl<T, N> T1<Next<N>> for Leaf<T> where Leaf<T>: T3<N>, Leaf<T>: T4<N> {}
+
+impl<T, N> T2<Next<N>> for Leaf<T> where Leaf<T>: T5<N>, Leaf<T>: T6<N> {}
+
+impl<T, N> T3<Next<N>> for Leaf<T> where Leaf<T>: T7<N>, Leaf<T>: T8<N> {}
+
+impl<T, N> T4<Next<N>> for Leaf<T> where Leaf<T>: T9<N>, Leaf<T>: T10<N> {}
+
+impl<T, N> T5<Next<N>> for Leaf<T> where Leaf<T>: T11<N>, Leaf<T>: T12<N> {}
+
+impl<T, N> T6<Next<N>> for Leaf<T> where Leaf<T>: T13<N>, Leaf<T>: T14<N> {}
+
+impl<T, N> T7<Next<N>> for Leaf<T> where Leaf<T>: T15<N>, Leaf<T>: T0<N> {}
+
+impl<T, N> T8<Next<N>> for Leaf<T> where Leaf<T>: T1<N>, Leaf<T>: T2<N> {}
+
+impl<T, N> T9<Next<N>> for Leaf<T> where Leaf<T>: T3<N>, Leaf<T>: T4<N> {}
+
+impl<T, N> T10<Next<N>> for Leaf<T> where Leaf<T>: T5<N>, Leaf<T>: T6<N> {}
+
+impl<T, N> T11<Next<N>> for Leaf<T> where Leaf<T>: T7<N>, Leaf<T>: T8<N> {}
+
+impl<T, N> T12<Next<N>> for Leaf<T> where Leaf<T>: T9<N>, Leaf<T>: T10<N> {}
+
+impl<T, N> T13<Next<N>> for Leaf<T> where Leaf<T>: T11<N>, Leaf<T>: T12<N> {}
+
+impl<T, N> T14<Next<N>> for Leaf<T> where Leaf<T>: T13<N>, Leaf<T>: T14<N> {}
+
+impl<T, N> T15<Next<N>> for Leaf<T> where Leaf<T>: T15<N>, Leaf<T>: T0<N> {}
+
+impl<T> T0<Zero> for Leaf<T> {}
+
+trait Ask<M> {
+    fn ask(&self) -> u8
+}
+
+struct First<T>(T)
+
+impl<T, M> Ask<M> for First<T> where T: T0<M> {
+    fn ask(&self) -> u8 {
+        1
+    }
+}
+
+struct Later<T>(T)
+
+impl<T, M> Ask<M> for Later<T> where T: T0<M> {
+    fn ask(&self) -> u8 {
+        2
+    }
+}
+
+fn ask<M, X>(x: X) -> u8 where X: Ask<M> {
+    x.ask()
+}
+
+fn main() {
+    println("{} {}", ask(First(Leaf(1 as u8))), Later(Leaf(1 as u8)).ask())
+}

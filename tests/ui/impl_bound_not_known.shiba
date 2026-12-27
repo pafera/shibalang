@@ -1,0 +1,86 @@
+// A bound that rests on what is still being asked does not hold for that.
+struct Zero
+
+struct Next<N>(N)
+
+trait Count<K> {}
+
+impl<T> Count<Zero> for T {}
+
+impl<T, N> Count<Next<N>> for T where T: Count<N> {}
+
+trait Named {
+    type Name
+}
+
+impl Named for u8 {
+    type Name = Zero
+}
+
+unsafe trait Plain {}
+
+unsafe impl<T, N> Plain for T where T: Count<N>, T: Named<Name = N> {}
+
+fn copy<T>(value: &T) -> T where T: Plain {
+    unsafe {
+        std::ptr::read(value)
+    }
+}
+
+struct Hold<A>(A)
+
+impl<A> Hold<A> where A: Plain {
+    fn held(&self) -> u8 {
+        1
+    }
+}
+
+fn outer<T>(value: T) {
+    copy(&value)
+//~ E0744 39:5
+}
+
+// The function gives another list than `u8` takes.
+trait Take<R> {
+    fn take(r: R) -> usize
+}
+
+impl Take<Vec<String>> for u8 {
+    fn take(r: Vec<String>) -> usize {
+        r[0].len()
+    }
+}
+
+trait Run<G> {
+    fn run(&self, g: G) -> usize
+}
+
+impl Run<fn() -> Vec<u64>> for u16 {
+    fn run(&self, g: fn() -> Vec<u64>) -> usize {
+        1
+    }
+}
+
+struct Both<I, T>(I, T)
+
+impl<I, T, G, R> Run<G> for Both<I, T> where I: Run<G>, G: Fn() -> R, T: Take<R> {
+    fn run(&self, g: G) -> usize {
+        T::take(g())
+    }
+}
+
+fn give() -> Vec<u64> {
+    vec![77, 78]
+}
+
+fn main() {
+    let one: u8 = 1
+    let good = copy(&one)
+    let text = "abc".to_string()
+    let twice = copy(&text)
+//~ E0744 80:17
+    let held = Hold(text).held()
+//~ E0744 82:27
+    let run = Run::<fn() -> Vec<u64>>::run(&Both(1 as u16, 2 as u8), give)
+//~ E0744 84:15
+}

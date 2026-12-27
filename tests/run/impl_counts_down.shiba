@@ -1,0 +1,329 @@
+//! stdout:
+//! 1 3
+//! 4
+//! 2
+//! true
+//! 6
+//! [1, 2] 3
+//! 103 3
+//! 2 3
+//! 3
+//! 1 2
+//! 7
+//! 9
+//! 50
+// Each step of the impl asks for a smaller argument, which the one that is asked for tells.
+struct Zero
+
+struct Next<N>(N)
+
+trait Count<K> {
+    fn count(&self) -> u8 {
+        1
+    }
+}
+
+impl<T> Count<Zero> for T {}
+
+impl<T, N> Count<Next<N>> for T where T: Count<N> {
+    fn count(&self) -> u8 {
+        <T as Count<N>>::count(self) + 1
+    }
+}
+
+// The bound of the caller ends it.
+fn above<T, N>(value: T) -> u8 where T: Count<N> {
+    <T as Count<Next<Next<N>>>>::count(&value)
+}
+
+fn of<K, T>(value: T) -> u8 where T: Count<K> {
+    value.count()
+}
+
+trait Grow<K> {
+    type Out
+}
+
+impl<T, A> Grow<(Zero, A)> for T {
+    type Out = u8
+}
+
+impl<T, N, A> Grow<(Next<N>, A)> for T where T: Grow<(N, (A, A))> {
+    type Out = Vec<<T as Grow<(N, (A, A))>>::Out>
+}
+
+fn is_none<T>(_: T, out: Option<<T as Grow<(Next<Zero>, u8)>>::Out>) -> bool {
+    out.is_none()
+}
+
+// Here the bound tells what the argument is.
+trait Total<T> {
+    fn total(self) -> T
+}
+
+impl<I, T> Total<T> for I where I: Iterator<Item = T>, T: std::iter::Sum<T> {
+    fn total(self) -> T {
+        self.sum()
+    }
+}
+
+// A function tells what it takes and gives, so only one of these is for it.
+struct One
+
+struct Many
+
+trait Make<R, M> {
+    fn make(&self) -> R
+}
+
+impl<F, R> Make<R, One> for F where F: Fn() -> R {
+    fn make(&self) -> R {
+        self()
+    }
+}
+
+impl<F, R> Make<R, Many> for F where F: Fn() -> Vec<R> {
+    fn make(&self) -> R {
+        self().pop().unwrap()
+    }
+}
+
+fn run<R, M, F>(f: F) -> R where F: Make<R, M> {
+    f.make()
+}
+
+fn lists() -> Vec<Vec<u8>> {
+    vec![vec![1, 2]]
+}
+
+// Two traits that ask for each other.
+trait Even<K> {
+    fn even(&self) -> u8
+}
+
+trait Odd<K> {
+    fn odd(&self) -> u8
+}
+
+impl<T> Even<Zero> for T {
+    fn even(&self) -> u8 {
+        0
+    }
+}
+
+impl<T> Odd<Zero> for T {
+    fn odd(&self) -> u8 {
+        100
+    }
+}
+
+impl<T, N> Even<Next<N>> for T where T: Odd<N> {
+    fn even(&self) -> u8 {
+        <T as Odd<N>>::odd(self) + 1
+    }
+}
+
+impl<T, N> Odd<Next<N>> for T where T: Even<N> {
+    fn odd(&self) -> u8 {
+        <T as Even<N>>::even(self) + 1
+    }
+}
+
+// `T: Encode<Vec<u64>>` is not the only one: what `give` gives tells which it is.
+trait Any<X> {}
+
+struct Coder
+
+struct Item<X>(X)
+
+impl Any<u8> for Coder {}
+
+impl Any<u16> for Coder {}
+
+trait Encode<R> {
+    fn encode(r: R) -> usize
+}
+
+impl Encode<Vec<u64>> for Coder {
+    fn encode(r: Vec<u64>) -> usize {
+        1000 + r.len()
+    }
+}
+
+impl<T, X> Encode<Vec<Item<X>>> for T where T: Any<X> {
+    fn encode(r: Vec<Item<X>>) -> usize {
+        r.len()
+    }
+}
+
+trait Handle<T> {
+    fn handle(&self) -> usize
+}
+
+impl<F, R, T> Handle<T> for F where T: Encode<R>, F: Fn() -> R {
+    fn handle(&self) -> usize {
+        <T as Encode<R>>::encode(self())
+    }
+}
+
+// The same where the type of an iterator's items tells it.
+trait First<T> {
+    fn first(self) -> usize
+}
+
+impl<I, R, T> First<T> for I where T: Encode<R>, I: Iterator<Item = R> {
+    fn first(self) -> usize {
+        <T as Encode<R>>::encode(self.take(1).last().unwrap())
+    }
+}
+
+fn give() -> Vec<Item<u16>> {
+    vec![Item(7), Item(8), Item(9)]
+}
+
+// Two traits that ask for each other, with a bound that does not hold: what is not known
+// while the one is asked for is known later, in either order.
+trait Never {}
+
+trait Left<N> {}
+
+trait Right<N> {}
+
+struct Leaf<T>(T)
+
+impl<T, N> Left<Next<N>> for Leaf<T> where Leaf<T>: Right<N>, Leaf<T>: Never {}
+
+impl<T> Left<Zero> for Leaf<T> {}
+
+impl<T, N> Right<Next<N>> for Leaf<T> where Leaf<T>: Left<N> {}
+
+trait Sides<M, L> {
+    fn sides(&self) -> u8
+}
+
+struct LeftFirst<T>(T)
+
+impl<T, M, L> Sides<M, L> for LeftFirst<T> where T: Left<M>, T: Right<L> {
+    fn sides(&self) -> u8 {
+        1
+    }
+}
+
+struct RightFirst<T>(T)
+
+impl<T, M, L> Sides<M, L> for RightFirst<T> where T: Right<L>, T: Left<M> {
+    fn sides(&self) -> u8 {
+        2
+    }
+}
+
+fn sides<M, L, X>(x: X) -> u8 where X: Sides<M, L> {
+    x.sides()
+}
+
+// The caller's `Post<u16>` tells `U`, not its `Ask<u32>`.
+trait Ask<N> {
+    fn ask(&self) -> u8
+}
+
+impl<T> Ask<u16> for T {
+    fn ask(&self) -> u8 {
+        2
+    }
+}
+
+trait Post<U> {
+    fn post(&self, u: U) -> u8
+}
+
+struct Around<I>(I)
+
+impl<I, U> Post<U> for Around<I> where I: Post<U>, I: Ask<U> {
+    fn post(&self, u: U) -> u8 {
+        <I as Ask<U>>::ask(&self.0) + self.0.post(u)
+    }
+}
+
+struct Plain
+
+impl Ask<u32> for Plain {
+    fn ask(&self) -> u8 {
+        90
+    }
+}
+
+impl Post<u16> for Plain {
+    fn post(&self, u: u16) -> u8 {
+        if u == 5 {
+            5
+        } else {
+            0
+        }
+    }
+}
+
+fn posted<I>(inner: I) -> u8 where I: Post<u16> + Ask<u32> {
+    <Around<I> as Post<u16>>::post(&Around(inner), 5)
+}
+
+// The type grows while the number goes down.
+trait Grow2<N> {
+    fn steps(&self) -> u32
+}
+
+impl<T> Grow2<Zero> for T {
+    fn steps(&self) -> u32 {
+        1
+    }
+}
+
+impl<T, N> Grow2<Next<N>> for T where Vec<T>: Grow2<N> {
+    fn steps(&self) -> u32 {
+        <Vec<T> as Grow2<N>>::steps(&Vec::new()) + 1
+    }
+}
+
+// Many short searches under one question.
+struct Pair<X, Y>(X, Y)
+
+trait All {
+    fn all() -> u32
+}
+
+impl All for u8 {
+    fn all() -> u32 {
+        0
+    }
+}
+
+impl<X, Y> All for Pair<X, Y> where X: Grow2<Four<Zero>>, Y: All {
+    fn all() -> u32 {
+        Y::all() + 1
+    }
+}
+
+type Five<X, Y> = Pair<(X, u8), Pair<(X, u16), Pair<(X, u32), Pair<(X, u64), Pair<(X, i8), Y>>>>>
+
+type Many25 = Five<u8, Five<u16, Five<u32, Five<u64, Five<i8, u8>>>>>
+
+type Many50 = Five<i16, Five<i32, Five<i64, Five<bool, Five<char, Many25>>>>>
+
+type Four<N> = Next<Next<Next<Next<N>>>>
+
+fn main() {
+    println("{} {}", <u8 as Count<Zero>>::count(&1), <u8 as Count<Next<Next<Zero>>>>::count(&1))
+    println("{}", above::<_, Next<Zero>>("a"))
+    println("{}", of::<Next<Zero>, _>("a"))
+    println("{}", is_none(1, None))
+    println("{}", vec![1, 2, 3].into_iter().total())
+    println("{:?} {}", run::<Vec<u8>, _, _>(lists), run::<u8, One, _>(fn() { 3 as u8 }))
+    type Three = Next<Next<Next<Zero>>>
+    println("{} {}", <u8 as Even<Three>>::even(&1), <u8 as Odd<Three>>::odd(&1))
+    println("{} {}", <u8 as Even<Next<Next<Zero>>>>::even(&1), Handle::<Coder>::handle(&give))
+    println("{}", First::<Coder>::first(vec![give()].into_iter()))
+    println("{} {}", sides(LeftFirst(Leaf(1 as u8))), sides(RightFirst(Leaf(1 as u8))))
+    println("{}", posted(Plain))
+    let one: u8 = 1
+    println("{}", <u8 as Grow2<Four<Four<Zero>>>>::steps(&one))
+    println("{}", <Many50 as All>::all())
+}
