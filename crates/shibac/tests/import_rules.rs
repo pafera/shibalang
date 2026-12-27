@@ -2374,13 +2374,15 @@ fn main() {
         (read("src/main.shiba"), read("PORT.md"))
     };
     let (text, said) = port("out");
-    let real = dir.path().join("rs").canonicalize().expect("rs");
-    let real = real.to_string_lossy().replace(r"\\?\", "");
+    // What the script's own `canonicalize` gives, on Windows with `\\?\`.
+    let whole = dir.path().join("rs").canonicalize().expect("rs");
+    let whole = whole.to_string_lossy();
+    let real = whole.replace(r"\\?\", "");
     assert!(
         text.contains(&format!("{:?}", format!("{real}/assets"))),
         "{text}"
     );
-    assert!(text.contains(&format!("{real:?}")), "{text}");
+    assert!(text.contains(&format!("{whole:?}")), "{text}");
     assert!(!text.contains("shibac-build-"), "{text}");
     assert!(
         said.contains("writes in `gone.rs` the path of a directory"),
@@ -2408,7 +2410,7 @@ fn an_include_outside_the_project_is_named() {
     ]);
     let found = findings(&import(&dir).0);
     let far = dir.path().join("far").canonicalize().expect("far");
-    let far = far.display().to_string();
+    let far = far.display().to_string().replace(r"\\?\", "");
     has(&found, &format!("`--with {far}` lets it be read"));
     let args = ["import", "--no-check", "--with", &far, "rs", "with"];
     let (code, _, all) = shibac(dir.path(), &args);
@@ -2532,7 +2534,9 @@ fn main() {
     let names: Vec<&OsStr> = ["x", "yz"].iter().map(OsStr::new).collect();
     println!("{} {}", paths.len(), lens(&names));
     let canon = Path::new("/").canonicalize();
-    println!("{}", canon.as_deref().unwrap_or(Path::new("no")).display());
+    let shown = canon.as_deref().unwrap_or(Path::new("no")).display().to_string();
+    // Rust's has `\\?\` on Windows, and shiba's has not.
+    println!("{}", shown.trim_start_matches("\\\\?\\"));
     let mut list = vec![0];
     println!("{} {list:?}", bump(Some(&mut list)));
 }
