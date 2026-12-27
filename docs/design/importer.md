@@ -88,6 +88,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `sources.rs` | renames the source files the code itself reads (R46) |
 | `shared.rs` | puts a module that several tests have into the package once (R6) |
 | `bindings.rs` | writes what is used of `windows-sys` as a package (R53) |
+| `specta.rs` | writes what `specta` and `tauri-specta` tell of types and commands (R54) |
 | `edits.rs` | applies edits by byte offset |
 
 In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
@@ -177,8 +178,9 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R51 | the bound `AsRef<Path>` of a type parameter, of the `Path` of `std`, is `AsPath`, and `as_ref()` of such a parameter is `as_path()` |
 | R52 | before the 2024 edition, an `if let` with an `else` whose value may hold a lock or a borrow becomes a `match`, which holds it through the `else` as Rust did; one with a comment in its head stays, and so do all in a project with a package of the 2024 edition, whose macros bring its rules along; `PORT.md` has a line |
 | R53 | `windows-sys`: the package `windows_sys` is written with what the code uses of the crate, copied from the version in `Cargo.lock` with its licence, and paths, functions and fields get shiba's casing, and an item or a module whose new name is in the project already gets a number: `get_last_error_2`. An item keeps its symbol, calling convention, library, layout and `cfg`, for x86_64 and aarch64. `w!("a")` and `s!("a")` become the array they stand for. Refused by name: a union, `packed(2)` and `packed(4)`, a variadic function, and what holds one of them; a pointer to such a type is a `*mut u8` or `*const u8` |
+| R54 | in a project that writes TypeScript with `specta-typescript`, or asks for a type's description by itself: `#[derive(Type)]` becomes the impls it stands for, with the serde attributes and doc comments, `#[specta::specta]` gives a function a second one, `name__specta`, that describes it, and `collect_commands!` lists those too; where only tests or builds with `debug_assertions` do so, all this has that `#[cfg]`; in every project `collect_events!` and `#[derive(Event)]` become plain code; an attribute that is not known is reported |
 
-R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42 and R43 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
+R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42, R43 and R54 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
 R26 and R27 follow each call to where it is defined, through the modules, `use` lines, types and crates of the whole project (`scopes.rs`). `.await` goes away only on a call that is surely an `async` function of the project, or one that waits in a crate such as `tokio`; a method there counts only if the project has none of its name that gives a task, or if it is one of tokio's own that `INHERENT` lists and no trait of the project has the name. `tokios.rs` says what tokio's `new`, `open`, `read_dir` and the like give. Where `cfg` picks between definitions that differ, neither is trusted, and the call is one of the others. Any other is `.wait_task()`, a compile error if the call gives no task, and a line in `PORT.md` if it may be an `async` function whose result is a task or a closure, which is then waited for or called too. A call that nothing awaits and that may be an `async` function of the project is a line in `PORT.md`; one of a crate such as `tokio` (`let _ = tx.send(1);`, which does nothing in Rust) is not, and it runs.
 

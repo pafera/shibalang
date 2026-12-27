@@ -390,6 +390,13 @@ pub struct Crate {
     pub bodies: Shared<BTreeSet<String>>,
     /// Every word of the code.
     pub words: Shared<BTreeSet<String>>,
+    /// When something writes TypeScript of its types.
+    pub described: crate::specta::When,
+    /// The Cargo package of each name that the packages of the project have for an outside
+    /// crate, unless two differ.
+    pub outside: Shared<BTreeMap<String, String>>,
+    /// Whether the project has `serde_json` keep the keys of an object in order.
+    pub ordered: bool,
 }
 
 struct Lengths<'a>(&'a mut BTreeMap<String, Option<usize>>);

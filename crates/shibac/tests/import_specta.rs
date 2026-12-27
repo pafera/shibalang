@@ -1,0 +1,273 @@
+//! R54: a program that writes TypeScript with `specta` writes the same after import: each
+//! `.txt` is the output of the Rust program beside it.
+
+use std::collections::BTreeMap;
+
+use crate::import::{findings, has, import, shibac, tree};
+
+const TAURI: &str = "serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n\
+     tauri = \"2\"\nspecta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"function\"] }\n\
+     specta-typescript = \"0.0.9\"\n\
+     tauri-specta = { version = \"=2.0.0-rc.21\", features = [\"derive\", \"typescript\"] }\n";
+
+fn manifest(name: &str, crates: &str) -> String {
+    format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{crates}"
+    )
+}
+
+/// The path and text of the file with `part`.
+#[track_caller]
+fn with<'a>(files: &'a BTreeMap<String, String>, part: &str) -> (&'a str, &'a str) {
+    let mut all = files.iter().filter(|(path, _)| path.contains("src/"));
+    let found = all.find(|(_, text)| text.contains(part));
+    let (path, text) = found.unwrap_or_else(|| panic!("no {part} in {files:#?}"));
+    (path, text)
+}
+
+#[track_caller]
+fn same(name: &str, crates: &str, files: &[(&str, &str)], wanted: &str) {
+    let manifest = manifest(name, crates);
+    let dir = tree(&[&[("rs/Cargo.toml", manifest.as_str())], files].concat());
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    let wrong = |one: &String| one.contains("TypeScript") || one.contains("importer bug");
+    assert!(!found.iter().any(wrong), "{found:#?}");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    for (line, (got, wanted)) in all.lines().zip(wanted.lines()).enumerate() {
+        assert_eq!(got, wanted, "line {}", line + 1);
+    }
+    assert!(all.starts_with(wanted), "{all}");
+}
+
+#[test]
+fn every_form_of_a_type_has_the_same_text() {
+    same(
+        "forms",
+        "serde = { version = \"1\", features = [\"derive\", \"rc\"] }\nserde_json = \"1\"\n\
+         chrono = { version = \"0.4\", features = [\"serde\"] }\n\
+         uuid = { version = \"1\", features = [\"serde\"] }\n\
+         url = { version = \"2\", features = [\"serde\"] }\n\
+         specta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"chrono\", \"uuid\"] }\n\
+         specta-typescript = \"0.0.9\"\n",
+        &[
+            (
+                "rs/src/main.rs",
+                include_str!("import_fixtures/specta/forms.rs"),
+            ),
+            (
+                "rs/src/more.rs",
+                include_str!("import_fixtures/specta/more.rs"),
+            ),
+        ],
+        include_str!("import_fixtures/specta/forms.txt"),
+    );
+}
+
+#[test]
+fn commands_events_and_constants_have_the_same_text() {
+    same(
+        "app",
+        TAURI,
+        &[
+            (
+                "rs/src/main.rs",
+                include_str!("import_fixtures/specta/app.rs"),
+            ),
+            (
+                "rs/src/notes.rs",
+                include_str!("import_fixtures/specta/notes.rs"),
+            ),
+        ],
+        include_str!("import_fixtures/specta/app.txt"),
+    );
+}
+
+/// Through a prelude, an alias and another package of the project, and beside types of the
+/// same name in a function.
+#[test]
+fn types_of_other_crates_are_known_by_any_way() {
+    let base = manifest(
+        "base",
+        "chrono = \"0.4\"\nuuid = \"1\"\n\
+         specta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"chrono\", \"uuid\"] }\n",
+    );
+    same(
+        "far",
+        "base = { path = \"base\" }\nchrono = \"0.4\"\nurl = \"2\"\n\
+         specta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"url\"] }\n\
+         specta-typescript = \"0.0.9\"\n",
+        &[
+            ("rs/base/Cargo.toml", &base),
+            (
+                "rs/base/src/lib.rs",
+                include_str!("import_fixtures/specta/base.rs"),
+            ),
+            (
+                "rs/src/main.rs",
+                include_str!("import_fixtures/specta/far.rs"),
+            ),
+        ],
+        include_str!("import_fixtures/specta/far.txt"),
+    );
+}
+
+/// The impls have the condition of the export, also that of its module.
+#[test]
+fn a_condition_that_asks_for_debug_is_copied() {
+    let cfg = "#[cfg(all(debug_assertions, not(target_os = \"android\")))]";
+    let main = format!(
+        "{cfg}\nmod export;\n#[derive(specta::Type)]\nstruct Own(bool);\n\
+         fn main() {{\n    {cfg}\n    export::show();\n    println!(\"{{}}\", Own(true).0);\n}}\n"
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        ("rs/src/main.rs", &main),
+        (
+            "rs/src/export.rs",
+            "// ─\npub fn show() {\n    let ts = specta_typescript::Typescript::default();\n    \
+             println!(\"{}\", specta_typescript::export::<super::Own>(&ts).unwrap());\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let (_, text) = with(&files, "struct Own");
+    assert!(
+        text.contains(&format!("{cfg}\nimpl specta::Type for Own")),
+        "{text}"
+    );
+    let place = dir.path().join("out");
+    let (code, _, all) = shibac(&place, &["run"]);
+    let wanted = "export type Own = boolean\ntrue\n";
+    assert!(code == 0 && all.starts_with(wanted), "{all}");
+    let (code, _, all) = shibac(&place, &["run", "--release"]);
+    assert!(code == 0 && all.starts_with("true\n"), "{all}");
+}
+
+/// Where the project has `serde_json` do so.
+#[test]
+fn a_constant_keeps_its_order_when_asked() {
+    let crates = TAURI.replace(
+        "serde_json = \"1\"",
+        "serde_json = { version = \"1\", features = [\"preserve_order\"] }",
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", &crates)),
+        (
+            "rs/src/main.rs",
+            "#[derive(serde::Serialize, specta::Type)]\nstruct Size {\n    width: f32,\n    height: u8,\n}\n\
+             fn main() {\n    let size = Size { width: 0.5, height: 6 };\n    \
+             let builder = tauri_specta::Builder::<tauri::Wry>::new().constant(\"size\", size);\n    \
+             println!(\"{}\", builder.export_str(specta_typescript::Typescript::default()).unwrap());\n}\n",
+        ),
+    ]);
+    import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    let wanted = "size = {\"width\":0.5,\"height\":6} as const;";
+    assert!(code == 0 && all.contains(wanted), "{all}");
+}
+
+/// The program's own types are described only in its tests; those of a library that it uses
+/// always, as a library's tests do not run then.
+#[test]
+fn what_only_tests_export_is_only_in_tests() {
+    let app = manifest("app", TAURI) + "near = { path = \"near\" }\n";
+    let near = manifest(
+        "near",
+        "specta = { version = \"2.0.0-rc.22\", features = [\"derive\"] }\n",
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &app),
+        ("rs/near/Cargo.toml", &near),
+        (
+            "rs/near/src/lib.rs",
+            "#[derive(specta::Type)]\npub struct Near(pub i32);\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "use tauri_specta::{collect_commands, Builder};\n\
+             #[derive(serde::Serialize, specta::Type)]\nstruct Own(bool);\n\
+             #[tauri::command]\n#[specta::specta]\nfn get() -> Own {\n    Own(near::Near(1).0 == 1)\n}\n\
+             fn builder() -> Builder<tauri::Wry> {\n    \
+             Builder::<tauri::Wry>::new()\n        .commands(collect_commands![get])\n        \
+             .typ::<near::Near>()\n}\n\
+             fn main() {\n    let _ = builder().invoke_handler();\n    println!(\"ran\");\n}\n\
+             #[cfg(test)]\nmod tests {\n    #[test]\n    fn the_text() {\n        \
+             let ts = specta_typescript::Typescript::default();\n        \
+             let text = super::builder().export_str(ts).unwrap();\n        \
+             for part in [\"async get() : Promise<Own>\", \"type Own = boolean\", \"type Near = number\"] {\n            \
+             assert!(text.contains(part), \"{text}\");\n        }\n    }\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let (path, text) = with(&files, "struct Own");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for wanted in [
+        "#[cfg(test)] impl specta::Type for Own",
+        "#[cfg(test)] fn get__specta(",
+        "#[cfg(test)] let commands = commands.described(",
+        "#[cfg(test)] let typed = typed.typ::<near::Near>()",
+    ] {
+        assert!(words.contains(wanted), "no {wanted} in {text}");
+    }
+    let (_, near) = with(&files, "struct Near");
+    assert!(near.contains("impl specta::Type for Near"), "{near}");
+    assert!(!near.contains("cfg"), "{near}");
+    let place = path.strip_suffix("src/main.shiba").expect("the program");
+    let place = dir.path().join("out").join(place);
+    let (code, _, all) = shibac(&place, &["test"]);
+    assert!(code == 0 && all.contains("1 passed"), "{all}\n{text}");
+    let (code, _, all) = shibac(&place, &["run"]);
+    assert!(code == 0 && all.starts_with("ran\n"), "{all}");
+}
+
+/// Nothing describes the types of a program that exports nothing.
+#[test]
+fn without_an_export_the_derives_go() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        (
+            "rs/src/main.rs",
+            "use tauri_specta::{collect_commands, collect_events, Builder, Event};\n\
+             #[derive(Clone, serde::Serialize, specta::Type, Event)]\nstruct Own(#[specta(inline)] bool);\n\
+             #[tauri::command]\n#[specta::specta]\nfn get() -> Own {\n    Own(true)\n}\n\
+             fn builder() -> Builder<tauri::Wry> {\n    \
+             Builder::<tauri::Wry>::new()\n        .commands(collect_commands![get])\n        \
+             .events(collect_events![Own])\n        .typ::<Own>()\n}\n\
+             fn main() {\n    let _ = builder().invoke_handler();\n    println!(\"{}\", Own::NAME);\n}\n",
+        ),
+    ]);
+    let (_, files) = import(&dir);
+    let text = &files["src/main.shiba"];
+    for gone in ["specta::Type", "__specta", "typ::"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert!(code == 0 && all.starts_with("own\n"), "{all}\n{text}");
+}
+
+/// What is not known is told, and the export does not compile.
+#[test]
+fn a_type_that_is_not_known_is_told() {
+    let crates = "specta = { version = \"2.0.0-rc.22\", features = [\"derive\"] }\n\
+         specta-typescript = \"0.0.9\"\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", crates)),
+        (
+            "rs/src/main.rs",
+            "use specta::Type;\n#[derive(Type)]\n#[specta(remote = other::B)]\nstruct A { a: i32 }\n\
+             #[derive(Type)]\nstruct C { f: fn(i32) -> i32 }\n\
+             fn main() {\n    let ts = specta_typescript::Typescript::default();\n    \
+             println!(\"{}\", specta_typescript::export::<C>(&ts).unwrap());\n}\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    has(&found, "`A` has no TypeScript: `remote` is not known here");
+    has(
+        &found,
+        "`C` has no TypeScript: a type of it is not known here",
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["check"]);
+    assert!(code != 0 && all.contains("NamedType"), "{all}");
+}

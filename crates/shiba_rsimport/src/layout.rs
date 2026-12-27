@@ -23,9 +23,9 @@ use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
-    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, sources, sums,
-    tauri, turns, Error, Extension, Finding, Imported, Kind, Options, OutFile, Package, Source,
-    Within,
+    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, sources,
+    specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind, Options, OutFile,
+    Package, Source, Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -292,6 +292,103 @@ fn others(all: &mut [Crate], plans: &[Plan], packages: &[CargoPackage]) {
     }
 }
 
+/// Tell each package when its types are described: when it writes TypeScript, or one that uses
+/// it does. Where none does, nothing stands in for `specta`.
+fn described(source: &Path, all: &mut [Crate], plans: &[Plan], packages: &[CargoPackage]) {
+    let mut outside: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (head, package) in all.iter().flat_map(|crates| crates.crates.iter()) {
+        let known = outside.entry(head.clone()).or_insert(Some(package.clone()));
+        if known.as_ref() != Some(package) {
+            *known = None;
+        }
+    }
+    let outside: BTreeMap<String, String> = (outside.into_iter())
+        .filter_map(|(head, package)| Some((head, package?)))
+        .collect();
+    let ordered = packages.iter().any(|package| {
+        let asked =
+            |dep: &crate::cargo::Dep| dep.features.iter().any(|one| one == "preserve_order");
+        let mut deps = package.deps.iter();
+        deps.any(|dep| dep.package == "serde_json" && asked(dep))
+    });
+    for crates in &mut *all {
+        crates.outside = outside.clone().into();
+        crates.ordered = ordered;
+    }
+    let own: Vec<specta::When> = (plans.iter().zip(all.iter()))
+        .map(|(plan, crates)| writes(source, plan, crates))
+        .collect();
+    for (user, when) in own.iter().enumerate().filter(|(_, when)| !when.is_never()) {
+        let mut dirs = vec![&packages[plans[user].cargo].dir];
+        let mut at = 0;
+        while let Some(dir) = dirs.get(at).copied() {
+            at += 1;
+            let deps = packages.iter().filter(|one| one.dir == *dir);
+            for path in deps
+                .flat_map(|one| &one.deps)
+                .filter_map(|dep| dep.path.as_ref())
+            {
+                if !dirs.contains(&path) {
+                    dirs.push(path);
+                }
+            }
+        }
+        for (at, plan) in plans.iter().enumerate() {
+            if at == user {
+                all[at].described.add(when.clone());
+            } else if plan.library && dirs.contains(&&packages[plan.cargo].dir) {
+                all[at].described.add(when.below());
+            }
+        }
+    }
+    for crates in all {
+        if !crates.standing.contains(specta::CRATE) {
+            crates.described = specta::When::default();
+        } else if crates.described.is_never() {
+            crates.standing.remove(specta::CRATE);
+        }
+    }
+}
+
+/// When the code of a package writes TypeScript.
+fn writes(source: &Path, plan: &Plan, crates: &Crate) -> specta::When {
+    let mut found = specta::When::default();
+    let mut names = crates.crates.values();
+    if !names.any(|name| name.contains(specta::CRATE)) {
+        return found;
+    }
+    let mut gates = BTreeMap::new();
+    let mut files = Vec::new();
+    // One file at a time: its places are lost once others are parsed.
+    for placed in &plan.modules {
+        let Ok(text) = tree::read(source, &placed.module.rust) else {
+            continue;
+        };
+        let Ok(file) = tree::parse(&text, syn::parse_file) else {
+            continue;
+        };
+        for (path, cfg) in specta::gates(&text, &file, &placed.module.path) {
+            gates.insert((placed.walk, path), cfg);
+        }
+        files.push((placed, specta::when(&text, &file, crates)));
+    }
+    for (placed, when) in files {
+        let path = &placed.module.path;
+        let outer = if placed.test.is_some() || turns::trial(placed.walk, path, crates) {
+            Some("test")
+        } else {
+            let mut ends = 0..=path.len();
+            ends.find_map(|end| gates.get(&(placed.walk, path[..end].to_vec())))
+                .map(String::as_str)
+        };
+        found.add(match outer {
+            Some(cfg) => when.under(cfg),
+            None => when,
+        });
+    }
+    found
+}
+
 /// Give each package the new names of the foreign functions of those it uses.
 fn foreign_names(
     all: &mut [Crate],
@@ -446,6 +543,7 @@ fn convert<'env>(
         files.findings,
     );
     foreign_names(&mut all, plans, &project.packages, files.findings);
+    described(source, &mut all, plans, &project.packages);
     let modules = plans.iter().map(|plan| plan.modules.len()).sum();
     progress::step(crate::CONVERTING, "files", modules, modules);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
@@ -1655,6 +1753,10 @@ fn stand_ins(
 ) -> Vec<(String, String, DepOut)> {
     let mut found = Vec::new();
     for (name, used) in (summary.crates.iter()).filter(|(_, used)| !used.items.is_empty()) {
+        // Its derives are dropped.
+        if name == specta::CRATE && crates.described.is_never() {
+            continue;
+        }
         let items = deps::table().get(name).map(|entry| &entry.items);
         let more = |item: &String| items.is_none_or(|items| !items.contains_key(item));
         let aside = || beside(name, bundled).filter(|_| used.items.keys().any(more));
@@ -1681,6 +1783,10 @@ fn stand_ins(
                 stands: true,
                 known: known.clone(),
             });
+            let order = "preserve_order";
+            if crates.ordered && name.starts_with("tauri") && known.contains(order) {
+                out.features = vec![order.to_string()];
+            }
             // Dev only if every entry is.
             out.dev &= dep.dev;
             out.defaults |= dep.defaults;
@@ -2002,6 +2108,7 @@ impl Look<'_> {
         here.test = placed.test.clone().zip(self.library);
         here.apart = placed.test.is_some();
         here.file = placed.module.out.display().to_string();
+        here.rust = placed.module.rust.to_string_lossy().replace('\\', "/");
         here.lines =
             (self.expanded(&placed.module.rust)).map_or_else(Vec::new, |file| file.lines.clone());
         if let Some(lines) = &lines {
