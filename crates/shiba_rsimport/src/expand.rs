@@ -132,10 +132,11 @@ pub fn expand(
         .map(|(file, text)| (file.as_path(), text.as_str()))
         .collect();
     for (package, _) in &crates {
-        for root in (package.lib.iter())
-            .chain(&package.bins)
-            .chain(&package.tests)
-        {
+        if let Some(root) = &package.lib {
+            let number = macros.scopes.walk(&root.path, &texts);
+            macros.libs.insert(number);
+        }
+        for root in package.bins.iter().chain(&package.tests) {
             macros.scopes.walk(&root.path, &texts);
         }
     }
@@ -406,6 +407,8 @@ struct Macro {
 struct Macros {
     all: Vec<Macro>,
     scopes: Scopes,
+    /// The numbers of the library crates.
+    libs: HashSet<usize>,
 }
 
 impl Macros {
@@ -471,6 +474,23 @@ impl Macros {
                         && self.scopes.together(&m.file, file)
                 })
                 .collect();
+            if own && !within.is_empty() && self.crates(file).len() > 1 {
+                let picks = self.crates(file).iter().map(|&number| {
+                    let mut there = (within.iter()).filter(|m| self.is_in(m, number));
+                    let first = there.next().map(|m| **m);
+                    if there.next().is_some() {
+                        return Err(several());
+                    }
+                    Ok((
+                        number,
+                        first.or_else(|| self.imported(&named, number, true)),
+                    ))
+                });
+                return Some(match picks.collect() {
+                    Ok(picks) => self.agreed(picks),
+                    Err(why) => why,
+                });
+            }
             let there: Vec<&&&Macro> = (within.iter())
                 .filter(|m| module(&m.file) == path.first().map(String::as_str))
                 .collect();
@@ -482,47 +502,53 @@ impl Macros {
                 _ => None,
             };
         }
-        // The last one that Rust read before this place, in each crate with the file.
-        let mut last: Option<&Macro> = None;
-        let mut absent = false;
-        for seen in self.scopes.seen.get(file).into_iter().flatten() {
-            let known: Vec<_> = (seen.iter())
-                .filter(|seen| {
-                    seen.name == name && seen.from <= offset && seen.within.contains(&offset)
-                })
-                .collect();
-            let Some((_, one)) = known.iter().enumerate().max_by_key(|(at, m)| (m.from, *at))
-            else {
-                absent = true;
-                continue;
-            };
-            if one.cfg && (known.len() > 1 || RUSTS.contains(&name)) {
-                return Some(Err("a `cfg` chooses which macro this is".to_string()));
-            }
-            let found =
-                (named.iter()).find(|m| m.file == one.defined.0 && m.at.start == one.defined.1)?;
-            if last.is_some_and(|last| last.text != found.text) {
-                return Some(Err(DIFFERS.to_string()));
-            }
-            last = last.or(Some(found));
-        }
-        if let Some(found) = last {
-            // A crate without it can only import it.
-            let imported = (found.exported || self.passed_on(found))
-                && !RUSTS.contains(&name)
-                && named.iter().all(|m| m.text == found.text);
-            if absent && !imported {
-                return Some(Err(DIFFERS.to_string()));
-            }
-            return Some(Ok(found));
-        }
-        // Then what the file imports.
         let uses = (self.scopes.uses.get(file)).map_or(&[][..], Vec::as_slice);
         let ours = |root: &str| self.ours(root);
         let own = uses
             .iter()
             .any(|used| used.name == name && ours(&used.root));
         let glob = (uses.iter()).any(|used| used.last == "*" && ours(&used.root));
+        let reached: Vec<&Macro> = (named.iter().copied())
+            .filter(|m| m.exported || self.passed_on(m))
+            .collect();
+        // What a crate has here by a `use` or `#[macro_use]`.
+        let taken = |number: usize| {
+            let mut there = (reached.iter().copied())
+                .filter(|m| m.package == package && self.is_in(m, number))
+                .filter(|_| own || glob && !RUSTS.contains(&name));
+            match (there.next(), there.next()) {
+                (Some(only), None) => Some(only),
+                (Some(_), Some(_)) => None,
+                _ => self.imported(&named, number, own),
+            }
+        };
+        // The last one that Rust read before this place, each time it reads the file.
+        let mut picks = Vec::new();
+        for (number, seen) in self.scopes.seen.get(file).into_iter().flatten() {
+            let known: Vec<_> = (seen.iter())
+                .filter(|seen| {
+                    seen.name == name && seen.from <= offset && seen.within.contains(&offset)
+                })
+                .collect();
+            let last = known.iter().enumerate().max_by_key(|(at, m)| (m.from, *at));
+            let Some((_, last)) = last else {
+                picks.push((*number, None));
+                continue;
+            };
+            if last.cfg && (known.len() > 1 || RUSTS.contains(&name)) {
+                return Some(Err("a `cfg` chooses which macro this is".to_string()));
+            }
+            let found = (named.iter())
+                .find(|m| m.file == last.defined.0 && m.at.start == last.defined.1)?;
+            picks.push((*number, Some(*found)));
+        }
+        if picks.iter().any(|(_, found)| found.is_some()) {
+            for (number, found) in &mut picks {
+                *found = found.or_else(|| taken(*number));
+            }
+            return Some(self.agreed(picks));
+        }
+        // Then what the file imports.
         if uses
             .iter()
             .any(|used| used.name == name && !ours(&used.root))
@@ -530,16 +556,26 @@ impl Macros {
             let why = "the file imports two macros of this name";
             return own.then(|| Err(why.to_string()));
         }
-        let reached: Vec<&&Macro> = (named.iter())
-            .filter(|m| m.exported || self.passed_on(m))
-            .collect();
         if RUSTS.contains(&name) && !own {
             let why = "this may be Rust's own or the project's";
             return (glob && !reached.is_empty()).then(|| Err(why.to_string()));
         }
-        let crates: Vec<&&Macro> = (reached.iter().copied())
+        let crates: Vec<&Macro> = (reached.iter().copied())
             .filter(|m| m.package == package && self.scopes.together(&m.file, file))
             .collect();
+        let numbers = self.crates(file);
+        if numbers.len() > 1 {
+            if !crates.is_empty() {
+                let picks = numbers.iter().map(|&number| (number, taken(number)));
+                return Some(self.agreed(picks.collect()));
+            }
+            // `use crate::name;` is what each root imports.
+            let mut roots = numbers.iter().map(|&number| self.root_uses(number, name));
+            let first = roots.next();
+            if own && roots.any(|one| Some(one) != first) {
+                return Some(Err(DIFFERS.to_string()));
+            }
+        }
         match crates.as_slice() {
             [] => {}
             [only] => return Some(Ok(only)),
@@ -556,6 +592,82 @@ impl Macros {
             return Some(Err("where it is defined was not found".to_string()));
         }
         None
+    }
+
+    /// The numbers of the crates that have `file`.
+    fn crates(&self, file: &Path) -> &[usize] {
+        self.scopes.crates.get(file).map_or(&[], Vec::as_slice)
+    }
+
+    fn is_in(&self, of: &Macro, number: usize) -> bool {
+        self.crates(&of.file).contains(&number)
+    }
+
+    /// The roots of what crate `number` imports as `name` at its own root.
+    fn root_uses(&self, number: usize, name: &str) -> BTreeSet<(&str, &str)> {
+        let uses = self.scopes.uses.get(&self.scopes.roots[number].0);
+        (uses.into_iter().flatten())
+            .filter(|used| used.name == name)
+            .map(|used| (used.root.as_str(), used.last.as_str()))
+            .collect()
+    }
+
+    /// The macro of these that crate `number` has from another crate of the project, by
+    /// `#[macro_use]` or, `by_root`, by a `use` in its root.
+    fn imported<'m>(&self, named: &[&'m Macro], number: usize, by_root: bool) -> Option<&'m Macro> {
+        let from = |krate: &str| -> Vec<&'m Macro> {
+            (named.iter().copied())
+                .filter(|m| m.exported && m.krate == krate)
+                .filter(|m| {
+                    self.crates(&m.file)
+                        .iter()
+                        .any(|one| self.libs.contains(one))
+                })
+                .collect()
+        };
+        let uses = self.root_uses(number, &named.first()?.name);
+        let mut found = Vec::new();
+        if by_root && !uses.is_empty() {
+            for (root, last) in uses {
+                if last != named[0].name {
+                    return None;
+                }
+                found.extend(from(root));
+            }
+        } else {
+            for krate in &self.scopes.roots[number].1 {
+                if !self.all.iter().any(|m| m.krate == *krate) {
+                    // What it has is not known.
+                    return None;
+                }
+                found.extend(from(krate));
+            }
+        }
+        match found.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// The one macro that all these crates have in a file, if it is one.
+    fn agreed<'m>(&self, picks: Vec<(usize, Option<&'m Macro>)>) -> Result<&'m Macro, String> {
+        let differs = || Err(DIFFERS.to_string());
+        let mut all = Vec::new();
+        for (number, found) in picks {
+            let Some(found) = found else { return differs() };
+            // What `$crate` is.
+            let krate = (!self.is_in(found, number)).then_some(found.krate.as_str());
+            all.push((found, krate));
+        }
+        let (first, krate) = all[0];
+        let named: String = first.text.split_whitespace().collect();
+        let same = |(m, k): &(&Macro, Option<&str>)| {
+            m.text == first.text && (*k == krate || !named.contains("$crate"))
+        };
+        if !all.iter().all(same) {
+            return differs();
+        }
+        Ok(first)
     }
 
     /// Whether the first part of a path is the project's.
@@ -2327,45 +2439,128 @@ mod tests {
         )
     }
 
+    /// `shared` as `roots` have it, the first of them the library `app`.
+    fn shared(shared: (&str, &str), roots: &[(&str, &str)]) -> Option<String> {
+        let texts = roots.iter().chain([&shared]);
+        let texts: Vec<_> = texts
+            .map(|(file, text)| (Path::new(*file), *text))
+            .collect();
+        let mut macros = Macros::default();
+        for (file, text) in &texts {
+            macros.collect(0, "app", file, text);
+        }
+        let known = texts.iter().copied().collect();
+        for (at, (root, _)) in roots.iter().enumerate() {
+            let number = macros.scopes.walk(Path::new(root), &known);
+            if at == 0 {
+                macros.libs.insert(number);
+            }
+        }
+        let mut findings = Vec::new();
+        let new = macros.file(0, Path::new(shared.0), shared.1, &mut findings);
+        if let [one] = findings.as_slice() {
+            assert!(one.text.ends_with(super::DIFFERS), "{}", one.text);
+            return None;
+        }
+        assert!(findings.is_empty(), "{findings:?}");
+        Some(new.expect("a call").text.trim().to_string())
+    }
+
     #[test]
     fn a_file_of_several_crates_has_the_macro_of_each() {
-        let shared = Path::new("tests/common/mod.rs");
-        let expanded = |name: &str, a: &str, b: &str| {
-            let common = format!("fn c() -> i32 {{ {name}!() }}\n");
-            let texts = [
-                (Path::new("tests/a.rs"), a),
-                (Path::new("tests/b.rs"), b),
-                (shared, common.as_str()),
-            ];
-            let mut macros = Macros::default();
-            for (file, text) in texts {
-                macros.collect(0, "app", file, text);
-            }
-            for (root, _) in &texts[..2] {
-                macros.scopes.walk(root, &texts.into_iter().collect());
-            }
-            let mut findings = Vec::new();
-            let new = macros.file(0, shared, &common, &mut findings);
-            assert_eq!(new.is_none(), findings.len() == 1, "{findings:?}");
-            new.map(|new| new.text)
+        const CALL: &str = "fn c() -> i32 { m!() }";
+        let two = |text: &str, lib: &str, a: &str, b: &str| {
+            let roots = [("src/lib.rs", lib), ("tests/a.rs", a), ("tests/b.rs", b)];
+            shared(("tests/common/mod.rs", text), &roots)
         };
         let one = "macro_rules! m { () => { 1 }; }\nmod common;\n";
         let again = "// Same.\nmacro_rules! m { () => { 1 }; }\nmod common;\n";
-        let two = "macro_rules! m { () => { 2 }; }\nmod common;\n";
-        let none = "#[macro_use]\nextern crate other;\nmod common;\n";
-        let wanted = Some("fn c() -> i32 { 1 }\n".to_string());
-        assert_eq!(expanded("m", one, one), wanted);
-        assert_eq!(expanded("m", one, again), wanted);
-        assert_eq!(expanded("m", one, two), None);
-        assert_eq!(expanded("m", one, none), None);
-        assert_eq!(expanded("m", none, one), None);
-        // The other crate has it from this one.
+        let other = "macro_rules! m { () => { 2 }; }\nmod common;\n";
+        let none = "#[macro_use]\nextern crate log;\nmod common;\n";
+        let wanted = Some("fn c() -> i32 { 1 }".to_string());
+        assert_eq!(two(CALL, "", one, one), wanted);
+        assert_eq!(two(CALL, "", one, again), wanted);
+        assert_eq!(two(CALL, "", one, other), None);
+        assert_eq!(two(CALL, "", one, none), None);
+        assert_eq!(two(CALL, "", none, one), None);
+        // An exported one is not the other crate's either, unless it takes it.
         let exported = format!("#[macro_export]\n{one}");
-        assert_eq!(expanded("m", &exported, none), wanted);
-        assert_eq!(expanded("m", none, &exported), wanted);
+        assert_eq!(two(CALL, "", &exported, none), None);
+        let taken = "#[macro_use]\nextern crate app;\nmod common;\n";
+        let lib = "#[macro_export]\nmacro_rules! m { () => { 1 }; }\n";
+        assert_eq!(two(CALL, lib, one, taken), wanted);
+        assert_eq!(two(CALL, lib, other, taken), None);
         // Rust's own, in one of them.
-        let exported = exported.replace(" m ", " line ");
-        assert_eq!(expanded("line", &exported, "mod common;\n"), None);
+        let own = exported.replace(" m ", " line ");
+        assert_eq!(
+            two("fn c() -> i32 { line!() }", "", &own, "mod common;\n"),
+            None
+        );
+        // By the root of each.
+        let late = "mod common;\n#[macro_export]\nmacro_rules! m { () => { 1 }; }\n";
+        let (import, path) = (
+            "use crate::m;\nfn c() -> i32 { m!() }",
+            "fn c() -> i32 { crate::m!() }",
+        );
+        for text in [import, path] {
+            let used = "mod common;\npub(crate) use log::m;\n";
+            assert_eq!(two(text, "", late, used), None, "{text}");
+            assert_eq!(two(text, "", used, late), None, "{text}");
+            assert_eq!(two(text, "", late, &late.replace('1', "2")), None, "{text}");
+            assert!(two(text, "", late, late).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_found_wherever_a_path_leads() {
+        const CALL: &str = "pub fn c() -> i32 { m!() }";
+        let wanted = Some("pub fn c() -> i32 { 1 }".to_string());
+        let one = "macro_rules! m { () => { 1 }; }\nmod shared;\n";
+        for (place, tool) in [
+            ("src/bin/tool.rs", "#[path = \"../shared.rs\"]\nmod shared;"),
+            (
+                "src/tool.rs",
+                "mod x { #[path = \"../shared.rs\"] mod shared; }",
+            ),
+            ("src/tool.rs", "#[path = \".\"] mod x { mod shared; }"),
+            (
+                "src/tool.rs",
+                "#[cfg_attr(unix, path = \"./shared.rs\")] mod x;",
+            ),
+        ] {
+            let with = |value: u8| format!("macro_rules! m {{ () => {{ {value} }}; }}\n{tool}\n");
+            let get = |tool: &str| {
+                shared(
+                    ("src/shared.rs", CALL),
+                    &[("src/main.rs", one), (place, tool)],
+                )
+            };
+            assert_eq!(get(&with(1)), wanted, "{tool}");
+            assert_eq!(get(&with(2)), None, "{tool}");
+        }
+        // Twice in one crate.
+        let twice = |value: u8| {
+            let again = "#[path = \"shared.rs\"] mod two;";
+            let text = format!("{one}macro_rules! m {{ () => {{ {value} }}; }}\n{again}\n");
+            shared(("src/shared.rs", CALL), &[("src/lib.rs", &text)])
+        };
+        assert_eq!(twice(1), wanted);
+        assert_eq!(twice(2), None);
+    }
+
+    #[test]
+    fn dollar_crate_is_one_crate_in_a_shared_file() {
+        let lib = |body: &str| {
+            format!("#[macro_export]\nmacro_rules! m {{ () => {{ {body} }}; }}\nmod shared;\n")
+        };
+        let main = "#[macro_use]\nextern crate app;\nmod shared;\n";
+        let get = |body: &str| {
+            let roots = [("src/lib.rs", lib(body)), ("src/main.rs", main.to_string())];
+            let roots = roots.each_ref().map(|(file, text)| (*file, text.as_str()));
+            shared(("src/shared.rs", "fn c() -> i32 { m!() }"), &roots)
+        };
+        assert_eq!(get("1"), Some("fn c() -> i32 { 1 }".to_string()));
+        assert_eq!(get("$crate::f()"), None);
     }
 
     /// The expansion, spaces and lines aside.

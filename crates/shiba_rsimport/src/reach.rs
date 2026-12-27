@@ -4,8 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
 use crate::expand::{whole, Definitions};
@@ -36,16 +37,21 @@ pub struct Used {
 
 #[derive(Default)]
 pub struct Scopes {
-    /// Per file, for each crate it is in, in the order Rust reads them.
-    pub seen: HashMap<PathBuf, Vec<Vec<Seen>>>,
+    /// Per file, for each time a crate has it: the crate, and the macros in the order Rust reads
+    /// them.
+    pub seen: HashMap<PathBuf, Vec<(usize, Vec<Seen>)>>,
+    /// Per crate, its root, and the crates whose macros it takes with `#[macro_use]`.
+    pub roots: Vec<(PathBuf, Vec<String>)>,
     /// The crates, by number, that a file is in.
     pub crates: HashMap<PathBuf, Vec<usize>>,
     pub uses: HashMap<PathBuf, Vec<Used>>,
     /// The names of all modules, and of the functions, types and values.
     pub modules: HashSet<String>,
     pub items: HashSet<String>,
-    count: usize,
 }
+
+/// How often a file may be in a module tree.
+const OFTEN: usize = 64;
 
 pub type Texts<'a> = HashMap<&'a Path, &'a str>;
 
@@ -54,7 +60,9 @@ enum Node {
     Macro(Seen),
     Module {
         name: String,
-        path: Option<String>,
+        paths: Vec<String>,
+        /// Whether it may be in none of `paths`.
+        plain: bool,
         /// The braces, and what is in them.
         inline: Option<(Range<usize>, Vec<Node>)>,
         macro_use: bool,
@@ -70,7 +78,8 @@ fn nodes(file: &Path, items: &[syn::Item]) -> Vec<Node> {
         }
         syn::Item::Mod(item) => Some(Node::Module {
             name: item.ident.to_string().trim_start_matches("r#").to_string(),
-            path: item.attrs.iter().find_map(path_of),
+            paths: item.attrs.iter().filter_map(path_of).collect(),
+            plain: !item.attrs.iter().any(|a| a.path().is_ident("path")),
             inline: (item.content.as_ref())
                 .map(|(brace, inner)| (brace.span.join().byte_range(), nodes(file, inner))),
             macro_use: item.attrs.iter().any(|a| a.path().is_ident("macro_use")),
@@ -93,27 +102,70 @@ fn seen(file: &Path, item: &syn::ItemMacro, within: Range<usize>) -> Option<Seen
     })
 }
 
-/// The file that `#[path = ".."]` names.
+/// The file that `#[path = ".."]` names, or `#[cfg_attr(.., path = "..")]`.
 fn path_of(attribute: &syn::Attribute) -> Option<String> {
-    let syn::Meta::NameValue(meta) = &attribute.meta else {
-        return None;
-    };
-    match &meta.value {
-        syn::Expr::Lit(value) if meta.path.is_ident("path") => match &value.lit {
-            syn::Lit::Str(path) => Some(path.value()),
+    let named = |meta: &syn::Meta| {
+        let syn::Meta::NameValue(meta) = meta else {
+            return None;
+        };
+        match &meta.value {
+            syn::Expr::Lit(value) if meta.path.is_ident("path") => match &value.lit {
+                syn::Lit::Str(path) => Some(path.value()),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
+        }
+    };
+    if attribute.path().is_ident("cfg_attr") {
+        let metas = Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated;
+        let metas = attribute.parse_args_with(metas).ok()?;
+        return metas.iter().skip(1).find_map(named);
     }
+    named(&attribute.meta)
+}
+
+/// `path` without `.` and `..`, as the texts are named.
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
+/// The crates whose macros every file of this one has.
+fn externs(text: &str) -> Vec<String> {
+    let Ok(parsed) = tree::parse(text, syn::parse_file) else {
+        return Vec::new();
+    };
+    let of = |item: &syn::Item| match item {
+        syn::Item::ExternCrate(item)
+            if item.attrs.iter().any(|a| a.path().is_ident("macro_use")) =>
+        {
+            Some(item.ident.to_string())
+        }
+        _ => None,
+    };
+    parsed.items.iter().filter_map(of).collect()
 }
 
 impl Scopes {
-    /// Read the crate with this root.
-    pub fn walk(&mut self, root: &Path, texts: &Texts<'_>) {
-        let number = self.count;
-        self.count += 1;
+    /// Read the crate with this root. Its number.
+    pub fn walk(&mut self, root: &Path, texts: &Texts<'_>) -> usize {
+        let number = self.roots.len();
+        let externs = texts.get(root).map_or_else(Vec::new, |text| externs(text));
+        self.roots.push((root.to_path_buf(), externs));
         let dir = root.parent().unwrap_or(Path::new("")).to_path_buf();
-        self.file(number, root, &dir, texts, &mut Vec::new());
+        self.file(number, root, &dir, texts, &mut Vec::new(), &mut Vec::new());
+        number
     }
 
     fn file(
@@ -123,14 +175,24 @@ impl Scopes {
         dir: &Path,
         texts: &Texts<'_>,
         known: &mut Vec<Seen>,
+        above: &mut Vec<PathBuf>,
     ) {
         let Some(text) = texts.get(file) else { return };
-        let crates = self.crates.entry(file.to_path_buf()).or_default();
-        if crates.contains(&number) {
+        if above.iter().any(|one| one == file) {
             return;
         }
-        crates.push(number);
-        let first = crates.len() == 1;
+        let crates = self.crates.entry(file.to_path_buf()).or_default();
+        let first = crates.is_empty();
+        if !crates.contains(&number) {
+            crates.push(number);
+        }
+        let views = self.seen.entry(file.to_path_buf()).or_default();
+        if views.len() >= OFTEN {
+            // What it has here is not known.
+            views.push((number, Vec::new()));
+            views.truncate(OFTEN + 1);
+            return;
+        }
         let Ok(parsed) = tree::parse(text, syn::parse_file) else {
             return;
         };
@@ -150,16 +212,20 @@ impl Scopes {
         if first {
             self.names(file, &parsed);
         }
+        above.push(file.to_path_buf());
         let mut read = Read {
             scopes: self,
             number,
             file,
             texts,
             seen: &mut there,
+            above,
         };
-        read.nodes(&nodes, dir, &all, known);
+        read.nodes(&nodes, dir, false, &all, known);
+        above.pop();
         there.extend(inner);
-        self.seen.entry(file.to_path_buf()).or_default().push(there);
+        let views = self.seen.entry(file.to_path_buf()).or_default();
+        views.push((number, there));
     }
 
     fn names(&mut self, file: &Path, parsed: &syn::File) {
@@ -237,10 +303,20 @@ struct Read<'a, 't> {
     file: &'a Path,
     texts: &'a Texts<'t>,
     seen: &'a mut Vec<Seen>,
+    /// The files around this one.
+    above: &'a mut Vec<PathBuf>,
 }
 
 impl Read<'_, '_> {
-    fn nodes(&mut self, nodes: &[Node], dir: &Path, within: &Range<usize>, known: &mut Vec<Seen>) {
+    /// `inside` tells whether they are in a module of this file.
+    fn nodes(
+        &mut self,
+        nodes: &[Node],
+        dir: &Path,
+        inside: bool,
+        within: &Range<usize>,
+        known: &mut Vec<Seen>,
+    ) {
         for node in nodes {
             match node {
                 Node::Macro(one) => {
@@ -253,18 +329,36 @@ impl Read<'_, '_> {
                 }
                 Node::Module {
                     name,
-                    path,
+                    paths,
+                    plain,
                     inline,
                     macro_use,
                     cfg,
                     end,
                 } => {
                     let before = known.len();
-                    if let Some((inside, inner)) = inline {
-                        self.nodes(inner, &dir.join(name), inside, known);
-                    } else if let Some((file, dir)) = self.child(path.as_deref(), dir, name) {
-                        let texts = self.texts;
-                        self.scopes.file(self.number, &file, &dir, texts, known);
+                    // `#[path]` starts from the directory of the file, or of the module around.
+                    let base = match self.file.parent() {
+                        Some(parent) if !inside => parent,
+                        _ => dir,
+                    };
+                    let mut cfg = *cfg;
+                    if let Some((braces, inner)) = inline {
+                        let dir = match paths.first() {
+                            Some(path) => base.join(path),
+                            None => dir.join(name),
+                        };
+                        self.nodes(inner, &dir, true, braces, known);
+                    } else {
+                        let files = self.children(paths, *plain, base, dir, name);
+                        cfg |= files.len() > 1;
+                        let mut found = Vec::new();
+                        for (file, dir) in files {
+                            let (number, texts) = (self.number, self.texts);
+                            (self.scopes).file(number, &file, &dir, texts, known, self.above);
+                            found.extend(known.drain(before..));
+                        }
+                        known.extend(found);
                     }
                     if !macro_use {
                         known.truncate(before);
@@ -283,17 +377,29 @@ impl Read<'_, '_> {
         }
     }
 
-    /// The file of `mod name;`, and where that looks for its own.
-    fn child(&self, path: Option<&str>, dir: &Path, name: &str) -> Option<(PathBuf, PathBuf)> {
-        if let Some(path) = path {
-            let file = self.file.parent()?.join(path);
-            let dir = file.parent()?.to_path_buf();
-            return Some((file, dir));
-        }
+    /// The files `mod name;` may be, and where each looks for its own.
+    fn children(
+        &self,
+        paths: &[String],
+        may_be_plain: bool,
+        base: &Path,
+        dir: &Path,
+        name: &str,
+    ) -> Vec<(PathBuf, PathBuf)> {
+        let mut files: Vec<(PathBuf, PathBuf)> = (paths.iter())
+            .map(|path| plain(&base.join(path)))
+            .filter_map(|file| Some((file.clone(), file.parent()?.to_path_buf())))
+            .collect();
         let own = dir.join(name);
-        [dir.join(format!("{name}.rs")), own.join("mod.rs")]
-            .into_iter()
-            .find(|file| self.texts.contains_key(file.as_path()))
-            .map(|file| (file, own))
+        if may_be_plain {
+            files.extend(
+                [dir.join(format!("{name}.rs")), own.join("mod.rs")]
+                    .map(|file| plain(&file))
+                    .into_iter()
+                    .find(|file| self.texts.contains_key(file.as_path()))
+                    .map(|file| (file, own)),
+            );
+        }
+        files
     }
 }
