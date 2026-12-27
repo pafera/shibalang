@@ -72,9 +72,6 @@ fn drops(text: &str) -> bool {
     has(text, &ACTING)
 }
 
-/// The same of a type of the project's own, or of one whose owners are counted.
-const OWN: [&str; 5] = ["Drop", "Weak", "strong_count", "try_unwrap", "weak_count"];
-
 /// Whether `text` may read how many owners an `Arc` has.
 fn counts(text: &str) -> bool {
     const COUNTS: [&str; 7] = [
@@ -86,16 +83,27 @@ fn counts(text: &str) -> bool {
         "unwrap_or_clone",
         "weak_count",
     ];
-    // `Arc::<u8>::get_mut(..)` may be on any line.
-    let taking = [
-        "Arc::get_mut",
-        "Rc::get_mut",
-        "Arc::into_inner",
-        "Rc::into_inner",
-        "Arc::<",
-        "Rc::<",
+    // Any other name may be an alias of `Arc`.
+    const OTHERS: [&str; 10] = [
+        "BTreeMap",
+        "Cell",
+        "Cursor",
+        "HashMap",
+        "Mutex",
+        "OnceCell",
+        "OnceLock",
+        "PoisonError",
+        "RefCell",
+        "RwLock",
     ];
-    has(text, &COUNTS) || taking.iter().any(|one| text.contains(one))
+    let takes = |name: &str| {
+        text.match_indices(name).any(|(at, _)| {
+            let before = &text[..at];
+            let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+            !OTHERS.contains(&&before[before.trim_end_matches(is_name).len()..])
+        })
+    };
+    has(text, &COUNTS) || takes("::get_mut") || takes("::into_inner")
 }
 
 /// Crates with a map whose `get` gives a lock.
@@ -294,13 +302,14 @@ pub fn build(
         crates.drops = unread
             || any(&drops)
             || deps().any(|dep| dep.path.is_none() && !PLAIN.contains(&dep.package.as_str()));
-        crates.owns = unread || any(&|text| has(text, &OWN));
+        let counted = any(&counts);
+        // One of the project's own, or one whose owners are counted.
+        crates.owns = unread || counted || any(&|text| has(text, &["Drop"]));
         // `serde` writes an `Arc` with this feature.
         let is_rc = |dep: &Dep| dep.features.iter().any(|on| on == "rc");
         let turns_on =
             |one: &CargoPackage| (one.features.values().flatten()).any(|on| on.ends_with("/rc"));
         let shares = deps().any(is_rc) || project.packages.iter().any(turns_on);
-        let counted = any(&counts);
         crates.writes = unread || counted && shares || crates.asyncs.writes_acting(counted);
         crates.sums = unread || crates.asyncs.operates_acting();
         crates.operates = unread || any(&|text| has(text, &OPERATORS));

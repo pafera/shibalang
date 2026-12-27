@@ -752,9 +752,28 @@ fn main() {
     println!("{}", json!({"a": row.clone(), "n": Arc::strong_count(&row)}));
 }
 "#;
+    // The same by another name of `Arc`, in a type that does not write it.
+    let alias = r#"use serde_json::json;
+use std::sync::Arc;
+type Shared = Arc<u8>;
+#[derive(serde::Serialize)]
+struct Lease { n: u8, #[serde(skip)] of: Option<Shared> }
+fn lease(s: &Shared) -> Lease {
+    let l = Lease { n: 1, of: Some(s.clone()) };
+    let _ = l.of.is_some();
+    l
+}
+fn main() {
+    let mut s: Shared = Arc::new(1);
+    println!("{}", json!({"a": lease(&s), "b": Shared::get_mut(&mut s).is_some()}));
+}
+"#;
+    let named = alias.replace("Shared::get_mut", "Arc::get_mut");
     let more = format!("{manifest}[features]\ndefault = [\"shared\"]\nshared = [\"serde/rc\"]\n");
     for (manifest, main, blocks, wanted) in [
         (&more[..], shared, 1, "{\"a\":{\"n\":1},\"n\":1}\n"),
+        (manifest, alias, 2, "{\"a\":{\"n\":1},\"b\":true}\n"),
+        (manifest, &named, 2, "{\"a\":{\"n\":1},\"b\":true}\n"),
         (
             manifest,
             quiet,
