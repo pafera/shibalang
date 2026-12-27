@@ -14,6 +14,7 @@ use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
 use shiba_span::SourceMap;
 
 use crate::cli::Globals;
+use crate::commands::printable;
 use crate::context::default_std;
 use crate::import_tests::{self, Results};
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
@@ -381,7 +382,7 @@ fn summary(
     let mut text = format!(
         "imported {} to `{}` in {}\n\n",
         many(packages.len(), "package"),
-        dest.display(),
+        printable(&dest.display().to_string()),
         progress::elapsed(time)
     );
     let row = |cells: [&str; 5]| cells.map(str::to_string).to_vec();
@@ -391,7 +392,11 @@ fn summary(
         let errors = match &checked.failed {
             Some(why) => {
                 if was_checked {
-                    unknown.push(format!("`{}` was not checked: {why}", package.name));
+                    unknown.push(format!(
+                        "`{}` was not checked: {}",
+                        package.name,
+                        printable(why)
+                    ));
                 }
                 "-".to_string()
             }
@@ -461,7 +466,7 @@ fn summary(
         let shown: Vec<String> = names
             .iter()
             .take(6)
-            .map(|name| format!("`{name}`"))
+            .map(|name| format!("`{}`", printable(name)))
             .collect();
         let more = names.len().saturating_sub(6);
         let more = if more > 0 {
@@ -497,7 +502,7 @@ fn summary(
         facts.push(("not converted", many(left, "item")));
     }
     if let Some(ran) = ran {
-        facts.push(("tests", ran.summary.clone()));
+        facts.push(("tests", printable(&ran.summary)));
     }
     let width = facts.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
     for (name, fact) in &facts {
@@ -505,7 +510,7 @@ fn summary(
     }
 
     let mut next = Vec::new();
-    if let Some(flags) = port::flags(imported) {
+    if let Some(flags) = port::flags(imported).map(|flags| printable(&flags)) {
         next.push(format!(
             "crates outside the project were left out: import again with `{flags}` to use them too"
         ));
@@ -535,7 +540,11 @@ fn summary(
         let _ = writeln!(text, "  {}. {line}", at + 1);
     }
     let port = dest.join("PORT.md");
-    let _ = writeln!(text, "\n`{}` says what is left to do", port.display());
+    let _ = writeln!(
+        text,
+        "\n`{}` says what is left to do",
+        printable(&port.display().to_string())
+    );
     text
 }
 

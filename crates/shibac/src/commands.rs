@@ -1062,7 +1062,7 @@ pub fn search(term: &str, registry: Option<&str>) -> Report {
 
 /// `text` with every control character (ANSI escapes and the C1 range too)
 /// replaced by `?`, for text printed from an untrusted source.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { '?' } else { ch })
         .collect()
