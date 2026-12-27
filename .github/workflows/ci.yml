@@ -220,6 +220,8 @@ jobs:
           python3 tests/probes/idiom/run.py target/release/shibac
       - name: Drop order against rustc
         run: python3 scripts/dropgen.py --shibac target/release/shibac --seeds 0-19 --modes dev,relcl
+      - name: Traits against rustc
+        run: python3 scripts/traitgen.py --shibac target/release/shibac --seeds 0-99
       - name: Lost markers
         if: github.event_name == 'pull_request'
         env:
