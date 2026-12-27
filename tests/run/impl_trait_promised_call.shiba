@@ -1,0 +1,50 @@
+//! stdout:
+//! -1 3 4 -1
+// Callables of an impl that take and give what the trait's `impl Fn` says.
+fn f(_x: i32) -> i64 {
+    -1
+}
+
+fn ap<T, F>(f: F) -> T where F: Fn(i32) -> T {
+    f(1)
+}
+
+trait M<T> {
+    fn m<Q>(&self, q: Q) -> impl Fn(i32) -> T
+    fn r(&self) -> impl Fn(&str) -> usize
+    fn b(&self) -> impl FnOnce() -> T
+}
+
+struct A
+
+fn len(s: &str) -> usize {
+    s.len()
+}
+
+impl M<i64> for A {
+    fn m<Q>(&self, _q: Q) -> fn(i32) -> i64 {
+        f
+    }
+    fn r(&self) -> fn(&str) -> usize {
+        len
+    }
+    fn b(&self) -> Box<dyn FnOnce() -> i64> {
+        Box::new(fn() { 4 })
+    }
+}
+
+trait N<T> {
+    type X: Fn(i32) -> T
+    fn x(&self) -> Self::X
+}
+
+impl N<i64> for A {
+    type X = fn(i32) -> i64
+    fn x(&self) -> fn(i32) -> i64 {
+        f
+    }
+}
+
+fn main() {
+    println("{} {} {} {}", ap(A.m("a")), A.r()("abc"), A.b()(), ap(A.x()))
+}

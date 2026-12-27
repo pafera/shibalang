@@ -1,0 +1,62 @@
+// A `fn` pointer or a `Box<dyn Fn>` has to take and give what the bound says, not only be callable.
+fn f(_x: i32) -> i64 {
+    -1
+}
+
+fn g(x: i64) -> i64 {
+    x
+}
+
+trait Method<T> {
+    fn m<Q>(&self, q: Q) -> impl Fn(i32) -> T
+}
+
+trait Plain<T> {
+    fn m(&self) -> impl Fn(i32) -> T
+}
+
+trait Named<T> {
+    type X: Fn(i32) -> T
+}
+
+trait Takes {
+    fn m(&self) -> impl Fn(f64) -> i64
+}
+
+struct A
+
+struct B
+
+impl Method<u64> for A {
+    fn m<Q>(&self, _q: Q) -> fn(i32) -> i64 { //~ E0744 31:5
+        f
+    }
+}
+
+impl Method<u64> for B {
+    fn m<Q>(&self, _q: Q) -> Box<dyn Fn(i32) -> i64> { //~ E0744 37:5
+        Box::new(f)
+    }
+}
+
+impl Plain<u64> for A {
+    fn m(&self) -> fn(i32) -> i64 { //~ E0744 43:5
+        f
+    }
+}
+
+impl Named<u64> for A {
+    type X = fn(i32) -> i64 //~ E0744 49:5
+}
+
+impl Takes for A {
+    fn m(&self) -> fn(i64) -> i64 { //~ E0744 53:5
+        g
+    }
+}
+
+struct S<F> where F: Fn(i32) -> u64 { f: F }
+
+fn make(_s: S<fn(i32) -> i64>) {} //~ E0744 60:1
+
+fn main() {}

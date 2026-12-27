@@ -1599,7 +1599,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// Whether `bound` is an `Fn`-family one whose callable takes or gives something else.
     /// Selection itself only asks whether the type can be called, so without this
     /// `impl<F: Fn(u64)> Tr for F` would be one for `fn(String)`. What is not known yet passes.
-    fn call_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
+    pub(crate) fn call_differs(&self, bound: &TraitRef, param_env: &[TraitRef]) -> bool {
         let is_fn = |trait_| {
             let name = self.ctxt.lang_name(trait_);
             matches!(name, Some("Fn" | "FnMut" | "FnOnce"))

@@ -227,7 +227,8 @@ fn unmet(
     if matches!(
         solver.select(&obligation, param_env),
         Err(SelectionError::NotImplemented)
-    ) {
+    ) || solver.call_differs(&obligation, param_env)
+    {
         return Some(format!(
             "`{}` does not implement `{}`, which `{name}`'s `where` clause requires",
             obligation.self_ty.display(tcx),

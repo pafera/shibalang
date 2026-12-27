@@ -387,6 +387,17 @@ fn check_bounds(
             Err(SelectionError::Overflow) => {
                 (codes::E0723, crate::solve::endless_bound(ctxt, &obligation))
             }
+            // That it can be called says nothing of the types: `fn(i32) -> i64` is not
+            // `Fn(i32) -> u64`.
+            Ok(_) if solver.call_differs(&obligation, &param_env) => (
+                codes::E0744,
+                format!(
+                    "`{}` does not implement `{}`, which {what} in `{}` requires",
+                    value.display(tcx),
+                    obligation.display(tcx),
+                    pkg.def(reference.trait_).name,
+                ),
+            ),
             _ => continue,
         };
         sink.emit(Diagnostic::error(code, span, message));
