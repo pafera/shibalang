@@ -896,7 +896,7 @@ mod groups {
     }
 }
 
-/// How long the output of a killed test, or of what a test left running, is waited for.
+/// How long the output of what a test left running is waited for.
 pub const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How much is kept of the start and of the end of what a test prints.
@@ -944,6 +944,105 @@ pub enum Ran {
     Tool,
 }
 
+/// The output of a pipe, which a thread of its own reads.
+struct Reader {
+    kept: Arc<Mutex<Kept>>,
+    /// Gets a word at the mark, and is hung up at the end of the pipe.
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+impl Reader {
+    fn start(mut pipe: impl std::io::Read + Send + 'static, mark: String, whole: bool) -> Reader {
+        let kept = Arc::new(Mutex::new(Kept {
+            whole,
+            ..Kept::default()
+        }));
+        let (send, ended) = std::sync::mpsc::channel::<()>();
+        let ours = kept.clone();
+        std::thread::spawn(move || {
+            let keep = |bytes: &[u8]| {
+                ours.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(bytes);
+            };
+            let mut mark = Some(mark.into_bytes());
+            // What may be the start of the mark.
+            let mut held = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            loop {
+                let count = match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(why) if why.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                held.extend_from_slice(&chunk[..count]);
+                if let Some(bytes) = &mark {
+                    let found = held.windows(bytes.len()).position(|part| part == bytes);
+                    let Some(at) = found else {
+                        let sure = held.len().saturating_sub(bytes.len() - 1);
+                        keep(&held[..sure]);
+                        held.drain(..sure);
+                        continue;
+                    };
+                    held.drain(at..at + bytes.len());
+                    keep(&held);
+                    mark = None;
+                    let _ = send.send(());
+                } else {
+                    keep(&held);
+                }
+                held.clear();
+            }
+            keep(&held);
+        });
+        Reader { kept, ended }
+    }
+
+    fn take(&self) -> Vec<u8> {
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// Waits for all that a process which has ended wrote to the pipes of `readers`, however late
+/// the readers run: `mark`, written now, comes after it. Then for `KILL_GRACE` at most for what
+/// other processes write. Whether one of them still holds a pipe.
+fn read_out(readers: &[Reader; 2], pipes: [std::io::PipeWriter; 2], mark: &str) -> bool {
+    use std::io::Write;
+    for mut pipe in pipes {
+        // A child may have made the pipe non-blocking, and it may be full: Windows then writes
+        // nothing.
+        while pipe.write_all(mark.as_bytes()).is_err_and(|why| {
+            matches!(
+                why.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::WriteZero
+            )
+        }) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    for reader in readers {
+        let _ = reader.ended.recv();
+    }
+    let end = std::time::Instant::now() + KILL_GRACE;
+    readers.iter().fold(false, |open, reader| {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        let late = reader.ended.recv_timeout(left);
+        late == Err(std::sync::mpsc::RecvTimeoutError::Timeout) || open
+    })
+}
+
+/// Text that no process writes. Its last byte is nowhere else in it, so what comes before
+/// cannot make one with its start.
+fn new_mark() -> String {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("\u{1}shibac {} read {count}\u{2}", std::process::id())
+}
+
 /// `Command::output` with a time limit: past it the process group is
 /// killed, and what it printed is returned with `true`.
 pub fn spawn_output(
@@ -951,55 +1050,25 @@ pub fn spawn_output(
     limit: Option<std::time::Duration>,
     ran: Ran,
 ) -> std::io::Result<(Output, bool)> {
-    use std::io::Read;
-    use std::process::Stdio;
+    let (out, out_w) = std::io::pipe()?;
+    let (err, err_w) = std::io::pipe()?;
     command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(std::process::Stdio::null())
+        .stdout(out_w.try_clone()?)
+        .stderr(err_w.try_clone()?);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(unix)]
     let (mut child, group) = groups::spawn(&mut command)?;
     #[cfg(not(unix))]
     let mut child = command.spawn()?;
-    let mut readers = Vec::new();
-    for pipe in [
-        child
-            .stdout
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        child
-            .stderr
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-    ] {
-        let kept = Arc::new(Mutex::new(Kept {
-            whole: ran == Ran::Tool,
-            ..Kept::default()
-        }));
-        // Hung up at the end of the pipe.
-        let (send, ended) = std::sync::mpsc::channel::<()>();
-        if let Some(mut pipe) = pipe {
-            let kept = kept.clone();
-            std::thread::spawn(move || {
-                let _send = send;
-                let mut chunk = vec![0; 64 * 1024];
-                loop {
-                    match pipe.read(&mut chunk) {
-                        Ok(0) => return,
-                        Ok(count) => kept
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(&chunk[..count]),
-                        Err(why) if why.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => return,
-                    }
-                }
-            });
-        }
-        readers.push((kept, ended));
-    }
+    // Its copies would keep the pipes open.
+    drop(command);
+    let mark = new_mark();
+    let readers = [
+        Reader::start(out, mark.clone(), ran == Ran::Tool),
+        Reader::start(err, mark.clone(), ran == Ran::Tool),
+    ];
     let started = std::time::Instant::now();
     let mut timed_out = false;
     let status = loop {
@@ -1012,12 +1081,7 @@ pub fn spawn_output(
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    let end = std::time::Instant::now() + KILL_GRACE;
-    let mut open = false;
-    for (_, ended) in &readers {
-        let left = end.saturating_duration_since(std::time::Instant::now());
-        open |= ended.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-    }
+    let open = read_out(&readers, [out_w, err_w], &mark);
     // What still runs keeps the group's number from being reused.
     #[cfg(unix)]
     {
@@ -1032,15 +1096,11 @@ pub fn spawn_output(
     if interrupted() {
         return Err(std::io::ErrorKind::Interrupted.into());
     }
-    let take = |at: usize| {
-        let (kept, _) = &readers[at];
-        kept.lock().unwrap_or_else(PoisonError::into_inner).take()
-    };
     Ok((
         Output {
             status,
-            stdout: take(0),
-            stderr: take(1),
+            stdout: readers[0].take(),
+            stderr: readers[1].take(),
         },
         timed_out,
     ))
@@ -1959,6 +2019,40 @@ mod tests {
         assert!(all.starts_with(b"start") && all.ends_with(b"end"));
         let text = String::from_utf8(all).expect("UTF-8");
         assert!(text.contains(&format!("[{} bytes left out]", 4_000_008 - 2 * KEEP)));
+    }
+
+    /// A pipe whose reader first runs after `wait`, and gets a byte at a time.
+    struct Late(std::io::PipeReader, std::time::Duration);
+
+    impl std::io::Read for Late {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(std::mem::take(&mut self.1));
+            self.0.read(&mut bytes[..1])
+        }
+    }
+
+    /// A busy machine may run the reader long after the test ended.
+    #[test]
+    fn a_late_reader_loses_nothing() {
+        use std::io::Write;
+        for left_open in [false, true] {
+            let mark = new_mark();
+            let (out, mut out_w) = std::io::pipe().expect("pipe");
+            let (err, err_w) = std::io::pipe().expect("pipe");
+            let other = left_open.then(|| out_w.try_clone().expect("clone"));
+            // The start of a mark is no mark.
+            let text = format!("said {}", &mark[..mark.len() - 1]);
+            out_w.write_all(text.as_bytes()).expect("write");
+            let wait = KILL_GRACE + std::time::Duration::from_secs(1);
+            let readers = [
+                Reader::start(Late(out, wait), mark.clone(), false),
+                Reader::start(err, mark.clone(), false),
+            ];
+            assert_eq!(read_out(&readers, [out_w, err_w], &mark), left_open);
+            assert_eq!(String::from_utf8_lossy(&readers[0].take()), text);
+            assert!(readers[1].take().is_empty());
+            drop(other);
+        }
     }
 
     /// Past its limit a tool gets SIGTERM, so that it can end what it started.
