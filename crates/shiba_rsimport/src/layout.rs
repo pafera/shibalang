@@ -452,7 +452,8 @@ fn within(source: &Path, findings: &mut [Finding]) {
         }
     }
     let mut files: HashMap<PathBuf, (Vec<String>, Functions)> = HashMap::new();
-    let mut waits: HashMap<(PathBuf, usize), Vec<String>> = HashMap::new();
+    // By function, the names it waits for, and how many lines before each say the same.
+    let mut facts: HashMap<(PathBuf, usize), (Vec<String>, Vec<usize>)> = HashMap::new();
     for found in findings.iter_mut().filter(|found| found.line > 0) {
         let (lines, functions) = files.entry(found.file.clone()).or_insert_with(|| {
             let mut functions = Functions(Vec::new());
@@ -466,17 +467,21 @@ fn within(source: &Path, findings: &mut [Finding]) {
         found.within = around.map(|at| {
             let name = &functions.0[at].0;
             let code = |line: usize| lines.get(line - 1).map_or("", |line| line.trim());
-            let own = words(code(found.line));
             let (start, end) = functions.0[at].1.clone().into_inner();
-            let rows = || lines[(start - 1).min(lines.len())..end.min(lines.len())].join("\n");
+            let (awaited, same) = facts.entry((found.file.clone(), at)).or_insert_with(|| {
+                let rows = lines[(start - 1).min(lines.len())..end.min(lines.len())].join("\n");
+                let mut seen: HashMap<BTreeSet<String>, usize> = HashMap::new();
+                let same = (start..=end).map(|line| {
+                    let count = seen.entry(words(code(line))).or_default();
+                    *count += 1;
+                    *count - 1
+                });
+                (awaited(&rows), same.collect())
+            });
             Within {
                 name: name.clone(),
-                awaited: (waits.entry((found.file.clone(), at)))
-                    .or_insert_with(|| awaited(&rows()))
-                    .clone(),
-                same: (start..found.line)
-                    .filter(|line| words(code(*line)) == own)
-                    .count(),
+                awaited: awaited.clone(),
+                same: same[found.line - start],
                 nth: functions.0[..at]
                     .iter()
                     .filter(|(other, _)| other == name)

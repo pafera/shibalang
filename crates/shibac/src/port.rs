@@ -1,6 +1,7 @@
 //! What `shibac import` left to do: the checks of the new packages, and
 //! `PORT.md` (docs/design/importer.md §5.5, §5.6).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -978,6 +979,55 @@ pub struct Places<'a> {
     texts: HashMap<&'a Path, (Vec<String>, bool)>,
     /// By shiba file and name, the lines its functions start in, from 0.
     starts: HashMap<&'a Path, HashMap<String, Vec<usize>>>,
+    /// By shiba file and first line, the functions asked for.
+    bodies: RefCell<HashMap<(&'a Path, usize), Body>>,
+}
+
+/// The words of a function's lines, each counted from its first.
+#[derive(Default)]
+struct Body {
+    /// How many words each line has.
+    sizes: Vec<usize>,
+    /// By word, the lines that have it.
+    lines: HashMap<String, Vec<usize>>,
+    /// By line of Rust, the lines that are most like it.
+    alike: HashMap<String, Vec<usize>>,
+}
+
+impl Body {
+    fn new(lines: &[String]) -> Body {
+        let mut body = Body::default();
+        for (at, line) in lines.iter().enumerate() {
+            let words = shiba_rsimport::words(line);
+            body.sizes.push(words.len());
+            for word in words {
+                body.lines.entry(word).or_default().push(at);
+            }
+        }
+        body
+    }
+
+    /// The lines with most of the words of `code`, then fewest others.
+    fn alike(&mut self, code: &str) -> &[usize] {
+        if !self.alike.contains_key(code) {
+            let wanted = shiba_rsimport::words(code);
+            let mut shared = vec![0; self.sizes.len()];
+            for at in wanted
+                .iter()
+                .filter_map(|word| self.lines.get(word))
+                .flatten()
+            {
+                shared[*at] += 1;
+            }
+            let score = |at: usize| (shared[at], std::cmp::Reverse(self.sizes[at] - shared[at]));
+            let all = 0..self.sizes.len();
+            let best = (all.clone().map(score).max())
+                .filter(|best| best.0 * 2 >= wanted.len() && best.0 > 0);
+            let same = all.filter(|at| Some(score(*at)) == best).collect();
+            self.alike.insert(code.to_string(), same);
+        }
+        &self.alike[code]
+    }
 }
 
 impl<'a> Places<'a> {
@@ -1022,6 +1072,7 @@ impl<'a> Places<'a> {
             files,
             texts,
             starts,
+            bodies: RefCell::default(),
         }
     }
 
@@ -1061,23 +1112,14 @@ impl<'a> Places<'a> {
         Some((&texts[lines.clone()], lines.start))
     }
 
-    fn place(&self, source: &Source, found: &Finding) -> Option<usize> {
+    fn place(&self, source: &'a Source, found: &Finding) -> Option<usize> {
         let within = found.within.as_ref()?;
-        let (lines, _) = self.texts.get(source.out.as_path())?;
-        let std::ops::Range { start, end } = self.range(source, found)?;
-        let wanted = shiba_rsimport::words(&within.code);
-        // Most of the words, then fewest others.
-        let score = |at: usize| {
-            let own = shiba_rsimport::words(&lines[at]);
-            let shared = own.intersection(&wanted).count();
-            (shared, std::cmp::Reverse(own.len() - shared))
-        };
-        let best = (start..end).map(score).max()?;
-        if best.0 * 2 < wanted.len() || best.0 == 0 {
-            return None;
-        }
-        let mut same = (start..end).filter(|at| score(*at) == best);
-        same.nth(within.same).map(|at| at + 1)
+        let (lines, start) = self.function(source, found)?;
+        let mut bodies = self.bodies.borrow_mut();
+        let body =
+            (bodies.entry((source.out.as_path(), start))).or_insert_with(|| Body::new(lines));
+        let at = body.alike(&within.code).get(within.same)?;
+        Some(start + at + 1)
     }
 
     /// One line for each different text, with its places.
