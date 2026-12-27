@@ -123,7 +123,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 |---|---|
 | R1 | join expressions that are split over lines before an operator, `..`, `as`, `=`, `else`, `in` or the `for` of an `impl` |
 | R2 | turn block comments into line comments |
-| R3 | drop attributes that shiba refuses and that do not change behaviour, and `doctest!`; give the `#![cfg(..)]` of a file to each of its items, and that of a module or function to itself; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P`; drop a lint on a field of a tuple struct, and make its doc comment a plain one |
+| R3 | drop attributes that shiba refuses and that do not change behaviour, and `#[cfg(doctest)]` items and `doctest!`, which `PORT.md` tells; give the `#![cfg(..)]` of a file to each of its items, and that of a module or function to itself; write a test with `#[cfg_attr(P, ignore)]` as one for `not(P)` and an empty, ignored one for `P`; drop a lint on a field of a tuple struct, and make its doc comment a plain one |
 | R4 | rename constants and statics to `UPPER_CASE` in the whole project |
 | R5 | turn `serde` derives and attributes into `std::json` ones, `tag` with `content` too |
 | R5 | turn the derives and attributes of `serde` and `miniserde` into `std::json` ones; `transparent` goes from a newtype, `skip_serializing` is `skip_if = "std::json::always"`, `skip_deserializing` is `default, with = "std::json::write_only"`, unless the struct has `default` or `deny_unknown_fields` or a flattened field, or the field a `default` of its own: that is reported |

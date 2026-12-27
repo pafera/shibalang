@@ -708,6 +708,9 @@ impl<'ast> Visit<'ast> for Names<'_> {
         if is_docs || attributes(item).iter().any(is_doctest) {
             self.drop(range(item));
             self.count("R3 attributes");
+            let line = item.span().start().line;
+            let text = "documentation tests were dropped: shiba runs none of these";
+            self.out.findings.push((line, text.to_string()));
             return;
         }
         visit::visit_item(self, item);
@@ -2443,6 +2446,11 @@ mod tests {
         for (rust, wanted) in cases {
             let new = rewrite(rust).expect("Rust").expect("still Rust");
             assert_eq!(new.text, wanted, "from {rust}");
+            let told = new
+                .findings
+                .iter()
+                .any(|(_, text)| text.contains("documentation tests"));
+            assert_eq!(told, rust.contains("doctest"), "from {rust}");
         }
     }
 
