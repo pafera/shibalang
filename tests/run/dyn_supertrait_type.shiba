@@ -1,0 +1,101 @@
+//! stdout:
+//! Some(600) Some(200)
+//! Some(700) Some(300) 1
+//! [3, 2, 1]
+//! Some(301) 2
+//! 300 300 300
+//! 300 300
+//! 1 -2
+//! 2
+// The associated type a `dyn` names may be a supertrait's: the literals behind it take it.
+use std::iter::{DoubleEndedIterator, ExactSizeIterator}
+use std::rc::Rc
+
+trait Source {
+    type Out
+    fn give(&self) -> Self::Out
+}
+
+trait Middle: Source {}
+
+trait Last: Middle {}
+
+struct Made<F>(F)
+
+impl<R, F> Source for Made<F> where F: Fn() -> R {
+    type Out = R
+    fn give(&self) -> R {
+        self.0()
+    }
+}
+
+impl<F> Middle for Made<F> where Made<F>: Source {}
+
+impl<F> Last for Made<F> where Made<F>: Middle {}
+
+// One of its own and one of the supertrait.
+trait Two: Source {
+    type Own
+    fn own(&self) -> Self::Own
+}
+
+struct Both
+
+impl Source for Both {
+    type Out = u8
+    fn give(&self) -> u8 {
+        1
+    }
+}
+
+impl Two for Both {
+    type Own = i16
+    fn own(&self) -> i16 {
+        -2
+    }
+}
+
+// The supertrait has an argument.
+trait Read<X> {
+    type Got
+    fn read(&self, from: X) -> Self::Got
+}
+
+trait ReadAll<Y>: Read<Vec<Y>> {}
+
+impl Read<Vec<u8>> for Both {
+    type Got = usize
+    fn read(&self, from: Vec<u8>) -> usize {
+        from.len()
+    }
+}
+
+impl ReadAll<u8> for Both {}
+
+fn from_end(items: &mut dyn DoubleEndedIterator<Item = u16>) -> Option<u16> {
+    items.next_back()
+}
+
+fn main() {
+    let mut mapped: Box<dyn DoubleEndedIterator<Item = u16>> = Box::new(
+        (1..4).map(fn(x) { x * 200 }),
+    )
+    println("{:?} {:?}", mapped.next_back(), mapped.next())
+    let mut sized: Box<dyn ExactSizeIterator<Item = u16>> = Box::new(vec![300, 301].into_iter())
+    println("{:?} {:?} {}", from_end(&mut vec![600, 700].into_iter()), sized.next(), sized.len())
+    let ranged: Box<dyn DoubleEndedIterator<Item = u8>> = Box::new(1..4)
+    println("{:?}", ranged.rev().collect::<Vec<_>>())
+    let counted: Rc<dyn ExactSizeIterator<Item = u16>> = Rc::new(vec![1, 2].into_iter())
+    println("{:?} {}", from_end(&mut (1..3).map(fn(x) { x + 299 })), counted.len())
+    let boxed: Box<dyn Last<Out = u16>> = Box::new(Made(fn() { 300 }))
+    let shared: Rc<dyn Last<Out = u16>> = Rc::new(Made(fn() { 300 }))
+    let viewed: &dyn Middle<Out = u16> = &Made(fn() { 300 })
+    println("{} {} {}", boxed.give(), shared.give(), viewed.give())
+    let up: Box<dyn Middle<Out = u16>> = boxed
+    let top: Box<dyn Source<Out = u16>> = Box::new(Made(fn() { 300 }))
+    println("{} {}", up.give(), top.give())
+    let both: Box<dyn Two<Out = u8, Own = i16>> = Box::new(Both)
+    println("{} {}", both.give(), both.own())
+    let reader: Box<dyn ReadAll<u8, Got = usize>> = Box::new(Both)
+    println("{}", reader.read(vec![1, 2]))
+}

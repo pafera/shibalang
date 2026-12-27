@@ -1,8 +1,8 @@
 //! Diagnostics, mismatches and coercions.
 
 use super::{
-    binders_differ, codes, idiom, object_violation, probe, Checker, DefId, DefKind, Diagnostic,
-    ExprKind, Fix, FnSig, Folder, HirExpr, ImplSource, LateBound, LocalId, Mutability,
+    binders_differ, codes, elaborate, idiom, object_violation, probe, Checker, DefId, DefKind,
+    Diagnostic, ExprKind, Fix, FnSig, Folder, HirExpr, ImplSource, LateBound, LocalId, Mutability,
     SelectionError, Shape, Span, Substs, TraitRef, Ty, TyKind, VarKind, Visitor, FN_REF_NOTE,
     OS_TEXT_NOTE, UNSAFE_FN_NOTE,
 };
@@ -850,31 +850,28 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> bool {
         // `dyn Iterator<Item = u32>`: the concrete type's `Item` must be
-        // `u32`, checked (and inferred) as a where-clause binding is.
+        // `u32`, checked (and inferred) as a where-clause binding is. That of a
+        // `dyn DoubleEndedIterator<Item = u32>` is its supertrait's.
         if !bindings.is_empty() {
-            for reference in bounds {
+            let of_concrete = |reference: &TraitRef| TraitRef {
+                self_ty: concrete,
+                ..reference.clone()
+            };
+            let all = elaborate(self.ctxt, bounds.iter().map(of_concrete).collect());
+            for reference in all.iter().filter(|one| one.self_ty == concrete) {
                 let pkg = self.ctxt.pkg();
                 let bound: Vec<Binding> = bindings
                     .iter()
                     .filter(|&&(assoc, _)| pkg.def(assoc).parent == Some(reference.trait_))
                     .map(|&(assoc, value)| Binding {
-                        bound: TraitRef {
-                            self_ty: concrete,
-                            ..reference.clone()
-                        },
+                        bound: reference.clone(),
                         assoc,
                         value,
                     })
                     .collect();
-                if bound.is_empty() {
-                    continue;
+                if !bound.is_empty() {
+                    (self.obligations).push((reference.clone(), span, bound, None));
                 }
-                let obligation = TraitRef {
-                    trait_: reference.trait_,
-                    self_ty: concrete,
-                    substs: reference.substs.clone(),
-                };
-                self.obligations.push((obligation, span, bound, None));
             }
             self.bind_new_associated();
         }
