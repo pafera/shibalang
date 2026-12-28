@@ -31,5 +31,7 @@ These descriptions are only in builds that export: where only tests do, only tes
 - The keys of a constant are sorted, as `serde_json` does it. The importer turns the feature
   `preserve_order` on where the project itself does so for `serde_json`; if only another crate
   does, turn it on in `shiba.toml`.
-- Types of one name that a single `macro_rules!` call makes can be in another order.
+- A type that a `macro_rules!` call makes has the column of its place in the expanded code, not
+  that of the call. An error about it names that column, and types of one name that such calls
+  make can be in another order, also when the calls are in different modules.
 - There are no channels, as `rs_tauri` has none, and no export to JSDoc.

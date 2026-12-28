@@ -7,6 +7,14 @@ use url::Url;
 
 type Days = [Option<NaiveDate>; 2];
 type Texts = Vec<String>;
+type Some<T = uuid::Uuid, U = T> = Vec<(T, Option<U>)>;
+type Plain<T = u8> = Vec<T>;
+
+#[derive(Type)]
+struct Held<T, U = Url> {
+    one: T,
+    other: U,
+}
 
 #[derive(Type)]
 struct Ways {
@@ -21,6 +29,10 @@ struct Ways {
     texts: Texts,
     out: <u8 as Tr>::Out,
     outs: Vec<<u8 as Tr>::Out>,
+    some: Some,
+    some_more: Some<u8>,
+    plain: Plain,
+    held: Held<i32>,
 }
 
 trait Tr {

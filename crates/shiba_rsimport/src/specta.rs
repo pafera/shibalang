@@ -342,6 +342,8 @@ type Name = (&'static str, &'static str);
 struct Derive {
     place: Span,
     condition: Option<String>,
+    /// Whether the file's own `use` lines tell of it.
+    near: bool,
 }
 
 /// The parts of a type that its impls repeat.
@@ -357,9 +359,15 @@ struct Heading {
 impl Specta<'_, '_> {
     /// Whether `path` in an attribute is `name` of `package`.
     fn is(&self, path: &syn::Path, package: &str, name: &str) -> bool {
-        let parts: Vec<String> = (path.segments.iter())
-            .map(|part| part.ident.to_string())
-            .collect();
+        match self.here.names(&parts(path), None) {
+            Names::Outside(found) => self.is_of(&found, package, name),
+            _ => self.is_near(path, package, name),
+        }
+    }
+
+    /// As `is`, by the file's own `use` lines, which is all that `deps.toml` goes by.
+    fn is_near(&self, path: &syn::Path, package: &str, name: &str) -> bool {
+        let parts = parts(path);
         let from = |head: &String| self.crates.package(head) == Some(package);
         match parts.as_slice() {
             [one] => self.uses.iter().any(|leaf| match leaf.path.as_slice() {
@@ -372,6 +380,33 @@ impl Specta<'_, '_> {
         }
     }
 
+    fn is_of(&self, found: &[String], package: &str, name: &str) -> bool {
+        let of = found.first().and_then(|head| self.package(head));
+        // `specta` alone, as an attribute, is the macro, not the crate.
+        let itself = found.len() == 1 && name == package;
+        of == Some(package) && (itself || found.last().is_some_and(|last| last == name))
+    }
+
+    /// The Cargo package of a crate's name here, or of one that another package of the project
+    /// gives on.
+    fn package(&self, head: &str) -> Option<&str> {
+        let own = self.crates.crates.get(head);
+        own.or_else(|| self.crates.outside.get(head))
+            .map(String::as_str)
+    }
+
+    /// A derive or an attribute that has the name of one of `specta`, and nothing tells whose it
+    /// is: it goes with the others.
+    fn unsure(&self, path: &syn::Path, name: &str) -> bool {
+        let last = path.segments.last();
+        last.is_some_and(|last| last.ident == name)
+            && (path.segments.len() == 1
+                || matches!(
+                    self.here.names(&parts(path), None),
+                    Names::Unknown | Names::Missing
+                ))
+    }
+
     /// The derive of `package`'s `name` among the attributes.
     fn derive(&self, attributes: &[Attribute], (package, name): Name) -> Option<Derive> {
         attributes.iter().find_map(|attribute| {
@@ -382,7 +417,11 @@ impl Specta<'_, '_> {
                 .find(|path| self.is(path, package, name))?;
             // `column!()` in a derive is where its path starts.
             let place = path.segments.first().map(Spanned::span)?;
-            Some(Derive { place, condition })
+            Some(Derive {
+                place,
+                condition,
+                near: self.is_near(&path, package, name),
+            })
         })
     }
 
@@ -547,14 +586,24 @@ impl Specta<'_, '_> {
         let event = self.derive(&item.attrs, EVENT).filter(|_| self.stands);
         let mut gone = Vec::new();
         gone.extend(event.as_ref().map(|_| EVENT));
-        gone.extend(
-            (found.as_ref()).and_then(|one| (described || one.condition.is_some()).then_some(TYPE)),
-        );
+        let own = |one: &Derive| described || one.condition.is_some() || !one.near;
+        gone.extend(found.as_ref().filter(|one| own(one)).map(|_| TYPE));
         self.strip(&item.attrs, &gone);
         if let Some(event) = event {
             self.event(item, &event);
         }
         let Some(derive) = found.filter(|_| described) else {
+            let all = item.attrs.iter().filter_map(|one| self.held(one));
+            let mut paths = all
+                .flat_map(|(_, list)| list)
+                .filter_map(|one| derived(&one));
+            if described && paths.any(|all| all.iter().any(|path| self.unsure(path, "Type"))) {
+                let text = format!(
+                    "`{}` has no TypeScript: whether its `Type` is that of `specta` is not known",
+                    item.ident
+                );
+                self.finding(item.ident.span(), text);
+            }
             return;
         };
         self.conditions(
@@ -764,15 +813,42 @@ impl Specta<'_, '_> {
 
     /// `#[specta::specta]`
     fn function(&mut self, item: &syn::ItemFn) {
-        let mark = (item.attrs.iter())
-            .find(|one| self.is(one.path(), CRATE, "specta"))
-            .cloned();
-        let Some(mark) = mark.filter(|_| !self.when.is_never()) else {
+        let mark = item.attrs.iter().find_map(|one| {
+            let (condition, list) = self.held(one)?;
+            let at = (list.iter()).position(|one| self.is(one.path(), CRATE, "specta"))?;
+            Some((one, condition, list, at))
+        });
+        let never = self.when.is_never();
+        let Some((mark, condition, list, at)) = mark else {
+            let all = item.attrs.iter().filter_map(|one| self.held(one));
+            let mut all = all.flat_map(|(_, list)| list);
+            if !never && all.any(|one| self.unsure(one.path(), "specta")) {
+                let text = format!(
+                    "`{}` has no TypeScript: whether its `#[specta]` is that of `specta` is not known",
+                    item.sig.ident
+                );
+                self.finding(item.sig.ident.span(), text);
+            }
             return;
         };
-        let whole = whole_line(self.text, range(&mark));
-        self.edits.replace(whole, "");
-        match self.signature(item) {
+        if never && condition.is_none() && self.is_near(mark.path(), CRATE, "specta") {
+            return;
+        }
+        if list.len() == 1 {
+            let whole = whole_line(self.text, range(mark));
+            self.edits.replace(whole, "");
+        } else {
+            // With the comma beside it.
+            let place = match list.get(at + 1) {
+                Some(next) => range(&list[at]).start..range(next).start,
+                None => range(&list[at - 1]).end..range(&list[at]).end,
+            };
+            self.edits.replace(place, "");
+        }
+        if never {
+            return;
+        }
+        match self.signature(item, condition.as_ref()) {
             Ok(text) => {
                 self.edits.after(range(item).end, text);
                 count(&mut self.out.counts, RULE, 1);
@@ -784,10 +860,10 @@ impl Specta<'_, '_> {
         }
     }
 
-    fn signature(&self, item: &syn::ItemFn) -> syn::Result<String> {
+    fn signature(&self, item: &syn::ItemFn, condition: Option<&String>) -> syn::Result<String> {
         let Options {
             docs, deprecated, ..
-        } = Options::of(&item.attrs, None)?;
+        } = Options::of(&item.attrs, condition.map(String::as_str))?;
         let head = &self.head;
         let name = item.sig.ident.unraw().to_string();
         let mut made = format!("{head}::datatype::Function::new({name:?})");
@@ -832,7 +908,7 @@ impl Specta<'_, '_> {
         let unused = if asks { "" } else { "_" };
         Ok(format!(
             "\n\n{}{vis}fn {}{params}({unused}types: &mut {head}::TypeCollection) -> {head}::datatype::Function{bounds} {{\n    {made}\n}}",
-            self.cfgs(&item.attrs, None),
+            self.cfgs(&item.attrs, condition),
             second(&name),
         ))
     }
@@ -903,11 +979,7 @@ impl Specta<'_, '_> {
     }
 
     fn known(&self, path: &[String]) -> Option<(&'static str, bool)> {
-        let head = path.first()?;
-        let own = self.crates.crates.get(head);
-        // Another package of the project may give it on.
-        let package = own.or_else(|| self.crates.outside.get(head))?;
-        other(package, path.last()?)
+        other(self.package(path.first()?)?, path.last()?)
     }
 
     /// An alias with a type in it that `specta` describes as another one, written out.
@@ -923,7 +995,7 @@ impl Specta<'_, '_> {
         &self,
         ty: &Type,
         at: Option<&Home>,
-        given: &BTreeMap<String, String>,
+        given: &BTreeMap<String, (String, bool)>,
         depth: usize,
     ) -> Option<(String, bool)> {
         if depth > 32 {
@@ -961,12 +1033,9 @@ impl Specta<'_, '_> {
             _ => return at.is_none().then(|| (plain(), false)),
         };
         let names = parts(&ty.path);
-        if let Some(text) = ty
-            .path
-            .get_ident()
-            .and_then(|one| given.get(&one.to_string()))
-        {
-            return Some((text.clone(), false));
+        let param = ty.path.get_ident().map(ToString::to_string);
+        if let Some(found) = param.and_then(|one| given.get(&one)) {
+            return Some(found.clone());
         }
         let last = ty.path.segments.last()?;
         let (mut arguments, mut types) = (Vec::new(), Vec::new());
@@ -986,12 +1055,6 @@ impl Specta<'_, '_> {
             }
             syn::PathArguments::Parenthesized(_) => return None,
         }
-        let (list, new) = join(&arguments);
-        let list = if arguments.is_empty() {
-            list
-        } else {
-            format!("<{list}>")
-        };
         // The path without the arguments.
         let path = || {
             let end = last.ident.to_string();
@@ -1006,25 +1069,47 @@ impl Specta<'_, '_> {
             None => Some(path()),
             Some(_) => far,
         };
-        let own = match self.here.names(&names, at) {
+        let found = self.here.names(&names, at);
+        // With the defaults of the parameters that have no argument.
+        let mut given = BTreeMap::new();
+        let mut whole = true;
+        if let Names::Own(key, params) | Names::Alias(key, params, _) = &found {
+            for (at, (name, default)) in params.iter().enumerate() {
+                let one = types.get(at).cloned().or_else(|| {
+                    let new = self.expand(default.as_ref()?, Some(&key.0), &given, depth + 1)?;
+                    // It is written out only where it has to be.
+                    if new.1 {
+                        arguments.push(new.clone());
+                    }
+                    Some(new)
+                });
+                match one {
+                    Some(one) => drop(given.insert(name.clone(), one)),
+                    None => whole = false,
+                }
+            }
+        }
+        let (list, new) = join(&arguments);
+        let list = if arguments.is_empty() {
+            list
+        } else {
+            format!("<{list}>")
+        };
+        let own = match found {
             Names::Outside(found) => match self.known(&found) {
                 Some((text, true)) => return Some((text.to_string(), true)),
                 Some((text, false)) => return Some((format!("{text}{list}"), true)),
                 None => written(Some(found.join("::"))),
             },
-            Names::Alias(key, params, of) => {
-                let given: BTreeMap<String, String> = (params.iter().cloned())
-                    .zip(types.iter().map(|(text, _)| text.clone()))
-                    .collect();
-                let whole = given.len() == params.len();
-                let of =
-                    (whole.then(|| self.expand(of, Some(&key.0), &given, depth + 1))).flatten();
+            Names::Alias(key, _, of) => {
+                let of = whole.then(|| self.expand(of, Some(&key.0), &given, depth + 1));
+                let of = of.flatten();
                 if let Some((text, true)) = of {
                     return Some((text, true));
                 }
                 written(self.here.way(&key))
             }
-            Names::Own(key) => written(self.here.way(&key)),
+            Names::Own(key, _) => written(self.here.way(&key)),
             Names::Missing => Some(path()),
             Names::Unknown => written(None),
         };
@@ -1033,7 +1118,31 @@ impl Specta<'_, '_> {
 
     /// `collect_commands!` and `collect_events!`
     fn lists(&mut self, file: &syn::File) {
-        for found in calls::of(self.text, file, self.crates, TAURI) {
+        const MACROS: [&str; 2] = ["collect_commands", "collect_events"];
+        let mut far = Vec::new();
+        if let Some(head) = head(self.crates, TAURI) {
+            let mut modules = Modules(Vec::new());
+            modules.visit_file(file);
+            for names in std::iter::once(&Vec::new()).chain(&modules.0) {
+                let mut kept = Vec::new();
+                for name in names {
+                    kept.push(self.here.enter(name));
+                }
+                far.extend(MACROS.iter().filter_map(|name| {
+                    let name = (*name).to_string();
+                    match self.here.names(std::slice::from_ref(&name), None) {
+                        Names::Outside(found) if self.is_of(&found, TAURI, &name) => {
+                            Some((name, head.to_string()))
+                        }
+                        _ => None,
+                    }
+                }));
+                for one in kept.into_iter().rev() {
+                    self.here.leave(one);
+                }
+            }
+        }
+        for found in calls::of_local(self.text, file, self.crates, TAURI, &MACROS, &far) {
             let Some(group) = &found.given else { continue };
             let place = found.start..group.span_close().byte_range().end;
             let inside = group.span_open().byte_range().end..group.span_close().byte_range().start;
@@ -1065,6 +1174,10 @@ impl Specta<'_, '_> {
                         ),
                     }
                 }
+                // For R28.
+                ("collect_commands", Ok(_)) => {
+                    format!("{}::collect_commands![{}]", found.head, &self.text[inside])
+                }
                 ("collect_events" | "collect_commands", Err(_)) => {
                     let text = format!("`{}!` takes only paths here", found.name);
                     self.finding(group.span_open(), text);
@@ -1090,6 +1203,21 @@ impl Specta<'_, '_> {
             second(&last.ident.unraw().to_string()),
             &self.text[place.end..whole.end],
         )
+    }
+}
+
+/// The paths of the `mod name { .. }`s of a file.
+struct Modules(Vec<Vec<syn::Ident>>);
+
+impl<'ast> Visit<'ast> for Modules {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let mut inner = Modules(Vec::new());
+        visit::visit_item_mod(&mut inner, item);
+        self.0.push(vec![item.ident.clone()]);
+        for mut path in inner.0 {
+            path.insert(0, item.ident.clone());
+            self.0.push(path);
+        }
     }
 }
 
@@ -1357,11 +1485,7 @@ impl Write<'_, '_, '_> {
                 ))
             }
         }
-        let mut ty = self.specta.written(ty);
-        if ty.starts_with('<') {
-            // `<<` is an operator.
-            ty.insert(0, ' ');
-        }
+        let ty = self.specta.written(ty);
         if given.is_empty() && !inline {
             return Ok(format!("{internal}::of::<{ty}>(types)"));
         }
@@ -2018,7 +2142,7 @@ mod tests {
             "#[derive(specta::Type)] struct A { a: <u8 as Tr>::Out }",
             always(),
         );
-        assert!(text.contains("of::< <u8 as Tr>::Out>(types)"), "{text}");
+        assert!(text.contains("of::<<u8 as Tr>::Out>(types)"), "{text}");
     }
 
     #[test]

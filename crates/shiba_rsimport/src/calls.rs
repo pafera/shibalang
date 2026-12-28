@@ -32,6 +32,19 @@ pub fn of_these(
     package: &str,
     macros: &[&str],
 ) -> Vec<Found> {
+    of_local(text, file, crates, package, macros, &[])
+}
+
+/// [`of_these`], where `far` are macros that come by a `use` of the project, and what the crate
+/// is called.
+pub fn of_local(
+    text: &str,
+    file: &syn::File,
+    crates: &Crate,
+    package: &str,
+    macros: &[&str],
+    far: &[(String, String)],
+) -> Vec<Found> {
     let Ok(tokens) = text.parse::<TokenStream>() else {
         return Vec::new();
     };
@@ -47,6 +60,9 @@ pub fn of_these(
         for name in macros.iter().filter(|name| !defines(file, name)) {
             (local.entry((*name).to_string())).or_insert((head.clone(), (*name).to_string()));
         }
+    }
+    for (name, head) in far.iter().filter(|(name, _)| !defines(file, name)) {
+        (local.entry(name.clone())).or_insert((head.clone(), name.clone()));
     }
     let mut calls = Calls {
         crates,

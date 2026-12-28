@@ -2,6 +2,7 @@
 //! `.txt` is the output of the Rust program beside it.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use crate::import::{findings, has, import, shibac, tree};
 
@@ -25,6 +26,14 @@ fn with<'a>(files: &'a BTreeMap<String, String>, part: &str) -> (&'a str, &'a st
     (path, text)
 }
 
+/// Where the project went without `shibac fix`, and as an import does it by itself.
+#[track_caller]
+fn places(dir: &tempfile::TempDir) -> [PathBuf; 2] {
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "whole", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    [dir.path().join("out"), dir.path().join("whole")]
+}
+
 #[track_caller]
 fn same(name: &str, crates: &str, files: &[(&str, &str)], wanted: &str) {
     let manifest = manifest(name, crates);
@@ -33,12 +42,14 @@ fn same(name: &str, crates: &str, files: &[(&str, &str)], wanted: &str) {
     let found = findings(&data);
     let wrong = |one: &String| one.contains("TypeScript") || one.contains("importer bug");
     assert!(!found.iter().any(wrong), "{found:#?}");
-    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
-    assert_eq!(code, 0, "{all}");
-    for (line, (got, wanted)) in all.lines().zip(wanted.lines()).enumerate() {
-        assert_eq!(got, wanted, "line {}", line + 1);
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        assert_eq!(code, 0, "{all}");
+        for (line, (got, wanted)) in all.lines().zip(wanted.lines()).enumerate() {
+            assert_eq!(got, wanted, "line {}", line + 1);
+        }
+        assert!(all.starts_with(wanted), "{all}");
     }
-    assert!(all.starts_with(wanted), "{all}");
 }
 
 #[test]
@@ -95,7 +106,7 @@ fn types_of_other_crates_are_known_by_any_way() {
     );
     same(
         "far",
-        "base = { path = \"base\" }\nchrono = \"0.4\"\nurl = \"2\"\n\
+        "base = { path = \"base\" }\nchrono = \"0.4\"\nurl = \"2\"\nuuid = \"1\"\n\
          specta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"url\"] }\n\
          specta-typescript = \"0.0.9\"\n",
         &[
@@ -110,6 +121,73 @@ fn types_of_other_crates_are_known_by_any_way() {
             ),
         ],
         include_str!("import_fixtures/specta/far.txt"),
+    );
+}
+
+const GLOBS: [(&str, &str); 3] = [
+    (
+        "rs/src/main.rs",
+        include_str!("import_fixtures/specta/globs.rs"),
+    ),
+    (
+        "rs/src/commands.rs",
+        include_str!("import_fixtures/specta/commands.rs"),
+    ),
+    (
+        "rs/src/prelude.rs",
+        include_str!("import_fixtures/specta/prelude.rs"),
+    ),
+];
+
+#[test]
+fn names_that_come_by_a_glob_or_a_module_are_known() {
+    let wanted = include_str!("import_fixtures/specta/globs.txt");
+    same("app", TAURI, &GLOBS, wanted);
+}
+
+#[test]
+fn such_names_go_without_an_export() {
+    let main = GLOBS[0].1;
+    let start = main.find("    let ts = ").expect("the export");
+    let main = format!(
+        "{}    let _ = builder().invoke_handler();\n    println!(\"ran\");\n}}\n",
+        &main[..start]
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        ("rs/src/main.rs", &main),
+        GLOBS[1],
+        GLOBS[2],
+    ]);
+    let (_, files) = import(&dir);
+    for (path, text) in files.iter().filter(|(path, _)| path.contains("src/")) {
+        assert!(!text.contains("impl specta::Type"), "{path}: {text}");
+    }
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        assert!(code == 0 && all.starts_with("ran\n"), "{all}");
+    }
+}
+
+/// A derive that is dropped without a description is in the report.
+#[test]
+fn a_derive_that_nothing_explains_is_told() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        (
+            "rs/src/main.rs",
+            "mod a;\nfn main() {\n    let ts = specta_typescript::Typescript::default();\n    \
+             println!(\"{}\", specta_typescript::export::<a::A>(&ts).is_ok());\n}\n",
+        ),
+        (
+            "rs/src/a.rs",
+            "mod b { pub use specta::Type; }\nuse far::gone::*;\n#[derive(Type)]\npub struct A(i32);\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    has(
+        &findings(&data),
+        "`A` has no TypeScript: whether its `Type` is that of `specta` is not known",
     );
 }
 
@@ -136,12 +214,13 @@ fn a_condition_that_asks_for_debug_is_copied() {
         text.contains(&format!("{cfg}\nimpl specta::Type for Own")),
         "{text}"
     );
-    let place = dir.path().join("out");
-    let (code, _, all) = shibac(&place, &["run"]);
-    let wanted = "export type Own = boolean\ntrue\n";
-    assert!(code == 0 && all.starts_with(wanted), "{all}");
-    let (code, _, all) = shibac(&place, &["run", "--release"]);
-    assert!(code == 0 && all.starts_with("true\n"), "{all}");
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        let wanted = "export type Own = boolean\ntrue\n";
+        assert!(code == 0 && all.starts_with(wanted), "{all}");
+        let (code, _, all) = shibac(&place, &["run", "--release"]);
+        assert!(code == 0 && all.starts_with("true\n"), "{all}");
+    }
 }
 
 /// Where the project has `serde_json` do so.
@@ -162,9 +241,11 @@ fn a_constant_keeps_its_order_when_asked() {
         ),
     ]);
     import(&dir);
-    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
-    let wanted = "size = {\"width\":0.5,\"height\":6} as const;";
-    assert!(code == 0 && all.contains(wanted), "{all}");
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        let wanted = "size = {\"width\":0.5,\"height\":6} as const;";
+        assert!(code == 0 && all.contains(wanted), "{all}");
+    }
 }
 
 /// The program's own types are described only in its tests; those of a library that it uses
@@ -213,12 +294,14 @@ fn what_only_tests_export_is_only_in_tests() {
     let (_, near) = with(&files, "struct Near");
     assert!(near.contains("impl specta::Type for Near"), "{near}");
     assert!(!near.contains("cfg"), "{near}");
-    let place = path.strip_suffix("src/main.shiba").expect("the program");
-    let place = dir.path().join("out").join(place);
-    let (code, _, all) = shibac(&place, &["test"]);
-    assert!(code == 0 && all.contains("1 passed"), "{all}\n{text}");
-    let (code, _, all) = shibac(&place, &["run"]);
-    assert!(code == 0 && all.starts_with("ran\n"), "{all}");
+    let inner = path.strip_suffix("src/main.shiba").expect("the program");
+    for place in places(&dir) {
+        let place = place.join(inner);
+        let (code, _, all) = shibac(&place, &["test"]);
+        assert!(code == 0 && all.contains("1 passed"), "{all}\n{text}");
+        let (code, _, all) = shibac(&place, &["run"]);
+        assert!(code == 0 && all.starts_with("ran\n"), "{all}");
+    }
 }
 
 /// Nothing describes the types of a program that exports nothing.
@@ -242,8 +325,10 @@ fn without_an_export_the_derives_go() {
     for gone in ["specta::Type", "__specta", "typ::"] {
         assert!(!text.contains(gone), "{gone} in {text}");
     }
-    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
-    assert!(code == 0 && all.starts_with("own\n"), "{all}\n{text}");
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        assert!(code == 0 && all.starts_with("own\n"), "{all}\n{text}");
+    }
 }
 
 /// What is not known is told, and the export does not compile.
