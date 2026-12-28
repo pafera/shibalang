@@ -341,7 +341,9 @@ pub fn run_within(
             break None;
         }
         if let Some(limit) = memory {
-            over_memory = memory_of(child.id()).filter(|&held| held > limit);
+            // macOS may give a small negative number while a process ends.
+            over_memory =
+                memory_of(child.id()).filter(|&held| held > limit && i64::try_from(held).is_ok());
             if over_memory.is_some() {
                 break None;
             }
