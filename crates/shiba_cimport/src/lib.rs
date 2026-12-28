@@ -276,7 +276,7 @@ struct Function {
     /// The C++ name including its namespace, which the shim calls.
     qualified: String,
     result: CXType,
-    params: Vec<CXType>,
+    params: Vec<Param>,
     variadic: bool,
     /// Whether a C++ method is `const`, so its shiba receiver is `&self`
     /// rather than `&mut self`.
@@ -302,6 +302,17 @@ struct Class {
     constructors: Vec<Function>,
     /// The public methods.
     methods: Vec<Function>,
+}
+
+/// One parameter of a function.
+#[derive(Clone, Copy)]
+struct Param {
+    /// The type in the header, which a shim repeats.
+    written: CXType,
+    /// The type that is passed: a pointer for an array or a function.
+    ty: CXType,
+    /// It is of a method, whose class may have the names in `written`.
+    member: bool,
 }
 
 /// One C enum to bind.
@@ -347,6 +358,11 @@ struct Generator<'a> {
     seen: HashSet<String>,
     /// The shiba name of each record, by its clang USR.
     record_names: HashMap<String, String>,
+    /// The place in `records` of each struct, by its clang USR.
+    record_at: HashMap<String, usize>,
+    /// Why the fields of a record are left out, by its clang USR. A pointer to one is good;
+    /// what holds one by value is left out as well.
+    left_out: HashMap<String, String>,
     /// The shiba name of each enum, by its clang USR.
     enum_names: HashMap<String, String>,
     /// The shiba name of each typedef, by its C name.
@@ -370,6 +386,8 @@ impl<'a> Generator<'a> {
             shims: String::new(),
             seen: HashSet::new(),
             record_names: HashMap::new(),
+            record_at: HashMap::new(),
+            left_out: HashMap::new(),
             enum_names: HashMap::new(),
             typedef_names: HashMap::new(),
         }
@@ -380,8 +398,11 @@ impl<'a> Generator<'a> {
         self.assign_names()?;
         let source = self.emit()?;
         if self.lang == Lang::Cpp && !self.shims.is_empty() {
-            let include = format!("#include \"{}\"\n", self.unit.header);
-            self.shims.insert_str(0, &include);
+            let mut head = format!("#include \"{}\"\n", self.unit.header);
+            if self.shims.contains("::shiba_cpp_") {
+                head.push_str(CPP_HELPERS);
+            }
+            self.shims.insert_str(0, &head);
         }
         Ok(Generated {
             source,
@@ -449,9 +470,29 @@ impl<'a> Generator<'a> {
     fn function_of(&self, cursor: CXCursor, namespace: &str) -> Function {
         let mut params = Vec::new();
         let count = cx::num_arguments(cursor);
+        let function = cx::canonical_type(cx::cursor_type(cursor));
+        let member = matches!(
+            cx::cursor_kind(cursor),
+            CXCursor_Constructor | CXCursor_CXXMethod
+        );
         for at in 0..count.max(0) {
-            let arg = cx::argument(cursor, at as c_uint);
-            params.push(cx::cursor_type(arg));
+            let written = cx::cursor_type(cx::argument(cursor, at as c_uint));
+            // `int p[4]` and `int f(int)` are pointers. libclang gives them as written, but for
+            // the canonical type of the function.
+            let ty = match cx::canonical_type(written).kind {
+                CXType_ConstantArray
+                | CXType_IncompleteArray
+                | CXType_VariableArray
+                | CXType_DependentSizedArray
+                | CXType_FunctionProto
+                | CXType_FunctionNoProto => cx::arg_type(function, at as c_uint),
+                _ => written,
+            };
+            params.push(Param {
+                written,
+                ty,
+                member,
+            });
         }
         let name = cx::cursor_name(cursor);
         Function {
@@ -504,11 +545,22 @@ impl<'a> Generator<'a> {
         });
     }
 
+    /// One record for each struct, however often the header declares it.
     fn read_record(&mut self, cursor: CXCursor) {
+        let complete = cx::is_definition(cursor);
+        let usr = cx::cursor_usr(cursor);
+        if let Some(at) = self.record_at.get(&usr) {
+            if complete {
+                self.records[*at].cursor = cursor;
+                self.records[*at].complete = true;
+            }
+            return;
+        }
+        self.record_at.insert(usr, self.records.len());
         self.records.push(Record {
             c_name: cx::cursor_name(cursor),
             cursor,
-            complete: cx::is_definition(cursor),
+            complete,
             alias: None,
         });
     }
@@ -662,6 +714,7 @@ impl<'a> Generator<'a> {
         // The declarations are written first: a skip is discovered while
         // emitting, and the header comment lists them.
         let mut body = String::new();
+        self.leave_out_records();
         for at in 0..self.records.len() {
             self.emit_record(at, &mut body);
         }
@@ -701,13 +754,51 @@ impl<'a> Generator<'a> {
         Ok(out)
     }
 
+    /// Find the records that shiba cannot hold, and those that need one of them.
+    fn leave_out_records(&mut self) {
+        let mut order: Vec<usize> = (0..self.records.len()).collect();
+        loop {
+            let before = self.left_out.len();
+            for &at in &order {
+                let usr = record_usr(&self.records[at]);
+                if self.records[at].complete && !self.left_out.contains_key(&usr) {
+                    if let Err(why) = self.record_fields(at) {
+                        self.left_out.insert(usr, why);
+                    }
+                }
+            }
+            if self.left_out.len() == before {
+                return;
+            }
+            // A chain of structs is mostly in one direction or the other.
+            order.reverse();
+        }
+    }
+
+    /// The fields of a record as shiba writes them, or why it cannot.
+    fn record_fields(&mut self, at: usize) -> Result<Vec<String>, String> {
+        let mut fields = Vec::new();
+        for child in cx::children(self.records[at].cursor) {
+            if cx::cursor_kind(child) != CXCursor_FieldDecl {
+                continue;
+            }
+            if cx::is_bit_field(child) {
+                return Err("a bitfield has no shiba layout".to_string());
+            }
+            let name = cx::cursor_name(child);
+            let Ok(ty) = self.type_name(cx::cursor_type(child)) else {
+                return Err(format!("the field `{name}` has a type shiba cannot hold"));
+            };
+            let name = self.renamer.name(&name, Kind::Field)?;
+            fields.push(format!("    pub {name}: {ty}"));
+        }
+        Ok(fields)
+    }
+
     fn emit_record(&mut self, at: usize, out: &mut String) {
         let c_name = self.records[at].c_name.clone();
-        let Some(name) = self
-            .record_names
-            .get(&record_usr(&self.records[at]))
-            .cloned()
-        else {
+        let usr = record_usr(&self.records[at]);
+        let Some(name) = self.record_names.get(&usr).cloned() else {
             return;
         };
         if !self.records[at].complete {
@@ -716,36 +807,16 @@ impl<'a> Generator<'a> {
             ));
             return;
         }
-        let cursor = self.records[at].cursor;
-        let mut fields = Vec::new();
-        for child in cx::children(cursor) {
-            if cx::cursor_kind(child) != CXCursor_FieldDecl {
-                continue;
-            }
-            if cx::is_bit_field(child) {
-                self.skip(c_name, "a bitfield has no shiba layout");
-                return;
-            }
-            let ty = cx::cursor_type(child);
-            let Ok(field_ty) = self.type_name(ty) else {
-                self.skip(
-                    c_name,
-                    &format!(
-                        "the field `{}` has a type shiba cannot hold",
-                        cx::cursor_name(child)
-                    ),
-                );
-                return;
-            };
-            let field_name = match self.renamer.name(&cx::cursor_name(child), Kind::Field) {
-                Ok(field_name) => field_name,
-                Err(why) => {
-                    self.skip(c_name, &why);
-                    return;
-                }
-            };
-            fields.push(format!("    pub {field_name}: {field_ty}"));
+        if let Some(why) = self.left_out.get(&usr).cloned() {
+            out.push_str(&format!(
+                "/// `{c_name}` has fields that shiba cannot hold.\npub struct {name}\n\n"
+            ));
+            self.skip(c_name, &why);
+            return;
         }
+        let Ok(fields) = self.record_fields(at) else {
+            return;
+        };
         if fields.is_empty() {
             out.push_str(&format!(
                 "/// `{c_name}` has no fields.\npub struct {name}\n\n"
@@ -802,7 +873,8 @@ impl<'a> Generator<'a> {
             }
         }
         let underlying = self.typedefs[at].underlying;
-        let Ok(ty) = self.type_name(underlying) else {
+        let opaque = self.opaque_record(underlying);
+        let Some(ty) = opaque.or_else(|| self.type_name(underlying).ok()) else {
             self.skip(c_name, "its type has no shiba form");
             return;
         };
@@ -835,15 +907,13 @@ impl<'a> Generator<'a> {
             return;
         }
         let result_type = self.functions[at].result;
-        let params_types = self.functions[at].params.clone();
+        let params_types: Vec<CXType> = (self.functions[at].params.iter())
+            .map(|param| param.ty)
+            .collect();
         if self.functions[at].variadic {
             self.skip(c_name, "a variadic function cannot be called from shiba");
             return;
         }
-        let Ok(result) = self.type_name(result_type) else {
-            self.skip(c_name, "its result type has no shiba form");
-            return;
-        };
         if self.by_value_record(result_type) {
             self.skip(
                 c_name,
@@ -851,12 +921,12 @@ impl<'a> Generator<'a> {
             );
             return;
         }
+        let Ok(result) = self.type_name(result_type) else {
+            self.skip(c_name, "its result type has no shiba form");
+            return;
+        };
         let mut params = Vec::new();
         for (index, ty) in params_types.iter().enumerate() {
-            let Ok(ty) = self.type_name(*ty) else {
-                self.skip(c_name, "a parameter's type has no shiba form");
-                return;
-            };
             if self.by_value_record(params_types[index]) {
                 self.skip(
                     c_name,
@@ -864,6 +934,10 @@ impl<'a> Generator<'a> {
                 );
                 return;
             }
+            let Ok(ty) = self.type_name(*ty) else {
+                self.skip(c_name, "a parameter's type has no shiba form");
+                return;
+            };
             params.push(format!("arg{index}: {ty}"));
         }
         let name = match self.renamer.name(&c_name, Kind::Fn) {
@@ -930,8 +1004,8 @@ impl<'a> Generator<'a> {
         // The shim's own signature needs the C++ spelling of each parameter.
         let mut ctor_cpp_decl = String::new();
         if let Some(function) = &constructor {
-            for (index, ty) in function.params.iter().enumerate() {
-                let spelling = cx::type_spelling(*ty);
+            for (index, param) in function.params.iter().enumerate() {
+                let spelling = cpp_param(param);
                 ctor_cpp_decl.push_str(&format!(", {spelling} arg{index}"));
             }
         }
@@ -1004,12 +1078,11 @@ impl<'a> Generator<'a> {
             ctor_cpp_decl.trim_start_matches(", ")
         ));
         for (shim, function) in bound {
-            let result = cx::type_spelling(function.result);
+            let result = cpp_type(function.result);
             let mut decl = String::new();
             let mut args = String::new();
-            for (at, ty) in function.params.iter().enumerate() {
-                let spelling = cx::type_spelling(*ty);
-                decl.push_str(&format!(", {spelling} arg{at}"));
+            for (at, param) in function.params.iter().enumerate() {
+                decl.push_str(&format!(", {} arg{at}", cpp_param(param)));
                 args.push_str(&format!(", arg{at}"));
             }
             let call = format!(
@@ -1041,11 +1114,12 @@ impl<'a> Generator<'a> {
     /// The shiba parameters of `function`, or `None` when one has no form.
     fn shiba_params(&self, function: &Function) -> Option<Vec<(String, String)>> {
         let mut params = Vec::new();
-        for (index, ty) in function.params.iter().enumerate() {
+        for (index, Param { ty, .. }) in function.params.iter().enumerate() {
             if self.by_value_record(*ty) {
                 return None;
             }
             let name = self.type_name(*ty).ok()?;
+            cpp_adjusted(&function.params[index])?;
             params.push((format!("arg{index}"), name));
         }
         Some(params)
@@ -1062,12 +1136,11 @@ impl<'a> Generator<'a> {
     /// The C++ shim that gives `functions[at]` a C symbol.
     fn shim_source(&self, at: usize, shim: &str) -> String {
         let function = &self.functions[at];
-        let result = cx::type_spelling(function.result);
+        let result = cpp_type(function.result);
         let mut params = Vec::new();
         let mut args = Vec::new();
-        for (index, ty) in function.params.iter().enumerate() {
-            let spelling = cx::type_spelling(*ty);
-            params.push(format!("{spelling} arg{index}"));
+        for (index, param) in function.params.iter().enumerate() {
+            params.push(format!("{} arg{index}", cpp_param(param)));
             args.push(format!("arg{index}"));
         }
         let call = format!("{}({})", function.qualified, args.join(", "));
@@ -1107,6 +1180,17 @@ impl<'a> Generator<'a> {
         cx::canonical_type(ty).kind == CXType_Record
     }
 
+    /// The name of the struct `ty` whose fields are left out.
+    fn opaque_record(&self, ty: CXType) -> Option<String> {
+        let canonical = cx::canonical_type(ty);
+        if canonical.kind != CXType_Record {
+            return None;
+        }
+        let usr = cx::cursor_usr(cx::type_declaration(canonical));
+        self.left_out.get(&usr)?;
+        self.record_names.get(&usr).cloned()
+    }
+
     fn type_name(&self, ty: CXType) -> Result<String, String> {
         let canonical = cx::canonical_type(ty);
         let kind = canonical.kind;
@@ -1141,11 +1225,13 @@ impl<'a> Generator<'a> {
                     return self.type_name(pointee);
                 }
                 let shared = cx::is_const_qualified(pointee);
+                let opaque = self.opaque_record(pointee);
                 // SPEC §8.1: `const char *` is `*const u8`, and `void *` too.
                 let inner = match inner_kind {
                     CXType_Void | CXType_Char_S | CXType_Char_U | CXType_SChar | CXType_UChar => {
                         "u8".to_string()
                     }
+                    _ if opaque.is_some() => opaque.unwrap_or_default(),
                     _ => self.type_name(pointee)?,
                 };
                 Ok(format!("*{} {inner}", if shared { "const" } else { "mut" }))
@@ -1153,6 +1239,9 @@ impl<'a> Generator<'a> {
             CXType_Record | CXType_Enum => {
                 let decl = cx::type_declaration(canonical);
                 let usr = cx::cursor_usr(decl);
+                if let Some(why) = self.left_out.get(&usr) {
+                    return Err(why.clone());
+                }
                 let names = if kind == CXType_Record {
                     &self.record_names
                 } else {
@@ -1189,6 +1278,115 @@ impl<'a> Generator<'a> {
             )),
         }
     }
+}
+
+/// Names a type whose spelling goes around a name, `int (*)[2]`, and the element of an array.
+const CPP_HELPERS: &str = "\
+template <class T> struct shiba_cpp_type { typedef T type; };
+template <class T> struct shiba_cpp_element;
+template <class T> struct shiba_cpp_element<T[]> { typedef T type; };
+template <class T, __SIZE_TYPE__ N> struct shiba_cpp_element<T[N]> { typedef T type; };
+";
+
+/// `ty` as a shim writes it before a name. The space keeps `<::` from being a digraph.
+fn cpp_type(ty: CXType) -> String {
+    let spelling = cx::type_spelling(ty);
+    if spelling.contains("(*") {
+        format!("::shiba_cpp_type< {spelling} >::type")
+    } else {
+        spelling
+    }
+}
+
+/// The type of `param` in a shim, before its name.
+fn cpp_param(param: &Param) -> String {
+    cpp_adjusted(param).unwrap_or_else(|| cpp_type(param.written))
+}
+
+/// [`cpp_param`] of an array or a function; the type as written of any other. `None` in a
+/// method for a type that has no name outside of its class.
+fn cpp_adjusted(param: &Param) -> Option<String> {
+    let spelling = cx::type_spelling(param.written);
+    let helper = match cx::canonical_type(param.written).kind {
+        CXType_ConstantArray | CXType_IncompleteArray => "element",
+        CXType_FunctionProto => "type",
+        _ => return Some(cpp_type(param.written)),
+    };
+    let written = (!param.member).then(|| format!("::shiba_cpp_{helper}< {spelling} >::type *"));
+    cpp_name(param.ty).or(written)
+}
+
+/// `ty` in full, as it is known in every scope, or `None` for a type with more to it than
+/// names, pointers, arrays and plain functions.
+fn cpp_name(ty: CXType) -> Option<String> {
+    let mut ty = cx::canonical_type(ty);
+    let (mut constant, mut volatile) = (false, false);
+    let mut sizes = String::new();
+    // clang says `const` of an array, not of its element.
+    loop {
+        constant |= cx::is_const_qualified(ty);
+        volatile |= cx::is_volatile_qualified(ty);
+        if ty.kind != CXType_ConstantArray {
+            break;
+        }
+        sizes.push_str(&format!("[{}]", cx::array_size(ty)));
+        ty = cx::array_element(ty);
+    }
+    let spelling = cx::type_spelling(ty);
+    let name = match ty.kind {
+        CXType_Void..=CXType_LongDouble => {
+            let plain = spelling.trim_start_matches("const ");
+            plain.trim_start_matches("volatile ").to_string()
+        }
+        CXType_Record | CXType_Enum => {
+            let decl = cx::type_declaration(ty);
+            let name = cx::type_spelling(cx::cursor_type(decl));
+            let name = name.replace("(anonymous namespace)::", "");
+            if name.contains('(') {
+                return None;
+            }
+            // With its tag, no function or variable of the same name hides it. A type that only
+            // a typedef names has none, which its USR tells: `@SA@`.
+            let usr = cx::cursor_usr(decl);
+            let untagged = ["@SA@", "@EA@", "@UA@"]
+                .iter()
+                .any(|mark| usr.contains(mark));
+            let tag = match cx::cursor_kind(decl) {
+                _ if untagged => "",
+                CXCursor_EnumDecl => "enum ",
+                CXCursor_UnionDecl => "union ",
+                CXCursor_ClassDecl => "class ",
+                _ => "struct ",
+            };
+            format!("{tag}::{name}")
+        }
+        CXType_Pointer if !spelling.ends_with("restrict") => {
+            format!("{} *", cpp_name(cx::pointee_type(ty))?)
+        }
+        CXType_FunctionProto
+            if !["...", "noexcept", "__attribute__"]
+                .iter()
+                .any(|more| spelling.contains(more)) =>
+        {
+            let params: Option<Vec<String>> = (0..cx::num_arg_types(ty).max(0))
+                .map(|at| cpp_name(cx::arg_type(ty, at as c_uint)))
+                .collect();
+            let result = cpp_name(cx::result_type(ty))?;
+            format!(
+                "::shiba_cpp_type< {result} ({}) >::type",
+                params?.join(", ")
+            )
+        }
+        _ => return None,
+    };
+    // After the name, where they also fit a pointer.
+    let constant = if constant { " const" } else { "" };
+    let volatile = if volatile { " volatile" } else { "" };
+    let name = format!("{name}{constant}{volatile}");
+    if sizes.is_empty() {
+        return Some(name);
+    }
+    Some(format!("::shiba_cpp_type< {name}{sizes} >::type"))
 }
 
 fn record_usr(record: &Record) -> String {
