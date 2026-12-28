@@ -9,7 +9,11 @@ fit. rustc says which programs are valid. What both accept is run, and the
 output compared.
 
   python3 scripts/traitgen.py --shibac target/release/shibac [--seeds 0-199]
-      [--seconds 60] [--jobs 4] [--work /tmp/traitgen] [--no-shrink]
+      [--seconds 60] [--jobs 4] [--work DIR] [--no-shrink]
+      [--only FAMILY] [--show]
+
+A seed gives the same program everywhere. Where both refuse one with a slip, the
+program without it is compared too: a fault there would hide what the slip does.
 
 Prints each difference with the smallest program that still has it, those that
 shibac accepts and rustc refuses first; exits 1 on any. `KNOWN` has the
@@ -23,10 +27,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
-# (what rustc says, what shibac says, text the program has, why). A pattern for
-# each; the empty one fits all.
+# (what rustc says, what shibac says in each of its errors, text the program has,
+# why). A pattern for each; the empty one fits all.
 KNOWN = [
     ("^ok", "explicit lifetime required in the type of|the lifetime of `[xy]` must outlive", r"[xy]: \S*<u8 as Of<", "a fault: a parameter `<T as Tr<'x>>::Name` loses `'x` in the body"),
 ]
@@ -60,13 +65,17 @@ class Gen:
     # The one family to make, or all.
     only = None
 
-    def __init__(self, seed):
+    def __init__(self, seed, slips=True):
         self.build(seed, 0)
+        self.slips = False
+        if not slips:
+            return
         # The same program with one slip, more often in the functions and calls.
         r = random.Random(f"slip {seed}")
         if r.randrange(3):
             first = 1 if r.randrange(5) == 0 else self.before + 1
             self.build(seed, r.randint(min(first, self.choices), self.choices))
+            self.slips = True
 
     def build(self, seed, slip_at):
         self.r = random.Random(seed)
@@ -176,7 +185,7 @@ class Gen:
         self.items.append("trait Mix<Rhs = Self> {\n    type Sum;\n    fn mix(self, other: Rhs) -> Self::Sum;\n}")
         self.mix = []
         for ty in self.chosen(self.types, 3):
-            for rhs in {ty, r.choice(self.types)}:
+            for rhs in dict.fromkeys([ty, r.choice(self.types)]):
                 out = r.choice([ty, "bool", "String"])
                 gives = "self" if out == ty else self.value(out)
                 arg = "" if rhs == ty and r.randrange(2) else f"<{rhs}>"
@@ -380,7 +389,8 @@ class Gen:
             # A reference in and out: the closure must hold for every lifetime. With one in `T`,
             # rustc asks less of a borrow that the closure gives instead of `x`.
             ty = self.r.choice([one for one in self.types if "&" not in one])
-            self.items.append(f"fn {f}<T, F>(x: &T, f: F) -> &T where F: {self.r.choice(['', 'for<\'x> '])}Fn(&T) -> &T {{\n    f(x)\n}}".replace("for<'x> Fn(&T) -> &T", "for<'x> Fn(&'x T) -> &'x T"))
+            call = self.r.choice(["Fn(&T) -> &T", "for<'x> Fn(&'x T) -> &'x T"])
+            self.items.append(f"fn {f}<T, F>(x: &T, f: F) -> &T where F: {call} {{\n    f(x)\n}}")
             self.main.append(f"let {v} = {self.value(ty)};")
             other = self.name("v")
             self.main.append(f"let {other} = {self.value(ty)};")
@@ -575,7 +585,8 @@ class Gen:
             self.items.append(f"fn {f}<T: Src>(t: T) -> impl Fn() -> T::Part {{\n    move || t.part()\n}}")
             get = f"{f}({make})()"
         elif kind == 3:
-            self.items.append(f"fn {f}<'a, T>(t: T) -> Box<dyn Src<Part = T::Part> + 'a> where T: Src{' + \'a' if not self.slip() else ''} {{\n    Box::new(t)\n}}")
+            lives = " + 'a" if not self.slip() else ""
+            self.items.append(f"fn {f}<'a, T>(t: T) -> Box<dyn Src<Part = T::Part> + 'a> where T: Src{lives} {{\n    Box::new(t)\n}}")
             get = f"{f}({make}).part()"
         elif kind == 4:
             self.items.append(f"fn {f}<'a, T>(x: &'a T) -> impl Fn() -> &'a T {{\n    {'move ' if not self.slip() else ''}|| x\n}}")
@@ -670,31 +681,48 @@ def package(directory, source):
             out.write(text)
 
 
+def pinned():
+    """The repository's rustc, as the programs are elsewhere."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code, out, err = run(["rustc", "--print", "sysroot"], root)
+    if code != 0:
+        sys.exit(f"traitgen: no rustc: {err}")
+    return os.path.join(out.strip(), "bin", "rustc")
+
+
 class Compare:
     def __init__(self, shibac, work):
         self.shibac = shibac
+        self.rustc = pinned()
+        # The `KNOWN` that were seen.
+        self.met = set()
         self.work = work
 
     def verdicts(self, source, name):
-        """What each compiler says: `ok`, or its first error."""
+        """What each compiler says: `ok`, or its errors."""
         d = os.path.join(self.work, name)
         package(d, source)
-        code, _, err = run(["rustc", "--edition", "2024", "--cap-lints", "allow", "--emit", "metadata", "-o", "main.rmeta", "src/main.rs"], d)
-        rust = "ok" if code == 0 else first(err, code)
+        code, _, err = run([self.rustc, "--edition", "2024", "--cap-lints", "allow", "--emit", "metadata", "-o", "main.rmeta", "src/main.rs"], d)
+        rust = "ok" if code == 0 else errors(err, code, r"error(\[|:)")
         code, out, err = run([self.shibac, "check", "--diag", "human"], d)
-        shiba = "ok" if code == 0 else first(err + out, code)
+        shiba = "ok" if code == 0 else errors(err + out, code, r"error\[")
         return rust, shiba
 
     def differs(self, source, name):
-        """`unsound`, `refused` or `crash` with both verdicts, or None."""
+        """`unsound`, `refused` or `crash` (of either) with both verdicts, `known` for one
+        of `KNOWN`, or None."""
         rust, shiba = self.verdicts(source, name)
-        if shiba.startswith("crash"):
+        return self.kind(source, rust, shiba)
+
+    def kind(self, source, rust, shiba):
+        if rust.startswith("crash") or shiba.startswith("crash"):
             return "crash", rust, shiba
         if (rust == "ok") == (shiba == "ok"):
             return None
         kind = "unsound" if shiba == "ok" else "refused"
-        for says, other, text, _ in KNOWN:
-            if re.search(says, rust) and re.search(other, shiba) and re.search(text, source):
+        for says, other, text, why in KNOWN:
+            if re.search(says, rust) and all(re.search(other, one) for one in shiba.split("\n")) and re.search(text, source):
+                self.met.add(why)
                 return "known", rust, shiba
         return kind, rust, shiba
 
@@ -712,12 +740,15 @@ class Compare:
         return parts
 
 
-def first(text, code):
-    if code not in (1, 101) or "panicked at" in text or "internal" in text.lower():
-        line = next((line for line in text.splitlines() if "panicked" in line or "internal" in line.lower()), "")
-        return f"crash {code} {line}"
+def errors(text, code, start):
+    """The errors in `text`, a line for each. Without one that begins as an error of the
+    program does, the compiler has failed otherwise."""
     lines = text.splitlines()
-    return next((line.strip() for line in lines if re.match(r"\s*error\[", line)), (lines or ["?"])[0])
+    odd = next((line for line in lines if "panicked at" in line or "internal compiler error" in line.lower()), None)
+    found = [line.strip() for line in lines if re.match(r"\s*" + start, line) and "aborting due to" not in line]
+    if code != 1 or odd or not found:
+        return f"crash {code} {odd or (lines or ['no output'])[0]}"
+    return "\n".join(found)
 
 
 def outputs(compare, valid):
@@ -725,18 +756,23 @@ def outputs(compare, valid):
     d = os.path.join(compare.work, "run")
     # Shiba finds a method also where its trait is not imported, so each program has its own names.
     methods = re.compile(r"\b(show|twice|get|mix|conv|make|lend|m\d+)\b")
-    mods = [f"mod s{seed} {{\n{methods.sub(rf'\1_{seed}', render(parts, 'go'))}}}\n" for seed, parts in valid]
+    own = lambda seed, parts: methods.sub(lambda name: f"{name[1]}_{seed}", render(parts, "go"))
+    mods = [f"mod s{seed} {{\n{own(seed, parts)}}}\n" for seed, parts in valid]
     calls = "".join(f'    println!("@{seed}");\n    s{seed}::go();\n' for seed, _ in valid)
     package(d, "\n".join(mods) + f"\nfn main() {{\n{calls}}}\n")
-    code, _, err = run(["rustc", "--edition", "2024", "--cap-lints", "allow", "-o", "oracle", "src/main.rs"], d, 300)
+    code, _, err = run([compare.rustc, "--edition", "2024", "--cap-lints", "allow", "-o", "oracle", "src/main.rs"], d, 300)
     if code != 0:
-        return [(None, f"rustc refuses them together: {first(err, code)}")]
-    _, want, _ = run([os.path.join(d, "oracle")])
+        return [(None, f"rustc refuses them together: {err[:2000]}")]
+    code, want, err = run([os.path.join(d, "oracle")])
+    if code != 0:
+        return [(None, f"rustc's program: exit {code}: {err[:2000]}")]
     code, got, err = run([compare.shibac, "run", "--diag", "human"], d, 300)
     if code != 0:
-        return [(None, f"exit {code}: {first(err, code)}")]
+        return [(None, f"exit {code}: {err[:2000]}")]
     split = lambda text: dict(part.split("\n", 1) for part in text.split("@")[1:])
     want, got = split(want), split(got)
+    if len(want) != len(valid):
+        return [(None, f"{len(want)} of {len(valid)} programs ran")]
     return [(seed, f"want {want.get(str(seed))!r} got {got.get(str(seed))!r}") for seed, _ in valid if want.get(str(seed)) != got.get(str(seed))]
 
 
@@ -747,7 +783,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=0, help="start no more programs after this time")
     ap.add_argument("--only", help="make this family alone, such as `signed`")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
-    ap.add_argument("--work", default="/tmp/traitgen")
+    ap.add_argument("--work", help="a folder to make and remove; default: a new one")
     ap.add_argument("--no-shrink", action="store_true")
     ap.add_argument("--show", action="store_true", help="print the programs and compare nothing")
     a = ap.parse_args()
@@ -758,19 +794,36 @@ def main():
         for seed in seeds:
             print(f"// seed {seed}\n{render(Gen(seed).parts())}")
         return
-    compare = Compare(os.path.abspath(a.shibac), a.work)
+    if a.work:
+        # Not one that is there: it is removed at the end.
+        os.mkdir(a.work)
+    work = a.work or tempfile.mkdtemp(prefix="shiba-traitgen-")
+    try:
+        done = compare_all(a, seeds, Compare(os.path.abspath(a.shibac), work))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    sys.exit(done)
+
+
+def compare_all(a, seeds, compare):
     end = time.monotonic() + a.seconds if a.seconds else None
 
     def one(seed):
         if end and time.monotonic() > end:
             return None
-        parts = Gen(seed).parts()
+        made = Gen(seed)
+        parts = made.parts()
         name = f"s{seed}"
         rust, shiba = compare.verdicts(render(parts), name)
-        found = compare.differs(render(parts), name) if (rust == "ok") != (shiba == "ok") or shiba.startswith("crash") else None
-        if found and found[0] != "known" and not a.no_shrink:
-            parts = compare.shrink(parts, name, found[0], (rust[:12], shiba[:12]))
-        shutil.rmtree(os.path.join(a.work, name), ignore_errors=True)
+        found = compare.kind(render(parts), rust, shiba)
+        if not found and rust != "ok" and made.slips:
+            whole = Gen(seed, slips=False).parts()
+            hidden = compare.differs(render(whole), name)
+            if hidden:
+                parts, found = whole, hidden
+        if found and found[0] not in ("known", "crash") and not a.no_shrink:
+            parts = compare.shrink(parts, name, found[0], (found[1][:12], found[2][:12]))
+        shutil.rmtree(os.path.join(compare.work, name), ignore_errors=True)
         return seed, parts, rust, shiba, found
 
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
@@ -778,16 +831,18 @@ def main():
     bad = [one for one in all_ if one[4] and one[4][0] != "known"]
     known = sum(1 for one in all_ if one[4] and one[4][0] == "known")
     order = ["unsound", "crash", "refused"]
-    for seed, parts, rust, shiba, found in sorted(bad, key=lambda one: order.index(one[4][0])):
-        print(f"FAIL {found[0]} seed {seed}\n  rustc:  {rust}\n  shibac: {shiba}\n{render(parts)}")
+    for seed, parts, _, _, (kind, rust, shiba) in sorted(bad, key=lambda one: order.index(one[4][0])):
+        print(f"FAIL {kind} seed {seed}\n  rustc:  {rust}\n  shibac: {shiba}\n{render(parts)}")
     valid = [(seed, parts) for seed, parts, rust, shiba, _ in all_ if rust == "ok" and shiba == "ok"]
     wrong = outputs(compare, valid) if valid else []
     for seed, text in wrong:
         print(f"FAIL output seed {seed}: {text}")
     print(f"{len(all_)} programs: {len(valid)} run, {sum(1 for one in all_ if one[2] != 'ok')} invalid, {len(bad) + len(wrong)} differ, {known} known differences")
-    shutil.rmtree(a.work, ignore_errors=True)
+    for *_, why in KNOWN:
+        if why not in compare.met:
+            print(f"not seen in these programs: {why}")
     # A run that compared nothing proves nothing.
-    sys.exit(1 if bad or wrong or not valid or len(valid) == len(all_) else 0)
+    return 1 if bad or wrong or not valid or len(valid) == len(all_) else 0
 
 
 if __name__ == "__main__":
