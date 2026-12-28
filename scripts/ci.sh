@@ -379,7 +379,9 @@ bench_ci() {
     rm -rf "$worktree"
     git worktree add --detach "$worktree" "$base" &&
       ( cd "$worktree" && cargo build --release --locked -p shibac --no-default-features ) &&
-      sh bench/run.sh --baseline "$worktree/target/release/shibac" 1.25 || failed=1
+      sh bench/run.sh --baseline "$worktree/target/release/shibac" 1.25 &&
+      python3 bench/edit.py --shibac "$root/target/clif/release/shibac" \
+        --baseline "$worktree/target/release/shibac" || failed=1
     git worktree remove --force "$worktree"
   else
     echo "ci: no base branch differs from HEAD; comparing the tree against itself"

@@ -408,6 +408,8 @@ jobs:
           cargo build --release --locked -p shibac --no-default-features
       - name: Benchmark against the baseline
         run: sh bench/run.sh --baseline "$RUNNER_TEMP/baseline/target/release/shibac" 1.25
+      - name: Check after a one-line edit against the baseline
+        run: python3 bench/edit.py --shibac target/clif/release/shibac --baseline "$RUNNER_TEMP/baseline/target/release/shibac"
       # Absolute, so looser than the local 0.2 s on a slower shared runner.
       - name: Gate a one-function edit rebuild
         run: sh bench/run.sh --incremental 1.5
