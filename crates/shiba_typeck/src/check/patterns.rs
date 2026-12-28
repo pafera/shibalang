@@ -67,6 +67,20 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// The type `pats` match a value of type `ty` as. What never gives a value is of any type,
+    /// so the patterns say which.
+    pub(super) fn matched_ty<'p>(
+        &mut self,
+        ty: Ty,
+        pats: impl IntoIterator<Item = &'p HirPat>,
+    ) -> Ty {
+        let any = |pat: &&HirPat| matches!(pat.kind, PatKind::Wild | PatKind::Bind(_, _, _, None));
+        match pats.into_iter().find(|pat| !any(pat)) {
+            Some(pat) if self.is_never(ty) => self.infcx.var_at(VarKind::General, pat.span),
+            _ => ty,
+        }
+    }
+
     /// Whether `pat` has a shape of its own (a tuple, struct, slice …), so its
     /// parts give an inferred type something to unify with.
     pub(super) fn structural(pat: &HirPat) -> bool {

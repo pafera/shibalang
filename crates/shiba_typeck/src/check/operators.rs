@@ -213,7 +213,7 @@ impl Checker<'_, '_> {
         let foreign = self.primitive_takes(op, resolved, right);
         let resolved = self.infcx.resolve(resolved);
         if self.is_primitive(resolved) && !foreign {
-            if !self.infcx.unify(left, right) {
+            if !self.is_never(left) && !self.infcx.accepts(left, right) {
                 self.mismatch(left, right, rhs.span);
             }
             if comparison {
@@ -366,7 +366,7 @@ impl Checker<'_, '_> {
             self.emit(codes::E0710, span, message);
             return resolved;
         }
-        if !self.infcx.unify(left, right) {
+        if !self.is_never(left) && !self.infcx.accepts(left, right) {
             self.mismatch(left, right, rhs.span);
         }
         self.infcx.resolve(left)

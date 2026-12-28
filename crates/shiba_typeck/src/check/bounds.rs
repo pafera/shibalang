@@ -586,8 +586,8 @@ impl Checker<'_, '_> {
                     self.infcx.unify(want, have)
                 };
             if !matches && report {
-                // The unsizing path already reported the arity here.
-                if self.arity_spans.contains(&span) {
+                // The unsizing path already reported the arity or the `!` here.
+                if self.arity_spans.contains(&span) || self.never_output_spans.contains(&span) {
                     continue;
                 }
                 // An arity mismatch is its own error (rustc's E0593),

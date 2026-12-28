@@ -1629,10 +1629,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
                 _ => false,
             };
-            // One that never returns gives nothing that could be taken for another type.
             is_other
                 || matches!((have.get(1), wanted.get(1)), (Some(&have), Some(&want))
-                    if !matches!(tcx.kind(known(have)), TyKind::Never) && !fits(have, want))
+                    if !fits(have, want))
         };
         let mut callable = self.infcx.resolve(bound.self_ty);
         if let Some(sig) = self.callable_sig(callable) {

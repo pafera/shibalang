@@ -57,6 +57,11 @@ impl Checker<'_, '_> {
         };
         let mut reported = false;
         for (at, item) in items.iter().enumerate().skip(1) {
+            // One that never gives a value says nothing about the type.
+            if expected_elem.is_none() && self.is_never(elem) {
+                elem = self.check_expr(item, None);
+                continue;
+            }
             // Function items join as a `fn` pointer.
             if expected_elem.is_none() && self.joins_as_pointer(elem) {
                 let ty = self.check_expr(item, None);
@@ -100,6 +105,7 @@ impl Checker<'_, '_> {
             }
             self.unify_expect(elem, ty, item.span);
         }
+        let elem = self.part_ty(elem, expected_elem, span);
         self.tcx().array(elem, items.len() as u64)
     }
 
@@ -250,6 +256,7 @@ impl Checker<'_, '_> {
                 }
                 CondPart::Let(pat, value) => {
                     let ty = self.check_expr(value, None);
+                    let ty = self.matched_ty(ty, [pat]);
                     self.check_pat(pat, ty);
                     if pat.has_ref_mut() {
                         self.check_deref_mut(value, "borrow as mutable");
@@ -308,7 +315,9 @@ impl Checker<'_, '_> {
         let Some(otherwise) = otherwise else {
             if !value_unused {
                 let unit = self.unit();
-                self.unify_expect(then_ty, unit, then.span);
+                if !self.is_never(then_ty) {
+                    self.unify_expect(then_ty, unit, then.span);
+                }
                 return unit;
             }
             // With no `else` it can complete, so `()` even when
@@ -333,7 +342,7 @@ impl Checker<'_, '_> {
         // Two function items join as a `fn` pointer.
         let by_deref = expected.is_none() && self.joins_by_deref(then_ty);
         let wanted = match expected {
-            None if by_deref || self.joins_as_pointer(then_ty) => None,
+            None if by_deref || self.joins_as_pointer(then_ty) || self.is_never(then_ty) => None,
             _ => expected.or(Some(then_ty)),
         };
         let else_ty = self.check_expr(otherwise, wanted);
@@ -360,14 +369,12 @@ impl Checker<'_, '_> {
             let natural = self.natural(otherwise.id).unwrap_or(else_ty);
             self.lub_binders(then_ty, natural, otherwise.span);
         }
-        self.unify_expect(then_ty, else_ty, otherwise.span);
         // A diverging `then` says nothing about the type.
-        let resolved = self.infcx.resolve(then_ty);
-        if matches!(self.tcx().kind_ref(resolved), TyKind::Never) {
-            else_ty
-        } else {
-            then_ty
+        if self.is_never(then_ty) {
+            return else_ty;
         }
+        self.unify_expect(then_ty, else_ty, otherwise.span);
+        then_ty
     }
 
     pub(super) fn match_expr(
@@ -379,6 +386,7 @@ impl Checker<'_, '_> {
         value_unused: bool,
     ) -> Ty {
         let scrutinee_ty = self.check_expr(scrutinee, None);
+        let scrutinee_ty = self.matched_ty(scrutinee_ty, arms.iter().map(|arm| &arm.pat));
         let mut result: Option<Ty> = None;
         let mut all_never = true;
         let expected = if arms.iter().any(|arm| fn_item_tail(&arm.body)) {
@@ -492,12 +500,11 @@ impl Checker<'_, '_> {
                             reported = self.lub_binders(previous, natural, arm.span);
                         }
                     }
-                    self.unify_expect(previous, arm_ty, arm.span);
                     // A diverging first arm says nothing about the type.
-                    let previous_ty = self.infcx.resolve(previous);
-                    if matches!(self.tcx().kind_ref(previous_ty), TyKind::Never) {
+                    if self.is_never(previous) {
                         arm_ty
                     } else {
+                        self.unify_expect(previous, arm_ty, arm.span);
                         previous
                     }
                 }

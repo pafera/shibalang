@@ -398,7 +398,7 @@ impl Checker<'_, '_> {
             self.check_object_safe(coerced, span);
         }
         let actual = coerced;
-        if !self.infcx.unify(expected, actual) && !self.unify_renormalized(expected, actual) {
+        if !self.infcx.accepts(expected, actual) && !self.unify_renormalized(expected, actual) {
             self.mismatch(expected, actual, span);
         }
         actual
@@ -912,13 +912,6 @@ impl Checker<'_, '_> {
                 self.arity_spans.push(span);
                 return false;
             }
-            if !sig
-                .iter()
-                .zip(&wanted)
-                .all(|(&have, &want)| self.infcx.unify(want, have))
-            {
-                return false;
-            }
             // A `!` output is not `Fn(A) -> B`'s `Output`: that is an
             // associated-type equality, which `!` does not coerce into (rustc's
             // E0271). An unknown output is still an inference variable.
@@ -937,6 +930,13 @@ impl Checker<'_, '_> {
                     format!("`{name}` never returns, but the `dyn` bound promises `{want}`");
                 self.emit(codes::E0815, span, message);
                 self.never_output_spans.push(span);
+                return false;
+            }
+            if !sig
+                .iter()
+                .zip(&wanted)
+                .all(|(&have, &want)| self.infcx.unify(want, have))
+            {
                 return false;
             }
         }

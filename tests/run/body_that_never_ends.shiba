@@ -1,0 +1,99 @@
+//! stdout:
+//! 1 2 3
+//! 4 5
+//! 6
+//! 1 2 1 2
+//! 7 0
+//! ()
+//! 8
+// A body needs no value at its end where nothing gets there.
+trait Unit {
+    fn number(&self) -> i32 {
+        8
+    }
+}
+
+impl Unit for () {}
+
+fn returned() -> i32 {
+    1
+}
+
+fn bound() -> i32 {
+    let x: i32 = return 2
+}
+
+fn after() -> i32 {
+    return 3
+    let x = 1
+}
+
+fn both(a: bool) -> i32 {
+    if a {
+        4
+    } else {
+        5
+    }
+}
+
+fn looped() -> i32 {
+    let mut i = 0
+    loop {
+        i += 1
+        if i > 5 {
+            return i
+        }
+    }
+}
+
+fn items(a: bool) -> i32 {
+    if a {
+        return one()
+    } else {
+        return 2
+    }
+    fn one() -> i32 {
+        1
+    }
+}
+
+fn matched(a: Option<u8>) -> i32 {
+    match a {
+        Some(_) => return ONE
+        None => return 2
+    }
+    const ONE: i32 = 1
+}
+
+fn arms(a: Option<i32>) -> i32 {
+    match a {
+        Some(x) => x
+        None => 0
+    }
+}
+
+fn stops(a: bool) -> String {
+    if a {
+        std::process::exit(0)
+    }
+    panic("no")
+}
+
+fn unit() -> () {
+    let x = 1
+}
+
+fn hidden() -> impl Unit {
+    let x = 1
+}
+
+fn main() {
+    println("{} {} {}", returned(), bound(), after())
+    println("{} {}", both(true), both(false))
+    println("{}", looped())
+    println("{} {} {} {}", items(true), items(false), matched(Some(0)), matched(None))
+    println("{} {}", arms(Some(7)), arms(None))
+    println("{:?}", unit())
+    println("{}", hidden().number())
+    println("{}", stops(true))
+}

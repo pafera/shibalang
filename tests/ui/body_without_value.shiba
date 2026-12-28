@@ -1,0 +1,131 @@
+// A body that ends without a value gives `()`: whoever called for a `String` would read what is
+// not there.
+struct Name { text: String }
+
+impl Name {
+    fn new() -> Self {
+//~ E0710 6:22
+        let text = "a"
+    }
+    fn text(&self) -> &str {}
+//~ E0710 10:28
+}
+
+trait Make {
+    type Out
+    fn make(&self) -> Self::Out
+    fn again(&self) -> Self::Out {
+//~ E0710 17:34
+        let first = 1
+    }
+}
+
+impl Make for u8 {
+    type Out = String
+    fn make(&self) -> String {}
+//~ E0710 25:30
+}
+
+fn text() -> String {
+//~ E0710 29:21
+    let x = 1
+}
+
+fn fallible() -> Result<(), String> {
+//~ E0710 34:37
+    let x = 1
+}
+
+fn generic<T>(t: T) -> T {
+//~ E0710 39:26
+    let kept = t
+}
+
+const fn number() -> i32 {
+//~ E0710 44:26
+    let x = 1
+}
+
+fn item() -> i32 {
+//~ E0710 49:18
+    struct Inner
+}
+
+fn never() -> ! {}
+//~ E0710 54:17
+
+fn started() -> i32 {
+//~ E0710 57:21
+    let x = loop {
+        break 5
+    }
+}
+
+fn maybe(a: Option<i32>) -> i32 {
+//~ E0710 64:33
+    let Some(x) = a else {
+        return 1
+    }
+}
+
+fn half(a: bool) -> i32 {
+//~ E0710 71:25
+    if a {
+        return 1
+    }
+    fn inner() {}
+}
+
+fn leaves(a: bool) -> i32 {
+//~ E0710 79:27
+    loop {
+        if a {
+            return 1
+        } else {
+            break
+        }
+    }
+    let x = 1
+}
+
+fn second(a: bool) -> i32 {
+//~ E0710 91:27
+    let x = a && return 1
+    let y = 1
+}
+
+fn later() -> i32 {
+//~ E0710 97:19
+    let f = fn() -> i32 { 1 }
+    let y = 1
+}
+
+fn first(n: i32) -> i32 {
+    n
+}
+
+// The message is made only where the check fails.
+fn checked(n: i32) -> String {
+//~ E0710 108:30
+    assert(n > 0, &format("{}", first(return "no".to_string())))
+    let y = 1
+}
+
+fn compared(n: i32) -> String {
+//~ E0710 114:31
+    assert_eq(n, 1, "{}", first(return "no".to_string()))
+    let y = 1
+}
+
+fn closure(n: i32) -> usize {
+    let f = fn() -> String {
+//~ E0710 121:28
+        assert(n > 0, &format("{}", first(return "no".to_string())))
+        let y = 1
+    }
+    f().len()
+}
+
+fn main() {
+    println("{}", text())
+}

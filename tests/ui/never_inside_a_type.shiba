@@ -1,0 +1,90 @@
+// A function that never returns is not one that gives a `String`: whoever called it would go on
+// with a value that nobody made.
+struct Hold { f: fn(i64) -> String }
+
+fn never(x: i64) -> ! {
+    println("{x}")
+    std::process::exit(0)
+}
+
+fn text(x: i64) -> String {
+    x.to_string()
+}
+
+fn take(f: fn(i64) -> String) -> String {
+    f(1)
+}
+
+fn call<F>(f: F) -> String where F: Fn(i64) -> String {
+    f(1)
+}
+
+fn unit<F>(f: F) where F: Fn(i64) {
+    f(1)
+}
+
+fn two<T>(a: fn(i64) -> T, _b: fn(i64) -> T) -> T {
+    a(1)
+}
+
+fn given() -> fn(i64) -> String {
+    never
+//~ E0710 31:5
+}
+
+fn hidden() -> impl Fn(i64) -> String {
+//~ E0744 35:16
+    never
+}
+
+fn pointers() {
+    let f: fn(i64) -> String = never
+//~ E0710 41:32
+    let g: fn(i64) -> ! = never
+    let h: fn(i64) -> String = g
+//~ E0710 44:32
+    take(never)
+//~ E0710 46:10
+    let hold = Hold { f: never }
+//~ E0710 48:26
+    let list: Vec<fn(i64) -> String> = vec![never]
+//~ E0710 50:45
+    let some: Option<fn(i64) -> !> = None
+    let other: Option<fn(i64) -> String> = some
+//~ E0710 53:44
+    let cast = never as fn(i64) -> String
+//~ E0718 55:16
+    let either = [text, never]
+//~ E0710 57:25
+    two(never, text)
+//~ E0710 59:16
+}
+
+fn callables() {
+    call(never)
+//~ E0744 64:5
+    call(never as fn(i64) -> !)
+//~ E0744 66:5
+    unit(never)
+//~ E0744 68:5
+    let none: Option<String> = None
+    none.unwrap_or_else(fn() -> ! { std::process::exit(0) })
+//~ E0744 71:10
+    let boxed: Box<dyn Fn(i64) -> String> = Box::new(never)
+//~ E0815 73:45
+}
+
+fn closures() {
+    let c = fn(x: i64) -> ! { never(x) }
+    let f: fn(i64) -> String = c
+//~ E0710 79:32
+    call(fn(x: i64) -> ! { never(x) })
+//~ E0744 81:5
+}
+
+fn main() {
+    pointers()
+    callables()
+    closures()
+    println("{} {}", given()(1), hidden()(1))
+}
