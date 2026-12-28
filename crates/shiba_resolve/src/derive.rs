@@ -2128,14 +2128,21 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// The `__json_keys` override: a newtype's are its field's, a plain struct's
-/// its members, an externally tagged enum's its variants. Others take none.
+/// its members, an externally tagged enum's its variants, one's with `tag` and `content`
+/// those two. Others take none.
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
-    let keys = if target.is_enum {
+    let mut one = false;
+    let keys = if let (true, Some(tag), Some(content)) =
+        (target.is_enum, &target.json.tag, &target.json.content)
+    {
+        vec![tag.clone(), content.clone()]
+    } else if target.is_enum {
         if target.json.tag.is_some() || target.json.untagged {
             return;
         }
+        one = true;
         target
             .variants
             .iter()
@@ -2170,7 +2177,7 @@ fn keys_method(out: &mut Out, target: &Target) {
     for key in list {
         out.line(&format!("keys.push({key})"));
     }
-    out.line(&format!("return {SOME}((keys, {}))", target.is_enum));
+    out.line(&format!("return {SOME}((keys, {one}))"));
     out.line("}");
 }
 

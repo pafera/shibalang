@@ -1,0 +1,119 @@
+//! A flattened enum with `tag` and `content` takes both members, as serde: a map
+//! after it does not see them and `deny_unknown_fields` allows them. One with only
+//! a `tag`, and an untagged one, take nothing.
+//! stdout:
+//! true Strict { id: 1, inner: Circle(2) }
+//! true Strict { id: 1, inner: Square { side: 2 } }
+//! true Strict { id: 1, inner: Unit }
+//! true Strict { id: 1, inner: Unit }
+//! unknown field `zz`
+//! true Strict { id: 1, inner: Some(Circle(2)) }
+//! true Strict { id: 1, inner: None }
+//! true Strict { id: 1, inner: Wrapped(Circle(2)) }
+//! unknown field `kind`
+//! unknown field `at`
+//! true Add { id: 1, shape: Circle(2) }
+//! unknown field `zz`
+//! true Add { id: 1, shape: Circle(2) }
+//! true After { shape: Circle(2), rest: {"x": Number(3)} }
+//! true Before { rest: {"kind": String("Circle"), "value": Number(2), "x": Number(3)}, shape: Some(Circle(2)) }
+//! true Before { rest: {"kind": String("Nope"), "value": Number(2), "x": Number(3)}, shape: None }
+use std::collections::BTreeMap
+use std::json::{from_str, from_value, Deserialize, Value}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "kind", content = "value")]
+enum Shape {
+    Circle(i32)
+    Square { side: i32 }
+    Unit
+}
+
+#[derive(Debug, Deserialize)]
+struct Wrapped(Shape)
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "kind")]
+enum Tagged {
+    Dot { at: i32 }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(untagged)]
+enum Loose {
+    Dot { at: i32 }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Strict<T> {
+    id: i32
+    #[json(flatten)]
+    inner: T
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+enum Outside {
+    Add {
+        id: i32
+        #[json(flatten)]
+        shape: Shape
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", deny_unknown_fields)]
+enum Inside {
+    Add {
+        id: i32
+        #[json(flatten)]
+        shape: Shape
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct After {
+    #[json(flatten)]
+    shape: Shape
+    #[json(flatten)]
+    rest: BTreeMap<String, Value>
+}
+
+#[derive(Debug, Deserialize)]
+struct Before {
+    #[json(flatten)]
+    rest: BTreeMap<String, Value>
+    #[json(flatten)]
+    shape: Option<Shape>
+}
+
+fn read<T>(text: &str) where T: Deserialize + std::fmt::Debug {
+    let read: Result<T, _> = from_str(text)
+    let whole: Value = from_str(text).unwrap()
+    let again: Result<T, _> = from_value(&whole)
+    match (read, again) {
+        (Ok(one), Ok(two)) => print("{} {one:?}\n", format("{one:?}") == format("{two:?}"))
+        (Err(_), Err(why)) => print("{why}\n")
+        _ => print("the two differ\n")
+    }
+}
+
+fn main() {
+    read::<Strict<Shape>>(r#"{"id":1,"kind":"Circle","value":2}"#)
+    read::<Strict<Shape>>(r#"{"value":{"side":2},"id":1,"kind":"Square"}"#)
+    read::<Strict<Shape>>(r#"{"id":1,"kind":"Unit"}"#)
+    read::<Strict<Shape>>(r#"{"id":1,"kind":"Unit","value":null}"#)
+    read::<Strict<Shape>>(r#"{"id":1,"kind":"Circle","value":2,"zz":3}"#)
+    read::<Strict<Option<Shape>>>(r#"{"id":1,"kind":"Circle","value":2}"#)
+    read::<Strict<Option<Shape>>>(r#"{"id":1}"#)
+    read::<Strict<Wrapped>>(r#"{"id":1,"kind":"Circle","value":2}"#)
+    read::<Strict<Tagged>>(r#"{"id":1,"kind":"Dot","at":2}"#)
+    read::<Strict<Loose>>(r#"{"id":1,"at":2}"#)
+    read::<Outside>(r#"{"Add":{"id":1,"kind":"Circle","value":2}}"#)
+    read::<Outside>(r#"{"Add":{"id":1,"kind":"Circle","value":2,"zz":3}}"#)
+    read::<Inside>(r#"{"t":"Add","id":1,"kind":"Circle","value":2}"#)
+    read::<After>(r#"{"kind":"Circle","value":2,"x":3}"#)
+    read::<Before>(r#"{"kind":"Circle","value":2,"x":3}"#)
+    read::<Before>(r#"{"kind":"Nope","value":2,"x":3}"#)
+}
