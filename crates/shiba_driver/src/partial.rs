@@ -8,6 +8,7 @@ use std::path::Path;
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::Mutability;
 use shiba_codegen::UnitPlan;
+use shiba_diag::ErrorSink;
 use shiba_hir::{DefId, DefKind, Package, PkgId};
 use shiba_mono::{Instance, Use};
 use shiba_sir::Body;
@@ -832,11 +833,34 @@ pub(crate) fn build_graph(
         global: keys.global,
         interface: keys.interface,
         program,
+        items: item_keys(package, keys, &defs.list, &nodes),
         defs: defs.list,
         nodes,
         main: main.map(|index| index as u32),
         renamed,
     }
+}
+
+/// The key each item that `nodes` name has in this build.
+fn item_keys(
+    package: &Package,
+    keys: &Keys,
+    defs: &[(u32, u32, String)],
+    nodes: &[Node],
+) -> Vec<(u32, Option<Key>)> {
+    let named: BTreeSet<u32> = (nodes.iter().flat_map(|node| &node.sources))
+        .filter_map(|source| match source {
+            Source::Item(def) => Some(*def),
+            _ => None,
+        })
+        .collect();
+    (named.into_iter())
+        .map(|at| {
+            let (pkg, index, _) = &defs[at as usize];
+            let def = DefId::new(PkgId(*pkg), *index);
+            (at, keys.deps.item(package.def(def).span))
+        })
+        .collect()
 }
 
 /// Per root, a function named by its `::` path, one key of everything it
@@ -926,10 +950,19 @@ pub(crate) struct Plan {
     graph: Graph,
     /// What each entry of the graph's `defs` names now.
     defs: Vec<DefId>,
-    /// The nodes whose body changed.
+    /// The nodes whose body changed, or a type they name.
     stale: Vec<bool>,
-    /// The functions those nodes are instances of, at their arguments.
-    seeds: Vec<(DefId, Substs)>,
+    /// What to collect each of those nodes again from. One without a seed is a closure, which
+    /// comes back with the function that holds it, or has one in its type, and comes back with
+    /// what uses it.
+    seeds: FxHashMap<usize, Seed>,
+}
+
+enum Seed {
+    /// A function at its arguments.
+    Fn(DefId, Substs),
+    /// Drop glue or a vtable.
+    Type(Box<Instance>),
 }
 
 /// What a partial collection decided: the units, the symbols they define,
@@ -1084,14 +1117,44 @@ impl Session {
         }
         let tcx = ctxt.tcx();
         let plain = |def: DefId| ctxt.generics_of(def).identity(tcx).tys().next().is_none();
-        let mut seeds = Vec::new();
-        let mut stale = vec![false; graph.nodes.len()];
-        for (index, node) in graph.nodes.iter().enumerate() {
-            if !node.owner.is_some_and(|owner| changed.contains(&owner)) {
-                continue;
+        // What an instance uses comes from the types it names too: their fields, and whether they
+        // have a `Drop`. A std body at a user's type never changes itself, and glue has no body.
+        let retyped: FxHashSet<u32> = (graph.items.iter())
+            .filter(|(at, key)| keys.deps.item(package.def(defs[*at as usize]).span) != *key)
+            .map(|(at, _)| *at)
+            .collect();
+        let names_retyped = |node: &Node| {
+            !retyped.is_empty()
+                && (node.sources.iter())
+                    .any(|source| matches!(source, Source::Item(at) if retyped.contains(at)))
+        };
+        let edited = |node: &Node| node.owner.is_some_and(|owner| changed.contains(&owner));
+        let mut stale: Vec<bool> = parallel_map(self.threads, &graph.nodes, |node| {
+            edited(node) || names_retyped(node)
+        });
+        // A closure comes back only with the function that holds it.
+        let holders: FxHashSet<u32> = (graph.nodes.iter().zip(&stale))
+            .filter(|(node, stale)| **stale && node.def.is_none())
+            .filter_map(|(node, _)| node.owner)
+            .collect();
+        for (node, stale) in graph.nodes.iter().zip(&mut stale) {
+            *stale |= node.def.is_some_and(|def| holders.contains(&def));
+        }
+        let mut seeds = FxHashMap::default();
+        let mut users: Option<Vec<Vec<usize>>> = None;
+        let mut queue: Vec<usize> = (0..graph.nodes.len()).filter(|&at| stale[at]).collect();
+        let mut next = 0;
+        while let Some(&index) = queue.get(next) {
+            next += 1;
+            // Past this the whole collection is no slower.
+            if queue.len() > graph.nodes.len() / 2 {
+                if crate::timing_on() {
+                    eprintln!("  mono: the whole collection, most of it changed");
+                }
+                return None;
             }
-            stale[index] = true;
-            let Some(def) = node.def else {
+            let node = &graph.nodes[index];
+            if edited(node) && node.def.is_none() {
                 // A closure comes back with the function that holds it,
                 // whose instance its own name must say.
                 let owner = defs[node.owner? as usize];
@@ -1099,11 +1162,15 @@ impl Session {
                     return None;
                 }
                 continue;
-            };
-            let _ = def;
+            }
             // A generic instance comes back from the arguments the graph
             // wrote down, when it could write them.
-            let Some((def, substs)) = fn_of(ctxt, &defs, name, node) else {
+            if let Some((def, substs)) = fn_of(ctxt, &defs, name, node) {
+                if edited(node) && ctxt.returns_opaque(def) {
+                    return None;
+                }
+                seeds.insert(index, Seed::Fn(def, substs));
+            } else if edited(node) {
                 if crate::timing_on() {
                     eprintln!(
                         "  mono: the whole collection, `{}` cannot be read back",
@@ -1111,11 +1178,26 @@ impl Session {
                     );
                 }
                 return None;
-            };
-            if ctxt.returns_opaque(def) {
-                return None;
+            } else if let Some(instance) = glue_of(ctxt, &defs, name, node) {
+                seeds.insert(index, Seed::Type(Box::new(instance)));
+            } else {
+                // Its name does not say what it is of, as with a closure in its arguments: it
+                // comes back with what uses it.
+                let users = users.get_or_insert_with(|| {
+                    let mut users = vec![Vec::new(); graph.nodes.len()];
+                    for (at, node) in graph.nodes.iter().enumerate() {
+                        for &used in &node.uses {
+                            users[used as usize].push(at);
+                        }
+                    }
+                    users
+                });
+                for &user in &users[index] {
+                    if !std::mem::replace(&mut stale[user], true) {
+                        queue.push(user);
+                    }
+                }
             }
-            seeds.push((def, substs));
         }
         Some(Plan {
             graph,
@@ -1172,7 +1254,7 @@ impl Session {
             graph,
             defs,
             stale,
-            seeds,
+            mut seeds,
         } = plan;
         let old = graph.nodes.len();
         // Entries: the graph's nodes, then the instances collected now.
@@ -1183,30 +1265,93 @@ impl Session {
             .filter(|(index, _)| !stale[*index])
             .map(|(index, node)| (node.symbol.clone(), index))
             .collect();
-        let first = {
-            let known = |item: &Use| entry.contains_key(&item.symbol(ctxt, name));
-            self.collect_from(ctxt, bodies.into(), &seeds, Some(&known), true)
-        };
-        let (first, mut sink) = first;
-        if first.cut {
-            return Err("a body nothing runs was cut".to_string());
-        }
-        if sink.has_errors() {
-            return Err("a changed body has an error".to_string());
-        }
-        let descs: Vec<Desc> = first
-            .instances
-            .iter()
-            .map(|instance| describe(ctxt, package, &self.kept_closures, name, instance))
+        let roots: FxHashSet<String> = (self.roots(ctxt).into_iter())
+            .map(|def| {
+                let identity = ctxt.generics_of(def).identity(ctxt.tcx());
+                shiba_mono::symbol(ctxt, name, def, &identity)
+            })
             .collect();
-        for (index, desc) in descs.iter().enumerate() {
-            entry.insert(desc.symbol.clone(), old + index);
+        let mut queue: Vec<usize> = (0..old)
+            .filter(|&at| roots.contains(&graph.nodes[at].symbol))
+            .collect();
+        let mut instances: Vec<Instance> = Vec::new();
+        let mut descs: Vec<Desc> = Vec::new();
+        let mut named: Vec<Vec<Use>> = Vec::new();
+        let mut sink = ErrorSink::new();
+        // What the roots still reach, and what each of those uses.
+        let mut reached = vec![false; old];
+        let mut uses: Vec<Vec<usize>> = vec![Vec::new(); old];
+        // Collected again only once something that still holds uses it: what an edit dropped may
+        // no longer have a meaning, as an instance at a type that lost an impl.
+        let mut waiting: Vec<usize> = Vec::new();
+        loop {
+            while let Some(at) = queue.pop() {
+                if at < old && stale[at] {
+                    match entry.get(&graph.nodes[at].symbol) {
+                        Some(&again) => queue.push(again),
+                        None => waiting.push(at),
+                    }
+                    continue;
+                }
+                if std::mem::replace(&mut reached[at], true) {
+                    continue;
+                }
+                if at < old {
+                    queue.extend(graph.nodes[at].uses.iter().map(|&used| used as usize));
+                } else {
+                    queue.extend(
+                        (named[at - old].iter())
+                            .filter_map(|item| entry.get(&item.symbol(ctxt, name)).copied()),
+                    );
+                }
+            }
+            if waiting.is_empty() {
+                break;
+            }
+            let (mut functions, mut types) = (Vec::new(), Vec::new());
+            for at in &waiting {
+                match seeds.remove(at) {
+                    Some(Seed::Fn(def, substs)) => functions.push((def, substs)),
+                    Some(Seed::Type(instance)) => types.push(*instance),
+                    None => {}
+                }
+            }
+            if functions.is_empty() && types.is_empty() {
+                let symbol = &graph.nodes[waiting[0]].symbol;
+                return Err(format!("`{symbol}` did not come back"));
+            }
+            let (found, mut late) = {
+                let known = |item: &Use| entry.contains_key(&item.symbol(ctxt, name));
+                self.collect_from(ctxt, bodies.into(), &functions, &types, Some(&known), true)
+            };
+            if found.cut {
+                return Err("a body nothing runs was cut".to_string());
+            }
+            if late.has_errors() {
+                return Err("a changed body has an error".to_string());
+            }
+            sink.extend(late.take());
+            for instance in &found.instances {
+                let desc = describe(ctxt, package, &self.kept_closures, name, instance);
+                entry.insert(desc.symbol.clone(), old + descs.len());
+                descs.push(desc);
+            }
+            instances.extend(found.instances);
+            named.extend(found.uses);
+            reached.resize(old + descs.len(), false);
+            queue.append(&mut waiting);
         }
-        let uses_of = |at: usize| -> Vec<usize> {
+        let symbol_of = |at: usize| -> &str {
             if at < old {
-                graph.nodes[at]
-                    .uses
-                    .iter()
+                &graph.nodes[at].symbol
+            } else {
+                &descs[at - old].symbol
+            }
+        };
+        uses.resize(old + descs.len(), Vec::new());
+        for at in (0..reached.len()).filter(|&at| reached[at]) {
+            uses[at] = if at < old {
+                (graph.nodes[at].uses.iter())
                     .filter_map(|&used| {
                         let used = used as usize;
                         if stale[used] {
@@ -1217,36 +1362,10 @@ impl Session {
                     })
                     .collect()
             } else {
-                first.uses[at - old]
-                    .iter()
+                (named[at - old].iter())
                     .filter_map(|item| entry.get(&item.symbol(ctxt, name)).copied())
                     .collect()
-            }
-        };
-        let symbol_of = |at: usize| -> &str {
-            if at < old {
-                &graph.nodes[at].symbol
-            } else {
-                &descs[at - old].symbol
-            }
-        };
-        // What the roots still reach.
-        let mut reached = vec![false; old + descs.len()];
-        let mut uses: Vec<Vec<usize>> = vec![Vec::new(); old + descs.len()];
-        let mut queue: Vec<usize> = Vec::new();
-        for def in self.roots(ctxt) {
-            let identity = ctxt.generics_of(def).identity(ctxt.tcx());
-            let symbol = shiba_mono::symbol(ctxt, name, def, &identity);
-            if let Some(&at) = entry.get(&symbol) {
-                queue.push(at);
-            }
-        }
-        while let Some(at) = queue.pop() {
-            if std::mem::replace(&mut reached[at], true) {
-                continue;
-            }
-            uses[at] = uses_of(at);
-            queue.extend(uses[at].iter().copied().filter(|&used| !reached[used]));
+            };
         }
         let order: Vec<usize> = (0..reached.len()).filter(|&at| reached[at]).collect();
         // The units, keyed as the whole collection keys them.
@@ -1266,7 +1385,7 @@ impl Session {
             shiba_mono::may_unwind(
                 ctxt,
                 name,
-                &first.instances,
+                &instances,
                 &symbols,
                 self.overflow_checks(),
                 Some(known),
@@ -1334,7 +1453,7 @@ impl Session {
                 (node.unit.as_str(), source_keys(keys, package, &sources))
             } else {
                 let desc = &descs[at - old];
-                let instance = &first.instances[at - old];
+                let instance = &instances[at - old];
                 statics.extend(shiba_codegen::statics(std::slice::from_ref(instance)));
                 (
                     desc.unit.as_str(),
@@ -1384,7 +1503,7 @@ impl Session {
         let total = reached.len();
         let seed_of = |at: usize| -> Option<(DefId, Substs)> {
             if at >= old {
-                return match &first.instances[at - old] {
+                return match &instances[at - old] {
                     Instance::Fn { def, substs, .. } => Some((*def, substs.clone())),
                     _ => None,
                 };
@@ -1431,7 +1550,7 @@ impl Session {
                 llvm.unwinds = Some(std::sync::Arc::new(known));
             }
             // Without it, codegen collects whole and this plan's graph is kept.
-            let needed = shiba_codegen_llvm::needed(ctxt, &first.instances, &llvm);
+            let needed = shiba_codegen_llvm::needed(ctxt, &instances, &llvm);
             crate::mark("llvm needed");
             if needed.is_none() && crate::timing_on() {
                 eprintln!("  mono: the LLVM backend needs every instance");
@@ -1513,7 +1632,6 @@ impl Session {
         let Derive {
             open, seeds: again, ..
         } = derived;
-        let mut instances = first.instances;
         let mut index: FxHashMap<String, usize> = descs
             .iter()
             .enumerate()
@@ -1530,7 +1648,7 @@ impl Session {
                         .get(&item.symbol(ctxt, name))
                         .is_some_and(|&at| !open[at])
                 };
-                self.collect_from(ctxt, bodies.into(), &again, Some(&known), true)
+                self.collect_from(ctxt, bodies.into(), &again, &[], Some(&known), true)
             };
             let (second, mut late) = second;
             if second.cut {
@@ -1578,7 +1696,7 @@ impl Session {
                     let symbol = item.symbol(ctxt, name);
                     !asked.contains(&symbol) && entry.contains_key(&symbol)
                 };
-                self.collect_from(ctxt, bodies.into(), &shims, Some(&known), true)
+                self.collect_from(ctxt, bodies.into(), &shims, &[], Some(&known), true)
             };
             let (third, mut late) = third;
             if third.cut {
@@ -1670,6 +1788,7 @@ impl Session {
                 global: keys.global,
                 interface: keys.interface,
                 program,
+                items: item_keys(package, keys, &table_defs.list, &nodes),
                 defs: table_defs.list,
                 main: main.map(|at| slot[at]),
                 renamed: graph.renamed,

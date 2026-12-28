@@ -4812,3 +4812,140 @@ fn a_whole_check_takes_no_result_of_a_partial_one() {
         assert!(shown.contains(code), "{code}: {shown}");
     }
 }
+
+/// Builds each pair of texts in turn, as modules `types` and `uses` of one package. The program
+/// also has many functions no edit touches: with much to collect again the whole program is,
+/// which hides what a part would miss. Returns what each build printed and whether its mono was
+/// partial.
+fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
+    use std::fmt::Write as _;
+    let mut still = String::new();
+    let mut sum = "pub fn all() -> i64 {\n    let mut sum = 0\n".to_string();
+    for at in 0..300 {
+        let _ = write!(still, "fn still{at}() -> i64 {{\n    {at}\n}}\n\n");
+        let _ = writeln!(sum, "    sum += still{at}()");
+    }
+    let still = still + &sum + "    sum\n}\n";
+    let main = "mod still\nmod types\nmod uses\n\nfn main() {\n    uses::go()\n    \
+                println(\"{}\", still::all())\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).expect("create src");
+    fs::write(src.join("main.shiba"), main).expect("write main");
+    fs::write(src.join("still.shiba"), still).expect("write still");
+    (steps.iter())
+        .map(|(types, uses)| {
+            fs::write(src.join("types.shiba"), types).expect("write types");
+            fs::write(src.join("uses.shiba"), uses).expect("write uses");
+            let (outcome, stats) =
+                build_verified(dir.path(), true, &std, false, Profile::Debug, None, false);
+            let (stdout, _, code) = outcome.run.expect("a program");
+            assert_eq!(code, Some(0), "{}", outcome.diagnostics);
+            let printed = stdout.trim_end().trim_end_matches("44850");
+            (printed.trim_end().replace('\n', " "), stats.mono_partial)
+        })
+        .collect()
+}
+
+/// The glue of `Vec<Hub>` names what the types in `Hub` need dropped. No body of the program
+/// says so, and the glue was kept as it was: the link failed until a clean build.
+#[test]
+fn an_edit_to_a_type_reaches_the_glue_of_what_holds_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |leaf: &str, field: &str| {
+        format!(
+            "pub struct Leaf {{\n    pub it: {leaf}\n}}\n\npub struct Row {{\n    pub it: {field}\n}}\n\n\
+             pub struct Hub {{\n    pub row: Row\n    pub n: i64\n}}\n"
+        )
+    };
+    let uses = "use types::Hub\n\npub fn go() {\n    let hubs: Vec<Hub> = Vec::new()\n    \
+                println(\"{} {}\", hubs.len(), std::mem::needs_drop::<Hub>())\n}\n";
+    let built = builds_of(&[
+        (&types("i64", "Vec<Leaf>"), uses),
+        (&types("i64", "Option<Box<Leaf>>"), uses),
+        (&types("String", "Option<Box<Leaf>>"), uses),
+        (&types("i64", "Leaf"), uses),
+        (&types("String", "Leaf"), uses),
+    ]);
+    let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+    assert_eq!(printed, ["0 true", "0 true", "0 true", "0 false", "0 true"]);
+    assert!(built[1..].iter().all(|(_, partial)| *partial), "{built:?}");
+}
+
+/// A `Drop` added to a type runs in the next build, also behind a `dyn` and in a closure, and
+/// a field that moved is read where it now is. Each was code the last build made.
+#[test]
+fn an_edit_to_a_type_reaches_what_drops_and_reads_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    // Another trait's impl stands in for `Drop`, so the number of items stays.
+    let types = |drops: &str, fields: &str| {
+        format!(
+            "pub trait Quiet {{\n    fn drop(&mut self)\n}}\n\n#[derive(Clone, Debug, PartialEq)]\n\
+             pub struct Leaf {{\n{fields}}}\n\nimpl {drops} for Leaf {{\n    fn drop(&mut self) {{\n        \
+             println(\"drop\")\n    }}\n}}\n\npub struct Hub {{\n    pub leaves: Vec<Leaf>\n}}\n\n\
+             pub fn leaf() -> Leaf {{\n    Leaf {{ name: \"a\".to_string(), small: 1, big: 2 }}\n}}\n"
+        )
+    };
+    let small_first = "    pub name: String\n    pub small: u8\n    pub big: i64\n";
+    let big_first = "    pub big: i64\n    pub small: u8\n    pub name: String\n";
+    let shown = "\n    let shown: Box<dyn Debug> = Box::new(leaf())\n    println(\"{shown:?}\")";
+    let uses = |shown: &str| {
+        format!(
+            "use std::fmt::Debug\nuse types::*\n\npub fn go() {{\n    \
+             let hub = Hub {{ leaves: vec![leaf()] }}\n    let held = fn() -> i64 {{ hub.leaves[0].big }}\n    \
+             println(\"{{}}\", held()){shown}\n}}\n"
+        )
+    };
+    // The `String` gives `Leaf` glue before it has a `Drop`.
+    for (uses, expected) in [
+        (uses(""), ["2", "2 drop", "2 drop"]),
+        (
+            uses(shown),
+            [
+                "2 Leaf { name: \"a\", small: 1, big: 2 }",
+                "2 Leaf { name: \"a\", small: 1, big: 2 } drop drop",
+                "2 Leaf { big: 2, small: 1, name: \"a\" } drop drop",
+            ],
+        ),
+    ] {
+        let built = builds_of(&[
+            (&types("Quiet", small_first), &uses),
+            (&types("Drop", small_first), &uses),
+            (&types("Drop", big_first), &uses),
+        ]);
+        let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+        assert_eq!(printed, expected);
+        assert!(built[1..].iter().all(|(_, partial)| *partial), "{built:?}");
+    }
+}
+
+/// `size::<Leaf>` has no meaning once `Leaf` is no `Family`. Nothing calls it then, but it was
+/// collected again as `Leaf` changed: an internal error at `<Leaf as Family>::Out`.
+#[test]
+fn an_instance_an_edit_dropped_is_not_collected_again() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |family: &str| {
+        format!(
+            "pub trait Family {{\n    type Out\n}}\n\npub trait Other {{\n    type Out\n}}\n\n\
+             pub struct Leaf {{\n    pub it: i64\n}}\n\nimpl {family} for Leaf {{\n    type Out = u8\n}}\n\n\
+             pub fn size<T: Family>(_: &T) -> usize {{\n    std::mem::size_of::<T::Out>()\n}}\n"
+        )
+    };
+    let with = "use types::*\n\npub fn go() {\n    println(\"{}\", size(&Leaf { it: 5 }))\n}\n";
+    let without = "use types::*\n\npub fn go() {\n    println(\"{}\", Leaf { it: 5 }.it)\n}\n";
+    let built = builds_of(&[
+        (&types("Family"), with),
+        (&types("Other"), without),
+        (&types("Family"), with),
+    ]);
+    let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+    assert_eq!(printed, ["1", "5", "1"]);
+    assert!(built[1].1, "{built:?}");
+}

@@ -22,3 +22,7 @@ Each line of output is `PASS|FAIL <edit> <profile> inc=<s> clean=<s> ratio=<inc/
 ## Edits
 
 `edits.txt` holds one edit per line: `<file> <name> <sed expression>`. They are applied in order, each on top of the last. `#` separates the parts of the sed expression. `-` instead of an expression touches the file without changing it. An edit that changes nothing is an error.
+
+## Random edits
+
+`sh scripts/editgate.sh` runs two scripts with fixed seeds, and CI runs it. `random_edits.py` edits `edits/`, a small package shaped like a real program, and checks each partial collection against a whole one. `random_types.py` makes up a program of types that hold one another, edits the types (fields, containers, `Drop`, `Clone`), and compares what each build prints with a clean build. A failure prints the seed and the edit.
