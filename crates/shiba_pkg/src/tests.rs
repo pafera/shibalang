@@ -957,7 +957,7 @@ fn a_yanked_version_stays_for_those_who_pin_it() {
                 pinned_checksum: None,
                 offline: false,
             },
-            &mut crate::registry::IndexCache::new(),
+            &mut crate::registry::Cache::default(),
         )
         .map(|installed| installed.version.to_string())
         .map_err(|refused| refused.why)
@@ -2827,6 +2827,71 @@ fn a_deep_chain_of_optional_dependencies_settles() {
         crate::enable_features(&mut found, &[], false).expect("features");
         assert_eq!((found.len(), low(&found)), (2, "0.1.0".to_string()));
     }
+}
+
+/// The versions in the graph of an app that needs `deps`, or what is said.
+fn chosen(versions: &[(&str, &str, &str)], deps: &str) -> Result<Vec<String>, String> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
+    let registry = crate::registry::find(None).expect("a registry");
+    let write = |name: &str, version: &str, rest: &str| {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        std::fs::write(root.join("src/lib.shiba"), LEFT_LIB).expect("lib");
+        let text = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n{rest}");
+        std::fs::write(root.join("shiba.toml"), text).expect("manifest");
+        root
+    };
+    for (name, version, rest) in versions {
+        crate::registry::publish(&write(name, version, rest), &registry).expect("publish");
+    }
+    let mut sink = ErrorSink::new();
+    let found = crate::resolve(&write("app", "0.1.0", deps), &mut sink);
+    let Some(found) = found else {
+        let said: Vec<String> = sink.take().into_iter().map(|one| one.message).collect();
+        return Err(said.join("; "));
+    };
+    let mut names: Vec<String> = (found.iter())
+        .map(|one| {
+            format!(
+                "{} {}",
+                one.manifest.package.name, one.manifest.package.version
+            )
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// What a version asks for that another requirement rules out does not count, as in Cargo.
+#[test]
+fn a_version_that_is_gone_asks_for_nothing() {
+    let plain = "[dependencies]\np4 = \"=1.0.0\"\n";
+    let optional = "[dependencies]\np4 = { version = \"=1.0.0\", optional = true }\n\n\
+                    [features]\ndefault = [\"p4\"]\n";
+    for newer in [plain, optional] {
+        let versions = [
+            ("p4", "1.0.0", ""),
+            ("p4", "1.1.0", ""),
+            ("p1", "1.0.0", ""),
+            ("p1", "1.1.0", newer),
+            ("p3", "1.0.0", "[dependencies]\np1 = \"=1.0.0\"\n"),
+            ("p2", "1.0.0", "[dependencies]\np3 = \"1\"\n"),
+        ];
+        let app = |p4: &str| format!("[dependencies]\np1 = \"1\"\np2 = \"1\"\np4 = \"{p4}\"\n");
+        let wanted = ["app 0.1.0", "p1 1.0.0", "p2 1.0.0", "p3 1.0.0", "p4 1.1.0"];
+        assert_eq!(chosen(&versions, &app("1.1")).expect("a graph"), wanted);
+        // One that is there still counts.
+        let said = chosen(&versions[..4], &app("1.1").replace("p2 = \"1\"\n", "")).map(|_| ());
+        assert!(said.expect_err("a conflict").contains("`p4`"));
+    }
+}
+
+#[test]
+fn a_missing_dependency_that_is_off_says_why_it_is_asked_for() {
+    let deps = "[dependencies]\nnone = { version = \"1\", optional = true }\n";
+    let why = chosen(&[("low", "1.0.0", "")], deps).expect_err("not there");
+    assert!(why.contains("is needed even when it is off"), "{why}");
 }
 
 /// Walks that go on and on end with an error, not with a graph that is not finished.

@@ -188,7 +188,7 @@ pub(crate) fn resolve_within(
     // A requirement found late (in a registry package, or deeper in the
     // graph) can change what an earlier one should pick, so the walk repeats
     // with every requirement seen so far until it finds no new one.
-    let mut indexes = registry::IndexCache::new();
+    let mut cache = registry::Cache::default();
     let mut wanted = Wanted::default();
     let mut local = Local::default();
     // The optional dependencies known to be on, which more walks find.
@@ -197,6 +197,8 @@ pub(crate) fn resolve_within(
     // changed what turns them on.
     let mut carried = false;
     let mut exact = false;
+    // What was asked for where a walk began again after an error.
+    let mut tried: Vec<Wanted> = Vec::new();
     for _ in 0..most {
         let mut scratch = ErrorSink::new();
         let mut scratch_sources = sources.clone();
@@ -208,7 +210,7 @@ pub(crate) fn resolve_within(
             local: &local,
             turned: &turned,
             seen: Wanted::default(),
-            indexes: &mut indexes,
+            cache: &mut cache,
             packages: Vec::new(),
             done: FxHashMap::default(),
             stack: Vec::new(),
@@ -233,11 +235,11 @@ pub(crate) fn resolve_within(
             continue;
         }
         let mut grew = false;
-        for (key, reqs) in seen {
-            let held = wanted.entry(key).or_default();
+        for (key, reqs) in &seen {
+            let held = wanted.entry(key.clone()).or_default();
             for req in reqs {
-                if !held.contains(&req) {
-                    held.push(req);
+                if !held.contains(req) {
+                    held.push(req.clone());
                     grew = true;
                 }
             }
@@ -256,12 +258,21 @@ pub(crate) fn resolve_within(
                 continue;
             }
         }
-        if carried && (found.is_none() || scratch.has_errors()) {
-            // What is on no more may be at fault.
-            turned.clear();
-            carried = false;
-            exact = true;
-            continue;
+        if found.is_none() || scratch.has_errors() {
+            // A version that is gone may have asked for what is at fault, or
+            // turned it on. Beginning the same way twice would not end.
+            let is_gone = |(key, reqs): (&(String, String), &Vec<VersionReq>)| {
+                let seen = seen.get(key);
+                (reqs.iter()).any(|req| seen.is_none_or(|seen| !seen.contains(req)))
+            };
+            if (carried || wanted.iter().any(is_gone)) && !tried.contains(&seen) {
+                exact |= carried;
+                carried = false;
+                turned.clear();
+                wanted.clone_from(&seen);
+                tried.push(seen);
+                continue;
+            }
         }
         *sources = scratch_sources;
         let failed = scratch.has_errors();
@@ -468,6 +479,16 @@ pub fn enable_features(
     Ok(())
 }
 
+/// Why a dependency that is off is asked for.
+fn if_off(dependency: &crate::Dependency) -> &'static str {
+    if dependency.optional {
+        "; it is optional, and is needed even when it is off, since `shiba.lock` lists every \
+         dependency that a feature can turn on"
+    } else {
+        ""
+    }
+}
+
 /// The optional dependencies that are on, by the directory of their package.
 type Turned = FxHashMap<PathBuf, BTreeSet<String>>;
 
@@ -491,7 +512,7 @@ struct Resolver<'a> {
     found_local: Local,
     /// The requirements this walk finds.
     seen: Wanted,
-    indexes: &'a mut registry::IndexCache,
+    cache: &'a mut registry::Cache,
     packages: Vec<Package>,
     /// The package each finished directory resolved to.
     done: FxHashMap<PathBuf, usize>,
@@ -577,8 +598,11 @@ impl Resolver<'_> {
             }
         }
         let local = matches!(source, Source::Root | Source::Path);
-        if !local && !self.native_decls_are_safe(&root, &manifest, id) {
-            return None;
+        if !local && !self.cache.safe.contains(&root) {
+            if !self.native_decls_are_safe(&root, &manifest, id) {
+                return None;
+            }
+            self.cache.safe.insert(root.clone());
         }
         self.stack.push(root.clone());
         let mut off = Vec::new();
@@ -758,7 +782,11 @@ impl Resolver<'_> {
                         self.sink.emit(Diagnostic::error(
                             codes::E1002,
                             dependency.span,
-                            format!("`{}` could not be fetched: {why}", dependency.name),
+                            format!(
+                                "`{}` could not be fetched: {why}{}",
+                                dependency.name,
+                                if_off(dependency)
+                            ),
                         ));
                         None
                     }
@@ -811,7 +839,7 @@ impl Resolver<'_> {
                     pinned_checksum: pinned.and_then(|pinned| pinned.checksum.as_deref()),
                     offline: self.options.offline,
                 };
-                let installed = registry::install(&found, &request, self.indexes);
+                let installed = registry::install(&found, &request, self.cache);
                 match installed {
                     Ok(installed) => Some((
                         installed.root,
@@ -831,8 +859,10 @@ impl Resolver<'_> {
                             code,
                             dependency.span,
                             format!(
-                                "`{}` could not be installed: {}",
-                                dependency.name, refused.why
+                                "`{}` could not be installed: {}{}",
+                                dependency.name,
+                                refused.why,
+                                if_off(dependency)
                             ),
                         ));
                         None
