@@ -18,9 +18,9 @@ use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::{is_idle_attribute, is_known, range, whole_line};
 use crate::{features, names, tree, Finding, Kind};
 
-/// More conditions on one item would write it more than four times.
-const MOST: usize = 2;
-/// A `cfg_attr` may hold another.
+/// The most copies of one item, with those of what it is in.
+const MOST: usize = 4;
+/// Each but the last copies something inside what the one before copied.
 const PASSES: usize = 8;
 
 pub fn run(
@@ -60,11 +60,13 @@ pub fn run(
             types.all.clear();
         }
         let (mut always, mut copied) = (0, 0);
+        let mut left = BTreeSet::new();
         for (file, mut text) in texts {
             if !text.text.contains("cfg_attr") {
                 continue;
             }
             let mut changed = false;
+            let mut regions = Vec::new();
             for pass in 0..PASSES {
                 let Ok(parsed) = syn::parse_file(&text.text) else {
                     break;
@@ -73,21 +75,36 @@ pub fn run(
                     text: &text.text,
                     at: place(&file),
                     types: (pass == 0).then_some(&types),
+                    regions: &regions,
                     always: 0,
                     places: Vec::new(),
+                    left: Vec::new(),
                 };
                 found.visit_file(&parsed);
+                let line = |at: usize| text.lines[text.text[..at].matches('\n').count()];
+                left.extend(found.left.iter().map(|&at| (file.clone(), line(at))));
                 if found.places.is_empty() {
                     break;
                 }
                 always += found.always;
                 copied += found.places.len() - found.always;
-                text = written(&text, &found.places);
+                (text, regions) = written(&text, &found.places, &regions);
                 changed = true;
             }
             if changed {
                 files.insert(file, Arc::new(text));
             }
+        }
+        for (file, line) in left {
+            let file = file.strip_prefix(source).unwrap_or(&file);
+            let why = "a `cfg_attr` of this item stays, which is `E0501`: with the conditions on \
+                       the item and on what it is in, there would be more than four copies of it";
+            findings.push(Finding::new(
+                Kind::NotConverted,
+                file,
+                line,
+                why.to_string(),
+            ));
         }
         let manifest = package.dir.join("Cargo.toml");
         let mut find = |text| findings.push(Finding::new(Kind::Manifest, &manifest, 0, text));
@@ -173,12 +190,18 @@ impl Place {
 /// An item, and what each copy of it changes in its text.
 type Copies = (Range<usize>, Vec<Spans>);
 
-/// `old` with each place replaced by its copies.
-fn written(old: &Expanded, places: &[Copies]) -> Expanded {
+/// A copy, and how many there are of what is in it.
+type Region = (Range<usize>, usize);
+
+/// `old` with each place replaced by its copies, and where the copies are.
+fn written(old: &Expanded, places: &[Copies], regions: &[Region]) -> (Expanded, Vec<Region>) {
     let breaks = |text: &str| text.matches('\n').count();
     let mut text = String::new();
     let mut lines = vec![old.lines[0]];
     let (mut at, mut line) = (0, 0);
+    let mut made: Vec<Region> = Vec::new();
+    // Where each place ends, before and after.
+    let mut ends = vec![(0, 0)];
     for (place, copies) in places {
         let before = &old.text[at..place.start];
         text.push_str(before);
@@ -195,19 +218,42 @@ fn written(old: &Expanded, places: &[Copies]) -> Expanded {
             for (span, new) in spans {
                 edits.replace(span.clone(), new.clone());
             }
+            let start = text.len();
             text.push_str(&edits.apply(item).unwrap_or_else(|| item.to_string()));
+            made.push((start..text.len(), copies.len() * around(regions, place)));
             lines.extend(&moved(item, &old.lines[line..=last], spans)[1..]);
         }
         at = place.end;
+        ends.push((at, text.len()));
         line = last;
     }
+    // A region is around a place, or beside it.
+    let new = |at: usize| {
+        let last = ends.iter().rev().find(|(old, _)| *old <= at);
+        last.map_or(at, |(old, new)| at - old + new)
+    };
+    made.extend((regions.iter()).filter_map(|(at, count)| {
+        let is_kept = !places
+            .iter()
+            .any(|(place, _)| place.start <= at.start && at.end <= place.end);
+        is_kept.then(|| (new(at.start)..new(at.end), *count))
+    }));
     text.push_str(&old.text[at..]);
     lines.extend(&old.lines[line + 1..]);
-    Expanded {
+    let new = Expanded {
         text,
         lines,
         html: old.html,
-    }
+    };
+    (new, made)
+}
+
+/// How many copies there are of what is at `place`.
+fn around(regions: &[Region], place: &Range<usize>) -> usize {
+    let around = regions
+        .iter()
+        .filter(|(at, _)| at.start <= place.start && place.end <= at.end);
+    around.map(|(_, count)| *count).max().unwrap_or(1)
 }
 
 /// `#[cfg_attr(when, metas..)]`.
@@ -217,21 +263,19 @@ struct Condition {
     /// Whether the attributes are there where `when` holds.
     is: bool,
     metas: Vec<syn::Meta>,
+    /// The attributes, those of a `cfg_attr` in it too, and what holds for each.
+    parts: Vec<(Vec<Term>, Range<usize>)>,
     at: Range<usize>,
 }
 
-fn metas(attribute: &syn::Attribute) -> Option<Vec<syn::Meta>> {
-    let list = attribute.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated);
-    Some(list.ok()?.into_iter().collect())
-}
+/// A condition without the `not` around it, and whether it holds.
+type Term = (String, bool);
 
-/// One that shiba's own rules leave.
-fn condition(attribute: &syn::Attribute) -> Option<Condition> {
-    let is_outer = matches!(attribute.style, syn::AttrStyle::Outer);
-    if !is_outer || !attribute.path().is_ident("cfg_attr") || is_idle_attribute(attribute) {
-        return None;
-    }
-    let mut metas = metas(attribute)?;
+/// What a `cfg_attr` says, and the attributes in it.
+fn split(meta: &syn::Meta) -> Option<(Term, Vec<syn::Meta>)> {
+    let list = meta.require_list().ok()?;
+    let list = list.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated);
+    let mut metas: Vec<syn::Meta> = list.ok()?.into_iter().collect();
     let mut when = metas.drain(..1).next()?;
     // Which file a module is was settled before.
     if !is_known(&when) || metas.is_empty() || metas.iter().any(|m| m.path().is_ident("path")) {
@@ -245,10 +289,35 @@ fn condition(attribute: &syn::Attribute) -> Option<Condition> {
         when = list.parse_args().ok()?;
         is = !is;
     }
+    Some(((when.to_token_stream().to_string(), is), metas))
+}
+
+/// The attributes in `metas`, which `terms` are around.
+fn parts(terms: &[Term], metas: &[syn::Meta], out: &mut Vec<(Vec<Term>, Range<usize>)>) {
+    for meta in metas {
+        let inner = meta.path().is_ident("cfg_attr").then(|| split(meta));
+        if let Some((term, metas)) = inner.flatten() {
+            parts(&[terms, &[term]].concat(), &metas, out);
+        } else {
+            out.push((terms.to_vec(), range(meta)));
+        }
+    }
+}
+
+/// One that shiba's own rules leave.
+fn condition(attribute: &syn::Attribute) -> Option<Condition> {
+    let is_outer = matches!(attribute.style, syn::AttrStyle::Outer);
+    if !is_outer || !attribute.path().is_ident("cfg_attr") || is_idle_attribute(attribute) {
+        return None;
+    }
+    let ((when, is), metas) = split(&attribute.meta)?;
+    let mut all = Vec::new();
+    parts(&[(when.clone(), is)], &metas, &mut all);
     Some(Condition {
-        when: when.to_token_stream().to_string(),
+        when,
         is,
         metas,
+        parts: all,
         at: range(attribute),
     })
 }
@@ -522,7 +591,7 @@ fn conditional(attributes: &[syn::Attribute]) -> (BTreeSet<(String, bool)>, BTre
     (whens, traits)
 }
 
-/// The names in the derives under a condition that are not paths.
+/// The names of the traits of `serde` derived under a condition without a path.
 fn bare(attributes: &[syn::Attribute]) -> BTreeSet<String> {
     let found = attributes.iter().filter_map(condition);
     let lists = found.flat_map(|one| one.metas).filter_map(|meta| {
@@ -530,10 +599,8 @@ fn bare(attributes: &[syn::Attribute]) -> BTreeSet<String> {
         let paths = list.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated);
         paths.ok().filter(|_| list.path.is_ident("derive"))
     });
-    let names = lists
-        .flatten()
-        .filter_map(|path| path.get_ident().map(ToString::to_string));
-    names.collect()
+    let own = lists.flatten().filter(|path| path.get_ident().is_some());
+    own.filter_map(|path| serdes(&path)).collect()
 }
 
 /// Whether `std::json` derives for such fields without any condition of its own.
@@ -712,8 +779,12 @@ struct Found<'a> {
     at: Place,
     /// The types whose derives need no condition.
     types: Option<&'a Types>,
+    /// The copies made so far.
+    regions: &'a [Region],
     always: usize,
     places: Vec<Copies>,
+    /// Where items are that would have too many copies.
+    left: Vec<usize>,
 }
 
 impl Found<'_> {
@@ -742,21 +813,29 @@ impl Found<'_> {
         });
         let is_serde = |one: &Condition| one.metas.iter().all(|meta| derives(meta).is_some());
         let relative = |at: &Range<usize>| at.start - place.start..at.end - place.start;
-        let given = |one: &Condition| {
-            let metas: Vec<String> = (one.metas.iter())
-                .map(|meta| format!("#[{}]", &self.text[range(meta)]))
+        let given = |one: &Condition, holds: &dyn Fn(&Term) -> bool| {
+            let metas: Vec<String> = (one.parts.iter())
+                .filter(|(terms, _)| terms.iter().all(holds))
+                .map(|(_, meta)| format!("#[{}]", &self.text[meta.clone()]))
                 .collect();
             (relative(&one.at), metas.join("\n"))
         };
         if is_always && found.iter().any(is_serde) {
             found.retain(is_serde);
-            let spans = found.iter().map(given).collect();
+            let spans = found.iter().map(|one| given(one, &|_| true)).collect();
             self.always += 1;
             self.places.push((place, vec![spans]));
             return true;
         }
-        let whens: BTreeSet<String> = found.iter().map(|one| one.when.clone()).collect();
-        if whens.is_empty() || whens.len() > MOST {
+        let terms = (found.iter()).flat_map(|one| one.parts.iter().flat_map(|(terms, _)| terms));
+        let whens: BTreeSet<String> = terms.map(|(when, _)| when.clone()).collect();
+        if whens.is_empty() {
+            return false;
+        }
+        let copies = 1usize.checked_shl(u32::try_from(whens.len()).unwrap_or(u32::MAX));
+        let all = copies.and_then(|copies| copies.checked_mul(around(self.regions, &place)));
+        if all.is_none_or(|all| all > MOST) {
+            self.left.push(place.start);
             return false;
         }
         let whens: Vec<String> = whens.into_iter().collect();
@@ -791,10 +870,11 @@ impl Found<'_> {
             };
             let mut spans: Spans = (found.iter())
                 .map(|one| {
-                    if holds(&one.when) == one.is {
-                        given(one)
+                    let (at, new) = given(one, &|(when, is)| holds(when) == *is);
+                    if new.is_empty() {
+                        (whole_line(item, at), new)
                     } else {
-                        (whole_line(item, relative(&one.at)), String::new())
+                        (at, new)
                     }
                 })
                 .collect();
