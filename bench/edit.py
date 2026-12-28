@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The CPU time of `check` after a one-line edit in a large package, against
-another compiler's.
+that of the first check and another compiler's.
 
-  python3 bench/edit.py --shibac PATH --baseline PATH [--limit 1.25]
-      [--modules 340] [--edits 5] [--work DIR]
+  python3 bench/edit.py --shibac PATH [--share 0.4] [--baseline PATH]
+      [--limit 1.25] [--modules 340] [--edits 5] [--work DIR]
 
 Writes a package of about 50,000 lines from a fixed seed: generic functions
 that call associated functions of their bounds, impls of generic traits,
@@ -11,8 +11,11 @@ matches and tests. Each compiler has a copy of its own with a warm cache. Then
 the body of one private function gets a new line, another each time, as the
 cache knows a text it has seen, and the compilers take turns. The median of
 user+sys counts, without the daemon. Fails when this tree's is more than
-`--limit` times the baseline's, and when a check did not run: a type error in
-the same place has to be reported first.
+`--share` of its own first check, which holds also where the baseline is as
+slow, or more than `--limit` times the baseline's. And when a check did not
+run: a type error in the same place, and one in a test, has to be reported
+first. A baseline that cannot check the package, as the language has changed
+since, is left out.
 """
 import argparse
 import os
@@ -22,6 +25,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 
 TYPES = ["i32", "i64", "bool", "String"]
 VALUES = {"i32": "7", "i64": "9", "bool": "true", "String": 'String::from("s")'}
@@ -111,8 +115,11 @@ def check(shibac, home):
     env.pop("SHIBA_INCREMENTAL", None)
     with tempfile.TemporaryFile() as said:
         child = subprocess.Popen([shibac, "check"], cwd=home, env=env, stdout=said, stderr=said)
+        watch = threading.Timer(600, child.kill)
+        watch.start()
         _, status, used = os.wait4(child.pid, 0)
-        child.returncode = os.waitstatus_to_exitcode(status)
+        watch.cancel()
+        child.returncode = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
         said.seek(0)
         return child.returncode, used.ru_utime + used.ru_stime, said.read().decode(errors="replace")
 
@@ -124,7 +131,8 @@ def fail(text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shibac", required=True)
-    ap.add_argument("--baseline", required=True)
+    ap.add_argument("--share", type=float, default=0.4)
+    ap.add_argument("--baseline")
     ap.add_argument("--limit", type=float, default=1.25)
     ap.add_argument("--modules", type=int, default=340)
     ap.add_argument("--edits", type=int, default=5)
@@ -132,6 +140,9 @@ def main():
     a = ap.parse_args()
     if a.edits < 3:
         fail("a median needs at least 3 edits")
+    if a.work:
+        # Not one that is there: it is removed at the end.
+        os.mkdir(a.work)
     work = a.work or tempfile.mkdtemp(prefix="shiba-edit-")
     try:
         measure(a, work)
@@ -140,43 +151,56 @@ def main():
 
 
 def measure(a, work):
-    compilers = {"this": os.path.abspath(a.shibac), "baseline": os.path.abspath(a.baseline)}
+    compilers = {"this": os.path.abspath(a.shibac)}
+    if a.baseline:
+        compilers["baseline"] = os.path.abspath(a.baseline)
     at = a.modules // 2
     line = "    let mut total = 0\n"
-    texts, times = {}, {name: [] for name in compilers}
+    test = "    let _ = turned\n"
+    texts, times, cold = {}, {}, {}
 
-    def edit(name, new):
+    def edit(name, after, new):
         path = os.path.join(work, name, "src", f"m{at:04}.shiba")
         with open(path, "w") as file:
-            file.write(texts[name].replace(line, line + new))
+            file.write(texts[name].replace(after, after + new, 1))
 
-    for name, shibac in compilers.items():
+    for name, shibac in list(compilers.items()):
         home = os.path.join(work, name)
         lines = generate(home, a.modules)
         with open(os.path.join(home, "src", f"m{at:04}.shiba")) as file:
             texts[name] = file.read()
-        if texts[name].count(line) != 1:
-            fail("the line to edit is not there once")
-        code, cold, said = check(shibac, home)
+        if texts[name].count(line) != 1 or test not in texts[name]:
+            fail("a line to edit is not there")
+        code, cold[name], said = check(shibac, home)
+        if code == 1 and name == "baseline":
+            print(f"baseline: LEFT OUT, it cannot check the package\n{said[-1000:]}")
+            del compilers[name]
+            continue
         if code != 0:
-            fail(f"{name}: the package does not check\n{said[-3000:]}")
-        edit(name, "    let wrong: bool = 1\n")
-        code, _, said = check(shibac, home)
-        if code == 0 or f"m{at:04}" not in said:
-            fail(f"{name}: a type error in the edited function was not reported (exit {code})\n{said[-3000:]}")
-        print(f"{name}: {lines} lines, first check {cold:.2f} CPU-s")
+            fail(f"{name}: the package does not check (exit {code})\n{said[-3000:]}")
+        for after in (line, test):
+            edit(name, after, "    let wrong: bool = 1\n")
+            code, _, said = check(shibac, home)
+            if code != 1 or f"m{at:04}" not in said or "E0710" not in said:
+                fail(f"{name}: a type error was not reported (exit {code})\n{said[-3000:]}")
+        print(f"{name}: {lines} lines, first check {cold[name]:.2f} CPU-s")
+        times[name] = []
     for turn in range(a.edits):
         for name, shibac in compilers.items():
-            edit(name, f"    let _ = {1000 + turn}\n")
+            edit(name, line, f"    let _ = {1000 + turn}\n")
             code, used, said = check(shibac, os.path.join(work, name))
             if code != 0:
-                fail(f"{name}: `check` failed after edit {turn + 1}\n{said[-3000:]}")
+                fail(f"{name}: `check` failed after edit {turn + 1} (exit {code})\n{said[-3000:]}")
             times[name].append(used)
     middle = {name: statistics.median(all_) for name, all_ in times.items()}
     for name, all_ in times.items():
-        print(f"{name}: edit {middle[name]:.2f} CPU-s ({' '.join(f'{one:.2f}' for one in all_)})")
-    if middle["this"] > middle["baseline"] * a.limit:
-        fail(f"check after an edit takes {middle['this']:.2f} CPU-s, more than {a.limit}x the baseline's {middle['baseline']:.2f}")
+        share = middle[name] / cold[name]
+        print(f"{name}: edit {middle[name]:.2f} CPU-s, {share:.2f} of the first check ({' '.join(f'{one:.2f}' for one in all_)})")
+    after = f"check after an edit takes {middle['this']:.2f} CPU-s"
+    if middle["this"] > cold["this"] * a.share:
+        fail(f"{after}, more than {a.share} of the first check's {cold['this']:.2f}")
+    if "baseline" in middle and middle["this"] > middle["baseline"] * a.limit:
+        fail(f"{after}, more than {a.limit}x the baseline's {middle['baseline']:.2f}")
 
 
 if __name__ == "__main__":

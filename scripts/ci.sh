@@ -385,7 +385,8 @@ bench_ci() {
     git worktree remove --force "$worktree"
   else
     echo "ci: no base branch differs from HEAD; comparing the tree against itself"
-    sh bench/run.sh --baseline "$root/target/clif/release/shibac" 1.25 || failed=1
+    sh bench/run.sh --baseline "$root/target/clif/release/shibac" 1.25 &&
+      python3 bench/edit.py --shibac "$root/target/clif/release/shibac" || failed=1
   fi
   # Absolute, so looser than the local 0.2 s on a slower shared runner.
   sh bench/run.sh --incremental 1.5 || failed=1
