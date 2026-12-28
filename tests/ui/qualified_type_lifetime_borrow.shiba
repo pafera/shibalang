@@ -27,5 +27,5 @@ fn main() {
         get(&s)
 //~ E0805 27:13
     }
-    println("{}", held)
+    println("{held}")
 }

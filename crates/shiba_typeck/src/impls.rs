@@ -861,7 +861,9 @@ impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
         env: &'s [TraitRef],
         ty: Ty,
     ) -> Ty {
-        if !ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+        // One without an end is reported at the impl that gives it.
+        if !ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) || solver.no_end(ty, env).is_some()
+        {
             return ty;
         }
         let mut named = Named {

@@ -25,5 +25,6 @@ fn two<'a>(x: &'a String, y: <String as Lend>::Ref<'a>) -> &str {
     x
 }
 //~ E0706 24:1
+//~ fix: 'a
 
 fn main() {}

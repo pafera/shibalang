@@ -33,55 +33,55 @@ struct Kept {}
 
 impl Calls for Kept {
     fn plain<'a>(&'a self) -> fn(&'static str) {
-        todo!()
+        loop {}
     }
 
     fn boxed<'a>(&'a self) -> Box<dyn Fn(&'static str)> {
-        todo!()
+        loop {}
     }
 
     fn pointer<'a>(&'a self) -> Box<fn(&'static str)> {
-        todo!()
+        loop {}
     }
 
     fn option<'a>(&'a self) -> Option<fn(&'static str)> {
-        todo!()
+        loop {}
     }
 
     fn list<'a>(&'a self) -> Vec<Box<dyn Fn(&'static str)>> {
-        todo!()
+        loop {}
     }
 
     fn nested<'a>(&'a self) -> fn(fn(&str)) {
-        todo!()
+        loop {}
     }
 
     fn pair<'a>(&'a self) -> (u8, fn(&'static str)) {
-        todo!()
+        loop {}
     }
 
     fn shared<'a>(&'a self) -> std::sync::Arc<dyn Fn(&'static str)> {
-        todo!()
+        loop {}
     }
 
     fn cell<'a>(&'a self) -> std::cell::Cell<fn(&'static str)> {
-        todo!()
+        loop {}
     }
 
     fn lent<'a>(&'a self) -> &'a mut fn(&'static str) {
-        todo!()
+        loop {}
     }
 
     fn object<'a>(&'a self) -> &'a dyn Fn(&'static str) {
-        todo!()
+        loop {}
     }
 
     fn array<'a>(&'a self) -> [fn(&'static str); 1] {
-        todo!()
+        loop {}
     }
 
     fn gives<'a>(&'a self) -> fn() -> fn(&'static str) {
-        todo!()
+        loop {}
     }
 }
 //~ E0805 35:5

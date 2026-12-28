@@ -59,79 +59,79 @@ struct Kept {}
 
 impl Calls for Kept {
     fn plain<'a>(&'a self) -> fn(&str) {
-        todo!()
+        loop {}
     }
 
     fn take_plain<'a>(&'a self, f: fn(&'static str)) {}
 
     fn boxed<'a>(&'a self) -> Box<dyn Fn(&str)> {
-        todo!()
+        loop {}
     }
 
     fn take_boxed<'a>(&'a self, f: Box<dyn Fn(&'static str)>) {}
 
     fn pointer<'a>(&'a self) -> Box<fn(&str)> {
-        todo!()
+        loop {}
     }
 
     fn take_pointer<'a>(&'a self, f: Box<fn(&'static str)>) {}
 
     fn option<'a>(&'a self) -> Option<fn(&str)> {
-        todo!()
+        loop {}
     }
 
     fn take_option<'a>(&'a self, f: Option<fn(&'static str)>) {}
 
     fn list<'a>(&'a self) -> Vec<Box<dyn Fn(&str)>> {
-        todo!()
+        loop {}
     }
 
     fn take_list<'a>(&'a self, f: Vec<Box<dyn Fn(&'static str)>>) {}
 
     fn nested<'a>(&'a self) -> fn(fn(&'static str)) {
-        todo!()
+        loop {}
     }
 
     fn take_nested<'a>(&'a self, f: fn(fn(&str))) {}
 
     fn pair<'a>(&'a self) -> (u8, fn(&str)) {
-        todo!()
+        loop {}
     }
 
     fn take_pair<'a>(&'a self, f: (u8, fn(&'static str))) {}
 
     fn shared<'a>(&'a self) -> std::sync::Arc<dyn Fn(&str)> {
-        todo!()
+        loop {}
     }
 
     fn take_shared<'a>(&'a self, f: std::sync::Arc<dyn Fn(&'static str)>) {}
 
     fn cell<'a>(&'a self) -> std::cell::Cell<fn(&str)> {
-        todo!()
+        loop {}
     }
 
     fn take_cell<'a>(&'a self, f: std::cell::Cell<fn(&'static str)>) {}
 
     fn lent<'a>(&'a self) -> &'a mut fn(&str) {
-        todo!()
+        loop {}
     }
 
     fn take_lent<'a>(&'a self, f: &'a mut fn(&'static str)) {}
 
     fn object<'a>(&'a self) -> &'a dyn Fn(&str) {
-        todo!()
+        loop {}
     }
 
     fn take_object<'a>(&'a self, f: &'a dyn Fn(&'static str)) {}
 
     fn array<'a>(&'a self) -> [fn(&str); 1] {
-        todo!()
+        loop {}
     }
 
     fn take_array<'a>(&'a self, f: [fn(&'static str); 1]) {}
 
     fn gives<'a>(&'a self) -> fn() -> fn(&str) {
-        todo!()
+        loop {}
     }
 
     fn take_gives<'a>(&'a self, f: fn() -> fn(&'static str)) {}

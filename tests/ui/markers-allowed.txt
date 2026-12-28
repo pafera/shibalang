@@ -181,3 +181,7 @@ assoc_type_item_miss E0409 Self::Out::BITS as i64
 
 # std has Rust's path `std::collections::btree_map::Entry` now.
 std_path_elsewhere E0405 use std::collections::btree_map::Entry
+
+# The bound that only the impl's method has is compared with the trait's now, before the
+# body: E0756 (rustc's E0276) on the same line.
+impl_bounds_of_its_own E0805 fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {
