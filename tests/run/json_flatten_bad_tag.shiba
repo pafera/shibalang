@@ -2,6 +2,7 @@
 //! names no variant. As in serde the content then stays for the next field, if it
 //! comes after the tag; where the content is what does not fit, it is taken.
 //! stdout:
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
 //! true Next { a: None, b: None }
 //! true Next { a: None, b: None }
 //! true Next { a: None, b: None }
@@ -68,6 +69,10 @@ enum A {
 }
 
 #[derive(Debug, Deserialize)]
+#[json(tag = "k", content = "c")]
+enum Never {}
+
+#[derive(Debug, Deserialize)]
 struct Wrapped(A)
 
 #[derive(Debug, Deserialize)]
@@ -117,6 +122,7 @@ fn each(text: &str) {
 }
 
 fn main() {
+    read::<Next<Never>>(r#"{"id":1,"k":"N","c":1}"#)
     each(r#"{"id":1,"k":"N","z":1}"#)
     each(r#"{"id":1,"c":1,"m":"N"}"#)
     each(r#"{"c":1,"id":1,"k":"Other"}"#)

@@ -2428,9 +2428,9 @@ pub trait Deserialize {
         None
     }
     /// The variants of an enum with `tag` and `content`, which `__json_keys` gives
-    /// in this order; empty for any other type.
-    fn __json_variants() -> Vec<String> {
-        Vec::new()
+    /// in this order; `None` for any other type.
+    fn __json_variants() -> Option<Vec<String>> {
+        None
     }
 }
 
@@ -2473,13 +2473,14 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         // An `Option` is `None` where its members do not make one, as in serde.
         Err(error) => match T::__json_missing() {
             Some(none) => {
-                let variants = T::__json_variants()
-                if variants.is_empty() {
-                    if let Some(name) = failed_member(&error) {
-                        give_back(&own, name, &mut other)
+                let stopped = match (T::__json_variants(), keys.first()) {
+                    (Some(variants), Some(tag)) => {
+                        Some(tag.as_str()).filter(fn(tag) { is_bad_tag(&own, tag, &variants) })
                     }
-                } else if is_bad_tag(&own, &keys[0], &variants) {
-                    give_back(&own, &keys[0], &mut other)
+                    _ => failed_member(&error)
+                }
+                if let Some(name) = stopped {
+                    give_back(&own, name, &mut other)
                 }
                 Ok(none)
             }
@@ -2522,7 +2523,7 @@ pub fn keys_through<T, U>(make: fn(T) -> U) -> Option<(Vec<String>, bool)> where
 }
 
 /// The `__json_variants` of a newtype's field, named by its constructor.
-pub fn variants_through<T, U>(make: fn(T) -> U) -> Vec<String> where T: Deserialize {
+pub fn variants_through<T, U>(make: fn(T) -> U) -> Option<Vec<String>> where T: Deserialize {
     T::__json_variants()
 }
 
@@ -3278,7 +3279,7 @@ impl<T> Deserialize for Option<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Vec<String> {
+    fn __json_variants() -> Option<Vec<String>> {
         T::__json_variants()
     }
 }
@@ -4603,7 +4604,7 @@ impl<T> Deserialize for Box<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Vec<String> {
+    fn __json_variants() -> Option<Vec<String>> {
         T::__json_variants()
     }
 }
@@ -4696,7 +4697,7 @@ impl<T> Deserialize for Arc<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Vec<String> {
+    fn __json_variants() -> Option<Vec<String>> {
         T::__json_variants()
     }
 }
@@ -4721,7 +4722,7 @@ impl<T> Deserialize for Rc<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Vec<String> {
+    fn __json_variants() -> Option<Vec<String>> {
         T::__json_variants()
     }
 }

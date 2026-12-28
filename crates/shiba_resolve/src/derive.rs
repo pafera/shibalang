@@ -2133,7 +2133,8 @@ fn quoted(names: &[String]) -> String {
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
-    const VARIANTS: &str = "fn __json_variants() -> std::vec::Vec<std::string::String> {";
+    const VARIANTS: &str =
+        "fn __json_variants() -> std::option::Option<std::vec::Vec<std::string::String>> {";
     let mut one = false;
     let keys = if let (true, Some(tag), Some(content)) =
         (target.is_enum, &target.json.tag, &target.json.content)
@@ -2146,7 +2147,7 @@ fn keys_method(out: &mut Out, target: &Target) {
                 "names.push(std::string::String::from(\"{name}\"))"
             ));
         }
-        out.line("return names");
+        out.line(&format!("return {SOME}(names)"));
         out.line("}");
         vec![tag.clone(), content.clone()]
     } else if target.is_enum {
