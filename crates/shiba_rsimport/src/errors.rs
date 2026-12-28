@@ -9,7 +9,7 @@ use syn::{Attribute, Data, DeriveInput, Fields, Type};
 
 use crate::edits::Edits;
 use crate::names::{self, Crate};
-use crate::rules::{count, range, whole_line, Rewritten};
+use crate::rules::{conditions, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R21 thiserror";
 pub const CRATE: &str = "thiserror";
@@ -194,10 +194,7 @@ impl Made {
         );
         let of = of.trim_end();
         let generics = compact(generics.to_token_stream());
-        let outer = (input.attrs.iter())
-            .filter(|one| one.path().is_ident("cfg"))
-            .map(|one| format!("{}\n", &text[range(one)]))
-            .collect::<String>();
+        let outer = conditions(&input.attrs, text);
         let mut impls = String::new();
         // With no message at all, the program has a `Display` of its own.
         let shown = cases.iter().filter(|case| case.message.is_some()).count();
