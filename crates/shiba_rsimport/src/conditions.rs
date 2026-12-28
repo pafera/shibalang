@@ -1,4 +1,4 @@
-//! R54: `#[cfg_attr(..)]` on an item, which shiba does not have. The `serde` derives of a
+//! R55: `#[cfg_attr(..)]` on an item, which shiba does not have. The `serde` derives of a
 //! simple type are written without the condition, since `std::json` is always there. Any
 //! other item is written once for each case, under a `#[cfg(..)]`.
 
