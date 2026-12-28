@@ -4832,12 +4832,26 @@ fn reaches(ctxt: &GlobalCtxt<'_>, target: Ty, pointee: Ty, raw: bool) -> bool {
 /// Whether a value of `ty` may change behind a shared reference:
 /// by structure, as `frozen`, but a type parameter counts as frozen.
 fn interior(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    #[derive(Clone, Copy)]
+    struct Interior(bool);
+    ctxt.memo(ty, || Interior(find_interior(ctxt, ty))).0
+}
+
+/// How many types [`find_interior`] looks at. Only one that holds itself at larger and larger
+/// types has as many (`struct E<T>(Option<Box<E<Vec<T>>>>)`). It counts as one that may change,
+/// which allows less.
+const MAX_TYPES: usize = 1 << 18;
+
+fn find_interior(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     let tcx = ctxt.tcx();
     let mut seen = FxHashSet::default();
     let mut stack = vec![ty];
     while let Some(ty) = stack.pop() {
         if !seen.insert(ty) {
             continue;
+        }
+        if seen.len() > MAX_TYPES {
+            return true;
         }
         match tcx.kind(ty) {
             TyKind::Ref(..) | TyKind::Ptr(..) | TyKind::FnPtr(..) | TyKind::FnDef(..) => {}

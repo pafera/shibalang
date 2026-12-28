@@ -3244,6 +3244,90 @@ fn a_type_too_big_is_rejected_by_check_and_build_each_time() {
     }
 }
 
+/// The drop of a value goes into what it holds: here into larger and larger types. The error
+/// names each type once, not the `Box` or `Vec` it is in.
+#[test]
+fn a_drop_without_an_end_is_rejected() {
+    let program = "\
+struct List<T> { next: Option<Box<List<Vec<T>>>>, value: T }
+
+impl<T> Drop for List<T> {
+    fn drop(&mut self) {}
+}
+
+struct Tree<T> { left: Option<Box<Tree<Vec<T>>>>, right: Option<Box<Tree<Option<T>>>>, value: T }
+
+struct Twice<T> { next: Vec<Twice<(T, T)>>, value: T }
+
+fn main() {
+    let list = List { next: None, value: 1 }
+    let tree = Tree { left: None, right: None, value: 1 }
+    let twice = Twice { next: Vec::new(), value: 1 }
+    println(\"{} {} {}\", list.value, tree.value, twice.value)
+}
+";
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let dir = tempfile::tempdir().expect("tempdir");
+    for round in 0..2 {
+        let mut package = package(dir.path(), "app", program);
+        package.add_dependency("std", &std_path).expect("load std");
+        let mut session = Session::new(Options {
+            incremental: true,
+            ..options(dir.path())
+        });
+        assert!(session.compile_package(&package).is_err(), "round {round}");
+        let mut errors: Vec<_> = (session.diagnostics().iter())
+            .filter(|d| d.severity == shiba_diag::Severity::Error)
+            .map(|d| {
+                assert_eq!(d.code, shiba_diag::codes::E0758, "{d:?}");
+                d.message.split(" cannot").next().expect("text").to_string()
+            })
+            .collect();
+        errors.sort();
+        let named = ["`List`", "`Tree`", "`Twice`"].map(|name| format!("a value of {name}"));
+        assert_eq!(errors, named, "round {round}");
+    }
+}
+
+/// Two types that have an end, though large: a line of 129 structs, where the last holds more
+/// than the others, and one whose argument doubles 16 times.
+#[test]
+fn a_large_type_with_an_end_is_built() {
+    let mut line = String::new();
+    for at in 0..128 {
+        line += &format!("struct S{at} {{ next: Vec<S{}> }}\n\n", at + 1);
+    }
+    line += "struct S128 { items: Vec<Vec<i64>> }\n\n\
+        struct Hub { first: Vec<S0>, middle: Vec<S64>, last: Vec<S128> }\n\n\
+        fn main() {\n    let hubs: Vec<Hub> = Vec::new()\n    println(\"{}\", hubs.len())\n}\n";
+    let mut doubles = String::new();
+    for at in 0..16 {
+        doubles += &format!(
+            "struct G{at}<'a, T> {{ items: Vec<T>, next: Option<Box<G{}<'a, (T, T)>>>, name: &'a str }}\n\n",
+            at + 1
+        );
+    }
+    doubles += "struct G16<'a, T> { items: Vec<T>, last: Option<T>, name: &'a str }\n\n\
+        fn main() {\n    let name = \"abc\".to_string()\n    \
+        let first: G0<i64> = G0 { items: Vec::new(), next: None, name: &name }\n    \
+        let size = fn(text: &str) -> usize {\n        let first = &first\n        \
+        first.name.len() + text.len()\n    }\n    {\n        \
+        let short = \"zz\".to_string()\n        println(\"{}\", size(short.as_str()))\n    }\n    \
+        println(\"{}\", size(\"a\"))\n}\n";
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    for (program, emit) in [(line, Emit::Object), (doubles, Emit::Check)] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut package = package(dir.path(), "app", &program);
+        package.add_dependency("std", &std_path).expect("load std");
+        let mut session = Session::new(Options {
+            emit,
+            ..options(dir.path())
+        });
+        let built = session.compile_package(&package);
+        assert!(built.is_ok(), "{}", session.render_diagnostics());
+    }
+}
+
 /// A destructor the last build cut, as nothing ran it, is not reused by
 /// a build that runs it.
 #[test]
