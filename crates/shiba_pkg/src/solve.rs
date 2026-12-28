@@ -4,9 +4,11 @@
 //! of optional dependencies count like any other. In this order:
 //!
 //! 1. the versions `shiba.lock` pins, if they fulfil every requirement;
-//! 2. the highest version for all the requirements that walks find;
+//! 2. the pinned or else the highest version for all the requirements of the
+//!    graph that it gives;
 //! 3. a search that goes back to older versions.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,18 +40,17 @@ pub(crate) enum Target {
     Registry(Key, VersionReq),
 }
 
-/// Where packages are read from.
+/// Where packages are read from. `None` means that something cannot be used,
+/// whatever the versions are.
 pub(crate) trait Packages {
-    /// `None` when it cannot be read.
     fn manifest(&mut self, place: &Place) -> Option<Rc<Manifest>>;
-    /// `None` when the entry is wrong or cannot be fetched.
     fn target(&mut self, from: &Place, dependency: &Dependency) -> Option<Target>;
     /// The versions that may be used, highest first.
-    fn versions(&mut self, key: &Key) -> Rc<[Version]>;
+    fn versions(&mut self, key: &Key) -> Option<Rc<[Version]>>;
     /// The versions `shiba.lock` pins, highest first.
     fn pins(&self, key: &Key) -> Vec<Version>;
-    /// Whether something was found that makes going on pointless.
-    fn is_stopped(&self) -> bool;
+    /// Whether a `path` package was found that changes what entries mean.
+    fn has_moved(&self) -> bool;
 }
 
 /// Why there is no graph.
@@ -59,6 +60,12 @@ pub(crate) enum Unsolved {
     Conflict,
     /// The search took too many steps.
     Steps,
+    /// A package that is needed cannot be used.
+    Unusable,
+    /// The search came to one that cannot be used.
+    UnusableOlder,
+    /// [`Packages::has_moved`].
+    Moved,
 }
 
 /// The features of `target` that `manifest` asks for through `dependency`, in
@@ -155,16 +162,23 @@ impl Node {
     }
 }
 
-/// Whether some packages depend on each other.
-fn is_cyclic(edges: &[BTreeSet<usize>]) -> bool {
+/// The name and major that only one package of a graph has.
+fn name(manifest: &Manifest) -> (String, u64) {
+    (
+        manifest.package.name.clone(),
+        manifest.package.version.major,
+    )
+}
+
+/// Some packages that depend on each other, each on the next and the last on
+/// the first.
+fn cycle(edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
     let mut left = vec![0; edges.len()];
     for &to in edges.iter().flatten() {
         left[to] += 1;
     }
     let mut free: Vec<usize> = (0..edges.len()).filter(|&at| left[at] == 0).collect();
-    let mut gone = 0;
     while let Some(at) = free.pop() {
-        gone += 1;
         for &to in &edges[at] {
             left[to] -= 1;
             if left[to] == 0 {
@@ -172,7 +186,21 @@ fn is_cyclic(edges: &[BTreeSet<usize>]) -> bool {
             }
         }
     }
-    gone < edges.len()
+    // Each that is left has another one that asks for it.
+    let mut asker: FxHashMap<usize, usize> = FxHashMap::default();
+    for from in (0..edges.len()).filter(|&at| left[at] > 0) {
+        asker.extend(edges[from].iter().map(|&to| (to, from)));
+    }
+    let mut at = (0..edges.len()).find(|&at| left[at] > 0)?;
+    let mut round = Vec::new();
+    while !round.contains(&at) {
+        round.push(at);
+        at = asker[&at];
+    }
+    let start = round.iter().position(|&one| one == at)?;
+    round.drain(..start);
+    round.reverse();
+    Some(round)
 }
 
 /// How a walk chooses a version.
@@ -196,6 +224,8 @@ pub(crate) struct Walk {
     seen: Wanted,
     /// Whether every requirement is fulfilled.
     is_whole: bool,
+    /// Whether a package cannot be used at all.
+    is_broken: bool,
 }
 
 impl Walk {
@@ -227,11 +257,8 @@ impl Walk {
 fn walk(packages: &mut dyn Packages, root: &Place, rule: &Rule<'_>) -> Walk {
     let mut out = Walk::default();
     let Some(manifest) = packages.manifest(root) else {
+        out.is_broken = true;
         return out;
-    };
-    let name = |manifest: &Manifest| {
-        let package = &manifest.package;
-        (package.name.clone(), package.version.major)
     };
     out.is_whole = true;
     let mut names = FxHashMap::from_iter([(name(&manifest), 0)]);
@@ -260,7 +287,10 @@ fn walk(packages: &mut dyn Packages, root: &Place, rule: &Rule<'_>) -> Walk {
                     let version = pick(packages, &mut out, rule, &key, &req);
                     version.map(|version| Place::Release(key, version))
                 }
-                None => None,
+                None => {
+                    out.is_broken = true;
+                    None
+                }
             };
             let Some(place) = place else {
                 out.is_whole = false;
@@ -271,6 +301,7 @@ fn walk(packages: &mut dyn Packages, root: &Place, rule: &Rule<'_>) -> Walk {
                 to
             } else {
                 let found = packages.manifest(&place);
+                out.is_broken |= found.is_none();
                 let found = found.filter(|found| !names.contains_key(&name(found)));
                 let Some(found) = found else {
                     out.is_whole = false;
@@ -300,7 +331,7 @@ fn walk(packages: &mut dyn Packages, root: &Place, rule: &Rule<'_>) -> Walk {
             stack.pop();
         }
     }
-    out.is_whole &= !is_cyclic(&edges);
+    out.is_whole &= cycle(&edges).is_none();
     out
 }
 
@@ -320,7 +351,10 @@ fn pick(
     if !seen.contains(req) {
         seen.push(req.clone());
     }
-    let versions = packages.versions(key);
+    let Some(versions) = packages.versions(key) else {
+        out.is_broken = true;
+        return None;
+    };
     let pins = packages.pins(key);
     let highest = |held: &[Version]| {
         (held.iter())
@@ -361,6 +395,70 @@ fn held(
     }
 }
 
+/// Whether `wanted` has every requirement of `some`.
+fn has_all(wanted: &Wanted, some: &Wanted) -> bool {
+    some.iter().all(|(key, reqs)| {
+        let held = wanted.get(key);
+        held.is_some_and(|held| reqs.iter().all(|req| held.contains(req)))
+    })
+}
+
+/// What walks with every requirement found so far come to.
+struct Settled {
+    last: Walk,
+    /// The requirements of the last walk, with those of versions that are gone.
+    wanted: Wanted,
+    /// Whether there is none of a version that is gone.
+    is_exact: bool,
+    /// The first graph that fulfils every requirement, when a version that is
+    /// gone may have a part in it.
+    loose: Option<Walk>,
+}
+
+/// Walk with all requirements until there is no new one, and from those of the
+/// graph alone until there is none of a version that is gone. `None` when a
+/// package was found that changes what the requirements mean.
+fn settle(packages: &mut dyn Packages, root: &Place) -> Option<Settled> {
+    let mut wanted = Wanted::default();
+    let mut begun: Vec<Wanted> = Vec::new();
+    let mut loose = None;
+    loop {
+        let found = walk(packages, root, &Rule::Fit(&wanted));
+        if packages.has_moved() {
+            return None;
+        }
+        if !has_all(&wanted, &found.seen) {
+            for (key, reqs) in found.seen {
+                let held = wanted.entry(key).or_default();
+                for req in reqs {
+                    if !held.contains(&req) {
+                        held.push(req);
+                    }
+                }
+            }
+            continue;
+        }
+        let is_exact = has_all(&found.seen, &wanted);
+        let is_known = |one: &Wanted| has_all(one, &found.seen) && has_all(&found.seen, one);
+        if is_exact || begun.len() == MOST_TURNS || begun.iter().any(is_known) {
+            return Some(Settled {
+                last: found,
+                wanted,
+                is_exact,
+                loose,
+            });
+        }
+        wanted.clone_from(&found.seen);
+        begun.push(found.seen.clone());
+        if loose.is_none() && found.is_whole {
+            loose = Some(found);
+        }
+    }
+}
+
+/// How often [`settle`] begins from the requirements of a graph.
+const MOST_TURNS: usize = 100;
+
 /// The graph under `root`, in at most `most` steps of the search. Without one
 /// it is what the walks found, with every requirement on each package.
 pub(crate) fn solve(
@@ -374,38 +472,36 @@ pub(crate) fn solve(
             return (found, Ok(()));
         }
     }
-    let mut wanted = Wanted::default();
-    let last = loop {
-        let found = walk(packages, root, &Rule::Fit(&wanted));
-        let mut grew = false;
-        for (key, reqs) in &found.seen {
-            let held = wanted.entry(key.clone()).or_default();
-            for req in reqs {
-                if !held.contains(req) {
-                    held.push(req.clone());
-                    grew = true;
-                }
-            }
-        }
-        if !grew || packages.is_stopped() {
-            break found;
-        }
+    let Some(settled) = settle(packages, root) else {
+        return (Walk::default(), Err((Unsolved::Moved, Wanted::default())));
     };
-    if last.is_whole {
-        if let Some(found) = held(packages, root, last.versions()) {
+    let (last, wanted) = (settled.last, settled.wanted);
+    if settled.is_exact && last.is_whole {
+        let versions = last.versions();
+        let found = held(packages, root, versions.clone());
+        if let Some(found) = found.filter(|found| found.versions() == versions) {
             return (found, Ok(()));
         }
     }
-    if last.nodes.is_empty() || packages.is_stopped() {
-        return (last, Err((Unsolved::Conflict, wanted)));
+    // An older version must not stand in for one that is broken.
+    if last.is_broken {
+        return (last, Err((Unsolved::Unusable, wanted)));
     }
-    match search(packages, root, most) {
+    let why = match search(packages, root, most) {
         Ok(versions) => match held(packages, root, versions) {
-            Some(found) => (found, Ok(())),
-            None => (last, Err((Unsolved::Conflict, wanted))),
+            Some(found) => return (found, Ok(())),
+            None => Unsolved::Conflict,
         },
-        Err(why) => (last, Err((why, wanted))),
-    }
+        Err(Unsolved::Steps) if settled.loose.is_some() => {
+            let versions = settled.loose.unwrap_or_default().versions();
+            if let Some(found) = held(packages, root, versions) {
+                return (found, Ok(()));
+            }
+            Unsolved::Steps
+        }
+        Err(why) => why,
+    };
+    (last, Err((why, wanted)))
 }
 
 /// Decisions of the search, by their place among them.
@@ -427,26 +523,51 @@ struct Open {
     why: Why,
 }
 
+/// A change that is more than an addition at the end.
+enum Change {
+    /// An edge that was not there.
+    Edge(usize, usize),
+    /// What a node had on, and why.
+    Features(usize, Rc<BTreeSet<String>>, bool, Why),
+}
+
+/// How much there was of each part of a [`State`].
+#[derive(Clone, Copy)]
+struct Mark {
+    nodes: usize,
+    picks: usize,
+    open: usize,
+    next: usize,
+    changes: usize,
+}
+
 /// A graph that is not finished.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct State {
     nodes: Vec<Node>,
     /// For each node, the decisions it is there for.
     own: Vec<Why>,
     /// The same with those that turned its features on.
     why: Vec<Why>,
-    edges: Vec<BTreeSet<usize>>,
+    /// The nodes each asks for, and the decisions behind it.
+    edges: Vec<BTreeMap<usize, Why>>,
     places: FxHashMap<Place, usize>,
     names: BTreeMap<(String, u64), usize>,
     /// The version each requirement took, and why.
     picks: Vec<(Key, VersionReq, Version, Why)>,
-    open: VecDeque<Open>,
+    /// All that was asked, of which those from `next` are still open.
+    open: Vec<Open>,
+    next: usize,
+    /// What [`State::undo`] takes back.
+    changes: Vec<Change>,
+    /// Whether a package cannot be used at all.
+    is_broken: bool,
 }
 
 /// A place where the search can take another version.
 struct Choice {
     /// The state before, with `open` taken out.
-    state: State,
+    mark: Mark,
     open: Open,
     key: Key,
     req: VersionReq,
@@ -456,23 +577,56 @@ struct Choice {
 }
 
 impl State {
-    /// Add `node`, and what it asks for.
+    fn mark(&self) -> Mark {
+        Mark {
+            nodes: self.nodes.len(),
+            picks: self.picks.len(),
+            open: self.open.len(),
+            next: self.next,
+            changes: self.changes.len(),
+        }
+    }
+
+    /// Go back to `mark`.
+    fn undo(&mut self, mark: Mark) {
+        for change in self.changes.drain(mark.changes..).rev() {
+            match change {
+                Change::Edge(from, to) => _ = self.edges[from].remove(&to),
+                Change::Features(at, features, default, why) => {
+                    self.nodes[at].features = features;
+                    self.nodes[at].default = default;
+                    self.why[at] = why;
+                }
+            }
+        }
+        for node in self.nodes.drain(mark.nodes..) {
+            self.places.remove(&node.place);
+            self.names.remove(&name(&node.manifest));
+        }
+        self.own.truncate(mark.nodes);
+        self.why.truncate(mark.nodes);
+        self.edges.truncate(mark.nodes);
+        self.picks.truncate(mark.picks);
+        self.open.truncate(mark.open);
+        self.next = mark.next;
+    }
+
+    /// Add `node`, which is there because of `own`.
     fn add(&mut self, node: Node, own: Why) -> usize {
         let at = self.nodes.len();
-        let package = &node.manifest.package;
-        (self.names).insert((package.name.clone(), package.version.major), at);
+        self.names.insert(name(&node.manifest), at);
         self.places.insert(node.place.clone(), at);
         self.nodes.push(node);
         self.why.push(own.clone());
         self.own.push(own);
-        self.edges.push(BTreeSet::new());
+        self.edges.push(BTreeMap::new());
         at
     }
 
     fn ask(&mut self, from: usize) {
         for ask in self.nodes[from].asks() {
             let why = if ask.by_feature { &self.why } else { &self.own };
-            self.open.push_back(Open {
+            self.open.push(Open {
                 from,
                 at: ask.at,
                 features: ask.features.into(),
@@ -497,24 +651,32 @@ impl State {
             (to, false)
         } else {
             let Some(manifest) = packages.manifest(&place) else {
+                self.is_broken = true;
                 return Err(why);
             };
-            let package = &manifest.package;
-            if let Some(&other) = (self.names).get(&(package.name.clone(), package.version.major)) {
+            if let Some(&other) = self.names.get(&name(&manifest)) {
                 join(&mut why, &self.own[other]);
                 return Err(why);
             }
             (self.add(Node::new(place, manifest), own), true)
         };
-        self.edges[open.from].insert(to);
+        if let Entry::Vacant(edge) = self.edges[open.from].entry(to) {
+            edge.insert(why.clone());
+            self.changes.push(Change::Edge(open.from, to));
+        }
         let manifest = self.nodes[open.from].manifest.clone();
         let dependency = &manifest.dependencies[open.at];
         if !missing_features(&manifest, dependency, &self.nodes[to].manifest).is_empty() {
             join(&mut why, &self.own[to]);
             return Err(why);
         }
-        let grew = self.nodes[to].turn_on(&open.features, dependency);
+        let node = &mut self.nodes[to];
+        let (features, default) = (node.features.clone(), node.default);
+        let grew = node.turn_on(&open.features, dependency);
         if grew {
+            let old = self.why[to].clone();
+            self.changes
+                .push(Change::Features(to, features, default, old));
             join(&mut self.why[to], &why);
         }
         if grew || is_new {
@@ -527,13 +689,16 @@ impl State {
     /// takes the highest one of the graph that it allows, now and at the end,
     /// so that the lock says which.
     fn candidates(
-        &self,
+        &mut self,
         packages: &mut dyn Packages,
         key: &Key,
         req: &VersionReq,
     ) -> (VecDeque<Version>, Why) {
         let mut against = Why::default();
-        let versions = packages.versions(key);
+        let versions = packages.versions(key).unwrap_or_else(|| {
+            self.is_broken = true;
+            Rc::new([])
+        });
         let pins = packages.pins(key);
         let is_pinned = |version: &&Version| pins.contains(version);
         let mut order: Vec<&Version> = versions.iter().filter(is_pinned).collect();
@@ -565,6 +730,20 @@ impl State {
         }
         (left, against)
     }
+
+    /// The decisions behind some packages that depend on each other.
+    fn cyclic(&self) -> Option<Why> {
+        let edges: Vec<BTreeSet<usize>> = (self.edges.iter())
+            .map(|to| to.keys().copied().collect())
+            .collect();
+        let round = cycle(&edges)?;
+        let mut why = Why::default();
+        for (at, from) in round.iter().enumerate() {
+            let to = round[(at + 1) % round.len()];
+            join(&mut why, &self.edges[*from][&to]);
+        }
+        Some(why)
+    }
 }
 
 /// Versions that fulfil every requirement. A requirement tries the pinned
@@ -577,19 +756,16 @@ fn search(
 ) -> Result<FxHashMap<Key, Vec<Version>>, Unsolved> {
     let mut state = State::default();
     let mut choices: Vec<Choice> = Vec::new();
-    let manifest = packages.manifest(root).ok_or(Unsolved::Conflict)?;
+    let manifest = packages.manifest(root).ok_or(Unsolved::Unusable)?;
     let top = state.add(Node::root(root.clone(), manifest), Why::default());
     state.ask(top);
     let mut steps = 0;
     loop {
-        steps += 1;
-        if packages.is_stopped() {
-            return Err(Unsolved::Conflict);
-        }
-        let done = if let Some(open) = state.open.pop_front() {
+        let done = if let Some(open) = state.open.get(state.next).cloned() {
+            state.next += 1;
             step(packages, &mut state, &mut choices, open)
-        } else if is_cyclic(&state.edges) {
-            Err(Rc::new((0..choices.len()).collect()))
+        } else if let Some(why) = state.cyclic() {
+            Err(why)
         } else {
             let walk = Walk {
                 nodes: state.nodes,
@@ -598,7 +774,16 @@ fn search(
             return Ok(walk.versions());
         };
         let mut failed = done.err();
-        while let Some(mut against) = failed.take() {
+        loop {
+            if packages.has_moved() {
+                return Err(Unsolved::Moved);
+            }
+            if state.is_broken {
+                return Err(Unsolved::UnusableOlder);
+            }
+            let Some(mut against) = failed.take() else {
+                break;
+            };
             let last = *against.last().ok_or(Unsolved::Conflict)?;
             choices.truncate(last + 1);
             Rc::make_mut(&mut against).remove(&last);
@@ -608,6 +793,7 @@ fn search(
             if steps > most {
                 return Err(Unsolved::Steps);
             }
+            state.undo(choice.mark);
             let Some(version) = choice.left.pop_front() else {
                 let mut against = choice.why.clone();
                 join(&mut against, &choice.open.why);
@@ -615,7 +801,6 @@ fn search(
                 failed = Some(against);
                 continue;
             };
-            state = choice.state.clone();
             let open = choice.open.clone();
             let (key, req) = (choice.key.clone(), choice.req.clone());
             let own: Why = Rc::new([last].into());
@@ -641,7 +826,10 @@ fn step(
             let own = open.why.clone();
             return state.take(packages, &open, place, own);
         }
-        None => return Err(open.why),
+        None => {
+            state.is_broken = true;
+            return Err(open.why);
+        }
     };
     let (mut left, mut why) = state.candidates(packages, &key, &req);
     let Some(version) = left.pop_front() else {
@@ -657,7 +845,7 @@ fn step(
         why
     } else {
         choices.push(Choice {
-            state: state.clone(),
+            mark: state.mark(),
             open: open.clone(),
             key: key.clone(),
             req: req.clone(),

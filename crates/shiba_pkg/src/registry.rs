@@ -816,8 +816,8 @@ pub struct Request<'a> {
     /// Every requirement the graph puts on `name`: the chosen version must
     /// satisfy each one that allows a version of its semver-compatible range.
     pub others: &'a [VersionReq],
-    pub pinned_version: Option<&'a str>,
-    pub pinned_checksum: Option<&'a str>,
+    /// Each version of `name` that `shiba.lock` names, with its checksum.
+    pub pins: &'a [(Version, &'a str)],
     /// Read only the cache.
     pub offline: bool,
 }
@@ -887,12 +887,11 @@ pub fn install(
         name,
         req,
         others,
-        pinned_version,
-        pinned_checksum,
+        pins,
         offline,
     } = *request;
     let index = index_of(registry, name, offline, cache)?;
-    let release = choose(index, req, others, pinned_version)?;
+    let release = choose(index, req, others, pins)?;
     let version = Version::parse(&release.version)
         .ok_or_else(|| format!("`{}` is not a version", release.version))?;
     let root = cache_dir(registry)
@@ -900,9 +899,8 @@ pub fn install(
         .join(format!("{name}-{version}"));
     // The lock's checksum is checked before the cache answers: a cache hit
     // must not hide a lockfile the registry disagrees with.
-    let is_pinned = pinned_version.and_then(Version::parse) == Some(version.clone());
-    if let Some(pinned) = pinned_checksum.filter(|_| is_pinned) {
-        if pinned != release.checksum {
+    for (_, pinned) in pins.iter().filter(|(pinned, _)| *pinned == version) {
+        if *pinned != release.checksum {
             return Err(Refused::from(format!(
                 "`{name} {version}` is {} in `{}`, but `shiba.lock` pins {pinned}",
                 release.checksum, registry.index
@@ -979,16 +977,16 @@ fn choose(
     index: &Index,
     req: &VersionReq,
     others: &[VersionReq],
-    pinned: Option<&str>,
+    pins: &[(Version, &str)],
 ) -> Result<Release, Refused> {
+    let pins: Vec<Version> = pins.iter().map(|(version, _)| version.clone()).collect();
     let (versions, releases): (Vec<Version>, Vec<&Release>) = index
         .versions
         .iter()
-        // A lockfile keeps working after a version it pins is yanked.
-        .filter(|release| !release.yanked || Some(release.version.as_str()) == pinned)
         .filter_map(|release| Some((Version::parse(&release.version)?, release)))
+        // A lockfile keeps working after a version it pins is yanked.
+        .filter(|(version, release)| !release.yanked || pins.contains(version))
         .unzip();
-    let pins: Vec<Version> = pinned.and_then(Version::parse).into_iter().collect();
     if let Some(found) = fit(&versions, req, others, &pins) {
         let at = versions.iter().position(|version| version == found);
         return Ok(releases[at.unwrap_or_default()].clone());
@@ -1688,8 +1686,7 @@ mod tests {
             name: "../x",
             req: &req,
             others: &[],
-            pinned_version: None,
-            pinned_checksum: None,
+            pins: &[],
             offline: false,
         };
         let why = install(&registry, &request, &mut Cache::default()).expect_err("refused");
