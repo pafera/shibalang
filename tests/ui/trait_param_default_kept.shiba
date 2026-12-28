@@ -1,0 +1,17 @@
+// The default that is written counts, whatever the parameter is called.
+trait Join<Rhs = Option<i32>> {
+    fn join(&self, r: Rhs) -> i32
+}
+
+struct One
+
+impl Join for One {
+    fn join(&self, r: One) -> i32 {
+//~ E0742 9:5
+        1
+    }
+}
+
+fn main() {
+    println("{}", One.join(One))
+}

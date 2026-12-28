@@ -1,0 +1,32 @@
+// What is returned has the trait for itself, also where that is inside the default.
+trait Pick<R = Option<Self>> where Self: Sized {
+    fn pick(&self, r: R) -> u8 {
+        3
+    }
+}
+
+impl Pick<Option<u16>> for u8 {}
+
+impl<'a> Pick for &'a String {}
+
+fn other() -> impl Pick {
+//~ E0744 12:15
+    1 as u8
+}
+
+fn borrowed<'a>(s: &'a String) -> impl Pick {
+    s
+}
+
+fn pushed(mut s: String) {
+    let one = borrowed(&s)
+    s.push('b')
+//~ E0802 23:5
+    one.pick(None)
+//~ W0007 25:5
+}
+
+fn main() {
+    println("{}", other().pick(None))
+    pushed("a".to_string())
+}
