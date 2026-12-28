@@ -42,6 +42,8 @@ export SHIBA_CC_X86_64_PC_WINDOWS_MSVC="clang -isystem /path/to/ucrt"
 
 A check reads only the directories from these variables, relative to the folder you run it in. A build also asks that compiler where its headers are. `<stdint.h>`, `<stddef.h>`, `<limits.h>` and a few others need no directory.
 
+On Debian and Ubuntu, `apt install libc6-dev-arm64-cross` puts the headers for 64-bit ARM Linux in `/usr/aarch64-linux-gnu/include`. Name that directory with `clang -isystem`.
+
 ## Packages that use OpenSSL
 
 A package such as `tls` needs OpenSSL for the target. This script builds a static copy:
