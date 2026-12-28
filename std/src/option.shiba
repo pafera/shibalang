@@ -22,7 +22,7 @@ pub trait DerefView<'a> {
     fn deref_view(&'a self) -> Self::View
 }
 
-impl<'a, T> DerefView<'a> for T where T: Deref {
+impl<'a, T> DerefView<'a> for T where T: Deref + 'a {
     type View = &'a T::Target
     fn deref_view(&'a self) -> &'a T::Target {
         self.deref()

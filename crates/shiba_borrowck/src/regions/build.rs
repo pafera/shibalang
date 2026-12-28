@@ -88,7 +88,9 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             elided: FxHashMap::default(),
             has_regions: FxHashMap::default(),
             has_bounds: FxHashMap::default(),
-            forming: Vec::new(),
+            forming: false,
+            in_dyns: false,
+            asked: Vec::new(),
             formed: FxHashSet::default(),
             lenient: false,
             locals: Vec::new(),
@@ -314,7 +316,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             let mut parts: Vec<u32> = regions_in(&substs).into_iter().map(var).collect();
             for arg in substs.tys() {
                 parts.extend(vars_of(tcx, arg));
-                parts.extend(self.params_of(arg));
+                parts.extend(self.owed_by(arg));
             }
             let own = self.fresh();
             self.proj_vars.insert(key, own);

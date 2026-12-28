@@ -1,0 +1,54 @@
+//! stdout:
+//! Words { s: "x" } true true
+//! Opt { s: None }
+//! One(1) false
+//! Items { d: Some(Lent { t: 1, s: "s" }) }
+//! Long { s: 5 }
+//! none
+//! exit: 0
+// A derived impl has the bounds of its type, those on lifetimes and associated types too.
+use std::collections::HashSet
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Words<'a> where 'a: 'static { s: &'a str }
+
+#[derive(Default, Clone, Debug)]
+struct Opt<'a, T> where 'a: 'static, T: 'a + Clone { s: Option<&'a T> }
+
+#[derive(Debug, Clone, PartialEq)]
+enum One<'a, T> where 'a: 'static {
+    One(&'a T)
+    Two { x: &'a str }
+}
+
+#[derive(Debug, Clone)]
+struct Lent<'a, T> where T: 'a {
+    t: T
+    s: &'a str
+}
+
+#[derive(Debug, Clone)]
+struct Items<'a, I> where I: Iterator, I::Item: 'a { d: Option<Lent<'a, I::Item>> }
+
+#[derive(Debug, Clone, PartialEq)]
+struct Long<'a: 'static, T: 'static> { s: &'a T }
+
+// The bounds of these types ask for a larger one each time.
+trait Mk { type F }
+struct W<T>(T)
+struct G<T> where W<T>: Mk, <W<T> as Mk>::F: Fn(G<(T, T)>, G<W<T>>) { t: Option<T> }
+impl<T> Mk for W<T> { type F = fn(G<(T, T)>, G<W<T>>) }
+fn none(g: Option<G<i32>>) { println("{}", g.map_or("none", fn(_) { "some" })) }
+
+fn main() {
+    let w = Words { s: "x" }
+    println("{w:?} {} {}", w.clone() == w, HashSet::from([w, w]).len() == 1 && w <= w)
+    let o: Opt<'static, i32> = Opt::default()
+    println("{:?}", o.clone())
+    let two: One<'static, i32> = One::Two { x: "a" }
+    println("{:?} {}", One::One(&1), two == One::One(&1))
+    let i: Items<'static, std::vec::IntoIter<i32>> = Items { d: Some(Lent { t: 1, s: "s" }) }
+    println("{:?}", i)
+    println("{:?}", Long { s: &5 })
+    none(None)
+}

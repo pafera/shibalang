@@ -146,6 +146,7 @@ pub fn check_types(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
             let ty = given.map_or_else(|| build.own(ty), |given| given.ty);
             build.universals = build.next;
             build.lenient = true;
+            let ty = build.normalize(ty);
             build.well_formed(ty, false);
             build.formed(ty);
         };
@@ -169,13 +170,17 @@ fn formed<'pkg>(
     }
     // As `check_header` does.
     let (faults, missed) = faults_of(ctxt, header, id, id, false, demand);
-    if (faults.is_empty() && !missed)
-        || (faults_of(ctxt, header, id, id, true, demand).0).is_empty()
-    {
+    if faults.is_empty() && !missed {
         return;
     }
+    let (faults, _) = faults_of(ctxt, header, id, id, true, demand);
+    let Some(fault) = faults.first() else {
+        return;
+    };
+    let why = (fault.message.split_once("long enough: "))
+        .map_or_else(String::new, |(_, why)| format!(": {why}"));
     let message = format!(
-        "`{}` does not meet the bounds that it or a type in it declares",
+        "`{}` does not meet the bounds that it or a type in it declares{why}",
         ty.display(tcx)
     );
     sink.emit(Diagnostic::error(
