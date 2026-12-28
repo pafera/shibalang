@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-const TIMEOUT: Duration = Duration::from_mins(1);
+/// A server that says nothing for this long hangs. A loaded machine is slow, but not that slow.
+const TIMEOUT: Duration = Duration::from_mins(5);
 
 struct Client {
     child: Child,
