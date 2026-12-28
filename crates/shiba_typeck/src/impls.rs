@@ -610,8 +610,9 @@ fn check_method(
     }
     if sound {
         let defs = (id, wanted, method);
-        let inputs = &want.inputs;
-        bounds::check(ctxt, defs, inputs, &folder, &mut mark, &mut regions, sink);
+        let mut types = want.inputs.clone();
+        types.push(want.output);
+        bounds::check(ctxt, defs, &types, &folder, &mut mark, &mut regions, sink);
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {

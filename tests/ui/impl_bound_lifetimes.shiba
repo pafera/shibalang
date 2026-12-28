@@ -98,6 +98,38 @@ impl Hear for Kept {
         f.tell(&"short".to_string())
     }
 }
+
+// `T: 'a` for a whole type, an associated type and another lifetime, and what the trait's
+// types say of it: the result does, a `fn` type's own lifetime does not.
+trait Long<'a> {
+    fn list<T>(&self, t: T, s: &'a str) where T: Clone
+
+    fn part<I>(&self, i: I, s: &'a str) where I: Iterator
+
+    fn lent<'b>(&self, h: Held<'b>, s: &'a str)
+
+    fn calls<T>(&self, t: T, f: fn(&T), s: &'a str)
+
+    fn gives<T>(&self, s: &'a str) -> Vec<&'a T>
+
+    fn whole<T>(&self, t: T, s: &'a str) where Vec<T>: 'a
+}
+
+impl<'a> Long<'a> for Kept {
+    fn list<T>(&self, t: T, s: &'a str) where T: Clone, Vec<T>: 'a {}
+
+    fn part<I>(&self, i: I, s: &'a str) where I: Iterator, I::Item: 'a {}
+
+    fn lent<'b>(&self, h: Held<'b>, s: &'a str) where Held<'b>: 'a {}
+
+    fn calls<T>(&self, t: T, f: fn(&T), s: &'a str) where T: 'a {}
+
+    fn gives<T>(&self, s: &'a str) -> Vec<&'a T> where T: 'a {
+        Vec::new()
+    }
+
+    fn whole<T>(&self, t: T, s: &'a str) where T: 'a {}
+}
 //~ E0805 33:5
 //~ E0756 37:5
 //~ E0805 41:5
@@ -106,3 +138,7 @@ impl Hear for Kept {
 //~ E0756 66:5
 //~ E0756 70:5
 //~ E0805 93:5
+//~ E0756 119:5
+//~ E0756 121:5
+//~ E0756 123:5
+//~ E0756 125:5

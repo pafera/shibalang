@@ -15,6 +15,8 @@ use crate::global::GlobalCtxt;
 pub(crate) struct Facts {
     pub(crate) regions: FxHashSet<(Region, Region)>,
     pub(crate) params: FxHashSet<(u32, Region)>,
+    /// `<T as Tr>::Out: 'a`, which says nothing of `T`.
+    pub(crate) aliases: FxHashSet<(Ty, Region)>,
 }
 
 impl Facts {
@@ -46,8 +48,15 @@ impl Facts {
 
     /// `ty: long` gives each of its parts `: long`.
     pub(crate) fn add(&mut self, tcx: &TyCtxt<'_>, ty: Ty, long: Region) {
+        // One that a `fn` type binds is nobody's.
+        if long == Region::Erased {
+            return;
+        }
         let (regions, params) = parts(tcx, ty);
         self.regions.extend(regions.into_iter().map(|r| (r, long)));
+        let mut inner = Vec::new();
+        aliases(tcx, ty, &mut inner);
+        self.aliases.extend(inner.into_iter().map(|ty| (ty, long)));
         self.params
             .extend(params.into_iter().map(|(p, _)| (p, long)));
     }
@@ -106,10 +115,19 @@ impl Facts {
     }
 }
 
+/// The associated types in `ty`, those in the arguments of another left out.
+pub(crate) fn aliases(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Ty>) {
+    match tcx.kind_ref(ty) {
+        TyKind::Projection { .. } => out.push(ty),
+        TyKind::Opaque(..) | TyKind::Closure(..) => {}
+        _ => ty.walk(tcx).for_each(|part| aliases(tcx, part, out)),
+    }
+}
+
 /// The regions and type parameters `ty: 'r` asks `: 'r` of. A projection's
 /// or an opaque type's are not known here and are left out. An elided region
 /// left after [`Fresh`] is bound by a `fn` type and asks nothing.
-fn parts(tcx: &TyCtxt<'_>, ty: Ty) -> (Vec<Region>, Vec<(u32, Symbol)>) {
+pub(crate) fn parts(tcx: &TyCtxt<'_>, ty: Ty) -> (Vec<Region>, Vec<(u32, Symbol)>) {
     let (mut regions, mut params) = (Vec::new(), Vec::new());
     let mut seen = FxHashSet::default();
     let mut stack = vec![ty];
