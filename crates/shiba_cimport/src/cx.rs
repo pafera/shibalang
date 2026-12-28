@@ -71,6 +71,7 @@ flag! {
     is_bit_field(c: CXCursor) = clang_Cursor_isBitField;
     is_function_like_macro(c: CXCursor) = clang_Cursor_isMacroFunctionLike;
     is_const_qualified(t: CXType) = clang_isConstQualifiedType;
+    is_volatile_qualified(t: CXType) = clang_isVolatileQualifiedType;
 }
 
 text! {

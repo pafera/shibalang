@@ -593,3 +593,215 @@ fn c_objects_are_shared_between_clean_builds() {
     assert!(!home.join("cache/c").exists());
     assert_eq!(run_cached(&dir, &home, &[]), ("6".into(), all(0, 4)));
 }
+
+/// Types and functions for C and for C++, a function on each line.
+const ARRAY_TYPES: &str =
+    "typedef int Pair[2];\ntypedef int Fn(int);\ntypedef void (*Fill)(int p[2]);\n";
+const ARRAY_FUNCTIONS: &str = "void sized(int p[4]) { p[3] = 1; }\n\
+    void first(int p[]) { p[0] = 2; }\n\
+    void named(Pair p) { p[1] = 3; }\n\
+    void grid(int p[3][2]) { p[2][1] = 4; }\n\
+    void text(char p[4]) { p[0] = 'a'; }\n\
+    int sum(const int p[2]) { return p[0] + p[1]; }\n\
+    int corner(const int p[2][2]) { return p[1][1]; }\n\
+    int call(int f(int), int x) { return f(x); }\n\
+    int call_named(Fn f, int x) { return f(x); }\n\
+    void fill(Fill f, int p[2]) { f(p); }\n";
+
+const ARRAY_MAIN: &str = r#"
+fn twice(x: i32) -> i32 {
+    x * 2
+}
+
+fn seven(p: *mut i32) {
+    unsafe { *p = 7 }
+}
+
+fn main() {
+    let mut a = [0i32; 4]
+    let mut g = [[0i32; 2]; 3]
+    let mut t = [0i8; 4]
+    let a = a.as_mut_ptr()
+    unsafe {
+        v::sized(a)
+        v::first(a)
+        v::named(a)
+        v::grid(g.as_mut_ptr())
+        v::text(t.as_mut_ptr() as *mut u8)
+        println("{} {} {} {} {}", *a, *a.add(1), *a.add(3), g[2][1], t[0])
+        println("{} {}", v::sum(a as *const i32), v::corner(g.as_ptr().add(1)))
+        println("{} {}", v::call(twice, 4), v::call_named(twice, 5))
+        v::fill(seven, a)
+        println("{}", *a)
+    }
+"#;
+
+/// Runs `ARRAY_MAIN` and `more` against `files`: what it prints after the common lines, and the
+/// names that are not bound.
+fn run_arrays(files: &[(&str, &str)], import: &str, more: &str) -> (String, String) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    fs::create_dir_all(dir.join("src")).expect("src");
+    for (name, text) in files {
+        fs::write(dir.join(name), text).expect("a file");
+    }
+    let main = format!("{import} as v\n{ARRAY_MAIN}{more}}}\n");
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    let output = crate::shibac_cmd()
+        .current_dir(&dir)
+        .args(["run", "--no-daemon"])
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let rest = text.strip_prefix("2 3 1 4 97\n5 4\n8 10\n7\n");
+    let rest = rest.unwrap_or_else(|| panic!("{text}{errors}"));
+    let names = errors.split("could not be bound: ").nth(1);
+    let names = names.and_then(|names| names.split('"').next());
+    (rest.to_string(), names.unwrap_or_default().to_string())
+}
+
+/// C passes a pointer for a parameter that is written as an array or a function. The array
+/// went whole, so the callee took its first bytes for an address.
+#[test]
+fn an_array_parameter_is_a_pointer_in_c() {
+    let prototypes: String = (ARRAY_FUNCTIONS.lines())
+        .map(|line| line.split(" {").next().expect("a head").to_string() + ";\n")
+        .collect();
+    let holder = "struct Holder { int kept[3]; void (*fill)(int p[2]); };\n";
+    let header = format!(
+        "{ARRAY_TYPES}{prototypes}{holder}void hold(struct Holder h[1]);\n\
+         void at_least(int p[static 2]);\nvoid alone(int p[restrict]);\n\
+         struct Bits {{ int a : 1; }};\nstruct Around {{ struct Bits *b; }};\n\
+         int bits(struct Bits p[]);\nint four(struct Bits p[4]);\nint one_bits(struct Bits *p);\n\
+         int around(struct Around *p);\nstruct Bits *make_bits(void);\n"
+    );
+    let source = format!(
+        "#include \"v.h\"\n{ARRAY_FUNCTIONS}void hold(struct Holder h[1]) {{ h->fill(h->kept); }}\n\
+         void at_least(int p[static 2]) {{ p[1] = 8; }}\nvoid alone(int p[restrict]) {{ p[0] = 9; }}\n\
+         struct Bits *make_bits(void) {{ static struct Bits b[4]; b[3].a = -1; return b; }}\n\
+         int bits(struct Bits p[]) {{ return p[3].a; }}\nint four(struct Bits p[4]) {{ return p[3].a; }}\n\
+         int one_bits(struct Bits *p) {{ return p[3].a; }}\nint around(struct Around *p) {{ return p->b[3].a; }}\n"
+    );
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies.c]\n\
+                    v = { header = \"v.h\", sources = [\"v.c\"] }\n";
+    let more = r#"    let mut h = v::Holder { kept: [1, 2, 3], fill: seven }
+    unsafe {
+        v::hold(&mut h)
+        v::at_least(a)
+        v::alone(a)
+        println("{:?} {} {}", h.kept, *a, *a.add(1))
+        let b = v::make_bits()
+        let mut around = v::Around { b }
+        println("{} {} {} {}", v::bits(b), v::four(b), v::one_bits(b), v::around(&mut around))
+    }
+"#;
+    let files = [("shiba.toml", manifest), ("v.h", &header), ("v.c", &source)];
+    let (said, left_out) = run_arrays(&files, "import c \"v.h\"", more);
+    assert_eq!(said, "[7, 2, 3] 9 8\n-1 -1 -1 -1\n");
+    // A struct that shiba cannot hold is still good behind a pointer.
+    assert_eq!(left_out, "Bits");
+}
+
+/// The same through the shims of C++, which also write such types before a name.
+#[test]
+fn an_array_parameter_is_a_pointer_in_cpp() {
+    let functions = ARRAY_FUNCTIONS.replace("void ", "inline void ");
+    let functions = functions.replace("\nint ", "\ninline int ");
+    let header = format!(
+        "#pragma once\n{ARRAY_TYPES}{}\n\
+         class Row {{\n    int kept[2];\npublic:\n    Row(const int p[2]) {{ kept[0] = p[0]; kept[1] = p[1]; }}\n    \
+         void copy(int p[1][2]) const {{ p[0][0] = kept[0]; p[0][1] = kept[1]; }}\n    \
+         int each(int f(int)) const {{ return f(kept[0]) + f(kept[1]); }}\n}};\n\
+         struct node {{ int x; }};\ninline int node(struct node p[]) {{ return p[1].x; }}\n\
+         typedef struct {{ int x; }} *Bare_pointer;\nclass Own {{\npublic:\n    typedef int value;\n    struct Inner {{ int x; }};\n    Own() {{}}\n\
+             void put(value v[]) const {{ v[0] = 8; }}\n    void in(Inner v[2]) const {{ v[0].x = 1; }}\n    \
+             int calls(int (*f[1])(struct node *)) const {{ return f[0](0); }}\n    \
+             int none(Bare_pointer p[]) const {{ return 1; }}\n}};\n\
+         struct cell {{ int x; }};\nnamespace q {{ static int cell = 0; inline int outer(::cell p[2]) {{ return p[1].x + cell; }} }}\n\
+         namespace {{ struct Hidden {{ int x; }}; inline int hidden(Hidden p[]) {{ return p[1].x; }} }}\n\
+         union Either {{ int i; float f; }};\nstruct Bits {{ int a : 1; }};\nstruct Around {{ union Either e; }};\n\
+         inline int bits(Bits p[]) {{ return p[0].a; }}\ninline int four(struct Bits p[4]) {{ return p[3].a; }}\n\
+         inline int one_bits(Bits *p) {{ return p->a; }}\ninline int around(Around *p) {{ return p->e.i; }}\n\
+         inline Bits *make_bits() {{ static Bits b[4]; b[0].a = -1; b[3].a = -1; return b; }}\n\
+         inline Around *make_around() {{ static Around a; a.e.i = 13; return &a; }}\n\
+         class Easy {{\npublic:\n    Easy(const Bits &b = Bits()) {{}}\n    int ok() {{ return 9; }}\n}};\n\
+         inline int which(const int p[][2]) {{ return 1; }}\ninline int which(int p[][2]) {{ return 2; }}\n\
+         struct spot {{ int x; }};\nstatic int spot = 0;\ninline int at(struct spot p[]) {{ return p[0].x + spot; }}\n\
+         typedef struct {{ int x; }} Bare;\ninline int bare(const Bare p[1][1]) {{ return p[0][0].x; }}\n",
+        functions.replace("inline void (*", "void (*")
+    );
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let more = r#"    let from = [5i32, 6]
+    let row = v::Row::new(from.as_ptr())
+    row.copy(g.as_mut_ptr())
+    let nodes = [v::Node { x: 1 }, v::Node { x: 2 }]
+    let cells = [v::Cell { x: 3 }, v::Cell { x: 4 }]
+    let hidden = [v::Hidden { x: 5 }, v::Hidden { x: 6 }]
+    let nodes = nodes.as_ptr() as *mut v::Node
+    let cells = cells.as_ptr() as *mut v::Cell
+    let hidden = hidden.as_ptr() as *mut v::Hidden
+    println("{:?} {}", g[0], row.each(twice))
+    println("{}", unsafe { v::node(nodes) + v::outer(cells) + v::hidden(hidden) })
+    v::Own::new().put(a)
+    println("{} {}", unsafe { *a }, v::Easy::new().ok())
+    let mut spot = v::Spot { x: 10 }
+    let bare = [v::Bare { x: 11 }]
+    let b = unsafe { v::make_bits() }
+    println("{} {} {}", unsafe { v::bits(b) }, unsafe { v::four(b) }, unsafe { v::one_bits(b) })
+    println("{}", unsafe { v::around(v::make_around()) })
+    println("{} {} {}", unsafe { v::which(g.as_ptr()) }, unsafe { v::at(&mut spot) }, unsafe { v::bare(&bare) })
+"#;
+    let files = [("shiba.toml", manifest), ("v.hpp", &header)];
+    let (said, left_out) = run_arrays(&files, "import cpp \"v.hpp\"", more);
+    assert_eq!(said, "[5, 6] 22\n12\n8 9\n-1 -1 -1\n13\n1 10 11\n");
+    assert_eq!(left_out, "Either, Bits, Around, in, none, Easy, which");
+}
+
+/// A header may declare a struct and define it later. It was bound twice; and one with fields
+/// that shiba cannot hold is still good behind a pointer.
+#[test]
+fn a_struct_is_declared_and_defined() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().join("app");
+    package(&dir, 1);
+    fs::write(
+        dir.join("c/v.h"),
+        "typedef struct Kept Kept;\ntypedef struct Kept Same;\ntypedef struct Point Point;\nstruct Kept { int a : 1; int b; };\n\
+         struct Point { int x; int y; };\nstruct Point;\nstruct Holds { Kept inside; };\n\
+         struct Links { Kept *to; };\nKept *keep(int b);\nint kept(const Same *p);\n\
+         int linked(struct Links p[1]);\nint holds(struct Holds *p);\nstruct Holds *held(int b);\nint sum(const Point p[2]);\n",
+    )
+    .expect("header");
+    fs::write(
+        dir.join("c/v0.c"),
+        "#include \"v.h\"\nstatic Kept one;\nKept *keep(int b) { one.b = b; return &one; }\n\
+         int kept(const Kept *p) { return p->b; }\nint linked(struct Links p[1]) { return p->to->b; }\n\
+         int holds(struct Holds *p) { return p->inside.b; }\n\
+         struct Holds *held(int b) { static struct Holds h; h.inside.b = b; return &h; }\n\
+         int sum(const Point p[2]) { return p[0].x + p[1].y; }\n",
+    )
+    .expect("source");
+    fs::write(dir.join("c/sum.c"), "").expect("sum");
+    let main = "import c \"v.h\" as v\n\nfn main() {\n    \
+        let points = [v::Point { x: 1, y: 2 }, v::Point { x: 3, y: 4 }]\n    unsafe {\n        \
+        let one: *mut v::Same = v::keep(7)\n        let mut links = v::Links { to: one }\n        \
+        println(\"{} {} {} {}\", v::kept(one), v::linked(&mut links), v::sum(points.as_ptr()), v::holds(v::held(6)))\n    \
+        }\n}\n";
+    fs::write(dir.join("src/main.shiba"), main).expect("main");
+    let output = crate::shibac_cmd()
+        .current_dir(&dir)
+        .args(["run", "--no-daemon"])
+        .output()
+        .expect("run shibac");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "7 7 5 6",
+        "{errors}"
+    );
+    assert!(
+        errors.contains("could not be bound: Kept, Holds\""),
+        "{errors}"
+    );
+}
