@@ -2078,7 +2078,7 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
             .map(|(index, _)| format!("std::json::read_element({source}, {index})?"))
             .collect();
     }
-    if variant.fields.iter().any(|field| field.json.flatten) {
+    if flattens(variant) {
         // serde: a flattened field sees what no other field reads, the tag too.
         let mut known = members_read(target, variant);
         if target.is_enum && target.json.content.is_none() {
@@ -2094,7 +2094,19 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
         field_read(out, target, variant, index, source);
         values.push(format!("f{index}"));
     }
+    if target.json.deny_unknown_fields && flattens(variant) {
+        // serde: only a struct or an enum takes what it reads, a map does not.
+        out.line(&format!(
+            "std::json::check_unknown(&__json_rest, &[{}])?",
+            quoted(&target.json.allow)
+        ));
+    }
     values
+}
+
+/// Whether a field of `variant` reads what the others leave.
+fn flattens(variant: &VariantRef) -> bool {
+    variant.fields.iter().any(|field| field.json.flatten)
 }
 
 /// The member names and aliases the fields of `variant` read themselves.
@@ -2131,7 +2143,7 @@ fn keys_method(out: &mut Out, target: &Target) {
             .collect()
     } else if target.variants[0].shape == Shape::Named {
         let first = &target.variants[0];
-        if first.fields.iter().any(|field| field.json.flatten) {
+        if flattens(first) {
             return;
         }
         members_read(target, first)
@@ -2165,7 +2177,6 @@ fn keys_method(out: &mut Out, target: &Target) {
 /// The `__json_read` override: from the text, with no `Value` of the whole. What needs
 /// one (`flatten`, a tagged or untagged enum, `lenient`) keeps the trait's.
 fn read_method(out: &mut Out, target: &Target, self_ty: &str) {
-    let flattens = |variant: &VariantRef| variant.fields.iter().any(|field| field.json.flatten);
     let first = &target.variants.first();
     let kept = if target.is_enum {
         target.json.tag.is_some() || target.json.untagged
@@ -2225,7 +2236,7 @@ fn read_external(out: &mut Out, target: &Target) {
         let name = target.variant_name(variant);
         let open = match variant.shape {
             Shape::Unit => continue,
-            Shape::Named if variant.fields.iter().any(|field| field.json.flatten) => {
+            Shape::Named if flattens(variant) => {
                 whole.push(name);
                 continue;
             }
@@ -2400,9 +2411,9 @@ fn default_binding(out: &mut Out, target: &Target) {
 }
 
 /// The `check_unknown` call `deny_unknown_fields` asks for, on the object `value`,
-/// whose members are `members`.
+/// whose members are `members`. With a flattened field, [`field_values`] makes it.
 fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
-    if !target.json.deny_unknown_fields {
+    if !target.json.deny_unknown_fields || flattens(variant) {
         return;
     }
     let mut known: Vec<String> = Vec::new();

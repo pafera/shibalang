@@ -1,0 +1,134 @@
+//! `deny_unknown_fields` beside a flattened field refuses only what no field
+//! takes, as serde: a struct and an enum take their members, a map takes none.
+//! stdout:
+//! Plain { id: 1, pos: Pos { x: 2, y: 0 } } true
+//! Plain { id: 1, pos: Pos { x: 2, y: 3 } } true
+//! unknown field `zz` true
+//! unknown field `pos` true
+//! field `pos`: missing field `x` true
+//! Maybe { id: 1, pos: Some(Pos { x: 2, y: 0 }), side: Left(4) } true
+//! Maybe { id: 1, pos: None, side: Right(4) } true
+//! unknown field `Left` true
+//! Mapped { id: 1, rest: {} } true
+//! unknown field `a` true
+//! Move { id: 1, pos: Pos { x: 2, y: 0 } } true
+//! unknown field `zz` true
+//! Move { id: 1, pos: Pos { x: 2, y: 0 } } true
+//! unknown field `zz` true
+//! Move { id: 1, pos: Pos { x: 2, y: 0 } } true
+//! unknown field `zz` true
+//! Move { id: 1, pos: Pos { x: 2, y: 0 } } true
+//! data did not match any variant of untagged enum Bare true
+use std::collections::BTreeMap
+use std::json::{from_str, from_value, Deserialize, Value}
+
+#[derive(Debug, Deserialize)]
+struct Pos {
+    x: i32
+    #[json(default, alias = "yy")]
+    y: i32
+}
+
+#[derive(Debug, Deserialize)]
+enum Side {
+    Left(i32)
+    Right(i32)
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Plain {
+    id: i32
+    #[json(flatten)]
+    pos: Pos
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Maybe {
+    id: i32
+    #[json(flatten)]
+    pos: Option<Pos>
+    #[json(flatten)]
+    side: Side
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Mapped {
+    id: i32
+    #[json(flatten)]
+    rest: BTreeMap<String, i32>
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+enum Outside {
+    Move {
+        id: i32
+        #[json(flatten)]
+        pos: Pos
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", deny_unknown_fields)]
+enum Inside {
+    Move {
+        id: i32
+        #[json(flatten)]
+        pos: Pos
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", content = "c", deny_unknown_fields)]
+enum Beside {
+    Move {
+        id: i32
+        #[json(flatten)]
+        pos: Pos
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(untagged, deny_unknown_fields)]
+enum Bare {
+    Move {
+        id: i32
+        #[json(flatten)]
+        pos: Pos
+    }
+}
+
+fn read<T>(text: &str) where T: Deserialize + std::fmt::Debug {
+    let read: Result<T, _> = from_str(text)
+    let whole: Value = from_str(text).unwrap()
+    let again: Result<T, _> = from_value(&whole)
+    let same = format("{read:?}") == format("{again:?}")
+    match read {
+        Ok(it) => print("{it:?} {same}\n")
+        Err(why) => print("{why} {same}\n")
+    }
+}
+
+fn main() {
+    read::<Plain>(r#"{"id":1,"x":2}"#)
+    read::<Plain>(r#"{"yy":3,"id":1,"x":2}"#)
+    read::<Plain>(r#"{"id":1,"x":2,"zz":3}"#)
+    read::<Plain>(r#"{"id":1,"x":2,"pos":3}"#)
+    read::<Plain>(r#"{"id":1,"zz":3}"#)
+    read::<Maybe>(r#"{"id":1,"x":2,"Left":4}"#)
+    read::<Maybe>(r#"{"id":1,"Right":4}"#)
+    read::<Maybe>(r#"{"id":1,"Right":4,"Left":5}"#)
+    read::<Mapped>(r#"{"id":1}"#)
+    read::<Mapped>(r#"{"id":1,"a":2}"#)
+    read::<Outside>(r#"{"Move":{"id":1,"x":2}}"#)
+    read::<Outside>(r#"{"Move":{"id":1,"x":2,"zz":3}}"#)
+    read::<Inside>(r#"{"t":"Move","id":1,"x":2}"#)
+    read::<Inside>(r#"{"t":"Move","id":1,"x":2,"zz":3}"#)
+    read::<Beside>(r#"{"t":"Move","c":{"id":1,"x":2}}"#)
+    read::<Beside>(r#"{"t":"Move","c":{"id":1,"x":2,"zz":3}}"#)
+    read::<Bare>(r#"{"id":1,"x":2}"#)
+    read::<Bare>(r#"{"id":1,"x":2,"zz":3}"#)
+}
