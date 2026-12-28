@@ -49,6 +49,21 @@ fn check(source: &str, name: &str) -> Vec<(String, String, Vec<String>)> {
         .collect()
 }
 
+/// What the body of `name` in `source` asks of its lifetimes in vain.
+fn region_errors(source: &str, name: &str) -> Vec<String> {
+    let files = vec![(ModulePath::root(), parse(source))];
+    let (mut package, _) = collect(PkgId(0), files.clone());
+    let sink = resolve(&mut package, &files, &Roots::default());
+    assert!(!sink.has_errors(), "{:#?}", sink.diagnostics());
+    let (ctxt, _) = GlobalCtxt::build(&package);
+    let def = find(&package, name);
+    let (results, _) = typeck_body(&ctxt, def);
+    let lowered = lower_body(&ctxt, def, &results).expect("a body to lower");
+    let facts = crate::Closures::new(&ctxt, &lowered.body, &lowered.closures);
+    let found = crate::check_body_full(&ctxt, &lowered.body, Some(def), None, None, &facts);
+    found.2.into_iter().map(|(_, text)| text).collect()
+}
+
 /// The diagnostics of the body of `name` in `source`.
 fn diagnostics(source: &str, name: &str) -> Vec<Diagnostic> {
     let files = vec![(ModulePath::root(), parse(source))];
@@ -953,6 +968,66 @@ fn borrowck_work_grows_linearly_with_loops() {
 #[test]
 fn borrowck_work_grows_linearly_with_match_arms() {
     work_grows_linearly("match");
+}
+
+/// A type whose bound is a call with the next type twice, and so on `n` times.
+#[test]
+fn proving_the_bounds_of_a_type_is_linear_in_a_chain_of_types() {
+    let work = |n: usize| {
+        let mut source =
+            String::from("trait Fn<A, O> {}\ntrait Mk { type F }\nstruct E<'a, T> { a: &'a T }\n");
+        for i in 0..n {
+            let next = if i + 1 == n {
+                "E<'_, T>".to_string()
+            } else {
+                format!("S{}<'_, T>", i + 1)
+            };
+            source.push_str(&format!(
+                "struct H{i}<T> {{ t: T }}\n\
+                 impl<T> Mk for H{i}<T> {{ type F = fn({next}, {next}) }}\n\
+                 struct S{i}<'a, T> where H{i}<T>: Mk, <H{i}<T> as Mk>::F: Fn({next}, {next}) \
+                 {{ a: &'a T }}\n"
+            ));
+        }
+        source.push_str("fn f(g: S0<'_, i32>) {}\n");
+        crate::take_work();
+        let diags = check(&source, "f");
+        assert!(diags.is_empty(), "{diags:#?}");
+        crate::take_work()
+    };
+    let (short, long) = (work(5), work(20));
+    assert!(
+        short > 0 && long <= short * 8,
+        "{short} for 5, {long} for 20"
+    );
+}
+
+/// The error at a type whose bound does not hold says which bound, and what to write.
+#[test]
+fn a_bound_of_a_type_that_is_missing_is_named() {
+    let says = |params: &str, input: &str| {
+        let source = format!(
+            "struct Gd<'a, T> where T: 'a {{ t: T, s: &'a str }}\n\
+             struct Lit<'a> where 'a: 'static {{ s: &'a str }}\n\
+             fn f{params}(g: {input}) {{}}\n"
+        );
+        let errors = region_errors(&source, "f");
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        errors[0].clone()
+    };
+    assert_eq!(
+        says("<'a, T>", "Gd<'a, T>"),
+        "`Gd` needs `T: 'a`: add `where T: 'a` to this function"
+    );
+    assert_eq!(
+        says("", "Gd<'_, &str>"),
+        "`Gd` needs one lifetime here to outlive another: give both a name, and add \
+         `where 'long: 'short` with those names"
+    );
+    assert_eq!(
+        says("", "Lit<'_>"),
+        "`Lit` needs a lifetime here to be `'static`: write `'static` for it"
+    );
 }
 
 /// Flag bookkeeping per statement visits the flags of one local, so a

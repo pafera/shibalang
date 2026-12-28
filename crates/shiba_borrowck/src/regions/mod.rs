@@ -23,7 +23,7 @@ pub use solve::{check_impl, check_valued};
 pub(crate) use ty::Summaries;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use shiba_hir::DefId;
+use shiba_hir::{DefId, DefKind};
 use shiba_sir::Body;
 use shiba_span::Span;
 use shiba_typeck::{GlobalCtxt, ImplSource, InferCtxt};
@@ -76,10 +76,14 @@ pub(super) struct Build<'a, 'pkg> {
     elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,
     has_regions: FxHashMap<Ty, bool>,
     has_bounds: FxHashMap<Ty, bool>,
-    /// The types that `formed` looks at, each for the one before it.
-    forming: Vec<Ty>,
+    /// Whether `formed` is at work.
+    forming: bool,
+    /// `normalize` goes into a `dyn` too.
+    in_dyns: bool,
     /// Those of one statement that it has looked at.
     formed: FxHashSet<Ty>,
+    /// The struct or enum that asks for each range of `edges`.
+    asked: Vec<(std::ops::Range<usize>, DefId)>,
     /// Whether what no impl gives may be left to a bound.
     lenient: bool,
     locals: Vec<Ty>,
@@ -167,8 +171,6 @@ pub(crate) struct Gap {
     span: Span,
     /// An associated type that is a type with itself in it.
     no_end: Option<NoEnd>,
-    /// The bounds of a type ask for ever larger types.
-    grows: bool,
 }
 
 /// The associated type `name` of `trait_`, which has no end.
@@ -191,10 +193,7 @@ pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_dia
             other.span == gap.span || (gap.no_end.is_some() && other.no_end == gap.no_end)
         };
         match found.iter_mut().find(same) {
-            Some(other) => {
-                other.no_end = other.no_end.or(gap.no_end);
-                other.grows |= gap.grows;
-            }
+            Some(other) => other.no_end = other.no_end.or(gap.no_end),
             None => found.push(gap),
         }
     }
@@ -229,18 +228,6 @@ pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_dia
                 return shiba_diag::Diagnostic::error(shiba_diag::codes::E0723, gap.span, text)
                     .with_extra("note", note);
             }
-            if gap.grows {
-                return shiba_diag::Diagnostic::error(
-                    shiba_diag::codes::E0723,
-                    gap.span,
-                    "the bounds of a type here have no end: each asks for a larger type",
-                )
-                .with_extra(
-                    "note",
-                    "leave out the bound that names the type itself with more around it, or \
-                     nest the type less deep",
-                );
-            }
             shiba_diag::Diagnostic::error(
                 shiba_diag::codes::E0805,
                 gap.span,
@@ -270,6 +257,15 @@ impl Build<'_, '_> {
     /// `params_of` for a demand: an unknown projection owes its components.
     pub(super) fn owed_by(&self, ty: Ty) -> Vec<u32> {
         self.params_in(ty, true)
+    }
+
+    /// `owed_by`, with the associated types in a `dyn` that are known replaced: where
+    /// `I::Item` is `u8`, a `dyn Fn(I::Item)` owes nothing for `I`.
+    pub(super) fn owes(&mut self, ty: Ty) -> Vec<u32> {
+        let before = std::mem::replace(&mut self.in_dyns, true);
+        let ty = self.normalize(ty);
+        self.in_dyns = before;
+        self.owed_by(ty)
     }
 
     fn params_in(&self, ty: Ty, demand: bool) -> Vec<u32> {
@@ -325,7 +321,6 @@ impl Build<'_, '_> {
         self.gaps.push(Gap {
             span: self.span,
             no_end: None,
-            grows: false,
         });
     }
 
@@ -390,6 +385,57 @@ impl Build<'_, '_> {
             return "an elided lifetime of the signature".to_string();
         }
         "a borrow in this body".to_string()
+    }
+
+    /// `v` as a `where` clause writes it, and whether the function itself declares it.
+    fn bound_name(&self, v: u32) -> Option<(String, bool)> {
+        if v == STATIC {
+            return Some(("'static".to_string(), false));
+        }
+        let own = self.owner?;
+        if let Some(name) = self.param_names.get(&v) {
+            let first = self.ctxt.generics_of(own).offset;
+            let ours = (self.param_vars.iter()).any(|(&at, &var)| var == v && at >= first);
+            return Some((name.clone(), ours));
+        }
+        if v > self.named {
+            return None;
+        }
+        let above = self.ctxt.lifetimes_above(self.ctxt.pkg().scope_parent(own));
+        let name = self.ctxt.lifetime_name(own, v - 1)?;
+        Some((format!("'{name}"), v > above))
+    }
+
+    /// The error at `span` that `long` does not outlive `short`, if a struct or an enum
+    /// declares that it does: which one, and what to write.
+    fn declared_need(&self, long: u32, short: u32, span: Span) -> Option<String> {
+        let (_, def) = self.asked.iter().find(|(range, _)| {
+            (range.clone()).any(|at| self.edges[at].1 == short && self.spans[at] == span)
+        })?;
+        let what = self.tcx().def_name(*def);
+        let (Some((long, ours)), Some((short, too))) =
+            (self.bound_name(long), self.bound_name(short))
+        else {
+            return Some(if short == STATIC {
+                format!("`{what}` needs a lifetime here to be `'static`: write `'static` for it")
+            } else {
+                format!(
+                    "`{what}` needs one lifetime here to outlive another: give both a name, and \
+                     add `where 'long: 'short` with those names"
+                )
+            });
+        };
+        let place = if !(ours || too)
+            && (self.owner.and_then(|own| self.ctxt.pkg().def(own).parent))
+                .is_some_and(|id| self.ctxt.pkg().def(id).kind == DefKind::Impl)
+        {
+            "impl"
+        } else {
+            "function"
+        };
+        Some(format!(
+            "`{what}` needs `{long}: {short}`: add `where {long}: {short}` to this {place}"
+        ))
     }
 
     /// `SHIBA_DUMP_REGIONS=1`: the body's locals, placeholders and edges, on stderr.

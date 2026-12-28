@@ -1,0 +1,93 @@
+// `&'a I::Item` in the associated type of an impl asks for `I::Item: 'a`, also where no bound
+// names the projection or one gives it to a parameter: the methods take it as given.
+use std::fmt::Display
+use std::marker::PhantomData
+use std::slice
+
+struct Z<'a, I, const N: usize>(PhantomData<&'a i32>, PhantomData<I>)
+trait Tr {
+    type O
+    type A
+    fn m(&self, o: Option<Self::O>, t: Self::A)
+}
+trait Has { type Item }
+
+impl<'a, I, T> Tr for Z<'a, I, 0> where I: Iterator<Item = T> {
+    type O = &'a I::Item //~ E0805 16:5
+    type A = T
+    fn m(&self, o: Option<&'a I::Item>, t: T) {}
+}
+impl<'a, I> Tr for Z<'a, I, 1> where I: Iterator {
+    type O = &'a I::Item //~ E0805 21:5
+    type A = I::Item
+    fn m(&self, o: Option<&'a I::Item>, t: I::Item) {}
+}
+impl<'a, I> Tr for Z<'a, I, 2> where I: Iterator {
+    type O = fn(&'a I::Item) //~ E0805 26:5
+    type A = I::Item
+    fn m(&self, o: Option<fn(&'a I::Item)>, t: I::Item) {}
+}
+impl<'a, I> Tr for Z<'a, I, 3> where I: Iterator {
+    type O = Box<dyn Fn(&'a I::Item)> //~ E0805 31:5
+    type A = I::Item
+    fn m(&self, o: Option<Box<dyn Fn(&'a I::Item)>>, t: I::Item) {}
+}
+impl<'a, I> Tr for Z<'a, I, 4> where I: Iterator {
+    type O = Vec<&'a [I::Item]> //~ E0805 36:5
+    type A = I::Item
+    fn m(&self, o: Option<Vec<&'a [I::Item]>>, t: I::Item) {}
+}
+impl<'a, I> Tr for Z<'a, I, 5> where I: Iterator {
+    type O = slice::Iter<'a, I::Item> //~ E0805 41:5
+    type A = I::Item
+    fn m(&self, o: Option<slice::Iter<'a, I::Item>>, t: I::Item) {}
+}
+impl<'a, I, J> Tr for Z<'a, I, 6> where I: Has<Item = J>, J: Has {
+    type O = &'a J::Item //~ E0805 46:5
+    type A = J::Item
+    fn m(&self, o: Option<&'a J::Item>, t: J::Item) {}
+}
+
+// These say it.
+impl<'a, I> Tr for Z<'a, I, 7> where I: Iterator, I::Item: 'a {
+    type O = &'a I::Item
+    type A = I::Item
+    fn m(&self, o: Option<&'a I::Item>, t: I::Item) {}
+}
+impl<'a, I, T> Tr for Z<'a, I, 8> where I: Iterator<Item = T>, T: 'a {
+    type O = &'a I::Item
+    type A = T
+    fn m(&self, o: Option<&'a I::Item>, t: T) {}
+}
+impl<'a, I> Tr for Z<'a, &'a I, 9> where I: Iterator {
+    type O = &'a I::Item
+    type A = I::Item
+    fn m(&self, o: Option<&'a I::Item>, t: I::Item) {}
+}
+impl<'a, I> Tr for Z<'a, I, 10> where I: Iterator<Item = u8> {
+    type O = Box<dyn Fn(&'a I::Item)>
+    type A = &'a Box<dyn Fn(I::Item) + 'a>
+    fn m(&self, o: Option<Box<dyn Fn(&'a I::Item)>>, t: &'a Box<dyn Fn(I::Item) + 'a>) {}
+}
+
+// A bound of a struct on such a type is asked of its fields and of every value.
+struct Lent<'a, T> where T: 'a {
+    t: T
+    s: &'a str
+}
+struct Kept<'a, I> where I: Iterator, I::Item: 'a {
+    d: Option<Lent<'a, I::Item>>
+    s: &'a str
+}
+impl<'a, I> Drop for Kept<'a, I> where I: Iterator, I::Item: 'a { fn drop(&mut self) {} }
+struct Loose<'a, I> where I: Iterator { d: Option<Lent<'a, I::Item>> } //~ E0805 83:41
+struct Looser<'a, I> where I: Iterator { d: Option<Kept<'a, I>> } //~ E0805 84:42
+fn kept<'a, I>(_i: I, s: &'a str) -> Option<Kept<'a, I>> where I: Iterator { None } //~ E0805 85:78
+fn made<'a, I>(_i: I, s: &'a str) -> Kept<'a, I> where I: Iterator, I::Item: 'a { Kept { d: None, s } }
+fn dies() {
+    let v = vec![1, 2]
+    let k = made(v.iter(), "a") //~ E0805 89:18
+    let _: &Kept<'static, _> = &k
+}
+
+fn main() {}

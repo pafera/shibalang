@@ -53,8 +53,7 @@ pub(crate) fn solve(
             for (to, span) in graph.reach(from, &|_| false) {
                 let asked = universal(to) || build.placeholders.contains(&to);
                 if asked && to != from && !build.known.contains(&(from, to)) {
-                    errors.push((
-                        span,
+                    let text = build.declared_need(from, to, span).unwrap_or_else(|| {
                         format!(
                             "lifetime may not live long enough: {} must outlive {}",
                             build.describe(from),
@@ -63,8 +62,9 @@ pub(crate) fn solve(
                             } else {
                                 "any lifetime a call may pick".to_string()
                             }
-                        ),
-                    ));
+                        )
+                    });
+                    errors.push((span, text));
                     break;
                 }
             }

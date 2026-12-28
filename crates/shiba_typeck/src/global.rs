@@ -1455,6 +1455,10 @@ impl<'pkg> GlobalCtxt<'pkg> {
             let where_ = match self.pkg().item(id) {
                 Some(ItemKind::Fn(sig) | ItemKind::ExternFn(sig)) => &sig.where_,
                 Some(ItemKind::Impl(def)) => &def.where_,
+                Some(
+                    ItemKind::Struct(StructDef { where_, .. })
+                    | ItemKind::Enum(EnumDef { where_, .. }),
+                ) => where_,
                 _ => continue,
             };
             for bound in where_ {
