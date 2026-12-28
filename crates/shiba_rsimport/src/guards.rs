@@ -10,7 +10,7 @@ use crate::calls;
 use crate::edits::Edits;
 use crate::errors::{Paths, Types};
 use crate::names::{self, Crate};
-use crate::rules::{count, range, whole_line, Rewritten};
+use crate::rules::{conditions, count, range, whole_line, Rewritten};
 use syn::visit::Visit;
 
 const RULE: &str = "R41 guards";
@@ -233,10 +233,7 @@ fn impls(
         compact(bounds.to_token_stream())
     );
     let (of, generics) = (of.trim_end(), compact(generics.to_token_stream()));
-    let outer = (input.attrs.iter())
-        .filter(|one| one.path().is_ident("cfg"))
-        .map(|one| format!("{}\n", &text[range(one)]))
-        .collect::<String>();
+    let outer = conditions(&input.attrs, text);
     let body = made.replace(WIPE, &format!("{head}::Zeroize::zeroize"));
     // `#[derive(ZeroizeOnDrop)]` leaves a field that only wipes itself to its own drop, and
     // which one that is, the two traits decide by the field's type.
