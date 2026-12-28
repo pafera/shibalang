@@ -1,17 +1,21 @@
 //! Proving the bounds a call needs: selecting an impl, and relating the
 //! regions it names.
 
-use rustc_hash::FxHashMap;
+use std::sync::{Mutex, PoisonError};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::{DefId, DefKind};
-use shiba_typeck::{ImplSource, Solver, DEPTH_LIMIT};
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_typeck::{BuiltinImpl, GlobalCtxt, ImplSource, Solver, DEPTH_LIMIT};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use super::project::rigid;
 use super::relate::regions_in;
 use super::ty::{
     capture, erase, is_fn_trait, map, opaque_method, vars_of, with_captures, Site, Var,
 };
-use super::{hides_any, hides_fn, infer, opaque_regions, split, var, Build, Given, STATIC};
+use super::{
+    any_part, hides_any, hides_fn, infer, opaque_regions, split, var, Build, Gap, Given, STATIC,
+};
 
 impl Build<'_, '_> {
     /// The signature of `def` at `args` (typeck's), its bounds proved.
@@ -108,23 +112,33 @@ impl Build<'_, '_> {
                 }
             }
         }
-        for (long, short) in ctxt.declared_outlives(def) {
-            if let (Some(&long), Some(&short)) =
-                (lifetimes.get(long as usize), lifetimes.get(short as usize))
-            {
-                self.outlives(long, short);
-            }
-        }
-        for long in ctxt.declared_static(def) {
-            if let Some(&long) = lifetimes.get(long as usize) {
-                self.outlives(long, STATIC);
-            }
-        }
-        self.params_outlive(def, &substs);
         self.stores(def, &ins);
+        self.require(def, &substs, 0);
+        for ty in substs.tys() {
+            self.formed(ty);
+        }
+        let parent = ctxt.pkg().def(def).parent;
+        if let Some(imp) = parent.filter(|&id| ctxt.pkg().def(id).kind == DefKind::Impl) {
+            let of = (ctxt.impl_trait_ref(imp).into_iter()).flat_map(|header| header.substs.tys());
+            for ty in ctxt.type_of(imp).into_iter().chain(of) {
+                if self.bounded(ty) || hides_fn(tcx, ty) {
+                    let ty = self.put(ty, &substs);
+                    self.formed(ty);
+                }
+            }
+        }
+        Some((ins, out))
+    }
+
+    /// All that `def` and what it is in declare of their parameters holds at `substs`.
+    /// Every use of a bound relies on this: it is the one place that proves them.
+    pub(super) fn require(&mut self, def: DefId, substs: &Substs, depth: u32) {
+        let (tcx, ctxt) = (self.tcx(), self.ctxt);
+        self.require_lifetimes(def, substs);
+        self.params_outlive(def, substs);
         for id in std::iter::successors(Some(def), |&id| ctxt.pkg().scope_parent(id)) {
             for bound in ctxt.predicates_of(id) {
-                self.prove(bound, &substs, 0);
+                self.prove(bound, substs, depth);
             }
             if ctxt.pkg().def(id).kind == DefKind::Trait {
                 let bound = TraitRef {
@@ -132,11 +146,93 @@ impl Build<'_, '_> {
                     self_ty: shiba_typeck::trait_self(ctxt, id),
                     substs: ctxt.generics_of(id).identity(tcx),
                 };
-                self.prove(&bound, &substs, 0);
+                self.prove(&bound, substs, depth);
             }
         }
-        self.bound_items(def, &substs);
-        Some((ins, out))
+        self.bound_items(def, substs);
+    }
+
+    /// The part of [`Self::require`] that names no type.
+    pub(super) fn require_lifetimes(&mut self, def: DefId, substs: &Substs) {
+        let region = |index: u32| substs.region(index as usize).map(var);
+        for (long, short) in self.ctxt.declared_outlives(def) {
+            if let (Some(long), Some(short)) = (region(long), region(short)) {
+                self.outlives(long, short);
+            }
+        }
+        for long in self
+            .ctxt
+            .declared_static(def)
+            .into_iter()
+            .filter_map(region)
+        {
+            self.outlives(long, STATIC);
+        }
+    }
+
+    /// Whether `ty` names a struct or an enum that declares a bound.
+    pub(super) fn bounded(&mut self, ty: Ty) -> bool {
+        if let Some(&found) = self.has_bounds.get(&ty) {
+            return found;
+        }
+        let found = bounded(self.ctxt, ty);
+        self.has_bounds.insert(ty, found);
+        found
+    }
+
+    /// Each struct and enum that `ty` names has what it declares: a `Drop` impl uses that,
+    /// and variance gives a value a type that it was not made at.
+    pub(super) fn formed(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        if !self.bounded(ty) && !hides_fn(tcx, ty) {
+            return;
+        }
+        let lenient = std::mem::replace(&mut self.lenient, true);
+        let ty = self.normalize(ty);
+        self.new_statement();
+        if self.formed.insert(ty) {
+            self.formed_once(ty);
+        }
+        self.lenient = lenient;
+    }
+
+    fn formed_once(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        // Each asks for the one after it, so the last never comes.
+        if self.forming.len() >= DEPTH_LIMIT as usize {
+            self.gaps.push(Gap {
+                span: self.span,
+                no_end: None,
+                grows: true,
+            });
+            return;
+        }
+        let plain = erase(tcx, ty);
+        if self.forming.contains(&plain) {
+            return;
+        }
+        self.forming.push(plain);
+        let mut seen = FxHashSet::default();
+        let mut stack = vec![ty];
+        while let Some(part) = stack.pop() {
+            if !seen.insert(part) {
+                continue;
+            }
+            match tcx.kind(part) {
+                // Its bounds are asked where it is called. An impl takes the `T: 'a` of a
+                // `&'a T` in it as given, wherever its header names one.
+                TyKind::FnPtr(..) | TyKind::Dyn(..) => {
+                    self.well_formed(part, false);
+                    continue;
+                }
+                TyKind::Adt(def, substs) if declares(self.ctxt, def) => {
+                    self.require(def, &substs, 0);
+                }
+                _ => {}
+            }
+            stack.extend(part.walk(tcx));
+        }
+        self.forming.pop();
     }
 
     /// The bounds `T: 'a` that `def` declares hold at `substs`: `F: 'a` lets a
@@ -522,7 +618,7 @@ impl Build<'_, '_> {
                 _ => value,
             };
             let value = self.put(value, substs);
-            if !self.regions(self_ty) && !self.regions(value) {
+            if !hides_any(tcx, self_ty) && !hides_any(tcx, value) {
                 continue;
             }
             // With the trait's own lifetimes: `Out` of `De<'x>` may be nothing but `&'x str`.
@@ -645,15 +741,6 @@ impl Build<'_, '_> {
         for ty in self.any_elided(bound.trait_, self_ty, args, substs) {
             wants.push(self.normalize(ty));
         }
-        // A `fn` type hides its regions, but its binder is matched too.
-        let mut any = self.regions(self_ty) || hides_fn(tcx, self_ty);
-        for &ty in &wants {
-            any |= self.regions(ty) || hides_fn(tcx, ty);
-        }
-        if self.of_impl {
-            let owed = |&ty: &Ty| !self.owed_by(ty).is_empty();
-            any |= owed(&self_ty) || wants.iter().any(owed);
-        }
         // A trait's region arguments are part of the bound, and
         // invariant, so the impl's instantiation has to be the same region.
         let mut region_args: Vec<Region> = Vec::new();
@@ -669,12 +756,10 @@ impl Build<'_, '_> {
                 Region::Static => infer(STATIC),
                 other => other,
             };
-            any |= !matches!(region, Region::Infer(_));
             region_args.push(region);
         }
-        if !any && region_args.is_empty() {
-            return;
-        }
+        // Not skipped for a type that names no lifetime: an impl may ask for a call of it, or
+        // of an associated type of it, with one that it does not take.
         // `impl Copy for Pin<'static>` makes `Pin<'a>: Copy` hold only
         // with `'a: 'static`. A copy operand carries that demand at its own
         // statement; this is the one a `T: Copy` bound makes with no operand
@@ -738,6 +823,7 @@ impl Build<'_, '_> {
         if self.proved_at != self.span {
             self.proved_at = self.span;
             self.proved.clear();
+            self.formed.clear();
             self.elided.clear();
         }
     }
@@ -938,6 +1024,21 @@ impl Build<'_, '_> {
         }
     }
 
+    /// Whether no bound and no closure of this body decides which impl gives the goal.
+    fn same_in_each_body(&self, (_, self_ty, args): &(DefId, Ty, Vec<Ty>)) -> bool {
+        let tcx = self.tcx();
+        let own = TyFlags::PARAM | TyFlags::INFER | TyFlags::PROJECTION | TyFlags::ERROR;
+        let closed = |ty: Ty| {
+            !tcx.flags(ty).intersects(own)
+                && !any_part(tcx, ty, |part| {
+                    matches!(tcx.kind_ref(part), TyKind::Closure(..) | TyKind::Opaque(..))
+                })
+        };
+        closed(*self_ty)
+            && args.iter().all(|&ty| closed(ty))
+            && (self.env_erased.iter()).all(|bound| bound.self_ty.has_params(tcx))
+    }
+
     pub(super) fn select(&mut self, trait_: DefId, self_ty: Ty, args: &[Ty]) -> Option<ImplSource> {
         let tcx = self.tcx();
         let self_ty = erase(tcx, self_ty);
@@ -946,13 +1047,28 @@ impl Build<'_, '_> {
         if let Some(found) = self.selected.get(&key) {
             return found.clone();
         }
-        let solver = Solver::new(self.ctxt, &self.infcx, &self.kinds).with_bindings(&self.bindings);
-        let reference = TraitRef {
-            trait_,
-            self_ty,
-            substs: Substs(key.2.iter().map(|&ty| GenericArg::Ty(ty)).collect()),
-        };
-        let found = solver.select(&reference, &self.env_erased).ok();
+        let shared = self.same_in_each_body(&key).then(|| {
+            let memo = self.ctxt.memo(self_ty, Selected::default);
+            (memo, (trait_, key.2.clone()))
+        });
+        let before = shared.as_ref().and_then(|(memo, goal)| {
+            let known = memo.0.lock().unwrap_or_else(PoisonError::into_inner);
+            known.get(goal).cloned()
+        });
+        let found = before.or_else(|| {
+            let solver =
+                Solver::new(self.ctxt, &self.infcx, &self.kinds).with_bindings(&self.bindings);
+            let reference = TraitRef {
+                trait_,
+                self_ty,
+                substs: Substs(key.2.iter().map(|&ty| GenericArg::Ty(ty)).collect()),
+            };
+            solver.select(&reference, &self.env_erased).ok()
+        });
+        if let (Some((memo, goal)), Some(found @ ImplSource::Impl(..))) = (shared, &found) {
+            let mut known = memo.0.lock().unwrap_or_else(PoisonError::into_inner);
+            known.insert(goal, found.clone());
+        }
         self.missed |= found.is_none();
         self.selected.insert(key, found.clone());
         found
@@ -994,7 +1110,7 @@ impl Build<'_, '_> {
     ) -> Option<(DefId, Substs)> {
         let tcx = self.tcx();
         let Some(source) = self.select(trait_, self_ty, args) else {
-            if self.regions(self_ty) || args.iter().any(|&ty| self.regions(ty)) {
+            if hides_any(tcx, self_ty) || args.iter().any(|&ty| hides_any(tcx, ty)) {
                 self.gap();
             }
             return None;
@@ -1058,25 +1174,8 @@ impl Build<'_, '_> {
                     self.outlives(var(have), var(want));
                     self.outlives(var(want), var(have));
                 }
-                for (long, short) in self.ctxt.declared_outlives(id) {
-                    if let (Some(long), Some(short)) =
-                        (substs.region(long as usize), substs.region(short as usize))
-                    {
-                        self.outlives(var(long), var(short));
-                    }
-                }
-                // A declared `'b: 'static` is a constraint on the impl.
-                for long in self.ctxt.declared_static(id) {
-                    if let Some(long) = substs.region(long as usize) {
-                        self.outlives(var(long), STATIC);
-                    }
-                }
-                self.params_outlive(id, &substs);
-                for bound in self.ctxt.predicates_of(id) {
-                    self.prove(bound, &substs, depth + 1);
-                }
                 self.depth += 1;
-                self.bound_items(id, &substs);
+                self.require(id, &substs, depth + 1);
                 self.depth -= 1;
                 Some((id, substs))
             }
@@ -1162,9 +1261,41 @@ impl Build<'_, '_> {
                 }
                 None
             }
+            // A closure, a tuple or an array clones its parts; what is `Copy` is only copied.
+            ImplSource::Builtin(BuiltinImpl::Clone | BuiltinImpl::Copy) => {
+                let parts = match tcx.kind(self_ty) {
+                    TyKind::Closure(_, substs) => substs.ty(0).into_iter().collect(),
+                    TyKind::Tuple(items) => items,
+                    TyKind::Array(item, _) => vec![item],
+                    _ => Vec::new(),
+                };
+                for part in parts {
+                    self.holds(trait_, part, &[], &[], depth + 1);
+                }
+                None
+            }
             _ => None,
         }
     }
+}
+
+pub(super) fn bounded(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let tcx = ctxt.tcx();
+    any_part(tcx, ty, |part| match tcx.kind_ref(part) {
+        TyKind::Adt(def, _) => declares(ctxt, *def),
+        // It may stand for one.
+        TyKind::Projection { .. } => true,
+        _ => false,
+    })
+}
+
+/// Whether the struct or enum `def` declares a bound.
+fn declares(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    let own = ctxt.generics_of(def);
+    !own.outlives.is_empty()
+        || !own.type_outlives.is_empty()
+        || !ctxt.predicates_of(def).is_empty()
+        || !ctxt.own_bindings(def).is_empty()
 }
 
 /// Whether `ty`, normalized, is an associated type that a `dyn` does not bind: nobody
@@ -1186,6 +1317,10 @@ fn lifetime_of(lifetime: shiba_ast::Symbol, item: shiba_ast::Symbol) -> String {
     let name = lifetime.as_str().trim_start_matches('\'');
     format!("'{name} of the trait's `{item}`")
 }
+
+/// The impls that give a type the traits asked of it, in any body.
+#[derive(Default)]
+struct Selected(Mutex<FxHashMap<(DefId, Vec<Ty>), ImplSource>>);
 
 /// What an impl header's parameters are in the types it was matched to, each at
 /// its first place there.

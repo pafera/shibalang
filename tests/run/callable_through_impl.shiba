@@ -1,0 +1,52 @@
+//! stdout:
+//! any a
+//! any a
+//! any a
+//! any a
+//! static s
+//! static s
+//! any a
+//! drop a
+//! drop a
+//! drop a
+// Callables that take what an impl's, a struct's or a constant's type says they are called with.
+struct N { s: String }
+
+fn show(n: &N) { println("any {}", n.s) }
+fn keep(n: &'static N) { println("static {}", n.s) }
+fn make() -> N { N { s: "a".to_string() } }
+
+trait Run { fn run(&self, n: &N) }
+impl<F> Run for F where F: Fn(&N) { fn run(&self, n: &N) { self(n) } }
+
+fn go(r: impl Run) { r.run(&make()) }
+fn param<F>(f: F) where F: Fn(&N) { go(f) }
+fn boxed(f: impl Fn(&N) + 'static) -> Box<dyn Run> { Box::new(f) }
+fn opaque<F>(f: F) -> impl Run where F: Fn(&N) { f }
+
+struct Held<'q> { f: fn(&'q N) }
+impl<'q> Held<'q> { fn call(&self, n: &'q N) { (self.f)(n) } }
+
+const ONE: fn(&'static N) = fn(n) { println("static {}", n.s) }
+const PAIR: (fn(&'static N), i32) = (keep, 1)
+const ANY: fn(&N) = fn(n) { println("any {}", n.s) }
+
+struct OnDrop<F> where F: Fn(&N) { f: F }
+impl<F> Drop for OnDrop<F> where F: Fn(&N) { fn drop(&mut self) { (self.f)(&make()) } }
+fn dropped() -> impl Fn(&N) { fn(n) { println("drop {}", n.s) } }
+
+fn main() {
+    param(show)
+    boxed(show).run(&make())
+    opaque(show).run(&make())
+    go(ANY)
+    let own: &'static N = Box::leak(Box::new(N { s: "s".to_string() }))
+    vec![own].into_iter().for_each(ONE)
+    vec![own].into_iter().for_each(fn(n) { PAIR.0(n) })
+    let v = vec![make()]
+    let short = Held { f: show }
+    v.iter().for_each(fn(n) { short.call(n) })
+    let _one = OnDrop { f: dropped() }
+    let _two = Some(OnDrop { f: dropped() })
+    let _three = vec![OnDrop { f: fn(n) { println("drop {}", n.s) } }]
+}

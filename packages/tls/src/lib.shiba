@@ -366,7 +366,7 @@ impl Drop for TlsStream {
 /// `https://` proxy, a socket behind a wrapper, a test's in-memory pipe. The
 /// record layer runs over a memory BIO pair, so this type moves the ciphertext
 /// itself.
-pub struct TlsOverStream<S> {
+pub struct TlsOverStream<S> where S: io::Read + io::Write {
     handle: i64
     inner: S
     /// SHA-256 of the peer's leaf certificate.

@@ -2,10 +2,10 @@
 
 use shiba_hir::{DefId, DefKind};
 use shiba_sir::{ConstKind, Local, Operand, Place, Proj};
-use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyKind};
+use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::ty::{erase, is_fn_trait, map, variances, vars_of, Site, Var};
-use super::{infer, same_head, split, unsizes, var, Build, STATIC};
+use super::{hides_any, infer, same_head, split, unsizes, var, Build, STATIC};
 
 impl Build<'_, '_> {
     /// A closure's signature, what its body needs required.
@@ -14,12 +14,9 @@ impl Build<'_, '_> {
         // its summary is missing or numbered against another body; one whose
         // signature does names one. The `substs` are the captures, not the
         // signature, so they are the wrong set to ask.
-        let has_regions = self.ctxt.fn_sig(def).is_some_and(|sig| {
-            sig.inputs
-                .iter()
-                .chain([&sig.output])
-                .any(|&ty| self.regions(ty))
-        });
+        let tcx = self.tcx();
+        let has_regions = (self.ctxt.closure_info(def))
+            .is_none_or(|(_, ins, out)| ins.iter().chain([&out]).any(|&ty| hides_any(tcx, ty)));
         let Some(summary) = self.summaries.get(&def).cloned() else {
             if has_regions {
                 self.gap();
@@ -73,7 +70,8 @@ impl Build<'_, '_> {
         let inputs: Vec<Ty> = summary.inputs.iter().map(|&ty| put(ty)).collect();
         let output = put(summary.output);
         if let Some(have) = substs.ty(0) {
-            self.sub(have, env);
+            // Equal: what the body writes to a capture stays there after the call.
+            self.eq(have, env);
         }
         for &(long, short) in &summary.needs {
             self.outlives(at(long), at(short));
@@ -128,9 +126,7 @@ impl Build<'_, '_> {
                     });
                 }
             }
-            if self.regions(have) || !args.is_empty() || !region_args.is_empty() {
-                self.holds(reference.trait_, have, &args, &region_args, 0);
-            }
+            self.holds(reference.trait_, have, &args, &region_args, 0);
             for &(assoc, value) in bindings {
                 let data = self.ctxt.pkg().def(assoc);
                 if data.parent == Some(reference.trait_) {
@@ -454,12 +450,10 @@ impl Build<'_, '_> {
                     };
                     map(self.ctxt, ty, Site::Plain, false, &mut |_| infer(STATIC))
                 }
-                ConstKind::AssocConst(def, substs) if names_regions(substs) => self
+                ConstKind::AssocConst(def, substs) => self
                     .const_ty(*def, substs)
                     .unwrap_or_else(|| self.renumber(constant.ty)),
-                ConstKind::ConstData(def, substs) if names_regions(substs) => {
-                    self.const_data_ty(*def, substs, constant.ty)
-                }
+                ConstKind::ConstData(def, substs) => self.const_data_ty(*def, substs, constant.ty),
                 ConstKind::Promoted(index) => {
                     let promoted = &self.body.promoted[*index as usize];
                     if let (Some(like), TyKind::Ptr(m, _)) =
@@ -469,10 +463,8 @@ impl Build<'_, '_> {
                         return self.tcx().intern(TyKind::Ptr(m, ty));
                     }
                     match promoted.read.clone() {
-                        Some((def, substs)) if names_regions(&substs) => {
-                            self.const_data_ty(def, &substs, constant.ty)
-                        }
-                        _ => self.renumber(constant.ty),
+                        Some((def, substs)) => self.const_data_ty(def, &substs, constant.ty),
+                        None => self.renumber(constant.ty),
                     }
                 }
                 _ => self.renumber(constant.ty),
@@ -492,6 +484,11 @@ impl Build<'_, '_> {
     /// each lifetime, so that every place that names it stays tied to the others.
     fn const_ty(&mut self, def: DefId, substs: &Substs) -> Option<Ty> {
         let declared = self.ctxt.type_of(def)?;
+        // Typeck did not record what it is read at.
+        let open = TyFlags::PARAM | TyFlags::RE_PARAM;
+        if substs.0.is_empty() && self.tcx().flags(declared).intersects(open) {
+            return None;
+        }
         let mut out = Vec::new();
         for arg in &substs.0 {
             out.push(match *arg {
@@ -543,6 +540,7 @@ impl Build<'_, '_> {
         let (names, elided) = (self.param_names.clone(), self.elided.clone());
         let (gaps, missed) = (self.gaps.len(), self.missed);
         self.proved.clear();
+        self.formed.clear();
         let around = self.own(around);
         let around = self.normalize(around);
         self.assume_formed(around);
@@ -563,6 +561,7 @@ impl Build<'_, '_> {
         }
         self.missed = missed;
         self.proved.clear();
+        self.formed.clear();
         self.known = known;
         (self.proj_vars, self.proj_parts) = vars;
         (self.param_names, self.elided) = (names, elided);
@@ -590,18 +589,7 @@ impl Build<'_, '_> {
     /// well formed there (`impl<'a, 'b> H<&'a &'b str>` has `'b: 'a`).
     fn const_impl_applies(&mut self, imp: DefId, substs: &Substs) {
         let (tcx, ctxt) = (self.tcx(), self.ctxt);
-        for (long, short) in ctxt.declared_outlives(imp) {
-            if let (Some(long), Some(short)) =
-                (substs.region(long as usize), substs.region(short as usize))
-            {
-                self.outlives(var(long), var(short));
-            }
-        }
-        for long in ctxt.declared_static(imp) {
-            if let Some(long) = substs.region(long as usize) {
-                self.outlives(var(long), STATIC);
-            }
-        }
+        self.require_lifetimes(imp, substs);
         let Some(self_ty) = ctxt.type_of(imp) else {
             return;
         };
@@ -621,15 +609,9 @@ impl Build<'_, '_> {
             self.const_parts_formed(&named);
             return;
         }
-        self.params_outlive(imp, substs);
-        for bound in ctxt.predicates_of(imp) {
-            self.prove(bound, substs, 0);
-        }
-        self.bound_items(imp, substs);
-        self.const_parts_formed(&[substs.subst(tcx, self_ty)]);
+        self.require(imp, substs, 0);
+        let self_ty = substs.subst(tcx, self_ty);
+        self.formed(self_ty);
+        self.const_parts_formed(&[self_ty]);
     }
-}
-
-fn names_regions(substs: &Substs) -> bool {
-    (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_)))
 }

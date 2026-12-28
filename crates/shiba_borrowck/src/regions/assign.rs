@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_sir::{AggKind, CastKind, Operand, Place, Proj, Rvalue, Stmt, Terminator};
+use shiba_sir::{AggKind, Body, CastKind, Local, Operand, Place, Proj, Rvalue, Stmt, Terminator};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
 use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
@@ -101,6 +101,7 @@ impl Build<'_, '_> {
                         let TyKind::Adt(_, substs) = tcx.kind(ty) else {
                             return;
                         };
+                        self.require(*def, &substs, 0);
                         let fields: Vec<Ty> = self
                             .ctxt
                             .adt_def(*def)
@@ -230,12 +231,19 @@ impl Build<'_, '_> {
                 self.call(callee, &args, out, false);
             }
         }
+        // Whatever is dropped, here or by a callee, has been in a local.
+        for index in 0..self.locals.len() {
+            if self.bounded(body.locals[index].ty) {
+                self.span = first_set(body, Local(index as u32));
+                self.formed(self.locals[index]);
+            }
+        }
     }
 
     /// The fn item read at `loc` as its path wrote it: the lifetimes
     /// written are the body's, the rest fresh.
     fn user_fn(&mut self, loc: Location) -> Option<Ty> {
-        let &(_, _, user) = (self.body.user_fns.iter())
+        let &(_, _, user) = (self.body.written.iter().flat_map(|written| &written.fns))
             .find(|&&(block, stmt, _)| block == loc.block && stmt == loc.stmt)?;
         Some(self.own(user))
     }
@@ -262,6 +270,22 @@ impl Build<'_, '_> {
             *slot += 1;
         }
         graph
+    }
+
+    /// Each lifetime that a closure's parameters bind and its body needs to outlive one from
+    /// outside: a call picks it, so nothing says that it does. `output` is the result's.
+    pub(super) fn escapes(&self, graph: &mut Graph, output: Vec<u32>) -> Vec<(u32, u32, Span)> {
+        let mut out = Vec::new();
+        for &from in &self.binds {
+            let found = graph.reach(from, &|_| false).into_iter().find(|&(to, _)| {
+                let outside = to < self.universals && !output.contains(&to);
+                to != from
+                    && !self.known.contains(&(from, to))
+                    && (outside || self.placeholders.contains(&to))
+            });
+            out.extend(found.map(|(to, span)| (from, to, span)));
+        }
+        out
     }
 
     pub(super) fn close(&mut self) {
@@ -316,6 +340,20 @@ pub(super) struct Graph {
     epoch: u32,
 }
 
+/// Where `local` gets a value first, or where it is declared.
+fn first_set(body: &Body, local: Local) -> Span {
+    let whole = Place::new(local);
+    let sets = body.reverse_postorder().into_iter().find_map(|block| {
+        let data = body.block(block);
+        let stmt = (data.stmts.iter())
+            .position(|stmt| matches!(stmt, Stmt::Assign(dest, _) if dest == &whole));
+        let call = matches!(&data.term, Terminator::Call { dest, .. } if dest == &whole);
+        let stmt = stmt.or(call.then_some(data.stmts.len()))?;
+        Some(Location { block, stmt }.span(body))
+    });
+    sets.unwrap_or(body.local(local).span)
+}
+
 impl Graph {
     /// What `from` must outlive, with where; `block` is not passed.
     pub(super) fn reach(&mut self, from: u32, block: &dyn Fn(u32) -> bool) -> Vec<(u32, Span)> {
@@ -351,7 +389,7 @@ pub(crate) fn opaque_regions(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<u32>) {
 }
 
 /// Whether `test` holds for `ty` or a type in it. One that is there many times is asked once.
-fn any_part(tcx: &TyCtxt<'_>, ty: Ty, mut test: impl FnMut(Ty) -> bool) -> bool {
+pub(crate) fn any_part(tcx: &TyCtxt<'_>, ty: Ty, mut test: impl FnMut(Ty) -> bool) -> bool {
     let mut seen = FxHashSet::default();
     let mut open = vec![ty];
     while let Some(ty) = open.pop() {
@@ -365,16 +403,37 @@ fn any_part(tcx: &TyCtxt<'_>, ty: Ty, mut test: impl FnMut(Ty) -> bool) -> bool 
     false
 }
 
+/// Whether `ty` has a `fn` type or a `dyn`, whose own regions `vars_of` leaves out.
 pub(crate) fn hides_fn(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
-    tcx.flags(ty).intersects(TyFlags::FN_PTR)
+    tcx.flags(ty).intersects(TyFlags::FN_PTR | TyFlags::DYN)
 }
 
-/// Whether `ty` has any region at all.
+/// Whether a value of `ty` may hold a borrow. Each kind is listed, as one that is missed
+/// here is not checked.
 pub(crate) fn hides_any(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     any_part(tcx, ty, |part| match tcx.kind_ref(part) {
-        TyKind::Ref(..) | TyKind::Dyn(..) | TyKind::FnPtr(..) | TyKind::Param(..) => true,
         TyKind::Adt(_, substs) => (substs.0.iter()).any(|arg| matches!(arg, GenericArg::Region(_))),
-        _ => false,
+        TyKind::Ref(..)
+        | TyKind::Dyn(..)
+        | TyKind::FnPtr(..)
+        | TyKind::FnDef(..)
+        | TyKind::Closure(..)
+        | TyKind::Opaque(..)
+        | TyKind::Projection { .. }
+        | TyKind::Param(..) => true,
+        // Their parts are looked at too.
+        TyKind::Tuple(_) | TyKind::Array(..) | TyKind::Slice(_) | TyKind::Ptr(..) => false,
+        TyKind::Int(_)
+        | TyKind::Uint(_)
+        | TyKind::Float(_)
+        | TyKind::Bool
+        | TyKind::Char
+        | TyKind::Str
+        | TyKind::Unit
+        | TyKind::Never
+        | TyKind::Const(_)
+        | TyKind::Infer(_)
+        | TyKind::Error => false,
     })
 }
 
@@ -404,8 +463,12 @@ pub(crate) fn split(tcx: &TyCtxt<'_>, bound: &TraitRef) -> Option<(Vec<Ty>, Ty)>
     Some((inputs, output))
 }
 
-/// The function a closure is in.
+/// The function or constant a closure is in.
 pub(crate) fn function_of(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<DefId> {
-    std::iter::successors(ctxt.pkg().def(def).parent, |&id| ctxt.pkg().def(id).parent)
-        .find(|&id| matches!(ctxt.pkg().def(id).kind, DefKind::Fn | DefKind::AssocFn))
+    std::iter::successors(ctxt.pkg().def(def).parent, |&id| ctxt.pkg().def(id).parent).find(|&id| {
+        matches!(
+            ctxt.pkg().def(id).kind,
+            DefKind::Fn | DefKind::AssocFn | DefKind::Const | DefKind::AssocConst | DefKind::Static
+        )
+    })
 }

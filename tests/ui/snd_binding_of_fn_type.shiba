@@ -1,0 +1,60 @@
+// A bound that names an associated type names the lifetimes in it, those that a `fn` type or a
+// `dyn Fn` binds too: `fn(&'static N)` is no `fn(&N)`.
+pub struct N { s: String }
+
+fn keep(n: &'static N) { println("{}", n.s) }
+fn make() -> N { N { s: "own".to_string() } }
+
+trait Source {
+    type F
+    fn get(&self) -> Self::F
+}
+struct Pointer
+impl Source for Pointer {
+    type F = fn(&'static N)
+    fn get(&self) -> fn(&'static N) { keep }
+}
+struct Object
+impl Source for Object {
+    type F = Box<dyn Fn(&'static N)>
+    fn get(&self) -> Box<dyn Fn(&'static N)> { Box::new(keep) }
+}
+
+fn call<T>(t: T) where T: Source<F = fn(&N)> { t.get()(&make()) }
+fn call_object<T>(t: T) where T: Source<F = Box<dyn Fn(&N)>> { t.get()(&make()) }
+fn call_each<T>(t: T) where T: Iterator<Item = fn(&N)> {
+    for f in t { f(&make()) }
+}
+fn call_made<T>(t: T) where T: Fn() -> fn(&N) { t()(&make()) }
+
+trait Run { fn run(&self) }
+impl<T> Run for T where T: Source<F = fn(&N)> { fn run(&self) { self.get()(&make()) } }
+
+struct OnDrop<T> where T: Source<F = fn(&N)> { t: T }
+impl<T> Drop for OnDrop<T> where T: Source<F = fn(&N)> { fn drop(&mut self) { self.t.get()(&make()) } }
+struct Wrap<T>(T) where T: Source<F = fn(&N)>
+enum Either<T> where T: Source<F = fn(&N)> {
+    One(T)
+    Zero
+}
+
+trait Holds { type A: Source<F = fn(&N)> }
+struct Holder
+impl Holds for Holder { type A = Pointer } //~ E0805 43:16
+
+fn passed<T>(t: T) where T: Source<F = fn(&'static N)> { call(t) } //~ E0805 45:58
+fn upcast(t: &dyn Source<F = fn(&'static N)>) -> &dyn Source<F = fn(&N)> { t } //~ E0805 46:76
+fn returned() -> impl Source<F = fn(&N)> { Pointer } //~ E0805 47:44
+
+fn main() {
+    call(Pointer) //~ E0805 50:5
+    call_object(Object) //~ E0805 51:5
+    let all: Vec<fn(&'static N)> = [keep as fn(&'static N)].to_vec()
+    call_each(all.into_iter()) //~ E0805 53:5
+    call_made(fn() { keep as fn(&'static N) }) //~ E0805 54:20
+    Pointer.run() //~ E0805 55:5
+    let _ = OnDrop { t: Pointer } //~ E0805 56:13
+    let _ = Wrap(Pointer) //~ E0805 57:13
+    let _ = Either::One(Pointer) //~ E0805 58:13
+    let _: Either<Pointer> = Either::Zero //~ E0805 59:30
+}

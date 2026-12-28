@@ -58,14 +58,22 @@ pub struct Body {
     pub unwind: Vec<UnwindDrop>,
     /// The temporaries promoted to `'static`, in lowering order.
     pub promoted: Vec<Promoted>,
-    /// A fn item named through types that write lifetimes, as typeck's
-    /// `user_fns` has it, at the statement that reads it (or, at the block's
-    /// statement count, the call that does).
     /// Boxed: rarely any, and `Body` is moved often.
-    pub user_fns: Box<[(BlockId, usize, Ty)]>,
+    pub written: Option<Box<Written>>,
     /// The locals in the order their scopes end, where a panic drops them too.
     /// One that no scope holds lives as long as the body, and is not here.
     pub deaths: Box<[Local]>,
+}
+
+/// The types of a body as its source writes them, for the lifetimes in them.
+#[derive(Debug, Clone, Default)]
+pub struct Written {
+    /// A fn item named through types that write lifetimes, as typeck's
+    /// `user_fns` has it, at the statement that reads it (or, at the block's
+    /// statement count, the call that does).
+    pub fns: Vec<(BlockId, usize, Ty)>,
+    /// A closure's parameters, as typeck's `closure_binds` has them.
+    pub binds: Vec<(Local, Ty)>,
 }
 
 /// A temporary promoted to `'static`: the value it holds, emitted as a
@@ -154,7 +162,7 @@ impl Body {
         self.guard_views = Box::default();
         self.fake_borrows = Box::default();
         self.annotated = Vec::new();
-        self.user_fns = Box::default();
+        self.written = None;
         self.deaths = Box::default();
     }
 

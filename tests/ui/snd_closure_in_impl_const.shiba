@@ -1,0 +1,26 @@
+// A closure in a constant of an impl or a trait is checked against the lifetimes there.
+struct O<'a>(&'a str)
+
+impl<'a> O<'a> {
+    const FIRST: fn(&'a str, &str) -> &'a str = fn(a, _) { a }
+    const SECOND: fn(&'a str, &str) -> &'a str = fn(_, b) { b } //~ E0805 6:50
+    const PAIR: (fn(&'a str, &str) -> &'a str, i32) = (fn(_, b) { b }, 1) //~ E0805 7:55
+    const ALL: &'a [fn(&'a str, &str) -> &'a str] = &[fn(a, _) { a }, fn(_, b) { b }] //~ E0805 8:53
+    const LONG: fn(&'a str) -> &'static str = fn(a) { a } //~ E0805 9:47
+    const PUSH: fn(&mut Vec<&'a str>, &str) = fn(v, b) { v.push(b) } //~ E0805 10:47
+}
+
+trait Pick<'a> {
+    const FIRST: fn(&'a str, &str) -> &'a str = fn(a, _) { a }
+    const SECOND: fn(&'a str, &str) -> &'a str = fn(_, b) { b } //~ E0805 15:50
+}
+
+impl<'a, 'b> Pick<'a> for (O<'a>, &'b i32) {
+    const SECOND: fn(&'a str, &str) -> &'a str = fn(a, b) { if a.is_empty() { b } else { a } } //~ E0805 19:50
+}
+
+fn main() {
+    let a = String::from("a")
+    let o = O(&a)
+    println("{}", (O::FIRST)(o.0, "b"))
+}

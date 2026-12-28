@@ -1,0 +1,68 @@
+// As const_value_lifetime.shiba, for the constants of an impl, a trait and a function, and
+// for a value that a function promotes.
+type Keeps = fn(&str) -> &'static str
+type Same = fn(&str) -> &str
+
+fn id(s: &str) -> &str {
+    s
+}
+
+const ID: Same = id
+
+struct Holds { f: Keeps }
+
+struct Of<T>(T)
+
+trait Conv<'a, 'b> {
+    fn conv(&self, s: &'a str) -> &'b str
+}
+
+struct Any
+
+impl<'a> Conv<'a, 'a> for Any {
+    fn conv(&self, s: &'a str) -> &'a str {
+        s
+    }
+}
+
+impl<'b> Of<&'b str> {
+    const SAME: fn(&'b str) -> &'b str = ID
+    const TEXT: &'b str = "a"
+    const KEEPS: fn(&'b str) -> &'static str = Self::SAME //~ E0805 31:48
+    const IN_TUPLE: (fn(&'b str) -> &'static str, u8) = (Self::SAME, 1) //~ E0805 32:57
+    const LONGER: &'static str = Self::TEXT //~ E0805 33:34
+    const OBJECT: &'static dyn Conv<'b, 'static> = &Any //~ E0805 34:52
+}
+
+impl<'a, 'b> Of<(&'a str, &'b str)> {
+    const OTHER: fn(&'a str) -> &'b str = ID //~ E0805 38:43
+}
+
+impl<'a, 'b> Of<&'a &'b str> {
+    const LONGER: fn(&'a str) -> &'b str = ID //~ E0805 42:44
+}
+
+trait Has {
+    const DEFAULT: Keeps = ID //~ E0805 46:28
+    const GIVEN: Keeps
+}
+
+impl Has for Any {
+    const GIVEN: Keeps = ID //~ E0805 51:26
+}
+
+fn local() -> Keeps {
+    const HERE: Keeps = ID //~ E0805 55:25
+    HERE //~ E0805 56:5
+}
+
+// A promoted value of a function too.
+fn promoted() -> &'static [Holds] {
+    &[Holds { f: ID }] //~ E0805 61:7
+}
+
+fn promoted_struct() -> &'static Holds {
+    &Holds { f: ID } //~ E0805 65:6
+}
+
+fn main() {}

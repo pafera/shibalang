@@ -1,0 +1,56 @@
+// An impl or a struct whose bound calls a value with any borrow asks that of every callable,
+// also of one that a type parameter, an associated type or a constant hides.
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
+
+fn keep(n: &'static N) { KEPT.lock().push(&n.s) }
+fn make() -> N { N { s: "own".to_string() } }
+
+trait Run { fn run(&self, n: &N) }
+impl<F> Run for F where F: Fn(&N) { fn run(&self, n: &N) { self(n) } }
+
+fn go(r: impl Run) { r.run(&make()) }
+
+fn param<F>(f: F) where F: Fn(&'static N) { go(f) } //~ E0805 17:45
+fn object<F>(f: F) where F: Fn(&'static N) { (&f as &dyn Run).run(&make()) } //~ E0805 18:46
+fn opaque<F>(f: F) -> impl Run where F: Fn(&'static N) { f } //~ E0805 19:58
+fn boxed(f: impl Fn(&'static N) + 'static) -> Box<dyn Run> { Box::new(f) } //~ E0805 20:62
+fn named<'a, F>(f: F) where F: Fn(&'a N) { go(f) } //~ E0805 21:44
+
+trait Hit: Fn(&'static N) + Sized { fn hit(self) { go(self) } } //~ E0805 23:52
+trait Source {
+    type F: Fn(&'static N)
+    fn get(self) -> Self::F
+}
+fn of_assoc<T>(t: T) where T: Source { go(t.get()) } //~ E0805 28:40
+
+struct OnDrop<F> where F: Fn(&N) { f: F }
+impl<F> Drop for OnDrop<F> where F: Fn(&N) { fn drop(&mut self) { (self.f)(&make()) } }
+
+fn hidden() -> impl Fn(&'static N) { keep }
+fn pointer() -> fn(&'static N) { keep }
+
+fn dropped<'a>(f: Box<dyn Fn(&'a N) + 'a>) {
+    let _ = OnDrop { f: hidden() } //~ E0805 37:13
+    let _ = Some(OnDrop { f: pointer() }) //~ E0805 38:13
+    let _ = OnDrop { f } //~ E0805 39:13
+}
+
+// Nothing in the type of `Plain` tells what it calls.
+trait Get {
+    type F
+    fn get(&self) -> Self::F
+}
+trait Later { fn later(&self) }
+impl<T> Later for T where T: Get, T::F: Run { fn later(&self) { self.get().run(&make()) } }
+struct Plain
+impl Get for Plain {
+    type F = fn(&'static N)
+    fn get(&self) -> fn(&'static N) { keep }
+}
+fn plain() { Plain.later() } //~ E0805 54:14
+
+fn main() {}

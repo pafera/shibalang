@@ -1,0 +1,38 @@
+// The `'static` in a constant's type holds where the constant is read, also in a closure and
+// where the constant is passed as a function.
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
+
+fn keep(n: &'static N) { KEPT.lock().push(&n.s) }
+fn make() -> N { N { s: String::new() } }
+
+const ONE: fn(&'static N) = fn(n) { KEPT.lock().push(&n.s) }
+const PAIR: (fn(&'static N), i32) = (keep, 1)
+const MANY: [fn(&'static N); 1] = [keep]
+const MAYBE: Option<fn(&'static N)> = Some(keep)
+const ANY: fn(&N) = fn(n) { ONE(n) } //~ E0805 16:21
+
+struct A<'q>(&'q N)
+impl<'q> A<'q> {
+    const OWN: fn(&'q N) = fn(n) { ONE(n) } //~ E0805 20:28
+    const FOR_ALL: fn(&'static N) = fn(n) { KEPT.lock().push(&n.s) }
+}
+
+fn written() { let _ = fn(n: &N) { ONE(n) } } //~ E0805 24:36
+
+fn passed(v: Vec<N>) { v.iter().for_each(ONE) } //~ E0805 26:24
+fn field(v: Vec<N>) { v.iter().for_each(fn(n) { PAIR.0(n) }) } //~ E0805 27:23
+fn element(v: Vec<N>) { v.iter().for_each(fn(n) { MANY[0](n) }) } //~ E0805 28:25
+fn option(v: Vec<N>) { v.iter().for_each(fn(n) { MAYBE.unwrap()(n) }) } //~ E0805 29:24
+fn associated(v: Vec<N>) { v.iter().for_each(A::FOR_ALL) } //~ E0805 30:28
+
+fn main() {
+    passed(vec![make()])
+    field(vec![make()])
+    element(vec![make()])
+    option(vec![make()])
+    associated(vec![make()])
+}

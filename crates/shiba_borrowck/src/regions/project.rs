@@ -3,7 +3,7 @@
 
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_typeck::{parts, Binding, DEPTH_LIMIT};
+use shiba_typeck::{parts, Binding, ImplSource, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
@@ -79,6 +79,7 @@ impl Build<'_, '_> {
         self.gaps.push(Gap {
             span: self.span,
             no_end: if self.endless { self.no_end } else { item },
+            grows: false,
         });
     }
 
@@ -184,7 +185,7 @@ impl Build<'_, '_> {
             self.eq(theirs, borrow(ours));
         }
         for (theirs, &ours) in bound.substs.tys().zip(args) {
-            if self.regions(theirs) || self.regions(ours) {
+            if theirs != ours {
                 let theirs = self.own(theirs);
                 let theirs = self.normalize(theirs);
                 self.eq(theirs, ours);
@@ -325,6 +326,9 @@ impl Build<'_, '_> {
         if found.is_none()
             && !rigid(tcx, self_ty)
             && !matches!(tcx.kind_ref(self_ty), TyKind::Dyn(..))
+            // Nor is `where Pair<N, A>: Pow`, which a caller answers.
+            && (!self.lenient
+                || !matches!(self.select(trait_, self_ty, &args), Some(ImplSource::Param(_))))
         {
             self.gap();
         }
@@ -357,9 +361,7 @@ impl Build<'_, '_> {
                     .filter(|r| is_fn_trait(self.ctxt, r.trait_))
                     .find_map(|r| split(tcx, r))
                 else {
-                    if self.regions(callee) {
-                        self.gap();
-                    }
+                    self.gap();
                     return;
                 };
                 self.instantiate(&found.0, found.1, false, false, &[])
@@ -415,11 +417,14 @@ impl Build<'_, '_> {
 
             return;
         }
+        // The callee takes it that they are well formed.
         for (&have, want) in args.iter().zip(inputs) {
             let want = self.normalize(want);
+            self.formed(want);
             self.sub(have, want);
         }
         let output = self.normalize(output);
+        self.formed(output);
         if exact {
             self.eq(output, out);
         } else {

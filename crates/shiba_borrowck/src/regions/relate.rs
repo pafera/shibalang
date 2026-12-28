@@ -7,15 +7,13 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
 use super::project::rigid;
 use super::ty::{erase, is_fn_trait, map, variances, vars_of, Site, Var};
-use super::{hides_fn, infer, split, var, Build, STATIC};
+use super::{hides_any, hides_fn, infer, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
     pub(super) fn relate(&mut self, a: Ty, b: Ty, at: Var) {
-        if a == b || at == Var::Bi || (!self.regions(a) && !self.regions(b)) {
-            // `fn` types hide their own regions.
-            if a == b || !(hides_fn(self.tcx(), a) || hides_fn(self.tcx(), b)) {
-                return;
-            }
+        let shown = at != Var::Bi && (self.regions(a) || self.regions(b));
+        if a == b || !(shown || hides_fn(self.tcx(), a) || hides_fn(self.tcx(), b)) {
+            return;
         }
         let tcx = self.tcx();
         match (tcx.kind(a), tcx.kind(b)) {
@@ -64,8 +62,9 @@ impl Build<'_, '_> {
                 self.relate(x, y, at);
             }
             (TyKind::Closure(x, xs), TyKind::Closure(y, ys)) if x == y => {
+                // As rustc: its body may write to what it holds.
                 for (x, y) in xs.tys().zip(ys.tys()) {
-                    self.relate(x, y, at);
+                    self.relate(x, y, Var::Inv);
                 }
             }
             (TyKind::FnDef(x, xs), TyKind::FnDef(y, ys)) if x == y => {
@@ -155,14 +154,11 @@ impl Build<'_, '_> {
                             self.gap();
                             continue;
                         }
-                        let (wants, want) = self.instantiate(&want.0, want.1, false, true, &[]);
-                        let (haves, have) = self.instantiate(&have.0, have.1, false, false, &[]);
-                        for (h, w) in haves.into_iter().zip(wants) {
-                            let (h, w) = (self.normalize(h), self.normalize(w));
-                            self.eq(h, w);
+                        match at {
+                            Var::Co => self.eq_fn(&have, &want, false),
+                            Var::Contra => self.eq_fn(&want, &have, false),
+                            Var::Inv | Var::Bi => self.eq_fn(&have, &want, true),
                         }
-                        let (have, want) = (self.normalize(have), self.normalize(want));
-                        self.eq(have, want);
                         continue;
                     }
                     for (x, y) in x.substs.tys().zip(y.substs.tys()) {
@@ -178,6 +174,11 @@ impl Build<'_, '_> {
                         self.relate(x.1, y.1, Var::Inv);
                     }
                 }
+            }
+            (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y))
+                if at == Var::Inv && xs.len() == ys.len() =>
+            {
+                self.eq_fn(&(xs, x), &(ys, y), true);
             }
             (
                 TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..),
@@ -242,6 +243,32 @@ impl Build<'_, '_> {
         }
     }
 
+    /// The signature `have` at some choice of the lifetimes it binds is `want`, for any
+    /// choice of those of `want`; when `same`, also the other way round. That is one walk: two
+    /// at each level of a nested type are too many.
+    fn eq_fn(&mut self, have: &(Vec<Ty>, Ty), want: &(Vec<Ty>, Ty), same: bool) {
+        let (wants, want) = self.instantiate(&want.0, want.1, false, true, &[]);
+        let (haves, have) = self.instantiate(&have.0, have.1, false, same, &[]);
+        if same {
+            // What both bind at the same place is one lifetime.
+            let all = |inputs: &[Ty], output| [inputs, &[output]].concat();
+            for (&one, &other) in all(&haves, have).iter().zip(&all(&wants, want)) {
+                let (one, other) = (vars_of(self.tcx(), one), vars_of(self.tcx(), other));
+                for (&x, &y) in one.iter().zip(&other).filter(|_| one.len() == other.len()) {
+                    if self.placeholders.contains(&x) && self.placeholders.contains(&y) {
+                        self.known.extend([(x, y), (y, x)]);
+                    }
+                }
+            }
+        }
+        for (h, w) in haves.into_iter().zip(wants) {
+            let (h, w) = (self.normalize(h), self.normalize(w));
+            self.eq(h, w);
+        }
+        let (have, want) = (self.normalize(have), self.normalize(want));
+        self.eq(have, want);
+    }
+
     /// The `dyn` `have` of `refs` becomes one of its supertrait `want`, whose arguments
     /// are those that the traits of `have` give it: `dyn Sub<'x, 'y>` with
     /// `Sub<'x, 'y>: Table<'y>` becomes `dyn Table<'y>`.
@@ -271,7 +298,7 @@ impl Build<'_, '_> {
                 self.region(x, y, Var::Inv);
             }
         }
-        if !found && self.regions(have) {
+        if !found {
             self.gap();
         }
     }
@@ -295,7 +322,7 @@ impl Build<'_, '_> {
         if let Some(found) = found {
             let (found, value) = (self.normalize(found), self.normalize(value));
             self.eq(found, value);
-        } else if self.regions(value) {
+        } else if hides_any(self.tcx(), value) {
             self.gap();
         }
     }

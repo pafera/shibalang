@@ -55,11 +55,16 @@ impl Checker<'_, '_> {
         let deferred_before = self.deferred_closures.len();
         let mut param_tys = Vec::with_capacity(params.len());
         let mut redundant = Vec::new();
+        let expected = (wanted.as_ref()).is_some_and(|(inputs, _)| inputs.len() == params.len());
+        let mut binds = Vec::new();
         for (index, param) in params.iter().enumerate() {
             let ty = if let Some(ty) = &param.ty {
                 let ty = self.lower(ty);
                 if self.closure_fixed(lint.as_ref(), params.len(), Some(index), ty) {
                     redundant.push(index);
+                }
+                if !expected {
+                    binds.push((index as u32, ty));
                 }
                 ty
             } else {
@@ -77,6 +82,9 @@ impl Checker<'_, '_> {
             };
             self.check_pat_irrefutable(&param.pat, ty, "parameter");
             param_tys.push(ty);
+        }
+        if !binds.is_empty() {
+            self.results.closure_binds.insert(def, binds);
         }
         let ret_ty = match ret {
             Some(ty) => self.lower(ty),

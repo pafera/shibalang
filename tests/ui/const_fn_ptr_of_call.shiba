@@ -1,0 +1,31 @@
+// A `fn` type that a call returns has the call's lifetimes, not its own function's.
+fn same(s: &str) -> &str { s }
+const fn make<'a>(_q: &'a str) -> fn(&'a str) -> &'a str { same }
+
+const ANY: fn(&str) -> &str = make("q") //~ E0805 5:31
+const LONG: fn(&str) -> &'static str = make("q") //~ E0805 6:40
+
+struct H<'p> { f: fn(&'p str) -> &'p str }
+impl<'p> H<'p> { fn get(&self) -> fn(&'p str) -> &'p str { self.f } }
+
+fn longer<'b>(b: &'b str) {
+    let _f: fn(&'static str) -> &'static str = make(b) //~ E0805 12:48
+}
+
+fn other<'a, 'b>(b: &'b str) -> fn(&'a str) -> &'a str {
+    let h = make(b)
+    h //~ E0805 17:5
+}
+
+fn field<'a, 'b>(h: &H<'b>) -> Option<fn(&'a str) -> &'a str> { Some(h.get()) } //~ E0805 20:70
+
+fn called(h: &H<'static>, s: String) -> usize { h.get()(&s).len() } //~ E0805 22:49
+
+fn main() {
+    println("{}", ANY("a").len())
+    longer("c")
+    println("{}", other("d")("e"))
+    let h = H { f: same }
+    println("{}", field(&h).is_some())
+    println("{}", called(&h, "f".to_string()))
+}

@@ -1,0 +1,73 @@
+// The bounds of a type hold for each type that its value is given, not only for the one it is
+// made at: variance changes it, and its `Drop` impl calls what the bounds promise.
+use std::cell::RefCell
+use std::rc::Rc
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+fn keep(n: &'static N) { println("{}", n.s) }
+fn show(n: &N) { println("{}", n.s) }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Call<F> where F: Fn(&N) { f: F }
+impl<F> Drop for Call<F> where F: Fn(&N) { fn drop(&mut self) { (self.f)(&make()) } }
+
+type Any = Call<fn(&N)>
+type Late = Call<fn(&'static N)>
+
+fn call() -> Any { Call { f: show as fn(&N) } }
+
+trait Source {
+    type F
+    fn get(&self) -> Self::F
+}
+struct Given<X>(X)
+impl<X> Source for Given<X> where X: Copy {
+    type F = X
+    fn get(&self) -> X { self.0 }
+}
+struct Deep<T>(T) where T: Source<F = fn(&N)>
+impl<T> Drop for Deep<T> where T: Source<F = fn(&N)> { fn drop(&mut self) { self.0.get()(&make()) } }
+
+trait End { fn end(&self) }
+struct Held<'a>(&'a N)
+impl End for Held<'static> { fn end(&self) { keep(self.0) } }
+struct Ends<T>(Option<T>) where T: End
+impl<T> Drop for Ends<T> where T: End {
+    fn drop(&mut self) {
+        if let Some(t) = &self.0 { t.end() }
+    }
+}
+
+struct Field { d: Late } //~ E0805 43:16
+struct Many(Vec<Late>) //~ E0805 44:1
+enum Maybe {
+    One(Option<Late>) //~ E0805 46:9
+    Zero
+}
+static LATE: Mutex<Option<Late>> = Mutex::new(None) //~ E0805 49:36
+const NONE: Option<Late> = None //~ E0805 50:28
+
+fn param(mut d: Late) { d.f = keep } //~ E0805 52:14
+fn result() -> Late { call() } //~ E0805 53:23
+fn borrowed(d: &mut Late) { d.f = keep } //~ E0805 54:13
+fn lifetime<'a>(mut d: Ends<Held<'a>>, n: &'a N) { d.0 = Some(Held(n)) } //~ E0805 55:21
+
+fn main() {
+    let mut d: Late = call() //~ E0805 58:23
+    d.f = keep
+    let _: Option<Late> = Some(call()) //~ E0805 60:27
+    let _: (Late, i64) = (call(), 1) //~ E0805 61:26
+    let _: Rc<RefCell<Option<Late>>> = Rc::new(RefCell::new(None)) //~ E0805 62:40
+    let mut deep: Deep<Given<fn(&'static N)>> = Deep(Given(show as fn(&N))) //~ E0805 63:49
+    (deep.0).0 = keep
+    let c = fn(mut d: Late) { d.f = keep } //~ E0805 65:16
+    let _ = c
+}
+
+fn inferred() {
+    let n = make()
+    let mut d = Ends(None)
+    d.0 = Some(Held(&n)) //~ E0805 72:21
+}

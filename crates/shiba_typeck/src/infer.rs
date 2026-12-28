@@ -524,6 +524,9 @@ pub struct TypeckResults {
     pub once_closures: FxHashSet<DefId>,
     /// A closure's parameter and return types, keyed by its definition.
     pub closure_sigs: FxHashMap<DefId, (Vec<Ty>, Ty)>,
+    /// The parameter types that a closure writes where nothing says what its signature is:
+    /// an erased lifetime in one is any that a call picks, and an unnamed one is inferred.
+    pub closure_binds: FxHashMap<DefId, Vec<(u32, Ty)>>,
     /// The parsed template of each `std::fmt` call, keyed by the call.
     pub format_args: FxHashMap<HirId, Vec<crate::format::Piece>>,
     /// A block tail whose value is dropped instead of returned. SIR

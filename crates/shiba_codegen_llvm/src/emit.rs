@@ -4880,7 +4880,7 @@ fn no_body() -> Body {
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     }
 }

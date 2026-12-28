@@ -1,0 +1,83 @@
+//! stdout:
+//! kept 3
+//! called 5
+//! 2 [1, 2]
+//! boxed late
+//! dyn 1
+//! picks a
+//! own
+// What a closure may do with what it is passed.
+use std::cell::Cell
+
+struct N { s: String }
+
+trait Run { fn run(&self, n: &mut N) }
+impl<F> Run for F where F: Fn(&mut N) { fn run(&self, n: &mut N) { self(n) } }
+
+fn go<R>(r: R) where R: Run {
+    let mut n = N { s: "own".to_string() }
+    r.run(&mut n)
+    r.run(&mut n)
+}
+
+// The names say that it may be kept.
+fn keeps<'a>(all: &mut Vec<&'a str>, n: &'a N) {
+    let mut c = fn(x: &'a N) { all.push(&x.s) }
+    c(n)
+    let mut c = fn(x) { all.push(x) }
+    c("b")
+    c(&n.s)
+}
+
+fn within() {
+    let count = Cell::new(0)
+    let c = fn(x: &mut N) {
+        let y = &mut *x
+        y.s.push('!')
+        count.set(count.get() + x.s.len())
+    }
+    c(&mut N { s: "a".to_string() })
+    let look = fn(x: &N) {
+        let all: Vec<&N> = vec![x, x, x]
+        count.set(count.get() + all.len())
+    }
+    look(&N { s: String::new() })
+    println("called {}", count.get())
+    go(fn(x: &mut N) { x.s.clear() })
+}
+
+fn sorted() {
+    let mut v = vec![2, 1]
+    v.sort_by(fn(a: &i32, b: &i32) { a.cmp(b) })
+    println("{} {v:?}", v.iter().filter(fn(x: &&i32) { **x > 0 }).count())
+}
+
+type Fault = Box<dyn std::fmt::Display + Send>
+
+// A `dyn` with no lifetime beside it is not one that a call picks.
+fn objects() {
+    let wrap = fn(e: Fault) -> Fault { Box::new(format("boxed {e}")) }
+    println("{}", wrap(Box::new("late")))
+    let show = fn(e: &dyn std::fmt::Display) { println("dyn {e}") }
+    show(&1)
+}
+
+struct O<'a>(&'a str)
+
+impl<'a> O<'a> {
+    const FIRST: fn(&'a str, &str) -> &'a str = fn(a, _) { a }
+    const ALL: &'a [fn(&'a str) -> &'a str] = &[fn(a) { a }]
+}
+
+fn main() {
+    let n = N { s: "a".to_string() }
+    let mut all = Vec::new()
+    keeps(&mut all, &n)
+    println("kept {}", all.len())
+    within()
+    sorted()
+    objects()
+    println("picks {}", (O::FIRST)(&n.s, "c"))
+    let own = String::from("own")
+    println("{}", O::ALL[0](&own))
+}
