@@ -12,6 +12,7 @@ mod plan;
 pub mod registry;
 mod resolve;
 pub mod semver;
+mod solve;
 
 pub use edit::{
     add_c_dependency, add_path_dependency, add_registry_dependency, add_rust_dependency,
