@@ -13,7 +13,7 @@ use syn::{FnArg, GenericParam, Token, TypeParamBound, WherePredicate};
 
 use crate::edits::Edits;
 use crate::names::{self, Crate};
-use crate::rules::{arguments, count, range, whole_line, Rewritten, PLAIN};
+use crate::rules::{arguments, conditions, count, range, whole_line, Rewritten, PLAIN};
 
 pub const CRATE: &str = "serde";
 /// The options that `deps.rs` writes as `with` and `skip_if`.
@@ -86,7 +86,7 @@ pub fn rewrite(
         replaced: Vec::new(),
         body: false,
         module: 0,
-        joined: BTreeSet::new(),
+        joined: BTreeMap::new(),
         done: 0,
     };
     serde.items(&file.items);
@@ -277,8 +277,9 @@ struct Serde<'a> {
     body: bool,
     /// Where the module around this starts.
     module: usize,
-    /// The modules made for a field with two functions, by where they are.
-    joined: BTreeSet<(String, usize)>,
+    /// The modules made for a field with two functions, by where they are, with
+    /// each condition that one is there for.
+    joined: BTreeMap<(String, usize), Vec<String>>,
     done: usize,
 }
 
@@ -525,10 +526,7 @@ impl Serde<'_> {
                 continue;
             };
             let end = range(item).end;
-            let attributes: String = (item.attrs.iter())
-                .filter(|attribute| attribute.path().is_ident("cfg"))
-                .map(|attribute| format!("{}\n", &self.text[range(attribute)]))
-                .collect();
+            let attributes = conditions(&item.attrs, self.text);
             let name = item.sig.ident.to_string();
             let (usual, made) = match wire.side {
                 Side::De => ("deserialize", "from_json"),
@@ -567,7 +565,15 @@ impl Serde<'_> {
 
     // ---- fields ----
 
-    fn fields(&mut self, item: Range<usize>, attrs: &[syn::Attribute], fields: &syn::Fields) {
+    /// `cfg` is that of the variant.
+    fn fields(
+        &mut self,
+        item: Range<usize>,
+        attrs: &[syn::Attribute],
+        cfg: &str,
+        fields: &syn::Fields,
+    ) {
+        let cfg = conditions(attrs, self.text) + cfg;
         let derives = |name: &str| {
             (attrs.iter())
                 .filter(|attribute| attribute.path().is_ident("derive"))
@@ -579,11 +585,11 @@ impl Serde<'_> {
             .into_iter()
             .any(|option| option.path().is_ident("default"));
         for field in fields {
-            self.field(&item, field, reads && !filled);
+            self.field(&item, &cfg, field, reads && !filled);
         }
     }
 
-    fn field(&mut self, item: &Range<usize>, field: &syn::Field, reads: bool) {
+    fn field(&mut self, item: &Range<usize>, cfg: &str, field: &syn::Field, reads: bool) {
         let all: Vec<syn::Meta> = field.attrs.iter().flat_map(options).collect();
         let is = |name: &str| all.iter().any(|option| option.path().is_ident(name));
         let mut given: BTreeMap<String, String> = all.iter().filter_map(named).collect();
@@ -596,7 +602,8 @@ impl Serde<'_> {
             given.clear();
             None
         } else {
-            self.module(item, &given)
+            let cfg = cfg.to_string() + &conditions(&field.attrs, self.text);
+            self.module(item, cfg, &given)
         };
         let whole = with.is_some() || given.is_empty();
         // A derive gives a missing `Option` as `None` by the type's name; serde
@@ -650,7 +657,12 @@ impl Serde<'_> {
     }
 
     /// The module that `#[json(with = ..)]` can name for what a field gives.
-    fn module(&mut self, item: &Range<usize>, given: &BTreeMap<String, String>) -> Option<String> {
+    fn module(
+        &mut self,
+        item: &Range<usize>,
+        cfg: String,
+        given: &BTreeMap<String, String>,
+    ) -> Option<String> {
         if let Some(path) = given.get("with") {
             self.known.own(path)?;
             return Some(path.clone());
@@ -675,12 +687,21 @@ impl Serde<'_> {
             return None;
         }
         let last = |parts: &[String]| parts.last().cloned().unwrap_or_default();
-        let name = format!(
+        let mut name = format!(
             "{}__{}",
             last(&writes).trim_end_matches("__json"),
             last(&reads)
         );
-        if self.joined.insert((name.clone(), self.module)) {
+        let all = (self.joined)
+            .entry((name.clone(), self.module))
+            .or_default();
+        let known = all.iter().position(|one| *one == cfg);
+        let nth = known.unwrap_or(all.len());
+        if nth > 0 {
+            name.push_str(&format!("_{}", nth + 1));
+        }
+        if known.is_none() {
+            all.push(cfg.clone());
             let path = |parts: &[String]| {
                 let up = match parts[0].as_str() {
                     "crate" => "",
@@ -694,7 +715,7 @@ impl Serde<'_> {
                 format!("{up}{}", parts.join("::"))
             };
             let new = format!(
-                "\n\nmod {name} {{\n    pub use {}::to_json;\n    pub use {}::from_json;\n}}",
+                "\n\n{cfg}mod {name} {{\n    pub use {}::to_json;\n    pub use {}::from_json;\n}}",
                 path(&writes),
                 path(&reads)
             );
@@ -1020,13 +1041,14 @@ impl<'ast> Visit<'ast> for Serde<'_> {
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
-        self.fields(range(item), &item.attrs, &item.fields);
+        self.fields(range(item), &item.attrs, "", &item.fields);
         visit::visit_item_struct(self, item);
     }
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         for variant in &item.variants {
-            self.fields(range(item), &item.attrs, &variant.fields);
+            let cfg = conditions(&variant.attrs, self.text);
+            self.fields(range(item), &item.attrs, &cfg, &variant.fields);
         }
         visit::visit_item_enum(self, item);
     }

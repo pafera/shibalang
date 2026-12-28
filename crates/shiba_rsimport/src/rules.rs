@@ -424,6 +424,14 @@ impl Names<'_> {
     }
 }
 
+/// The `#[cfg(..)]`s in `attributes`, each on its line, for what is written beside the item.
+pub fn conditions(attributes: &[syn::Attribute], text: &str) -> String {
+    (attributes.iter())
+        .filter(|one| one.path().is_ident("cfg"))
+        .map(|one| format!("{}\n", &text[range(one)]))
+        .collect()
+}
+
 /// `attribute` with the space after it, or its line when it has one of its own.
 pub fn whole_line(text: &str, attribute: Range<usize>) -> Range<usize> {
     let line = text[..attribute.start].rfind('\n').map_or(0, |at| at + 1);
@@ -2291,6 +2299,113 @@ mod tests {
 
     fn rewrite(text: &str) -> Option<Result<super::Rewritten, &'static str>> {
         super::rewrite(text, &crate::names::Crate::default())
+    }
+
+    /// The crate of `text`, which uses the packages `names`.
+    fn using(names: &[&str], text: &str) -> crate::names::Crate {
+        let mut crates = crate::names::Crate::default();
+        for name in names {
+            crates.beside.insert((*name).into());
+            crates.standing.insert((*name).into());
+            crates.crates.insert((*name).into(), (*name).into());
+        }
+        let file = syn::parse_file(text).expect("Rust");
+        crates.wires = crate::serdes::wires(&file).into();
+        crates.add(&file, text.parse().expect("tokens"));
+        crates
+    }
+
+    /// What is written beside an item is there only when the item is.
+    #[test]
+    fn what_is_made_has_the_condition_of_its_item() {
+        let of = |names: &[&str], items: &[&str]| {
+            let on = "#[cfg(feature = \"on\")]\n";
+            let text: String = items.iter().map(|item| format!("{on}{item}\n")).collect();
+            let crates = using(names, &text);
+            let new = (super::rewrite(&text, &crates).expect("Rust")).expect("still Rust");
+            let file = syn::parse_file(&new.text).expect("still Rust");
+            assert!(
+                file.items.len() > items.len(),
+                "nothing is made: {}",
+                new.text
+            );
+            for item in &file.items {
+                let on = super::conditions(super::attributes(item), &new.text);
+                assert_eq!(on, "#[cfg(feature = \"on\")]\n", "{names:?}: {}", new.text);
+            }
+        };
+        of(
+            &[],
+            &[
+                "#[derive(Copy)]\nstruct A(u8);",
+                "impl Clone for A { fn clone(&self) -> A { *self } }",
+            ],
+        );
+        of(
+            &[],
+            &[
+                "#[derive(Eq)]\nenum A { B }",
+                "impl PartialEq for A { fn eq(&self, _: &A) -> bool { true } }",
+            ],
+        );
+        of(
+            &[],
+            &["fn main() -> std::process::ExitCode { std::process::ExitCode::SUCCESS }"],
+        );
+        of(
+            &["thiserror"],
+            &["#[derive(Debug, thiserror::Error)]\nenum A {\n    #[error(\"b\")]\n    B(#[from] std::io::Error),\n}"],
+        );
+        of(
+            &["zeroize"],
+            &["#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]\nstruct A { b: u8 }"],
+        );
+        of(
+            &["axum"],
+            &["#[derive(Clone, axum::extract::FromRef)]\nstruct A { b: B, c: C }"],
+        );
+        of(&["tauri"], &["#[tauri::command]\nfn go(a: u8) -> u8 { a }"]);
+        for item in [
+            "#[derive(sqlx::FromRow)]\nstruct A { b: i32 }",
+            "#[derive(sqlx::Type)]\nstruct A(i32);",
+            "#[derive(sqlx::Type)]\nenum A { B, C }",
+            "impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for A { }",
+            "impl<'r> sqlx::Decode<'r, sqlx::Postgres> for A { }",
+        ] {
+            of(&["sqlx"], &[item]);
+        }
+        let reads = "fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> { todo!() }";
+        of(&["serde"], &[reads]);
+        of(
+            &["serde"],
+            &["#[derive(Serialize, Deserialize)]\nstruct A {\n    \
+               #[serde(serialize_with = \"put\", deserialize_with = \"get\")]\n    b: u8,\n}"],
+        );
+    }
+
+    /// Two types with other conditions do not share the module for their functions.
+    #[test]
+    fn a_module_for_two_functions_is_there_for_each_condition() {
+        let one = |name: &str| {
+            format!(
+                "#[cfg({name})]\n#[derive(Serialize, Deserialize)]\nstruct {name} {{\n    \
+                 #[serde(serialize_with = \"put\", deserialize_with = \"get\")]\n    b: u8,\n}}\n"
+            )
+        };
+        let text = one("unix") + &one("windows");
+        let crates = using(&["serde"], &text);
+        let new = super::rewrite(&text, &crates)
+            .expect("Rust")
+            .expect("still Rust")
+            .text;
+        for wanted in [
+            "#[cfg(unix)]\nmod put__get__json {",
+            "with = \"put__get__json\"",
+            "#[cfg(windows)]\nmod put__get__json_2 {",
+            "with = \"put__get__json_2\"",
+        ] {
+            assert!(new.contains(wanted), "no {wanted} in {new}");
+        }
     }
 
     /// `body` of a function, rewritten.

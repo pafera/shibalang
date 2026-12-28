@@ -13,7 +13,7 @@ use syn::{Expr, GenericArgument, PathArguments, Token, Type, UseTree};
 
 use crate::edits::Edits;
 use crate::names::{self, Crate};
-use crate::rules::{arguments, count, range, Rewritten, PLAIN};
+use crate::rules::{arguments, conditions, count, range, Rewritten, PLAIN};
 
 const RULE: &str = "R44 `std` spellings";
 
@@ -351,6 +351,7 @@ impl Stds<'_> {
                 format!("#[derive({})]", kept.join(", "))
             };
             self.replace(range(attribute), new);
+            let cfg = conditions(&item.attrs, self.text);
             for name in gone {
                 let Ok(bound) = syn::parse_str::<syn::TypeParamBound>(name) else {
                     continue;
@@ -361,7 +362,7 @@ impl Stds<'_> {
                 }
                 let (whole, given, wheres) = generics.split_for_impl();
                 let made = format!(
-                    "\n\nimpl{} {name} for {}{} {} {{}}",
+                    "\n\n{cfg}impl{} {name} for {}{} {} {{}}",
                     whole.to_token_stream(),
                     item.ident,
                     given.to_token_stream(),
@@ -398,9 +399,10 @@ impl Stds<'_> {
         }
         self.replace(range(&main.sig.ident), name.clone());
         let end = range(main).end;
+        let cfg = conditions(&main.attrs, self.text);
         self.edits.after(
             end,
-            format!("\n\nfn main() {{\n    {name}().exit_process();\n}}"),
+            format!("\n\n{cfg}fn main() {{\n    {name}().exit_process();\n}}"),
         );
     }
 

@@ -8,7 +8,7 @@ use syn::{Attribute, Data, DeriveInput, Expr, Fields, LitStr, Meta, Token};
 
 use crate::edits::Edits;
 use crate::names::{self, Crate};
-use crate::rules::{count, range, whole_line, Rewritten};
+use crate::rules::{conditions, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R38 sqlx";
 const CRATE: &str = "sqlx";
@@ -392,10 +392,7 @@ fn one(text: &str, input: &DeriveInput, derive: &str, crates: &Crate) -> Option<
             head(crates),
         ));
     }
-    let cfg = (input.attrs.iter())
-        .filter(|one| one.path().is_ident("cfg"))
-        .map(|one| format!("{}\n", &text[range(one)]))
-        .collect::<String>();
+    let cfg = conditions(&input.attrs, text);
     Some(made.replace("\n\nimpl", &format!("\n\n{cfg}impl")))
 }
 
