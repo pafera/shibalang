@@ -1,6 +1,7 @@
 //! The where-clauses of an impl's method against the trait's, with their lifetimes: a
 //! caller through the trait has shown only what the trait's say.
 
+use shiba_ast::Symbol;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::DefId;
 use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
@@ -13,7 +14,7 @@ use crate::global::GlobalCtxt;
 use crate::impl_outlives::{aliases, parts, Facts};
 use crate::infer::InferCtxt;
 use crate::method_regions::{calls, Mark, Regions};
-use crate::solve::{ImplSource, Solver};
+use crate::solve::{ImplSource, SelectionError, Solver};
 use crate::variances::regions_of;
 
 /// Impls that ask for impls, as deep as `select` goes, and all that are looked at.
@@ -44,7 +45,8 @@ pub(super) fn check<'pkg>(
     let types_of_impl = ctxt.declared_proj_outlives(id);
     let mut types_outlive = ctxt.declared_proj_outlives(method);
     types_outlive.retain(|bound| !types_of_impl.contains(bound));
-    let asks = !(outlive.is_empty() && types_outlive.is_empty());
+    let is_static = |bound: &TraitRef| ctxt.lang_name(bound.trait_) == Some("Static");
+    let asks = !(outlive.is_empty() && types_outlive.is_empty()) || have.iter().any(is_static);
     if bindings.is_empty() && have.is_empty() && !asks {
         return;
     }
@@ -119,7 +121,8 @@ pub(super) fn check<'pkg>(
         }
     }
     env.extend(ctxt.predicates_of(id).iter().cloned());
-    let env = crate::check::elaborate(ctxt, env);
+    // With what traits say of their associated types.
+    let mut env = crate::check::deep_env(ctxt, crate::check::complete_env(ctxt, env));
     let known = crate::check::bindings_under(ctxt, &env, known);
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
@@ -134,6 +137,17 @@ pub(super) fn check<'pkg>(
     let of_trait = ctxt.pkg().def(wanted).name;
     let span = ctxt.pkg().def(method).span;
     let theirs = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
+    // `T::Out: Tr` says it of `U` with `T: As<Out = U>`.
+    let named: Vec<TraitRef> = (env.iter())
+        .map(|bound| {
+            map(bound, &mut |arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(Named::put(ctxt, &theirs, &env, ty)),
+                region @ GenericArg::Region(_) => region,
+            })
+        })
+        .filter(|bound| !env.contains(bound))
+        .collect();
+    env.extend(named);
     let mut facts = Facts::default();
     if asks {
         for (ty, lifetime) in of_impl {
@@ -164,8 +178,18 @@ pub(super) fn check<'pkg>(
         held: FxHashSet::default(),
         steps: 0,
     };
-    for bound in have {
-        let bound = map(bound, &mut put);
+    for written in have.iter().filter(|bound| !is_static(bound)) {
+        let bound = map(written, &mut put);
+        // `check_where` leaves this one.
+        if projects(tcx, written) && bounds.lacks(&bound) {
+            let message = format!(
+                "`{name}` has the bound `{}: {}`, which the trait's `{of_trait}` does not",
+                bound.self_ty.display(tcx),
+                bound.display(tcx),
+            );
+            sink.emit(Diagnostic::error(codes::E0756, span, message));
+            return;
+        }
         if !bounds.holds(&bound, 0) {
             let message = format!(
                 "`{name}` has the bound `{}: {}` with other lifetimes than the trait's `{of_trait}`",
@@ -202,15 +226,23 @@ pub(super) fn check<'pkg>(
     for &(long, short) in &facts.regions {
         bounds.regions.know(long, short);
     }
-    let mut outlive: Vec<(Ty, u32)> = (outlive.into_iter())
+    let mut outlive: Vec<(Ty, Region)> = (outlive.into_iter())
         .filter_map(|(ty, lifetime)| Some((param(method, ty)?, lifetime)))
         .chain(types_outlive)
+        .map(|(ty, lifetime)| (ty, Region::Param(lifetime)))
+        .chain(
+            (have.iter().filter(|bound| is_static(bound)))
+                .map(|bound| (bound.self_ty, Region::Static)),
+        )
         .collect();
     outlive.sort_by_key(|&(ty, _)| parts(tcx, ty).0.is_empty());
     for (ty, lifetime) in outlive {
         let put = Named::put(ctxt, &own, &own_env, ty);
-        if !outlives(tcx, &facts, bounds.regions, put, Region::Param(lifetime)) {
-            let lifetime = ctxt.lifetime_name(method, lifetime);
+        if !outlives(tcx, &facts, bounds.regions, put, lifetime) {
+            let lifetime = match lifetime {
+                Region::Param(index) => ctxt.lifetime_name(method, index),
+                _ => Some(Symbol::intern("static")),
+            };
             let message = format!(
                 "`{name}` has the bound `{}: '{}`, which the trait's `{of_trait}` does not",
                 ty.display(tcx),
@@ -287,7 +319,24 @@ enum Binds {
     No,
 }
 
+/// Whether an associated type is named in `bound`.
+fn projects(tcx: &TyCtxt, bound: &TraitRef) -> bool {
+    std::iter::once(bound.self_ty)
+        .chain(bound.substs.tys())
+        .any(|ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
+}
+
 impl Bounds<'_, '_, '_, '_> {
+    /// Whether nothing gives `bound`, whatever its lifetimes.
+    fn lacks(&self, bound: &TraitRef) -> bool {
+        let tcx = self.ctxt.tcx();
+        !has_error(tcx, bound)
+            && matches!(
+                self.solver.select(&erased(tcx, bound), &self.erased),
+                Err(SelectionError::NotImplemented)
+            )
+    }
+
     /// Whether `bound` holds with its lifetimes. That it does without them is
     /// `check_where`'s to say.
     fn holds(&mut self, bound: &TraitRef, depth: u32) -> bool {

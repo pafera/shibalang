@@ -629,6 +629,10 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                 return true;
             }
             let known = reach(long, &mut self.given.iter().copied());
+            // What outlives `'static` outlives all.
+            if known.contains(&Node::Static) {
+                return true;
+            }
             let mut needs = self
                 .needs
                 .iter()
@@ -777,6 +781,11 @@ impl Bind<'_> {
 
 /// Whether the result of `method` is written with `Self`.
 pub(crate) fn says_self(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
+    (ctxt.pkg().fn_sig(method)).is_some_and(|sig| has_self(&sig.output))
+}
+
+/// Whether `ty` is written with `Self`.
+pub(crate) fn has_self(ty: &HirType) -> bool {
     struct Find(bool);
     impl<'hir> Visitor<'hir> for Find {
         fn walk_type(&mut self, ty: &'hir HirType) {
@@ -785,9 +794,7 @@ pub(crate) fn says_self(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
         }
     }
     let mut find = Find(false);
-    if let Some(sig) = ctxt.pkg().fn_sig(method) {
-        find.walk_type(&sig.output);
-    }
+    find.walk_type(ty);
     find.0
 }
 

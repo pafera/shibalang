@@ -193,7 +193,7 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
                 let closures = FxHashMap::default();
                 let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
                 let env = crate::check::param_env(ctxt, id);
-                let value = [value, Named::put(ctxt, &solver, &env, value)];
+                let value = Known(ctxt, &solver, &env).fold_ty(ctxt.tcx(), value);
                 let of = (id, wanted, item);
                 crate::impl_outlives::check_item(ctxt, of, reference, value, data.span, sink);
             }
@@ -871,6 +871,23 @@ impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
             known: FxHashMap::default(),
         };
         solver.normalize(named.fold_ty(ctxt.tcx(), ty), env)
+    }
+}
+
+/// Puts in what other impls give, but for a type whose lifetimes are lost on the way: that
+/// one stays as it is written.
+struct Known<'s, 'a, 'pkg>(&'a GlobalCtxt<'pkg>, &'s Solver<'a, 'pkg>, &'s [TraitRef]);
+
+impl Folder for Known<'_, '_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !matches!(tcx.kind_ref(ty), TyKind::Projection { .. }) {
+            return fold_ty(self, tcx, ty);
+        }
+        let known = Named::put(self.0, self.1, self.2, ty);
+        if tcx.flags(known).intersects(TyFlags::ERASED) {
+            return ty;
+        }
+        known
     }
 }
 
