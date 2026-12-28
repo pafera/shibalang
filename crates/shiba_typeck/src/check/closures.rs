@@ -102,12 +102,12 @@ impl Checker<'_, '_> {
         let tries = self.try_converts.len();
         let body_ty = self.check_block(block, Some(ret_ty), false, false);
         self.ret_ty = saved;
-        self.unify_expect(ret_ty, body_ty, block.span);
+        let ended = self.is_never(body_ty) || block.tail.is_none() && self.never_ends(block);
+        if !ended {
+            self.unify_expect(ret_ty, body_ty, block.span);
+        }
         self.check_closure_tries(tries);
-        if matches!(
-            self.tcx().kind_ref(self.infcx.resolve(body_ty)),
-            TyKind::Never
-        ) {
+        if ended {
             self.open_units.push(ret_ty);
         }
         // A `move` closure takes its captures by value. Otherwise each is

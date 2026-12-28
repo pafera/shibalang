@@ -18,13 +18,69 @@ impl Checker<'_, '_> {
         }
         let ret_ty = self.ret_ty;
         if let ExprKind::Block(block) = &value.kind {
-            self.check_block(block, Some(ret_ty), true, false);
-            if let Some(tail) = &block.tail {
-                self.note_tail_closures(tail);
+            let ty = self.check_block(block, Some(ret_ty), true, false);
+            match &block.tail {
+                Some(tail) => self.note_tail_closures(tail),
+                None if self.is_never(ty) || self.never_ends(block) => {}
+                None => self.check_no_value(ret_ty, block.span),
             }
         } else {
             self.check_expr(value, Some(ret_ty));
             self.note_tail_closures(value);
+        }
+    }
+
+    /// Whether nothing gets to the end of `block`.
+    pub(super) fn never_ends(&mut self, block: &HirBlock) -> bool {
+        block.stmts.iter().any(|stmt| match &stmt.kind {
+            StmtKind::Expr(value) | StmtKind::Let(_, _, Some(value)) => self.never_gives(value),
+            StmtKind::Let(..) | StmtKind::Item(_) => false,
+        }) || (block.tail.as_ref()).is_some_and(|tail| self.never_gives(tail))
+    }
+
+    /// Whether `expr` never gives a value: its type says so, or all its branches leave. No other
+    /// part of it is asked, as not every part runs: the message of an `assert` may not.
+    fn never_gives(&mut self, expr: &HirExpr) -> bool {
+        if self.natural(expr.id).is_some_and(|ty| self.is_never(ty)) {
+            return true;
+        }
+        match &expr.kind {
+            ExprKind::Block(block) | ExprKind::Unsafe(block) => self.never_ends(block),
+            ExprKind::If(_, then, otherwise) | ExprKind::IfChain(_, then, otherwise) => {
+                otherwise
+                    .as_ref()
+                    .is_some_and(|expr| self.never_gives(expr))
+                    && self.never_ends(then)
+            }
+            ExprKind::Match(value, arms) => {
+                self.never_gives(value)
+                    || !arms.is_empty() && arms.iter().all(|arm| self.never_ends(&arm.body))
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of a part of what is built. One that never gives a value has the type that is
+    /// `wanted`, or that the use of the whole decides, as the whole is laid out with it
+    /// (`(1, panic())` as `(i32, String)`).
+    pub(super) fn part_ty(&mut self, part: Ty, wanted: Option<Ty>, span: Span) -> Ty {
+        if !self.is_never(part) {
+            return part;
+        }
+        let ty = wanted.unwrap_or_else(|| self.infcx.var_at(VarKind::General, span));
+        self.open_units.push(ty);
+        ty
+    }
+
+    /// A function's body that ends without a value gives `()`.
+    fn check_no_value(&mut self, ret_ty: Ty, body: Span) {
+        let want = self.normalize(ret_ty);
+        if !self.infcx.accepts(want, self.unit()) {
+            let message = format!(
+                "the function returns `{}`, but its body ends without a value",
+                self.show(want)
+            );
+            self.emit(codes::E0710, body, message);
         }
     }
 
@@ -855,7 +911,8 @@ impl Checker<'_, '_> {
                 let mut tys = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
                     let expected = expected_items.as_ref().map(|tys| tys[index]);
-                    tys.push(self.check_expr(item, expected));
+                    let ty = self.check_expr(item, expected);
+                    tys.push(self.part_ty(ty, expected, item.span));
                 }
                 if tys.is_empty() {
                     self.unit()
@@ -886,6 +943,7 @@ impl Checker<'_, '_> {
                     }
                     None => self.check_expr(value, None),
                 };
+                let elem = self.part_ty(elem, expected_elem, value.span);
                 let count = self.array_len(len);
                 // A repeat with a count above 1 copies its operand,
                 // so it needs `Copy` unless the operand is a `const` path
@@ -993,6 +1051,7 @@ impl Checker<'_, '_> {
                 let start_ty = start.as_ref().map(|start| self.check_expr(start, expected));
                 let end_ty = end.as_ref().map(|end| self.check_expr(end, expected));
                 let elem = match (start_ty, end_ty) {
+                    (Some(start), Some(end)) if self.is_never(start) => Some(end),
                     (Some(start), Some(end)) => {
                         self.unify_expect(start, end, expr.span);
                         Some(start)
@@ -1000,6 +1059,7 @@ impl Checker<'_, '_> {
                     (Some(ty), None) | (None, Some(ty)) => Some(ty),
                     (None, None) => None,
                 };
+                let elem = elem.map(|elem| self.part_ty(elem, expected, expr.span));
                 self.range_ty(name, elem)
             }
         }

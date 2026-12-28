@@ -278,7 +278,9 @@ impl Checker<'_, '_> {
             };
             let index_ty = self.infcx.resolve(index_ty);
             if !self.is_range(index_ty) {
-                self.unify_expect(index_ty, self.usize_ty(), index.span);
+                if !self.is_never(index_ty) {
+                    self.unify_expect(index_ty, self.usize_ty(), index.span);
+                }
                 return inner;
             }
             if boxed {
@@ -689,7 +691,7 @@ impl Checker<'_, '_> {
     }
 
     pub(super) fn converts(&mut self, target: Ty, source: Ty) -> bool {
-        if self.infcx.unify(target, source) {
+        if self.infcx.accepts(target, source) {
             return true;
         }
         let Some(obligation) = self.obligation("From", target, &[source]) else {
@@ -820,7 +822,7 @@ impl Checker<'_, '_> {
             }
         }
         let coerced = self.coerce(want, from, span);
-        if !self.infcx.unify(want, coerced) && !self.unify_renormalized(want, coerced) {
+        if !self.infcx.accepts(want, coerced) && !self.unify_renormalized(want, coerced) {
             // `Box<u8> as Box<dyn Tr>` is the unsizing's unmet `u8: Tr`,
             // not a cast that makes no sense: report it as the obligation. A
             // source that is already unsized is E0718 instead.
@@ -877,7 +879,7 @@ impl Checker<'_, '_> {
     pub(super) fn reify_cast(&mut self, inner: shiba_ast::NodeId, natural: Ty, to: Ty, span: Span) {
         let (want, from) = (self.normalize(to), self.normalize(natural));
         let coerced = self.coerce(want, from, span);
-        if !self.infcx.unify(want, coerced) && !self.unify_renormalized(want, coerced) {
+        if !self.infcx.accepts(want, coerced) && !self.unify_renormalized(want, coerced) {
             self.record(inner, natural);
             let message = format!("cannot cast `{}` to `{}`", self.show(from), self.show(to));
             self.emit(codes::E0718, span, message);

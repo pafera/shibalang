@@ -1,0 +1,204 @@
+//! stdout:
+//! 1 7
+//! l
+//! [1, 2]
+//! 9 4
+//! true
+//! 5
+//! none
+//! eq
+//! 8
+//! (3, "a") (0, "none")
+//! (1, "") [(1, "a"), (2, "c")]
+//! ((1, 2), "c")
+//! (1, "d") ("e", 5) false
+//! 2 6 0
+//! bye
+// What never gives a value is of any type where a value is expected.
+trait Has {
+    type Out
+    fn out(&self) -> Self::Out
+}
+
+struct A
+
+impl Has for A {
+    type Out = i32
+    fn out(&self) -> i32 {
+        if true {
+            8
+        } else {
+            stop()
+        }
+    }
+}
+
+fn stop() -> ! {
+    println("bye")
+    std::process::exit(0)
+}
+
+fn early(a: bool) -> i32 {
+    let x: i32 = if a {
+        1
+    } else {
+        return 7
+    }
+    x
+}
+
+fn looped() -> String {
+    let mut i = 0
+    loop {
+        i += 1
+        if i > 3 {
+            return "l".to_string()
+        }
+    }
+}
+
+fn arm(a: Option<i32>) -> i32 {
+    match a {
+        Some(x) => x
+        None => 9
+    }
+}
+
+fn takes<F>(_f: F) -> bool where F: Fn() -> String {
+    true
+}
+
+fn gives<R, F>(_f: F, r: R) -> R where F: Fn() -> R {
+    r
+}
+
+// A part that never gives a value is still of the type that is wanted.
+fn pair(o: Option<i32>) -> (i32, String) {
+    match o {
+        Some(n) => (n, "a".to_string())
+        None => (0, return (0, "none".to_string()))
+    }
+}
+
+fn joined(never: bool) {
+    let one: (i32, String) = if never {
+        (stop(), String::new())
+    } else {
+        (1, String::new())
+    }
+    let first = (1, "a".to_string())
+    let list = vec![
+        first,
+        if never {
+            (2, stop())
+        } else {
+            (2, "c".to_string())
+        },
+    ]
+    println("{one:?} {list:?}")
+    let nested: ((i32, u8), String) = if never {
+        ((1, stop()), stop())
+    } else {
+        ((1, 2), "c".to_string())
+    }
+    println("{nested:?}")
+    // Without a type that is wanted the other branch says it.
+    let open = if never {
+        (1, stop())
+    } else {
+        (1, "d")
+    }
+    let found = loop {
+        if never {
+            break (stop(), 5)
+        }
+        break ("e", 5)
+    }
+    println("{open:?} {found:?} {}", never && (1, 2) == (1, stop()))
+}
+
+fn filled(a: bool) -> usize {
+    let list: [String; 3] = [
+        if a {
+            return 2
+        } else {
+            "a".to_string()
+        },
+        stop(),
+        stop(),
+    ]
+    list.len()
+}
+
+fn repeated(a: bool) -> i32 {
+    if a {
+        return 6
+    }
+    let list: [i32; 3] = [stop(); 3]
+    let range: std::ops::Range<i32> = stop()..stop()
+    list[0] + range.start
+}
+
+fn matched(a: bool) -> i32 {
+    if a {
+        return 0
+    }
+    match stop() {
+        &x => return repeated(x)
+    }
+    if let Some(x) = stop() {
+        return repeated(x)
+    }
+    match stop() {
+        Some(1) => 1
+        _ => 2
+    }
+}
+
+fn call(f: fn() -> !) -> ! {
+    f()
+}
+
+fn run<R>(f: fn() -> R) -> R {
+    f()
+}
+
+fn main() {
+    println("{} {}", early(true), early(false))
+    println("{}", looped())
+    let list: Vec<i32> = vec![
+        1,
+        if true {
+            2
+        } else {
+            panic("x")
+        },
+    ]
+    println("{list:?}")
+    println("{} {}", arm(None), arm(Some(4)))
+    println("{}", takes(fn() { panic("no") }))
+    println("{}", gives(fn() { panic("no") }, 5))
+    let word: Result<&str, u8> = Ok("none")
+    println("{}", word.unwrap_or_else(fn(_) { panic("no") }))
+    if 3 == if true {
+        3
+    } else {
+        stop()
+    } {
+        println("eq")
+    }
+    println("{}", A.out())
+    println("{:?} {:?}", pair(Some(3)), pair(None))
+    joined(false)
+    println("{} {} {}", filled(true), repeated(true), matched(true))
+    // As a function that never returns it goes only where one is asked for.
+    let hooks: Vec<fn() -> !> = vec![stop]
+    let hook: fn() -> ! = match hooks.len() {
+        1 => hooks[0]
+        _ => stop
+    }
+    if hooks.is_empty() {
+        call(hook)
+    }
+    run(hook)
+}
