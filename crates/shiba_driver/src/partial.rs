@@ -139,11 +139,18 @@ pub(crate) fn decode_whole(blob: &[u8]) -> Option<Vec<shiba_codegen::ObjectFile>
 /// impls, signatures). A closure's body is an instance of its own, which
 /// callers name by symbol and its own key covers (LLVM copies it into a
 /// partition by that key), so an edit inside it leaves the code that holds
-/// the closure alone.
+/// the closure alone. The types it takes and returns count too: no argument
+/// names them, but the code that calls it holds values of them.
 fn type_sources(ctxt: &GlobalCtxt<'_>, kept: &FxHashSet<DefId>, ty: Ty, out: &mut Vec<Src>) {
     let tcx = ctxt.tcx();
     match tcx.kind(ty) {
-        TyKind::Closure(def, _) => out.push(Src::Closure(def, closure_key(ctxt, kept, def))),
+        TyKind::Closure(def, _) => {
+            let held = |source: &Src| matches!(source, Src::Closure(of, _) if *of == def);
+            if !out.iter().any(held) {
+                out.push(Src::Closure(def, closure_key(ctxt, kept, def)));
+                signature_sources(ctxt, kept, def, out);
+            }
+        }
         TyKind::Adt(def, _) | TyKind::FnDef(def, _) => out.push(Src::Item(def)),
         TyKind::Projection { trait_, .. } => out.push(Src::Item(trait_)),
         TyKind::Dyn(refs, ..) => out.extend(refs.iter().map(|r| Src::Item(r.trait_))),
@@ -151,6 +158,21 @@ fn type_sources(ctxt: &GlobalCtxt<'_>, kept: &FxHashSet<DefId>, ty: Ty, out: &mu
     }
     for inner in ty.walk(tcx) {
         type_sources(ctxt, kept, inner, out);
+    }
+}
+
+/// What the types closure `def` takes and returns depend on. Without them the key of its owner's
+/// body stands in, which holds all that body names.
+fn signature_sources(
+    ctxt: &GlobalCtxt<'_>,
+    kept: &FxHashSet<DefId>,
+    def: DefId,
+    out: &mut Vec<Src>,
+) {
+    if let Some((_, params, ret)) = ctxt.closure_info(def) {
+        for ty in params.into_iter().chain([ret]) {
+            type_sources(ctxt, kept, ty, out);
+        }
     }
 }
 
@@ -232,6 +254,11 @@ pub(crate) fn describe(
             let owner = incremental::owner(package, *def);
             if package.def(*def).kind == DefKind::Closure {
                 sources.push(Src::ClosureBody(*def, closure_body_key(ctxt, kept, *def)));
+                // Its text need not name the types of its parameters and captures.
+                signature_sources(ctxt, kept, *def, &mut sources);
+                if let Some(env) = ctxt.closure_env(*def) {
+                    type_sources(ctxt, kept, env, &mut sources);
+                }
             } else {
                 sources.push(Src::Body(owner));
             }
@@ -1123,10 +1150,17 @@ impl Session {
             .filter(|(at, key)| keys.deps.item(package.def(defs[*at as usize]).span) != *key)
             .map(|(at, _)| *at)
             .collect();
+        // What a closure takes or returns is not in its name.
+        let resigned = |def: DefId, check: Key, key: Option<Key>| {
+            owner_key(keys, package, def).check != check
+                && (key.is_none() || closure_key(ctxt, &self.kept_closures, def) != key)
+        };
         let names_retyped = |node: &Node| {
-            !retyped.is_empty()
-                && (node.sources.iter())
-                    .any(|source| matches!(source, Source::Item(at) if retyped.contains(at)))
+            node.sources.iter().any(|source| match *source {
+                Source::Item(at) => retyped.contains(&at),
+                Source::Closure(at, check, key) => resigned(defs[at as usize], check, key),
+                _ => false,
+            })
         };
         let edited = |node: &Node| node.owner.is_some_and(|owner| changed.contains(&owner));
         let mut stale: Vec<bool> = parallel_map(self.threads, &graph.nodes, |node| {

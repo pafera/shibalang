@@ -4949,3 +4949,52 @@ fn an_instance_an_edit_dropped_is_not_collected_again() {
     assert_eq!(printed, ["1", "5", "1"]);
     assert!(built[1].1, "{built:?}");
 }
+
+/// `last` and `none` know the type an iterator gives only from what a closure or a function
+/// returns. Their old objects were linked to the new ones, and read a field where it was before,
+/// or the link failed.
+#[test]
+fn an_edit_to_a_type_reaches_what_a_closure_gives() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |first: &str, value: &str| {
+        format!(
+            "pub struct Thing {{\n    pub first: {first}\n    pub second: i64\n}}\n\n\
+             pub fn make(second: i64) -> Thing {{\n    Thing {{ first: {value}, second: second }}\n}}\n"
+        )
+    };
+    let uses = |make: &str| {
+        format!(
+            "use types::make\n\npub fn go() {{\n    println(\"{{}}\", last((1..4).map({make})).unwrap().second)\n    \
+             let kept = (1..4).map({make}).filter(|it| it.second > 1).count()\n    println(\"{{}}\", kept)\n}}\n\n\
+             fn last<I: Iterator>(items: I) -> Option<I::Item> {{\n    let mut last = None\n    \
+             for item in items {{\n        last = Some(item)\n    }}\n    last\n}}\n"
+        )
+    };
+    for make in ["|n| make(n)", "make"] {
+        let uses = uses(make);
+        let built = builds_of(&[
+            (&types("i64", "1"), &uses),
+            (&types("[i64; 9]", "[4; 9]"), &uses),
+            (&types("[i32; 3]", "[4; 3]"), &uses),
+        ]);
+        let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+        assert_eq!(printed, ["3 2"; 3], "{make}");
+        assert!(built[1..].iter().all(|(_, partial)| *partial), "{built:?}");
+    }
+    let none = |item: &str, other: &str| {
+        format!(
+            "pub fn go() {{\n    println(\"{{}}\", types::none((1..4).map(|x| {item})))\n    {other}\n}}\n"
+        )
+    };
+    let types = "pub fn none<I: Iterator>(_items: I) -> usize {\n    \
+                 let none: Vec<I::Item> = Vec::new()\n    none.len()\n}\n";
+    let boxes = "let boxes: Vec<Box<i64>> = Vec::new()\n    println(\"{}\", boxes.len())";
+    let built = builds_of(&[
+        (types, &none("x + 1", boxes)),
+        (types, &none("Box::new(x + 1)", "println(\"0\")")),
+    ]);
+    let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+    assert_eq!(printed, ["0 0", "0 0"]);
+}
