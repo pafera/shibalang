@@ -86,7 +86,7 @@ pub(super) fn check<'pkg>(
             value: value.self_ty,
         });
     }
-    // `T: 'a`, in the trait's and in the impl's lifetimes.
+    // What the trait says outlives what, and the types of its signature.
     let param = |of: DefId, index: u32| {
         let owner = std::iter::successors(Some(of), |&id| ctxt.pkg().scope_parent(id))
             .find(|&id| ctxt.generics_of(id).offset <= index)?;
@@ -94,7 +94,7 @@ pub(super) fn check<'pkg>(
         let own = generics.params.get((index - generics.offset) as usize)?;
         Some(tcx.intern(TyKind::Param(index, own.name)))
     };
-    let mut facts = Facts::default();
+    let (mut long, mut given) = (Vec::new(), Vec::new());
     if asks {
         let of_trait = (ctxt.declared_param_outlives(wanted).into_iter())
             .filter_map(|(ty, lifetime)| Some((param(wanted, ty)?, lifetime)))
@@ -106,24 +106,17 @@ pub(super) fn check<'pkg>(
                 substs: Substs::new(vec![GenericArg::Region(Region::Param(lifetime))]),
             });
             if let Some(region) = bound.substs.region(0) {
-                facts.add(tcx, bound.self_ty, region);
+                long.push((bound.self_ty, region));
             }
         }
-        for (ty, lifetime) in of_impl {
-            facts.params.insert((ty, Region::Param(lifetime)));
-        }
-        for (ty, lifetime) in types_of_impl {
-            facts.add(tcx, ty, Region::Param(lifetime));
-        }
-        let given = types.iter().map(|&ty| {
+        for &ty in types {
             let bound = to_impl(&TraitRef {
                 trait_: wanted,
                 self_ty: ty,
                 substs: Substs::empty(),
             });
-            bound.self_ty
-        });
-        facts.implied(ctxt, given.collect());
+            given.push(bound.self_ty);
+        }
     }
     env.extend(ctxt.predicates_of(id).iter().cloned());
     let env = crate::check::elaborate(ctxt, env);
@@ -140,35 +133,41 @@ pub(super) fn check<'pkg>(
     let name = ctxt.pkg().def(method).name;
     let of_trait = ctxt.pkg().def(wanted).name;
     let span = ctxt.pkg().def(method).span;
-    for bound in &env {
-        if ctxt.lang_name(bound.trait_) == Some("Static") {
-            facts.add(tcx, bound.self_ty, Region::Static);
+    let theirs = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
+    let mut facts = Facts::default();
+    if asks {
+        for (ty, lifetime) in of_impl {
+            facts.params.insert((ty, Region::Param(lifetime)));
         }
-        for index in ctxt.trait_self_outlives(bound.trait_) {
-            if let Some(region) = bound.substs.region(index as usize) {
-                facts.add(tcx, bound.self_ty, region);
+        for (ty, lifetime) in types_of_impl {
+            facts.add(tcx, ty, Region::Param(lifetime));
+        }
+        // With `T: As<Out = U>`, `T::Out: 'a` says it of `U`.
+        for (ty, region) in long {
+            facts.add(tcx, ty, region);
+            facts.add(tcx, Named::put(ctxt, &theirs, &env, ty), region);
+        }
+        let named: Vec<Ty> = (given.iter())
+            .map(|&ty| Named::put(ctxt, &theirs, &env, ty))
+            .collect();
+        given.extend(named);
+        facts.implied(ctxt, given);
+        // And what traits say of themselves and of their associated types.
+        let deep = crate::check::deep_env(ctxt, crate::check::complete_env(ctxt, env.clone()));
+        for bound in &deep {
+            if ctxt.lang_name(bound.trait_) == Some("Static") {
+                facts.add(tcx, bound.self_ty, Region::Static);
             }
-        }
-    }
-    let outlive = (outlive.into_iter())
-        .filter_map(|(ty, lifetime)| Some((param(method, ty)?, lifetime)))
-        .chain(types_outlive);
-    for (ty, lifetime) in outlive {
-        let put = Named::put(ctxt, &own, &own_env, ty);
-        if !outlives(tcx, &facts, regions, put, Region::Param(lifetime)) {
-            let lifetime = ctxt.lifetime_name(method, lifetime);
-            let message = format!(
-                "`{name}` has the bound `{}: '{}`, which the trait's `{of_trait}` does not",
-                ty.display(tcx),
-                lifetime.map_or_else(String::new, |name| name.to_string()),
-            );
-            sink.emit(Diagnostic::error(codes::E0756, span, message));
-            return;
+            for index in ctxt.trait_self_outlives(bound.trait_) {
+                if let Some(region) = bound.substs.region(index as usize) {
+                    facts.add(tcx, bound.self_ty, region);
+                }
+            }
         }
     }
     let mut bounds = Bounds {
         ctxt,
-        solver: Solver::new(ctxt, &infcx, &closures).with_bindings(&known),
+        solver: theirs,
         erased: env.iter().map(|bound| erased(tcx, bound)).collect(),
         env,
         known: &known,
@@ -208,6 +207,24 @@ pub(super) fn check<'pkg>(
         );
         sink.emit(Diagnostic::error(code, span, message));
         return;
+    }
+    // Last, as the others name lifetimes exactly: `T: 'a + 'b` alone leaves open which one
+    // the impl's `'a` is.
+    let outlive = (outlive.into_iter())
+        .filter_map(|(ty, lifetime)| Some((param(method, ty)?, lifetime)))
+        .chain(types_outlive);
+    for (ty, lifetime) in outlive {
+        let put = Named::put(ctxt, &own, &own_env, ty);
+        if !outlives(tcx, &facts, bounds.regions, put, Region::Param(lifetime)) {
+            let lifetime = ctxt.lifetime_name(method, lifetime);
+            let message = format!(
+                "`{name}` has the bound `{}: '{}`, which the trait's `{of_trait}` does not",
+                ty.display(tcx),
+                lifetime.map_or_else(String::new, |name| name.to_string()),
+            );
+            sink.emit(Diagnostic::error(codes::E0756, span, message));
+            return;
+        }
     }
 }
 

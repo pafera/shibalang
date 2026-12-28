@@ -1,0 +1,58 @@
+// The impl's methods say what their trait says, in the same or in other words.
+
+trait Lent<'t> {
+    fn lent(&self) -> &'t str
+}
+
+trait Holds {
+    type Out
+}
+
+trait Keeps {
+    type Out: 'static
+}
+
+trait Lasting: 'static {}
+
+trait Lasts {
+    type Out: Lasting
+}
+
+trait Same {
+    fn two<'a, 'b, T, X>(&self, t: T, x: X) where T: 'a + 'b, X: Lent<'a>
+
+    fn other<'a, 'b, T, X>(&self, t: &'b T, x: X) where T: 'a, X: Lent<'a>
+
+    fn items<'a, 'b, T, I>(&self, t: T, i: I) where T: 'a + 'b, I: Iterator<Item = &'a str>
+
+    fn outs<'a, 'b, T, X, Y>(&self, t: T, x: X, y: Y) where T: Holds, T::Out: 'a + 'b, X: Lent<'b>, Y: Lent<'a>
+}
+
+struct Kept {}
+
+impl Same for Kept {
+    fn two<'a, 'b, T, X>(&self, t: T, x: X) where T: 'a + 'b, X: Lent<'a> {}
+
+    fn other<'a, 'b, T, X>(&self, t: &'b T, x: X) where T: 'a, X: Lent<'a> {}
+
+    fn items<'a, 'b, T, I>(&self, t: T, i: I) where T: 'a + 'b, I: Iterator<Item = &'a str> {}
+
+    fn outs<'a, 'b, T, X, Y>(&self, t: T, x: X, y: Y) where T: Holds, T::Out: 'a + 'b, X: Lent<'b>, Y: Lent<'a> {}
+}
+
+// What a trait says of its associated type, and a type that has a name.
+trait Told<'a> {
+    fn keeps<T>(&self, t: T, s: &'a str) where T: Keeps
+
+    fn lasts<T>(&self, t: T, s: &'a str) where T: Lasts
+
+    fn named<T, U>(&self, t: T, u: U, s: &'a str) where T: Holds<Out = U>, T::Out: 'a
+}
+
+impl<'a> Told<'a> for Kept {
+    fn keeps<T>(&self, t: T, s: &'a str) where T: Keeps, T::Out: 'a {}
+
+    fn lasts<T>(&self, t: T, s: &'a str) where T: Lasts, T::Out: 'a {}
+
+    fn named<T, U>(&self, t: T, u: U, s: &'a str) where T: Holds<Out = U>, U: 'a {}
+}
