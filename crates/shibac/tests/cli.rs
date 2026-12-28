@@ -2823,7 +2823,7 @@ pub fn generic<T>(x: T) -> T {
     x
 }
 "#;
-    let c = r#"extern const int APP_PRIVATE, app_named, APP_INNER;
+    let c = r"extern const int APP_PRIVATE, app_named, APP_INNER;
 extern int APP_COUNT;
 extern int (*const APP_CALLS[1])(void);
 extern void *const APP_PET[2];
@@ -2831,7 +2831,7 @@ int main(void) {
   APP_COUNT += 10;
   return APP_PRIVATE * 100 + APP_COUNT + app_named + APP_INNER + APP_CALLS[0]() + (APP_PET[1] != 0);
 }
-"#;
+";
     let shared = if cfg!(target_os = "macos") {
         "libapp.dylib"
     } else {

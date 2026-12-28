@@ -910,15 +910,6 @@ impl<'ast> Visit<'ast> for Externs<'_, '_> {
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         let has = |name| has_option(&item.attrs, name);
         self.1.strict = has("deny_unknown_fields") && !has("untagged") && !has("content");
-        let braces = |one: &syn::Variant| matches!(one.fields, syn::Fields::Named(_));
-        if self.1.strict && item.variants.iter().any(braces) {
-            self.0.out.differ.push((
-                item.ident.span().start().line,
-                "`deny_unknown_fields` on an enum does nothing for its variants with braces here: they \
-                 take members they do not know"
-                    .to_string(),
-            ));
-        }
         self.1.read = tokens(&item.attrs).contains("Deserialize");
         visit::visit_item_enum(self, item);
         self.1.strict = false;

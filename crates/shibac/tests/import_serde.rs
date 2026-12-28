@@ -207,25 +207,6 @@ fn main() {}
     );
 }
 
-/// Of an enum tagged from outside or inside, shiba takes members that serde refuses.
-#[test]
-fn an_enum_that_refuses_unknown_members_is_reported() {
-    for (options, told) in [
-        ("deny_unknown_fields", true),
-        ("deny_unknown_fields, tag = \"t\"", true),
-        ("deny_unknown_fields, tag = \"t\", content = \"c\"", false),
-        ("deny_unknown_fields, untagged", false),
-    ] {
-        let source = format!("use serde::Deserialize;\n#[derive(Deserialize)]\n#[serde({options})]\nenum E {{\n    U,\n    V {{}},\n}}\nfn main() {{}}\n");
-        let dir = tree(&[("rs/Cargo.toml", SKIPS), ("rs/src/main.rs", &source)]);
-        let found = findings(&import(&dir).0);
-        let found = found
-            .iter()
-            .any(|one| one.contains("`deny_unknown_fields` on an enum"));
-        assert_eq!(found, told, "{options}");
-    }
-}
-
 /// R49: `deserialize` of a type, of the trait and of a type as the trait, from a reader.
 #[test]
 fn values_are_read_from_a_json_reader() {
