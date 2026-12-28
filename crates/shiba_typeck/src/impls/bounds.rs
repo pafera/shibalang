@@ -209,10 +209,15 @@ pub(super) fn check<'pkg>(
         return;
     }
     // Last, as the others name lifetimes exactly: `T: 'a + 'b` alone leaves open which one
-    // the impl's `'a` is.
-    let outlive = (outlive.into_iter())
+    // the impl's `'a` is. `Held<'b>: 'a` leaves less open than `T: 'a`.
+    for &(long, short) in &facts.regions {
+        bounds.regions.know(long, short);
+    }
+    let mut outlive: Vec<(Ty, u32)> = (outlive.into_iter())
         .filter_map(|(ty, lifetime)| Some((param(method, ty)?, lifetime)))
-        .chain(types_outlive);
+        .chain(types_outlive)
+        .collect();
+    outlive.sort_by_key(|&(ty, _)| parts(tcx, ty).0.is_empty());
     for (ty, lifetime) in outlive {
         let put = Named::put(ctxt, &own, &own_env, ty);
         if !outlives(tcx, &facts, bounds.regions, put, Region::Param(lifetime)) {

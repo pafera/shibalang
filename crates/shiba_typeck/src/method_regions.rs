@@ -572,6 +572,12 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         self.needs.push(need);
     }
 
+    /// The trait says that `long` outlives `short`.
+    pub(crate) fn know(&mut self, long: Region, short: Region) {
+        let given = (self.node(long, true), self.node(short, true));
+        self.given.insert(given);
+    }
+
     /// Whether what `need` adds holds; it is left out when not.
     pub(crate) fn attempt(&mut self, need: impl FnOnce(&mut Self)) -> bool {
         let before = self.needs.len();

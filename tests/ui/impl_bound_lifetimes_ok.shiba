@@ -56,3 +56,24 @@ impl<'a> Told<'a> for Kept {
 
     fn named<T, U>(&self, t: T, u: U, s: &'a str) where T: Holds<Out = U>, U: 'a {}
 }
+
+// `Held<'b>: 'a`.
+struct Held<'h> {
+    text: &'h str
+}
+
+struct Pair<'h, T> {
+    one: &'h T
+}
+
+trait Whole {
+    fn held<'a, 'b>(&self, s: &'a str, t: &'b str) where Held<'b>: 'a
+
+    fn pair<'a, 'b, 'c, T, U, X>(&self, y: &'b &'c u8, u: &'a U, x: X) where X: Lent<'c>, T: 'c + 'a, Pair<'a, U>: 'c
+}
+
+impl Whole for Kept {
+    fn held<'c, 'd>(&self, s: &'c str, t: &'d str) where Held<'d>: 'c {}
+
+    fn pair<'a, 'b, 'c, T, U, X>(&self, y: &'b &'c u8, u: &'a U, x: X) where Pair<'a, U>: 'c, T: 'c + 'a, X: Lent<'c> {}
+}
