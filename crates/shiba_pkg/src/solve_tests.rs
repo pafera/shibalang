@@ -203,11 +203,10 @@ impl Packages for Memory<'_> {
         Some(Target::Registry(key, version.clone()))
     }
 
-    fn versions(&mut self, key: &Key) -> Rc<[Version]> {
+    fn versions(&mut self, key: &Key) -> Option<Rc<[Version]>> {
         let versions = self.graph.registry.get(&key.1);
-        (versions.into_iter())
-            .flat_map(|versions| versions.keys().rev().cloned())
-            .collect()
+        let versions = versions.into_iter().flat_map(|versions| versions.keys());
+        Some(versions.rev().cloned().collect())
     }
 
     fn pins(&self, key: &Key) -> Vec<Version> {
@@ -215,7 +214,7 @@ impl Packages for Memory<'_> {
         pins.map(|(_, version)| version.clone()).collect()
     }
 
-    fn is_stopped(&self) -> bool {
+    fn has_moved(&self) -> bool {
         false
     }
 }
@@ -375,11 +374,98 @@ fn has_answer(graph: &Graph, chosen: &Chosen, tried: &mut BTreeSet<Chosen>) -> b
         })
 }
 
+/// Whether each package has the best version that the rest of the graph allows:
+/// a pinned one before a higher one, and the highest of either.
+fn is_best(graph: &Graph, pins: &Chosen, chosen: &Chosen) -> bool {
+    chosen.iter().all(|own| {
+        let rank = |version: &Version| {
+            (
+                pins.contains(&(own.0.clone(), version.clone())),
+                version.clone(),
+            )
+        };
+        let mut others = graph.registry[&own.0].keys();
+        !others.any(|other| {
+            let mut swapped = chosen.clone();
+            swapped.remove(own);
+            swapped.insert((own.0.clone(), other.clone()));
+            other.major == own.1.major
+                && rank(other) > rank(&own.1)
+                && matches!(check(graph, &swapped), Checked::Whole(_))
+        })
+    })
+}
+
+/// `graph` with one dependency of the app added, removed or with a feature on or off.
+fn changed(graph: &Graph, dice: &mut Dice) -> Graph {
+    let mut out = graph.clone();
+    let names: Vec<&String> = graph.registry.keys().collect();
+    let name = names[dice.roll(names.len())].clone();
+    let deps = &mut out.app.deps;
+    let place = deps.iter().position(|dep| dep.name == name);
+    match (dice.roll(3), place) {
+        (_, None) => deps.push(Dep {
+            name,
+            req: dice.one(REQS).to_string(),
+            optional: false,
+            default: dice.roll(4) > 0,
+            features: Vec::new(),
+        }),
+        (0, Some(at)) => {
+            let gone = deps.remove(at).name;
+            for list in out.app.features.values_mut() {
+                let is_of = |one: &String| {
+                    let dep = one.strip_prefix("dep:").or(one.split('/').next());
+                    dep.is_some_and(|dep| dep.trim_end_matches('?') == gone)
+                };
+                list.retain(|one| !is_of(one));
+            }
+        }
+        (_, Some(at)) => {
+            let feature = dice.one(&["f", "g"]).to_string();
+            let features = &mut deps[at].features;
+            match features.iter().position(|one| *one == feature) {
+                Some(at) => _ = features.remove(at),
+                None => features.push(feature),
+            }
+        }
+    }
+    out
+}
+
 /// What `run` counts.
 #[derive(Debug, Default)]
 struct Counts {
     solved: usize,
     refused: usize,
+    /// The same for graphs with the lock of another.
+    kept: usize,
+    ended: usize,
+}
+
+/// What `graph` gets with the lock of another one.
+fn with_pins(graph: &Graph, pins: &Chosen, seed: u64, counts: &mut Counts) {
+    match solved(graph, pins, MOST) {
+        Ok((chosen, _)) => {
+            counts.kept += 1;
+            assert_eq!(
+                check(graph, &chosen),
+                Checked::Whole(chosen.clone()),
+                "{seed}"
+            );
+            assert!(is_best(graph, pins, &chosen), "{seed}: {pins:?} {chosen:?}");
+            let (again, _) = solved(graph, &chosen, 0).expect("a lock that is taken");
+            assert_eq!(again, chosen, "{seed}");
+        }
+        Err(why) => {
+            counts.ended += 1;
+            assert_eq!(why, Unsolved::Conflict, "{seed}");
+            assert!(
+                !has_answer(graph, &Chosen::new(), &mut BTreeSet::new()),
+                "{seed}"
+            );
+        }
+    }
 }
 
 fn run(seeds: std::ops::Range<u64>) -> Counts {
@@ -410,16 +496,16 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
                 let (again, same) = solved(&graph, &chosen, 0).expect("a lock that is taken");
                 assert_eq!(again, chosen, "{seed}");
                 assert!(walk.turned().eq(same.turned()), "{seed}");
+                assert!(is_best(&graph, &none, &chosen), "{seed}: {chosen:?}");
                 // One that lacks a package is still enough for a graph.
                 for gone in &chosen {
                     let mut pins = chosen.clone();
                     pins.remove(gone);
-                    let (chosen, _) = solved(&graph, &pins, MOST).expect("a graph");
-                    assert_eq!(
-                        check(&graph, &chosen),
-                        Checked::Whole(chosen.clone()),
-                        "{seed}"
-                    );
+                    with_pins(&graph, &pins, seed, &mut counts);
+                }
+                let mut dice = Dice(!seed);
+                for _ in 0..4 {
+                    with_pins(&changed(&graph, &mut dice), &chosen, seed, &mut counts);
                 }
             }
             Err(why) => {
@@ -441,6 +527,42 @@ fn random_graphs_get_versions_that_stay() {
     assert!(counts.solved > 50 && counts.refused > 50, "{counts:?}");
     // A pinned version that lacks a feature, which another one has.
     run(1597..1598);
+}
+
+/// Eleven packages that have no part in a cycle do not make the search longer.
+#[test]
+fn a_cycle_is_only_the_fault_of_those_on_it() {
+    let version = |text: &str| Version::parse(text).expect("a version");
+    let on = |names: &[&str]| Entry {
+        deps: (names.iter())
+            .map(|name| Dep {
+                name: (*name).to_string(),
+                req: String::from("1"),
+                optional: false,
+                default: true,
+                features: Vec::new(),
+            })
+            .collect(),
+        features: BTreeMap::new(),
+    };
+    let mut registry = Registry::new();
+    let mut names = vec![String::from("za")];
+    for at in 0..11 {
+        names.push(format!("zz{at}"));
+        let both = [(version("1.0.0"), on(&[])), (version("1.1.0"), on(&[]))];
+        registry.insert(format!("zz{at}"), both.into());
+    }
+    let za = [(version("1.0.0"), on(&[])), (version("1.1.0"), on(&["zb"]))];
+    registry.insert(String::from("za"), za.into());
+    registry.insert(String::from("zb"), [(version("1.0.0"), on(&["za"]))].into());
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let graph = Graph {
+        app: on(&names),
+        registry,
+    };
+    let (chosen, _) = solved(&graph, &Chosen::new(), 10).expect("a graph");
+    assert!(chosen.contains(&(String::from("za"), version("1.0.0"))));
+    assert!(chosen.contains(&(String::from("zz0"), version("1.1.0"))));
 }
 
 /// `SHIBA_GRAPHS=60000 cargo test --release -p shiba_pkg -- --ignored many_random`
