@@ -467,6 +467,7 @@ impl Resolver<'_> {
                         hir::ItemKind::TypeAlias(hir::TypeAlias {
                             generics: hir::Generics::empty(ty.span),
                             bounds,
+                            lifetimes: Vec::new(),
                             unsized_: false,
                             ty: None,
                         }),
@@ -758,11 +759,18 @@ impl Resolver<'_> {
             .iter()
             .filter_map(|reference| self.trait_ref(&inner, reference))
             .collect();
+        let lifetimes = (alias.lifetimes.iter())
+            .map(|lifetime| hir::LifetimeParam {
+                name: lifetime.name,
+                span: lifetime.span,
+            })
+            .collect();
         self.set_item(
             id,
             hir::ItemKind::TypeAlias(hir::TypeAlias {
                 generics,
                 bounds,
+                lifetimes,
                 unsized_: alias.unsized_,
                 ty,
             }),

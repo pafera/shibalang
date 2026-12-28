@@ -188,6 +188,13 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
                 check_assoc_sized(ctxt, id, wanted, value, data.span, sink);
                 let what = format!("`type {}: …`", data.name);
                 check_assoc_bounds(ctxt, id, reference, wanted, value, &what, data.span, sink);
+                // `<K as Tr>::Out` is what `K`'s impl gives.
+                let infcx = InferCtxt::new(ctxt.tcx());
+                let closures = FxHashMap::default();
+                let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
+                let value = Named::put(ctxt, &solver, &crate::check::param_env(ctxt, id), value);
+                let of = (id, wanted, item);
+                crate::impl_outlives::check_item(ctxt, of, reference, value, data.span, sink);
             }
         }
     }

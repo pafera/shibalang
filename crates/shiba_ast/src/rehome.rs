@@ -112,7 +112,7 @@ fields! {
     ImplDecl { generics, trait_, self_ty, where_, members, is_unsafe, span }
     ConstDecl { name, ty, value, span }
     StaticDecl { name, ty, value, is_mut, span }
-    TypeAlias { name, generics, bounds, unsized_, ty, span }
+    TypeAlias { name, generics, bounds, lifetimes, unsized_, ty, span }
     UseDecl { path, list, alias, glob, span }
     ImportDecl { lang, path, alias, options, span }
     ImportOption { name, value }

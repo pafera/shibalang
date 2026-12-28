@@ -152,18 +152,7 @@ pub(super) fn check<'pkg>(
             .collect();
         given.extend(named);
         facts.implied(ctxt, given);
-        // And what traits say of themselves and of their associated types.
-        let deep = crate::check::deep_env(ctxt, crate::check::complete_env(ctxt, env.clone()));
-        for bound in &deep {
-            if ctxt.lang_name(bound.trait_) == Some("Static") {
-                facts.add(tcx, bound.self_ty, Region::Static);
-            }
-            for index in ctxt.trait_self_outlives(bound.trait_) {
-                if let Some(region) = bound.substs.region(index as usize) {
-                    facts.add(tcx, bound.self_ty, region);
-                }
-            }
-        }
+        facts.said(ctxt, env.clone());
     }
     let mut bounds = Bounds {
         ctxt,

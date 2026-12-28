@@ -6,6 +6,7 @@ use rustc_hash::FxHashSet;
 use shiba_ast::Symbol;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, ItemKind};
+use shiba_span::Span;
 use shiba_types::{fold_ty, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use crate::global::GlobalCtxt;
@@ -17,6 +18,11 @@ pub(crate) struct Facts {
     pub(crate) params: FxHashSet<(u32, Region)>,
     /// `<T as Tr>::Out: 'a`, which says nothing of `T`.
     pub(crate) aliases: FxHashSet<(Ty, Region)>,
+}
+
+enum Lacks {
+    Type(String),
+    Region(Region),
 }
 
 impl Facts {
@@ -44,6 +50,65 @@ impl Facts {
 
     fn param(&self, param: u32, short: Region) -> bool {
         (self.params.iter()).any(|&(p, long)| p == param && self.region(long, short))
+    }
+
+    /// What the traits in `env` say of a type and of its associated types: `T: Tr<'r>` with
+    /// `trait Tr<'a>: 'a`, `type Out: 'a` or `type Out: 'static`.
+    pub(crate) fn said(&mut self, ctxt: &GlobalCtxt<'_>, env: Vec<TraitRef>) {
+        let tcx = ctxt.tcx();
+        for bound in crate::check::deep_env(ctxt, crate::check::complete_env(ctxt, env)) {
+            if ctxt.lang_name(bound.trait_) == Some("Static") {
+                self.add(tcx, bound.self_ty, Region::Static);
+            }
+            for index in ctxt.trait_self_outlives(bound.trait_) {
+                if let Some(region) = bound.substs.region(index as usize) {
+                    self.add(tcx, bound.self_ty, region);
+                }
+            }
+            for &item in ctxt.pkg().children(bound.trait_) {
+                // Each use of a `type Item<'x>` has lifetimes of its own.
+                if !ctxt.generics_of(item).lifetimes.is_empty() {
+                    continue;
+                }
+                for index in ctxt.item_outlives(item) {
+                    let Some(region) = bound.substs.region(index as usize) else {
+                        continue;
+                    };
+                    let mut args = vec![GenericArg::Ty(bound.self_ty)];
+                    args.extend(bound.substs.0.iter().copied());
+                    let name = ctxt.pkg().def(item).name;
+                    self.add(tcx, ctxt.projection(bound.trait_, args, name), region);
+                }
+            }
+        }
+    }
+
+    /// Whether the associated type `ty` outlives `short`: it is said, or all that it is
+    /// made of does.
+    fn alias(&self, tcx: &TyCtxt<'_>, ty: Ty, short: Region) -> bool {
+        (self.aliases.iter()).any(|&(known, long)| known == ty && self.region(long, short))
+            || match tcx.kind(ty) {
+                TyKind::Projection { substs, .. } => substs.0.iter().all(|arg| match *arg {
+                    GenericArg::Ty(ty) => self.lacks(tcx, ty, short).is_none(),
+                    GenericArg::Region(region) => self.region(region, short),
+                }),
+                _ => true,
+            }
+    }
+
+    /// The part of `ty` that is not known to outlive `short`.
+    fn lacks(&self, tcx: &TyCtxt<'_>, ty: Ty, short: Region) -> Option<Lacks> {
+        let (regions, params) = parts(tcx, ty);
+        if let Some(&(_, name)) = params.iter().find(|&&(p, _)| !self.param(p, short)) {
+            return Some(Lacks::Type(name.to_string()));
+        }
+        if let Some(&long) = regions.iter().find(|&&r| !self.region(r, short)) {
+            return Some(Lacks::Region(long));
+        }
+        let mut inner = Vec::new();
+        aliases(tcx, ty, &mut inner);
+        let alias = (inner.into_iter()).find(|&ty| !self.alias(tcx, ty, short))?;
+        Some(Lacks::Type(alias.display(tcx).to_string()))
     }
 
     /// `ty: long` gives each of its parts `: long`.
@@ -202,6 +267,77 @@ impl Folder for Fresh<'_, '_> {
     }
 }
 
+/// An impl's trait reference with [`Fresh`] lifetimes.
+fn numbered(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> TraitRef {
+    let tcx = ctxt.tcx();
+    let mut fresh = Fresh {
+        ctxt,
+        next: FRESH,
+        bound: false,
+    };
+    TraitRef {
+        trait_: reference.trait_,
+        self_ty: fresh.fold_ty(tcx, reference.self_ty),
+        substs: fresh.fold_substs(tcx, reference.substs.clone()),
+    }
+}
+
+/// `E0744` unless `value`, the impl `id`'s `type Name`, outlives each lifetime that the
+/// trait's, `wanted`, has as a bound (rustc E0477). `item` is the impl's own.
+pub(crate) fn check_item(
+    ctxt: &GlobalCtxt<'_>,
+    (id, wanted, item): (DefId, DefId, DefId),
+    reference: &TraitRef,
+    value: Ty,
+    span: Span,
+    sink: &mut ErrorSink,
+) {
+    let tcx = ctxt.tcx();
+    let asked = ctxt.item_outlives(wanted);
+    if asked.is_empty() || value.has_error(tcx) {
+        return;
+    }
+    let reference = numbered(ctxt, reference);
+    let of_trait = ctxt.generics_of(reference.trait_).lifetimes.len() as u32;
+    let of_impl = ctxt.lifetimes_above(Some(id));
+    let header = std::iter::once(reference.self_ty).chain(reference.substs.tys());
+    let mut facts = facts(ctxt, id, header.collect());
+    facts.said(ctxt, ctxt.predicates_of(id).to_vec());
+    for (ty, short) in ctxt.declared_proj_outlives(id) {
+        facts.add(tcx, ty, Region::Param(short));
+    }
+    for (long, short) in ctxt.declared_outlives(item) {
+        (facts.regions).insert((Region::Param(long), Region::Param(short)));
+    }
+    for index in asked {
+        // The lifetimes of `type Name<'x>` itself follow the impl's, as they do the trait's.
+        let short = match index.checked_sub(of_trait) {
+            None => reference.substs.region(index as usize),
+            Some(own) => Some(Region::Param(of_impl + own)),
+        };
+        let Some(short) = short else {
+            continue;
+        };
+        if index >= of_trait {
+            // `type Name<'x> = &'x T` stands for `where T: 'x`, which has no syntax there.
+            facts.implied(ctxt, vec![value]);
+        }
+        let what = match facts.lacks(tcx, value, short) {
+            None => continue,
+            Some(Lacks::Type(name)) => name,
+            Some(Lacks::Region(region)) => show(ctxt, item, region),
+        };
+        let message = format!(
+            "`type {}` has to outlive `{}`, as the trait `{}` says, which `{what}` may not",
+            ctxt.pkg().def(wanted).name,
+            show(ctxt, item, short),
+            tcx.def_name(reference.trait_),
+        );
+        sink.emit(Diagnostic::error(codes::E0744, span, message));
+        return;
+    }
+}
+
 /// The impl's declared bounds, its elaborated where-clauses' `T: Tr<'r>` with
 /// `trait Tr<'a>: 'a`, and what its header's types imply: `&'r T` gives
 /// `T: 'r`, and so does a struct with such a field (RFC 2093).
@@ -262,16 +398,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
     if reference.self_ty.has_error(tcx) {
         return;
     }
-    let mut fresh = Fresh {
-        ctxt,
-        next: FRESH,
-        bound: false,
-    };
-    let reference = TraitRef {
-        trait_: reference.trait_,
-        self_ty: fresh.fold_ty(tcx, reference.self_ty),
-        substs: fresh.fold_substs(tcx, reference.substs.clone()),
-    };
+    let reference = numbered(ctxt, reference);
     let mut wanted = Vec::new();
     for bound in crate::check::elaborate(ctxt, vec![reference.clone()]) {
         for index in ctxt.trait_self_outlives(bound.trait_) {

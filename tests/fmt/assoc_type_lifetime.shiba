@@ -1,0 +1,13 @@
+// Every bound of an associated type stays; a lifetime comes after the traits.
+use std::fmt::Debug
+
+trait Gives<'t>: Debug + 't {
+    type One: 't
+    type Two:   't + Debug
+    type Three: Debug+'t
+    type Four: 'static + Debug
+    type Five: ?Sized + 't
+    type Six<'x>: 'x + 't + Debug
+}
+
+fn main() {}

@@ -1460,6 +1460,18 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .collect()
     }
 
+    /// A trait's `type X: 'a`'s lifetimes, by the index of the trait's lifetime. One of
+    /// `type X<'x>: 'x` itself comes after those.
+    #[must_use]
+    pub fn item_outlives(&self, item: DefId) -> Vec<u32> {
+        let Some(ItemKind::TypeAlias(alias)) = self.pkg().item(item) else {
+            return Vec::new();
+        };
+        (alias.lifetimes.iter())
+            .filter_map(|lifetime| self.lifetime_index_above(item, lifetime.name))
+            .collect()
+    }
+
     /// The name of the lifetime `Region::Param(index)` in `def`.
     pub fn lifetime_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let mut current = Some(def);

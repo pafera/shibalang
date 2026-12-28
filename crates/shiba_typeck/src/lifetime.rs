@@ -263,21 +263,26 @@ fn report_elided_trait(
 /// Each lifetime of a `'long: 'short` bound is `'static` or declared
 /// by the item or one above it.
 fn check_outlives(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
-    let Some(generics) = crate::global::hir_generics(ctxt.pkg(), id) else {
-        return;
+    let generics = crate::global::hir_generics(ctxt.pkg(), id);
+    let bounds = generics.into_iter().flat_map(|own| &own.outlives);
+    // And of `type Item: 'a`.
+    let of_item = match ctxt.pkg().item(id) {
+        Some(ItemKind::TypeAlias(alias)) => alias.lifetimes.as_slice(),
+        _ => &[],
     };
-    for (long, short) in &generics.outlives {
-        for lifetime in [long, short] {
-            let declared = lifetime.name.as_str() == "static"
-                || std::iter::successors(Some(id), |&at| ctxt.pkg().scope_parent(at))
-                    .any(|at| ctxt.generics_of(at).lifetime_index(lifetime.name).is_some());
-            if !declared {
-                sink.emit(Diagnostic::error(
-                    codes::E0701,
-                    lifetime.span,
-                    format!("the lifetime `'{}` is not declared here", lifetime.name),
-                ));
-            }
+    for lifetime in bounds
+        .flat_map(|(long, short)| [long, short])
+        .chain(of_item)
+    {
+        let declared = lifetime.name.as_str() == "static"
+            || std::iter::successors(Some(id), |&at| ctxt.pkg().scope_parent(at))
+                .any(|at| ctxt.generics_of(at).lifetime_index(lifetime.name).is_some());
+        if !declared {
+            sink.emit(Diagnostic::error(
+                codes::E0701,
+                lifetime.span,
+                format!("the lifetime `'{}` is not declared here", lifetime.name),
+            ));
         }
     }
 }

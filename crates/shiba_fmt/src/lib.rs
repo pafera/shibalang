@@ -388,12 +388,15 @@ impl<'a> Fmt<'a> {
             ItemKind::TypeAlias(decl) => {
                 let mut parts = vec![text("type "), name_doc(decl.name.name)];
                 parts.push(self.generics(&decl.generics));
-                if !decl.bounds.is_empty() || decl.unsized_ {
+                if !(decl.bounds.is_empty() && decl.lifetimes.is_empty()) || decl.unsized_ {
                     let mut items: Vec<Doc> = Vec::new();
                     if decl.unsized_ {
                         items.push(text("?Sized"));
                     }
                     items.extend(decl.bounds.iter().map(|tr| self.trait_ref(tr)));
+                    for lifetime in &decl.lifetimes {
+                        items.push(text(format!("'{}", lifetime.name.as_str())));
+                    }
                     parts.push(text(": "));
                     parts.push(join(text(" + "), items));
                 }

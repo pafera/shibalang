@@ -1,0 +1,16 @@
+// A `dyn` binds the trait's `type Out: 'a` without an impl that was asked.
+
+trait Gives<'a> {
+    type Out: 'a
+}
+
+fn takes<'a, T>(t: &T, s: &'a str) where T: Gives<'a> + ?Sized {}
+
+fn same<'b>(t: &dyn Gives<'b, Out = &'b str>, s: &'b str) {
+    takes(t, s)
+}
+
+fn other<'b, 'c>(t: &dyn Gives<'c, Out = &'b str>, s: &'c str) {
+    takes(t, s)
+}
+//~ E0805 14:5

@@ -249,6 +249,8 @@ pub struct TypeAlias {
     pub generics: Generics,
     /// A trait's `type Item: Display`: the bounds on the associated type.
     pub bounds: Vec<HirTraitRef>,
+    /// `type Item: 'a`.
+    pub lifetimes: Vec<LifetimeParam>,
     /// `type Item: ?Sized`.
     pub unsized_: bool,
     pub ty: Option<HirType>,
