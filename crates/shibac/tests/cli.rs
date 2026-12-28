@@ -1382,12 +1382,12 @@ fn a_cfg_test_item_is_still_invisible_to_the_plain_pass() {
         // And the same program checked through a daemon says the same thing,
         // byte for byte: the two residents must not hand each other a parse
         // the other's configuration would have made differently.
+        let own = OwnDaemon::new();
         let served = shibac_env(
             dir.path(),
             &["check", "--diag", "human"],
-            &[("SHIBA_DAEMON", "1")],
+            &[("SHIBA_DAEMON", "1"), own.var()],
         );
-        let _ = shibac_env(dir.path(), &["daemon", "stop"], &[]);
         assert_eq!(served.code, checked.code, "{what}: served exit code");
         assert_eq!(served.stderr, checked.stderr, "{what}: served stderr");
         assert_eq!(served.stdout, checked.stdout, "{what}: served stdout");
@@ -7506,6 +7506,35 @@ fn build_sizes_reports_on_a_warm_rerun_too() {
     assert_eq!(first, again, "the same objects give the same answer");
 }
 
+/// Where a test's daemon listens, apart from the user's; stopped at the end.
+struct OwnDaemon(tempfile::TempDir);
+
+impl OwnDaemon {
+    fn new() -> OwnDaemon {
+        // A socket's path must be short.
+        let mut dir = tempfile::Builder::new();
+        dir.prefix("sd");
+        OwnDaemon(
+            if cfg!(unix) {
+                dir.tempdir_in("/tmp")
+            } else {
+                dir.tempdir()
+            }
+            .expect("a directory"),
+        )
+    }
+
+    fn var(&self) -> (&str, &str) {
+        ("XDG_RUNTIME_DIR", self.0.path().to_str().expect("UTF-8"))
+    }
+}
+
+impl Drop for OwnDaemon {
+    fn drop(&mut self) {
+        let _ = shibac_env(self.0.path(), &["daemon", "stop"], &[self.var()]);
+    }
+}
+
 /// The timing variables force an in-process check, so a
 /// measurement labelled "warm daemon" would be wrong. The client says so.
 #[cfg(unix)] // there is no daemon on Windows, so a check is never a surprise in-process
@@ -7527,7 +7556,12 @@ fn a_timing_variable_says_the_check_runs_in_process() {
         );
     }
     // Without either variable the note is absent.
-    let plain = shibac_env(dir.path(), &["check"], &[("SHIBA_DAEMON", "auto")]);
+    let own = OwnDaemon::new();
+    let plain = shibac_env(
+        dir.path(),
+        &["check"],
+        &[("SHIBA_DAEMON", "auto"), own.var()],
+    );
     assert!(!plain.stderr.contains(note), "{}", plain.stderr);
     // And so it is under `--no-daemon`, which is in-process for its own reason:
     // the note explains a *surprise*, and there is none when the user asked for
