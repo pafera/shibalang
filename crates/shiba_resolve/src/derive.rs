@@ -2133,10 +2133,21 @@ fn quoted(names: &[String]) -> String {
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
+    const VARIANTS: &str = "fn __json_variants() -> std::vec::Vec<std::string::String> {";
     let mut one = false;
     let keys = if let (true, Some(tag), Some(content)) =
         (target.is_enum, &target.json.tag, &target.json.content)
     {
+        out.line(VARIANTS);
+        out.line("let mut names: std::vec::Vec<std::string::String> = std::vec::Vec::new()");
+        for variant in &target.variants {
+            let name = target.variant_name(variant);
+            out.line(&format!(
+                "names.push(std::string::String::from(\"{name}\"))"
+            ));
+        }
+        out.line("return names");
+        out.line("}");
         vec![tag.clone(), content.clone()]
     } else if target.is_enum {
         if target.json.tag.is_some() || target.json.untagged {
@@ -2158,6 +2169,12 @@ fn keys_method(out: &mut Out, target: &Target) {
         out.line(HEADER);
         out.line(&format!(
             "return std::json::keys_through::<_, {}>({})",
+            target.self_ty, target.name
+        ));
+        out.line("}");
+        out.line(VARIANTS);
+        out.line(&format!(
+            "return std::json::variants_through::<_, {}>({})",
             target.self_ty, target.name
         ));
         out.line("}");
