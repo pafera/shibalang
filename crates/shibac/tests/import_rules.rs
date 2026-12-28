@@ -3494,7 +3494,7 @@ fn main() {
     has(&found, "the `serde` derives of 2 types are always there");
     has(
         &found,
-        "items with a `cfg_attr` are written once for each case",
+        "items with a `cfg_attr`: there is a copy for each case",
     );
     let features: [&[&str]; 5] = [
         &[],
@@ -3556,6 +3556,127 @@ fn main() { show(&Row { name: "a".to_string(), all: vec![Part { at: 7 }] }); }
     let on =
         "{\"n\":\"a\",\"all\":[{\"at\":7}]} Row { name: \"a\", all: [Part { at: 7 }] } [1,2]\n";
     assert!(all.starts_with(on), "{all}");
+}
+
+/// Types whose derives need the condition: a `Default` that is there only with it, and a
+/// field whose type is another crate's, also where the project has one of its name.
+#[test]
+fn a_serde_type_that_needs_its_condition_keeps_it() {
+    let head = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let serde = "serde = { version = \"1\", features = [\"derive\"], optional = true }\n";
+    let app = format!(
+        "[package]\nname = \"app\"\n{head}[dependencies]\nmodel = {{ path = \"../model\" }}\n\
+         {serde}serde_json = {{ version = \"1\", optional = true }}\n\
+         [features]\njson = [\"dep:serde\", \"dep:serde_json\", \"model/json\"]\n"
+    );
+    let model = format!(
+        "[package]\nname = \"model\"\n{head}[dependencies]\n{serde}[features]\njson = [\"dep:serde\"]\n"
+    );
+    let main = r#"mod view;
+mod part;
+use model::State;
+
+#[derive(Debug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize), serde(default))]
+struct Row { a: u8, b: u8 }
+#[cfg(feature = "json")]
+impl Default for Row { fn default() -> Row { Row { a: 1, b: 2 } } }
+
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize), serde(default))]
+struct Always { a: u8, part: view::Part }
+
+#[derive(Debug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+struct Page { state: State }
+
+#[cfg(feature = "json")]
+fn show(page: &Page, always: &Always) {
+    let row: Row = serde_json::from_str("{\"a\":7}").unwrap();
+    println!("{row:?} {}", serde_json::to_string(page).unwrap());
+    println!("{}", serde_json::to_string(always).unwrap());
+}
+#[cfg(not(feature = "json"))]
+fn show(page: &Page, always: &Always) { println!("{:?} {page:?} {always:?}", Row { a: 3, b: 4 }); }
+
+fn main() {
+    show(&Page { state: State { on: true } }, &Always::default());
+    println!("{:?}", view::view());
+}
+"#;
+    let view = r#"pub use crate::part::Part;
+#[derive(Debug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+pub struct State { pub at: u8 }
+#[derive(Debug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+pub struct View { pub state: State, pub part: Part }
+pub fn view() -> View { View { state: State { at: 5 }, part: Part { n: 6 } } }
+"#;
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"model\"]\n",
+        ),
+        ("rs/app/Cargo.toml", &app),
+        ("rs/app/src/main.rs", main),
+        ("rs/app/src/view.rs", view),
+        (
+            "rs/app/src/part.rs",
+            "#[derive(Debug, Default)]\n\
+             #[cfg_attr(feature = \"json\", derive(serde::Serialize, serde::Deserialize), \
+             serde(default))]\n\
+             pub struct Part { pub n: u8 }\n",
+        ),
+        ("rs/model/Cargo.toml", &model),
+        (
+            "rs/model/src/lib.rs",
+            "#[derive(Debug)]\n#[cfg_attr(feature = \"json\", derive(serde::Serialize))]\n\
+             #[cfg_attr(feature = \"json\", serde(rename_all = \"camelCase\"))]\n\
+             pub struct State { #[cfg(feature = \"json\")] pub on: bool, \
+             #[cfg(not(feature = \"json\"))] pub on: bool }\n\
+             #[cfg_attr(feature = \"json\", derive(serde::Serialize))]\n\
+             pub struct Pair(pub u8, pub u8);\n",
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let code = &files["app/src/main.shiba"];
+    for (name, copies) in [("Row", 2), ("Always", 2), ("Page", 2)] {
+        assert_eq!(
+            code.matches(&format!("struct {name} ")).count(),
+            copies,
+            "{code}"
+        );
+    }
+    let view = &files["app/src/view.shiba"];
+    for name in ["State", "View"] {
+        assert_eq!(
+            view.matches(&format!("struct {name} ")).count(),
+            1,
+            "{view}"
+        );
+    }
+    let out = dir.path().join("out/app");
+    let end = "View { state: State { at: 5 }, part: Part { n: 6 } }\n";
+    for (more, wanted) in [
+        (
+            &["run"][..],
+            "Row { a: 3, b: 4 } Page { state: State { on: true } } \
+             Always { a: 0, part: Part { n: 0 } }\n",
+        ),
+        (
+            &["run", "--features", "json"],
+            "Row { a: 7, b: 2 } {\"state\":{\"on\":true}}\n{\"a\":0,\"part\":{\"n\":0}}\n",
+        ),
+    ] {
+        let (code, _, all) = shibac(&out, more);
+        assert_eq!(code, 0, "{more:?}: {all}\n{}", files["app/src/main.shiba"]);
+        assert!(
+            all.starts_with(&format!("{wanted}{end}")),
+            "{more:?}: {all}"
+        );
+    }
 }
 
 /// A dependency that is optional in one table and not in another.

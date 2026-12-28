@@ -1744,9 +1744,14 @@ fn features(
                 continue;
             }
             let is_feature = package.features.contains_key(dep);
+            let has_entry = (package.features.get(dep).into_iter().flatten())
+                .any(|on| Turn::of(on) == Turn::Dep(dep));
             if is_feature && !(has && is_optional && to.is_some_and(|to| to.key == dep)) {
                 new.push(dep.to_string());
-            } else if let Some(to) = to.filter(|_| is_optional && !has) {
+                let to = to.filter(|to| is_optional && has && !has_entry && to.key != dep);
+                new.extend(to.map(|to| format!("dep:{}", to.key)));
+            // Else `p_2` would be a feature too, for a crate `p-2`.
+            } else if let Some(to) = to.filter(|to| is_optional && (!has || to.key != dep)) {
                 new.push(format!("dep:{}", to.key));
             }
         }
