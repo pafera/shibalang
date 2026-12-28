@@ -60,7 +60,7 @@ pub use solve::{
     no_end_message, object_methods, parts, same_trait, BuiltinImpl, CopyCx, ImplSource,
     SelectionError, Solver, DEPTH_LIMIT,
 };
-pub use variances::{Guess, Var, Variances};
+pub use variances::{regions_of, variances, Guess, Var, Variances};
 
 #[cfg(test)]
 mod tests;
