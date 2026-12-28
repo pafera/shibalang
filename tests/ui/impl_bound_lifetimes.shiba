@@ -1,0 +1,56 @@
+// A caller through the trait has shown what the trait's where-clauses say, with their
+// lifetimes: the impl's may not say more.
+
+trait Of<'z> {
+    fn of(self) -> &'z str
+}
+
+struct Held<'z> {
+    s: &'z str
+}
+
+impl<'z> Of<'z> for Held<'z> {
+    fn of(self) -> &'z str {
+        self.s
+    }
+}
+
+trait Keep {
+    fn item<'a, I>(&self, i: I, s: &'a str) -> &'static str where I: Iterator<Item = &'a str>
+
+    fn unsaid<'a, I>(&self, i: I, s: &'a str) -> &'a str where I: Iterator
+
+    fn held<'a>(&self, s: &'a str) -> &'static str
+
+    fn call<F>(&self, f: F) where F: Fn(&'static str)
+
+    fn give<F>(&self, f: F) where F: Fn(&str) -> &str
+}
+
+struct Kept {}
+
+impl Keep for Kept {
+    fn item<'a, I>(&self, i: I, s: &'a str) -> &'static str where I: Iterator<Item = &'static str> {
+        i.last().unwrap()
+    }
+
+    fn unsaid<'a, I>(&self, i: I, s: &'a str) -> &'a str where I: Iterator<Item = &'a str> {
+        i.last().unwrap()
+    }
+
+    fn held<'a>(&self, s: &'a str) -> &'static str where Held<'a>: Of<'static> {
+        Held { s: s }.of()
+    }
+
+    fn call<F>(&self, f: F) where F: Fn(&str) {
+        let s = "short".to_string()
+        f(&s)
+    }
+
+    fn give<F>(&self, f: F) where F: Fn(&str) -> &'static str {}
+}
+//~ E0805 33:5
+//~ E0756 37:5
+//~ E0805 41:5
+//~ E0805 45:5
+//~ E0805 50:5

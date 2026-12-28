@@ -66,14 +66,18 @@ pub fn variances(ctxt: &GlobalCtxt<'_>, def: DefId) -> Variances {
             break;
         }
     }
-    ctxt.store_variances(&guess);
-    ctxt.variances(def).unwrap_or_else(|| {
+    // Not kept when a type it reaches is not lowered yet.
+    if guess.keys().all(|&id| ctxt.adt_def(id).is_some()) {
+        ctxt.store_variances(&guess);
+    }
+    Arc::new(guess.remove(&def).unwrap_or_else(|| {
         let generics = ctxt.generics_of(def);
-        Arc::new((
-            vec![Var::Inv; generics.lifetimes.len()],
-            vec![Var::Inv; generics.params.len()],
-        ))
-    })
+        all_of(Var::Inv, (generics.lifetimes.len(), generics.params.len()))
+    }))
+}
+
+fn all_of(var: Var, (lifetimes, params): (usize, usize)) -> (Vec<Var>, Vec<Var>) {
+    (vec![var; lifetimes], vec![var; params])
 }
 
 fn variance_of(
@@ -87,21 +91,30 @@ fn variance_of(
     }
     let generics = ctxt.generics_of(def);
     let (lifetimes, params) = (generics.lifetimes.len(), generics.params.len());
-    if crate::export::in_std(ctxt, def) {
-        let all = if crate::method_regions::invariant(ctxt, def) {
+    let Some(adt) = ctxt.adt_def(def) else {
+        guess.insert(def, all_of(Var::Inv, (lifetimes, params)));
+        return;
+    };
+    // The type parameters of a std type have one variance, which a list may give.
+    let std = crate::export::in_std(ctxt, def).then(|| {
+        if crate::method_regions::invariant(ctxt, def) {
             Var::Inv
         } else {
             Var::Co
-        };
-        guess.insert(def, (vec![all; lifetimes], vec![all; params]));
+        }
+    });
+    if let Some(all) =
+        std.filter(|_| lifetimes == 0 || ctxt.tcx().def_name(def).as_str() == "Scope")
+    {
+        guess.insert(def, all_of(all, (lifetimes, params)));
         return;
     }
-    guess
-        .entry(def)
-        .or_insert_with(|| (vec![Var::Bi; lifetimes], vec![Var::Bi; params]));
-    let Some(adt) = ctxt.adt_def(def) else {
-        return;
-    };
+    guess.entry(def).or_insert_with(|| {
+        (
+            vec![Var::Bi; lifetimes],
+            vec![std.unwrap_or(Var::Bi); params],
+        )
+    });
     for variant in &adt.variants {
         for field in &variant.fields {
             let mut uses = (vec![Var::Bi; lifetimes], vec![Var::Bi; params]);
@@ -110,8 +123,10 @@ fn variance_of(
             for (a, b) in own.0.iter_mut().zip(uses.0) {
                 *a = a.join(b);
             }
-            for (a, b) in own.1.iter_mut().zip(uses.1) {
-                *a = a.join(b);
+            if std.is_none() {
+                for (a, b) in own.1.iter_mut().zip(uses.1) {
+                    *a = a.join(b);
+                }
             }
         }
     }

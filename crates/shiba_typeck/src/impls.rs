@@ -12,6 +12,8 @@ use shiba_types::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+mod bounds;
+
 use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
@@ -607,7 +609,8 @@ fn check_method(
         );
     }
     if sound {
-        check_where_regions(ctxt, id, wanted, method, &folder, &mut regions, sink);
+        let defs = (id, wanted, method);
+        bounds::check(ctxt, defs, &folder, &mut mark, &mut regions, sink);
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {
@@ -634,99 +637,6 @@ fn check_method(
             span,
             sink,
         );
-    }
-}
-
-/// `E0805` for an impl method's where-clause that its trait's declaration has with other
-/// lifetimes: `T: Conv<&'static str>` for `T: Conv<&'a str>`.
-fn check_where_regions(
-    ctxt: &GlobalCtxt<'_>,
-    id: DefId,
-    wanted: DefId,
-    method: DefId,
-    folder: &ToImpl<'_, '_>,
-    regions: &mut Regions<'_, '_>,
-    sink: &mut ErrorSink,
-) {
-    let tcx = ctxt.tcx();
-    let flags = TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::ERASED;
-    let names = |bound: &&TraitRef| {
-        bound.substs.region(0).is_some()
-            || (std::iter::once(bound.self_ty).chain(bound.substs.tys()))
-                .any(|ty| tcx.flags(ty).intersects(flags) && !ty.has_error(tcx))
-    };
-    let have: Vec<&TraitRef> = ctxt.predicates_of(method).iter().filter(names).collect();
-    if have.is_empty() {
-        return;
-    }
-    let mut mark = Mark::default();
-    let mut folder = ToImpl {
-        impl_bindings: folder.impl_bindings.clone(),
-        want_own: folder.want_own.clone(),
-        own: folder.own.clone(),
-        ..*folder
-    };
-    let of_trait = ctxt.predicates_of(wanted).iter().map(|bound| {
-        let args = bound.substs.0.iter().map(|arg| match *arg {
-            GenericArg::Ty(ty) => {
-                let ty = mark.fold_ty(tcx, ty);
-                GenericArg::Ty(folder.fold_ty(tcx, ty))
-            }
-            GenericArg::Region(region) => GenericArg::Region(mark.fold_region(tcx, region)),
-        });
-        let substs = Substs(args.collect());
-        let self_ty = mark.fold_ty(tcx, bound.self_ty);
-        TraitRef {
-            trait_: bound.trait_,
-            self_ty: folder.fold_ty(tcx, self_ty),
-            substs,
-        }
-    });
-    let mut env: Vec<TraitRef> = of_trait.collect();
-    env.extend(ctxt.predicates_of(id).iter().cloned());
-    let env = crate::check::elaborate(ctxt, env);
-    let param_env = crate::check::param_env(ctxt, method);
-    let bindings = crate::check::body_bindings(ctxt, method);
-    let infcx = InferCtxt::new(tcx);
-    let closures = FxHashMap::default();
-    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&bindings);
-    for bound in have {
-        let bound = TraitRef {
-            trait_: bound.trait_,
-            self_ty: Named::put(ctxt, &solver, &param_env, bound.self_ty),
-            substs: Substs(
-                (bound.substs.0.iter())
-                    .map(|arg| match *arg {
-                        GenericArg::Ty(ty) => {
-                            GenericArg::Ty(Named::put(ctxt, &solver, &param_env, ty))
-                        }
-                        GenericArg::Region(region) => GenericArg::Region(region),
-                    })
-                    .collect(),
-            ),
-        };
-        let erased = |bound: &TraitRef| {
-            let args = bound.substs.tys().map(|ty| Erase.fold_ty(tcx, ty));
-            (Erase.fold_ty(tcx, bound.self_ty), args.collect::<Vec<Ty>>())
-        };
-        let same = erased(&bound);
-        let mut alike = (env.iter())
-            .filter(|one| one.trait_ == bound.trait_ && erased(one) == same)
-            .peekable();
-        // One that an impl answers is `check_where`'s.
-        if alike.peek().is_none() || alike.any(|one| regions.same_bound(one, &bound)) {
-            continue;
-        }
-        let message = format!(
-            "`{}` has the bound `{}: {}` with other lifetimes than the trait's `{}`",
-            ctxt.pkg().def(method).name,
-            bound.self_ty.display(tcx),
-            bound.display(tcx),
-            ctxt.pkg().def(wanted).name,
-        );
-        let span = ctxt.pkg().def(method).span;
-        sink.emit(Diagnostic::error(codes::E0805, span, message));
-        return;
     }
 }
 

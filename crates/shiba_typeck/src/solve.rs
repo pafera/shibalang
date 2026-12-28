@@ -2093,6 +2093,26 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self.ctxt.impl_assoc_value(id, name, &substs, own)
     }
 
+    /// The arguments of the impl `id` where it gives `reference`, with `regions` for its
+    /// lifetimes.
+    pub(crate) fn impl_args(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+        regions: &[Option<Region>],
+        param_env: &[TraitRef],
+    ) -> Option<Substs> {
+        let header = self.ctxt.impl_trait_ref(id)?;
+        let mut types = vec![None; self.ctxt.generics_of(id).params.len()];
+        let headers = std::iter::once(header.self_ty).chain(header.substs.tys());
+        let given = std::iter::once(reference.self_ty).chain(reference.substs.tys());
+        for (pattern, actual) in headers.zip(given) {
+            probe::match_ty(self.ctxt, pattern, actual, &mut types);
+        }
+        self.infer_from_predicates(id, &mut types, param_env);
+        Some(self.substs_with(id, &types, regions))
+    }
+
     /// `Output` of an operator on an open number literal and its own type:
     /// that type, whichever it turns out to be.
     fn literal_output(&self, reference: &TraitRef) -> Option<Ty> {

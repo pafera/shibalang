@@ -1,0 +1,342 @@
+//! The where-clauses of an impl's method against the trait's, with their lifetimes: a
+//! caller through the trait has shown only what the trait's say.
+
+use shiba_diag::{codes, Diagnostic, ErrorSink};
+use shiba_hir::DefId;
+use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+
+use rustc_hash::FxHashMap;
+
+use super::{Erase, Named, ToImpl};
+use crate::binding::Binding;
+use crate::global::GlobalCtxt;
+use crate::infer::InferCtxt;
+use crate::method_regions::{calls, Mark, Regions};
+use crate::solve::{ImplSource, Solver};
+use crate::variances::regions_of;
+
+/// Impls that ask for impls.
+const DEPTH: u32 = 16;
+
+/// `E0805` for a where-clause of `method` that the trait's `wanted` has with other
+/// lifetimes, `T: Conv<&'static str>` for `T: Conv<&'a str>`, and `E0756` for one that
+/// says more of an associated type.
+pub(super) fn check<'pkg>(
+    ctxt: &GlobalCtxt<'pkg>,
+    (id, wanted, method): (DefId, DefId, DefId),
+    folder: &ToImpl<'_, '_>,
+    mark: &mut Mark,
+    regions: &mut Regions<'_, 'pkg>,
+    sink: &mut ErrorSink,
+) {
+    let tcx = ctxt.tcx();
+    let have = ctxt.predicates_of(method);
+    let bindings = ctxt.own_bindings(method);
+    if bindings.is_empty() && !have.iter().any(|bound| names_lifetimes(tcx, bound)) {
+        return;
+    }
+    let mut folder = ToImpl {
+        impl_bindings: folder.impl_bindings.clone(),
+        want_own: folder.want_own.clone(),
+        own: folder.own.clone(),
+        ..*folder
+    };
+    let mut to_impl = |bound: &TraitRef| {
+        let marked = mark.of_bound(calls(ctxt, bound), |mark| {
+            map(bound, &mut |arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(mark.fold_ty(tcx, ty)),
+                GenericArg::Region(region) => GenericArg::Region(mark.fold_region(tcx, region)),
+            })
+        });
+        map(&marked, &mut |arg| match arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(folder.fold_ty(tcx, ty)),
+            region @ GenericArg::Region(_) => region,
+        })
+    };
+    let mut env: Vec<TraitRef> = ctxt
+        .predicates_of(wanted)
+        .iter()
+        .map(&mut to_impl)
+        .collect();
+    let mut known = ctxt.bindings_of(id);
+    for binding in ctxt.own_bindings(wanted) {
+        let bound = to_impl(&binding.bound);
+        // A bound without arguments, to give the value the same way.
+        let value = to_impl(&TraitRef {
+            trait_: binding.bound.trait_,
+            self_ty: binding.value,
+            substs: Substs::empty(),
+        });
+        known.push(Binding {
+            bound,
+            assoc: binding.assoc,
+            value: value.self_ty,
+        });
+    }
+    env.extend(ctxt.predicates_of(id).iter().cloned());
+    let env = crate::check::elaborate(ctxt, env);
+    let known = crate::check::bindings_under(ctxt, &env, known);
+    let infcx = InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let own_env = crate::check::param_env(ctxt, method);
+    let own_bindings = crate::check::body_bindings(ctxt, method);
+    let own = Solver::new(ctxt, &infcx, &closures).with_bindings(&own_bindings);
+    let mut put = |arg| match arg {
+        GenericArg::Ty(ty) => GenericArg::Ty(Named::put(ctxt, &own, &own_env, ty)),
+        region @ GenericArg::Region(_) => region,
+    };
+    let mut bounds = Bounds {
+        ctxt,
+        solver: Solver::new(ctxt, &infcx, &closures).with_bindings(&known),
+        erased: env.iter().map(|bound| erased(tcx, bound)).collect(),
+        env,
+        known: &known,
+        regions,
+    };
+    let name = ctxt.pkg().def(method).name;
+    let of_trait = ctxt.pkg().def(wanted).name;
+    let span = ctxt.pkg().def(method).span;
+    for bound in have {
+        let bound = map(bound, &mut put);
+        if !bounds.holds(&bound, 0) {
+            let message = format!(
+                "`{name}` has the bound `{}: {}` with other lifetimes than the trait's `{of_trait}`",
+                bound.self_ty.display(tcx),
+                bound.display(tcx),
+            );
+            sink.emit(Diagnostic::error(codes::E0805, span, message));
+            return;
+        }
+    }
+    for binding in bindings {
+        let binding = Binding {
+            bound: map(&binding.bound, &mut put),
+            assoc: binding.assoc,
+            value: Named::put(ctxt, &own, &own_env, binding.value),
+        };
+        let (code, rest) = match bounds.binds(&binding) {
+            Binds::Yes => continue,
+            Binds::OtherLifetimes => (codes::E0805, "with other lifetimes than the trait's"),
+            Binds::No => (codes::E0756, "which it is not for the trait's"),
+        };
+        let message = format!(
+            "`{name}` has the bound that `{}` of `{}: {}` is `{}`, {rest} `{of_trait}`",
+            ctxt.pkg().def(binding.assoc).name,
+            binding.bound.self_ty.display(tcx),
+            binding.bound.display(tcx),
+            binding.value.display(tcx),
+        );
+        sink.emit(Diagnostic::error(code, span, message));
+        return;
+    }
+}
+
+struct Bounds<'s, 'r, 'a, 'pkg> {
+    ctxt: &'s GlobalCtxt<'pkg>,
+    /// Knows what the trait's where-clauses say.
+    solver: Solver<'s, 'pkg>,
+    /// The trait's where-clauses, as the impl sees them, and the impl's own.
+    env: Vec<TraitRef>,
+    /// The same without lifetimes, for `select`.
+    erased: Vec<TraitRef>,
+    known: &'s [Binding],
+    regions: &'r mut Regions<'a, 'pkg>,
+}
+
+enum Binds {
+    Yes,
+    OtherLifetimes,
+    No,
+}
+
+impl Bounds<'_, '_, '_, '_> {
+    /// Whether `bound` holds with its lifetimes. That it does without them is
+    /// `check_where`'s to say.
+    fn holds(&mut self, bound: &TraitRef, depth: u32) -> bool {
+        let ctxt = self.ctxt;
+        let tcx = ctxt.tcx();
+        if !names_lifetimes(tcx, bound) || has_error(tcx, bound) {
+            return true;
+        }
+        if depth > DEPTH {
+            return false;
+        }
+        let same = erased(tcx, bound);
+        for (one, plain) in self.env.iter().zip(&self.erased) {
+            if *plain == same && self.regions.same_bound(one, bound) {
+                return true;
+            }
+        }
+        if ctxt.lang_name(bound.trait_) == Some("Static") {
+            let mut held = Vec::new();
+            regions_of(tcx, bound.self_ty, &mut held);
+            return self.regions.attempt(|regions| {
+                for region in held {
+                    regions.outlives(region, Region::Static);
+                }
+            });
+        }
+        match self.solver.select(&same, &self.erased) {
+            Ok(ImplSource::Impl(id, _)) => self.impl_holds(id, bound, depth),
+            Ok(ImplSource::Param(index)) => {
+                let one = &self.env[index as usize];
+                self.erased[index as usize] != same && self.regions.same_bound(one, bound)
+            }
+            Ok(ImplSource::FnPointer) => self.regions.called(bound.self_ty, bound),
+            Ok(ImplSource::Object(_)) => {
+                let TyKind::Dyn(refs, ..) = tcx.kind(bound.self_ty) else {
+                    return false;
+                };
+                let of_object = |one: &TraitRef| TraitRef {
+                    self_ty: bound.self_ty,
+                    ..one.clone()
+                };
+                let refs = crate::check::elaborate(ctxt, refs.iter().map(of_object).collect());
+                (refs.iter())
+                    .filter(|one| erased(tcx, one) == same)
+                    .any(|one| self.regions.same_bound(one, bound))
+            }
+            Ok(ImplSource::Builtin(_) | ImplSource::Closure(_) | ImplSource::Deferred) | Err(_) => {
+                true
+            }
+        }
+    }
+
+    /// Whether the impl `id`, which gives `bound` without lifetimes, does so with them.
+    fn impl_holds(&mut self, id: DefId, bound: &TraitRef, depth: u32) -> bool {
+        let ctxt = self.ctxt;
+        let tcx = ctxt.tcx();
+        let lifetimes = ctxt.generics_of(id).lifetimes.len();
+        let chosen: Vec<_> = (0..lifetimes)
+            .map(|_| Some(self.regions.choose()))
+            .collect();
+        let args = self.solver.impl_args(id, bound, &chosen, &self.env);
+        let (Some(header), Some(args)) = (ctxt.impl_trait_ref(id), args) else {
+            return true;
+        };
+        let mut choose = Choose(self.regions);
+        let header = map(
+            &self.solver.substitute(header, &args),
+            &mut |arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(choose.fold_ty(tcx, ty)),
+                GenericArg::Region(region) => GenericArg::Region(choose.fold_region(tcx, region)),
+            },
+        );
+        let region = |index: u32| args.region(index as usize).unwrap_or(Region::Erased);
+        let fits = self.regions.attempt(|regions| {
+            regions.same(header.self_ty, bound.self_ty);
+            regions.arguments(&header, bound);
+            for (long, short) in ctxt.declared_outlives(id) {
+                regions.outlives(region(long), region(short));
+            }
+            for long in ctxt.declared_static(id) {
+                regions.outlives(region(long), Region::Static);
+            }
+        });
+        fits && ctxt.predicates_of(id).iter().all(|needed| {
+            let needed = self.solver.substitute(needed, &args);
+            self.holds(&needed, depth + 1)
+        }) && ctxt.own_bindings(id).iter().all(|needed| {
+            let needed = needed.subst(tcx, &args);
+            matches!(self.binds(&needed), Binds::Yes)
+        })
+    }
+
+    /// Whether the associated type is what `binding` says.
+    fn binds(&mut self, binding: &Binding) -> Binds {
+        let tcx = self.ctxt.tcx();
+        let bound = &binding.bound;
+        if has_error(tcx, bound) || binding.value.has_error(tcx) {
+            return Binds::Yes;
+        }
+        let same = erased(tcx, bound);
+        let mut values: Vec<(TraitRef, Ty)> = (self.known.iter())
+            .filter(|one| one.assoc == binding.assoc && erased(tcx, &one.bound) == same)
+            .map(|one| (one.bound.clone(), one.value))
+            .collect();
+        if values.is_empty() {
+            let name = tcx.def_name(binding.assoc);
+            let found = self.solver.assoc_type_in(bound, name, &[], &self.env);
+            values.extend(found.map(|value| (bound.clone(), value)));
+        }
+        let value = Erase.fold_ty(tcx, binding.value);
+        let open = |ty: Ty| ty.has_error(tcx) || tcx.flags(ty).intersects(TyFlags::PROJECTION);
+        let mut found = Binds::No;
+        for (of, ty) in values {
+            let plain = Erase.fold_ty(tcx, ty);
+            if plain != value {
+                // Two names may be of one type.
+                if open(plain) || open(value) {
+                    return Binds::Yes;
+                }
+                continue;
+            }
+            found = Binds::OtherLifetimes;
+            let holds = self.regions.attempt(|regions| {
+                regions.same(of.self_ty, bound.self_ty);
+                regions.arguments(&of, bound);
+                regions.same(ty, binding.value);
+            });
+            if holds {
+                return Binds::Yes;
+            }
+        }
+        // Not seen here: said of a type that is not known.
+        if matches!(found, Binds::No) && (open(same.self_ty) || same.substs.tys().any(open)) {
+            return Binds::Yes;
+        }
+        found
+    }
+}
+
+/// Puts a lifetime chosen to fit in place of each `'_` of an impl's header.
+struct Choose<'r, 'a, 'pkg>(&'r mut Regions<'a, 'pkg>);
+
+impl Folder for Choose<'_, '_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        match tcx.kind_ref(ty) {
+            // Its elided lifetimes are its own.
+            TyKind::FnPtr(..) | TyKind::Dyn(..) => ty,
+            _ => shiba_types::fold_ty(self, tcx, ty),
+        }
+    }
+
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Erased => self.0.choose(),
+            _ => region,
+        }
+    }
+}
+
+fn map(bound: &TraitRef, put: &mut impl FnMut(GenericArg) -> GenericArg) -> TraitRef {
+    let GenericArg::Ty(self_ty) = put(GenericArg::Ty(bound.self_ty)) else {
+        unreachable!("a type stays one")
+    };
+    TraitRef {
+        trait_: bound.trait_,
+        self_ty,
+        substs: Substs::new(bound.substs.0.iter().map(|&arg| put(arg)).collect()),
+    }
+}
+
+/// `bound` without lifetimes.
+fn erased(tcx: &TyCtxt, bound: &TraitRef) -> TraitRef {
+    let tys = (bound.substs.tys()).map(|ty| GenericArg::Ty(Erase.fold_ty(tcx, ty)));
+    TraitRef {
+        trait_: bound.trait_,
+        self_ty: Erase.fold_ty(tcx, bound.self_ty),
+        substs: Substs::new(tys.collect()),
+    }
+}
+
+fn names_lifetimes(tcx: &TyCtxt, bound: &TraitRef) -> bool {
+    let flags = TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::ERASED;
+    bound.substs.region(0).is_some()
+        || (std::iter::once(bound.self_ty).chain(bound.substs.tys()))
+            .any(|ty| tcx.flags(ty).intersects(flags))
+}
+
+fn has_error(tcx: &TyCtxt, bound: &TraitRef) -> bool {
+    bound.self_ty.has_error(tcx) || bound.substs.tys().any(|ty| ty.has_error(tcx))
+}

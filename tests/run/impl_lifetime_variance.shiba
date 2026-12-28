@@ -1,0 +1,92 @@
+//! stdout: kept
+//! stdout: kept
+//! stdout: kept 1
+//! stdout: 4
+//! stdout: 3
+//! stdout: kept
+//! stdout: 5
+//! exit: 0
+
+// The result of an impl's method may last longer than its trait's says, in each lifetime
+// that the type lets shrink, whatever its other parameters are. A bound of the method may
+// ask for less.
+
+use std::borrow::Cow
+use std::cell::Cell
+
+struct Two<A, B> {
+    a: A
+    b: Cell<B>
+}
+
+struct Sink<T> {
+    f: fn(T) -> usize
+}
+
+trait Give {
+    fn text(&self) -> &str
+
+    fn cow(&self) -> Cow<'_, str>
+
+    fn two(&self) -> Two<&str, u8>
+
+    fn sink<'a>(&self, s: &'a str) -> Sink<&'static str>
+
+    fn call<F>(&self, f: F) -> usize where F: Fn(&str) -> usize
+
+    fn first<'a, I>(&self, i: I, s: &'a str) -> &'a str where I: Iterator<Item = &'a str>
+
+    fn count<I>(&self, i: I) -> usize where I: Words
+}
+
+trait Words: Iterator<Item = &'static str> {}
+
+impl Words for std::vec::IntoIter<&'static str> {}
+
+struct Kept {}
+
+impl Give for Kept {
+    fn text(&self) -> &'static str {
+        "kept"
+    }
+
+    fn cow(&self) -> Cow<'static, str> {
+        Cow::Borrowed("kept")
+    }
+
+    fn two(&self) -> Two<&'static str, u8> {
+        Two { a: "kept", b: Cell::new(1) }
+    }
+
+    fn sink<'a>(&self, s: &'a str) -> Sink<&'a str> {
+        Sink { f: fn(t) { t.len() } }
+    }
+
+    fn call<F>(&self, f: F) -> usize where F: Fn(&'static str) -> usize {
+        f("abc")
+    }
+
+    fn first<'a, I>(&self, i: I, s: &'a str) -> &'a str where I: Iterator<Item = &'a str> {
+        let mut i = i
+        i.next().unwrap_or(s)
+    }
+
+    fn count<I>(&self, i: I) -> usize where I: Iterator<Item = &'static str> {
+        i.fold(0, fn(n, s) { n + s.len() })
+    }
+}
+
+fn show<G>(g: G) where G: Give {
+    println(g.text())
+    println("{}", g.cow())
+    let two = g.two()
+    println("{} {}", two.a, two.b.get())
+    println("{}", (g.sink("x").f)("four"))
+    println("{}", g.call(fn(s) { s.len() }))
+    println(g.first(vec!["kept"].into_iter(), "no"))
+    println("{}", g.count(vec!["ab", "cde"].into_iter()))
+}
+
+fn main() {
+    show(Kept {})
+}

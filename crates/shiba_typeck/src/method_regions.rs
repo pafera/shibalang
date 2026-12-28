@@ -8,6 +8,7 @@ use shiba_hir::{DefId, HirType, Res, TypeKind};
 use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::global::GlobalCtxt;
+use crate::variances::{variances, Var};
 
 /// A callable's parameters and result, and whether the first is a receiver
 /// whose lifetime an elided one of the result stands for.
@@ -42,6 +43,16 @@ pub(crate) struct Mark {
     next: u32,
     /// Inside a `fn` type, which binds its own elided lifetimes.
     bound: bool,
+}
+
+impl Mark {
+    /// What `fold` gives with the lifetimes of an `Fn` bound (`calls`) its own.
+    pub(crate) fn of_bound<T>(&mut self, calls: bool, fold: impl FnOnce(&mut Mark) -> T) -> T {
+        let bound = std::mem::replace(&mut self.bound, calls);
+        let folded = fold(self);
+        self.bound = bound;
+        folded
+    }
 }
 
 /// The bit of a mark for a lifetime chosen to fit.
@@ -182,7 +193,8 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             Region::Static => Node::Static,
             Region::Infer(RegionVar(mark)) if mark & CHOSEN != 0 => Node::Own(mark),
             Region::Infer(RegionVar(mark)) => Node::Trait(mark),
-            Region::Param(index) if !of_trait && index >= self.own_from => Node::Own(index),
+            // On the trait's side only in a bound that the impl method declares.
+            Region::Param(index) if index >= self.own_from => Node::Own(index),
             Region::Param(index) => Node::Impl(index),
             Region::Erased if of_trait => Node::Any(self.fresh()),
             Region::Erased => Node::Fresh(self.fresh()),
@@ -266,16 +278,21 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                 }
             }
             (TyKind::Adt(id, xs), TyKind::Adt(other, ys)) if id == other => {
-                let both = invariant(self.ctxt, id);
+                let known = variances(self.ctxt, id);
+                let (mut lifetimes, mut types) = (known.0.iter(), known.1.iter());
                 let outside = self.within.take();
                 for (x, y) in xs.0.iter().zip(&ys.0) {
                     match (x, y) {
                         (GenericArg::Region(x), GenericArg::Region(y)) => {
-                            self.region(*x, *y, flip, both);
+                            let var = lifetimes.next().copied().unwrap_or(Var::Inv);
+                            let flip = flip != (var == Var::Contra);
+                            self.region(*x, *y, flip, var == Var::Inv);
                         }
                         (GenericArg::Ty(x), GenericArg::Ty(y)) => {
+                            let var = types.next().copied().unwrap_or(Var::Inv);
+                            let flip = flip != (var == Var::Contra);
                             self.relate(*x, *y, flip);
-                            if both {
+                            if var == Var::Inv {
                                 self.relate(*x, *y, !flip);
                             }
                         }
@@ -515,26 +532,73 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         self.result = None;
     }
 
-    /// Whether the impl's bound `have` is the trait's `want`, the lifetimes too.
+    /// Whether `want` holding makes the impl's bound `have` hold, the lifetimes too.
     pub(crate) fn same_bound(&mut self, want: &TraitRef, have: &TraitRef) -> bool {
-        let before = self.needs.len();
-        self.relate(want.self_ty, have.self_ty, false);
-        self.relate(want.self_ty, have.self_ty, true);
+        self.attempt(|regions| {
+            regions.same(want.self_ty, have.self_ty);
+            regions.arguments(want, have);
+        })
+    }
+
+    /// The arguments of a bound that holds, `want`, for those of `have`.
+    pub(crate) fn arguments(&mut self, want: &TraitRef, have: &TraitRef) {
+        // What takes a `&str` takes a `&'static str`.
+        if calls(self.ctxt, want) {
+            if let (Some(want), Some(have)) =
+                (bound_sig(self.ctxt, want), bound_sig(self.ctxt, have))
+            {
+                self.callable(&want, &have, false);
+                return;
+            }
+        }
         for (x, y) in want.substs.0.iter().zip(&have.substs.0) {
             match (x, y) {
                 (GenericArg::Region(x), GenericArg::Region(y)) => self.region(*x, *y, false, true),
-                (GenericArg::Ty(x), GenericArg::Ty(y)) => {
-                    self.relate(*x, *y, false);
-                    self.relate(*x, *y, true);
-                }
+                (GenericArg::Ty(x), GenericArg::Ty(y)) => self.same(*x, *y),
                 _ => {}
             }
         }
+    }
+
+    /// `want` and `have` are one type.
+    pub(crate) fn same(&mut self, want: Ty, have: Ty) {
+        self.relate(want, have, false);
+        self.relate(want, have, true);
+    }
+
+    /// `long` outlives `short`.
+    pub(crate) fn outlives(&mut self, long: Region, short: Region) {
+        let need = (self.node(long, false), self.node(short, false));
+        self.needs.push(need);
+    }
+
+    /// Whether what `need` adds holds; it is left out when not.
+    pub(crate) fn attempt(&mut self, need: impl FnOnce(&mut Self)) -> bool {
+        let before = self.needs.len();
+        need(self);
         let holds = self.hold();
         if !holds {
             self.needs.truncate(before);
         }
         holds
+    }
+
+    /// A lifetime chosen to fit.
+    pub(crate) fn choose(&mut self) -> Region {
+        self.mark(true)
+    }
+
+    /// Whether a value of the type `ty` is called with what `have`, an `Fn` bound, says.
+    pub(crate) fn called(&mut self, ty: Ty, have: &TraitRef) -> bool {
+        let (Some((sig, declared)), Some(want)) =
+            (called_sig(self.ctxt, ty), bound_sig(self.ctxt, have))
+        else {
+            return false;
+        };
+        self.attempt(|regions| {
+            regions.needs.extend(declared);
+            regions.callable(&sig, &want, false);
+        })
     }
 
     /// Whether the trait's lifetimes give all the impl's parameters need.
@@ -797,7 +861,7 @@ fn called_sig(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(Sig, Vec<(Node, Node)>)>
     }
 }
 
-fn calls(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> bool {
+pub(crate) fn calls(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> bool {
     matches!(
         ctxt.lang_name(bound.trait_),
         Some("Fn" | "FnMut" | "FnOnce")
