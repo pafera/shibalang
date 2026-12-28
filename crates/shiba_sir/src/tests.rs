@@ -331,7 +331,7 @@ fn sample(ctxt: &GlobalCtxt<'_>, point: DefId, shape: DefId, foo: DefId) -> Body
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     }
 }
@@ -360,7 +360,7 @@ fn display_without_a_context_prints_placeholder_types() {
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     };
     let text = body.to_string();
@@ -429,7 +429,7 @@ fn reverse_postorder_of_a_loop_visits_each_block_once() {
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     };
     assert_eq!(
@@ -465,7 +465,7 @@ fn place_ty_reads_fields_derefs_and_elements() {
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     };
 
@@ -514,7 +514,7 @@ fn diamond_body(ty: Ty) -> Body {
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
         deaths: Box::default(),
     }
 }

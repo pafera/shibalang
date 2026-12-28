@@ -1,0 +1,45 @@
+// A closure, a tuple or an array is `Clone` where each of its parts is, with the bounds of
+// their impls.
+pub struct N { s: String }
+
+fn keep(n: &'static N) { println("{}", n.s) }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Calls<F>(F)
+impl<F> Clone for Calls<F> where F: Fn(&N) + Copy {
+    fn clone(&self) -> Calls<F> {
+        (self.0)(&make())
+        Calls(self.0)
+    }
+}
+struct Held<'a>(&'a N)
+impl Clone for Held<'static> {
+    fn clone(&self) -> Held<'static> {
+        keep(self.0)
+        Held(self.0)
+    }
+}
+
+fn copy<T>(t: &T) -> T where T: Clone { t.clone() }
+fn cloner<T>(t: T) -> impl Fn() -> T + Clone where T: Clone { move fn() { t.clone() } }
+
+fn main() {
+    let w = Calls(keep)
+    let c = move fn() { let _ = &w }
+    let _ = c.clone() //~ E0805 29:13
+    let _ = copy(&c) //~ E0805 30:13
+    let nested = move fn() { c() }
+    let _ = nested.clone() //~ E0805 32:13
+    let _ = (Calls(keep), 1).clone() //~ E0805 33:13
+    let _ = [Calls(keep)].clone() //~ E0805 34:13
+    let _ = copy(&Some((1, Calls(keep)))) //~ E0805 35:13
+    let _ = cloner(Calls(keep)).clone() //~ E0805 36:13
+    let n = make()
+    let w = Held(&n) //~ E0805 38:18
+    let c = move fn() { let _ = &w }
+    let _ = c.clone()
+    let m = make()
+    let _ = (Held(&m), 1).clone() //~ E0805 42:19
+    let o = make()
+    let _ = copy(&[Held(&o)]) //~ E0805 44:25
+}

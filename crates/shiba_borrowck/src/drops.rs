@@ -1053,7 +1053,8 @@ impl Planner<'_, '_> {
     }
 
     /// The elements of `place`, if its type `ty` is an array, in the order a panic drops
-    /// them: as rustc, the runs between those a move takes or breaks into, the last first.
+    /// them: the runs between those a move takes or breaks into, the last first. rustc's order
+    /// differs where a move takes a part of an element.
     fn elements(&self, place: &Place, ty: Ty) -> Option<Vec<Place>> {
         let tcx = self.ctxt.tcx();
         let TyKind::Array(_, len) = tcx.kind(ty) else {
@@ -1640,7 +1641,7 @@ impl Rewriter<'_, '_> {
             unwind: std::mem::take(&mut self.unwind),
             promoted: self.body.promoted.clone(),
             // Its locations are the lowered body's; borrowck is done.
-            user_fns: Box::default(),
+            written: None,
             deaths: Box::default(),
         }
     }

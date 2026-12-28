@@ -1,0 +1,64 @@
+// The associated type that an impl gives has the bounds that it declares: a method relies on
+// them, and a caller that knows only the trait names no such type.
+struct Late<'a, T> where T: 'a { t: Option<&'a T> }
+struct Whole<'a> where 'a: 'static { n: Option<&'a i64> }
+
+trait Give<'a> {
+    type Hint
+    fn give(self, hint: Option<Self::Hint>) -> Box<dyn Fn() -> usize + 'a>
+}
+fn give<'a, G>(g: G) -> Box<dyn Fn() -> usize + 'a> where G: Give<'a> { g.give(None) }
+
+struct Own<'a, T> {
+    k: &'a i64
+    t: T
+}
+impl<'a, T> Give<'a> for Own<'a, T> where T: Fn() -> usize {
+    type Hint = Late<'a, T> //~ E0805 17:5
+    fn give(self, hint: Option<Late<'a, T>>) -> Box<dyn Fn() -> usize + 'a> {
+        let t = self.t
+        Box::new(move fn() { t() })
+    }
+}
+
+struct Lent<'a, T> {
+    k: &'a i64
+    t: T
+}
+impl<'a, T> Give<'a> for Lent<'a, T> where T: Fn() -> usize {
+    type Hint = &'a T //~ E0805 29:5
+    fn give(self, hint: Option<&'a T>) -> Box<dyn Fn() -> usize + 'a> {
+        let t = self.t
+        Box::new(move fn() { t() })
+    }
+}
+
+struct Num<'a>(&'a i64)
+impl<'a> Give<'a> for Num<'a> {
+    type Hint = Whole<'a> //~ E0805 38:5
+    fn give(self, hint: Option<Whole<'a>>) -> Box<dyn Fn() -> usize + 'a> { Box::new(fn() { 1 }) } //~ E0805 39:19
+}
+
+struct Said<'a, T> {
+    k: &'a i64
+    t: T
+}
+impl<'a, T> Give<'a> for Said<'a, T> where T: Fn() -> usize + 'a {
+    type Hint = Late<'a, T>
+    fn give(self, hint: Option<Late<'a, T>>) -> Box<dyn Fn() -> usize + 'a> {
+        let t = self.t
+        Box::new(move fn() { t() })
+    }
+}
+
+static K: i64 = 1
+
+fn made() -> Box<dyn Fn() -> usize> {
+    let s = "own".to_string()
+    let r = &s //~ E0805 58:13
+    give(Said { k: &K, t: move fn() { r.len() } })
+}
+
+fn main() {
+    println("{}", made()())
+}

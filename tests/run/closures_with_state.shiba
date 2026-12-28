@@ -1,0 +1,193 @@
+//! stdout:
+//! last ""
+//! last "a"
+//! hits 1
+//! kept 1
+//! seen 2
+//! late ab
+//! steps ["b", "p"]
+//! own bus
+//! show bus
+//! show bus
+//! len 3
+//! show bus
+//! show cell
+//! len 4
+//! b swapped
+//! show static
+//! show dropped
+//! 2 n
+//! tail 3
+//! lent n
+//! show called
+//! show cloned
+//! show cloned
+//! 15
+// Closures that keep state from call to call, callbacks behind `&mut` and in cells, `Drop` impls
+// with the bounds of their types, and clones of closures.
+use std::cell::{Cell, RefCell}
+use std::collections::HashMap
+use std::rc::Rc
+use std::sync::Mutex
+
+struct N { s: String }
+
+fn make(s: &str) -> N { N { s: s.to_string() } }
+fn twice(mut f: impl FnMut(&N)) {
+    f(&make("a"))
+    f(&make("b"))
+}
+
+fn owned() {
+    let mut last = String::new()
+    twice(move fn(n) {
+        println("last {last:?}")
+        last = n.s.clone()
+    })
+    let mut cache: HashMap<String, usize> = HashMap::new()
+    let mut hits = 0
+    let mut look = move fn(n: &N) -> usize {
+        if cache.contains_key(&n.s) {
+            hits += 1
+        } else {
+            cache.insert(n.s.clone(), n.s.len())
+        }
+        hits
+    }
+    look(&make("x"))
+    look(&make("y"))
+    println("hits {}", look(&make("x")))
+    let mut keep: Option<Box<dyn Fn() -> usize>> = None
+    twice(fn(n) {
+        let s = n.s.clone()
+        keep = Some(Box::new(move fn() { s.len() }))
+    })
+    println("kept {}", keep.map(fn(f) { f() }).unwrap_or(0))
+}
+
+// What it keeps lives as long as the calls say.
+fn steps<'a>(all: &'a [N], first: &'a N) -> impl Iterator<Item = &'a N> + 'a {
+    let mut before = first
+    all.iter().map(move fn(n) {
+        let out = before
+        before = n
+        out
+    })
+}
+fn delay<'a>(first: &'a N) -> Box<dyn FnMut(&'a N) -> &'a N + 'a> {
+    let mut before = first
+    Box::new(move fn(n) {
+        let out = before
+        before = n
+        out
+    })
+}
+
+fn borrowed() {
+    let (a, b) = (make("a"), make("b"))
+    let mut seen: Vec<&N> = Vec::new()
+    let mut add = fn(n) { seen.push(n) }
+    add(&a)
+    add(&b)
+    println("seen {}", seen.len())
+    let mut late = delay(&a)
+    println("late {}{}", late(&b).s, late(&a).s)
+    let all = [make("p"), make("q")]
+    println("steps {:?}", steps(&all, &b).map(fn(n) { n.s.clone() }).collect::<Vec<String>>())
+}
+
+type Hook = Box<dyn Fn(&N)>
+
+struct Bus { hooks: Vec<Hook>, one: Cell<Option<Hook>> }
+impl Bus {
+    fn on(&mut self, f: impl Fn(&N) + 'static) -> &mut Bus {
+        self.hooks.push(Box::new(f))
+        self
+    }
+    fn hooks(&mut self) -> &mut Vec<Hook> { &mut self.hooks }
+    fn fire(&self, n: &N) {
+        for f in &self.hooks { f(n) }
+        if let Some(f) = self.one.take() { f(n) }
+    }
+}
+
+fn show(n: &N) { println("show {}", n.s) }
+fn add(all: &mut Vec<Hook>) {
+    all.push(Box::new(show))
+    all.push(Box::new(fn(n) { println("len {}", n.s.len()) }))
+}
+fn swap(a: &mut Hook, b: &mut Hook) { std::mem::swap(a, b) }
+
+static HOOKS: Mutex<Vec<Box<dyn Fn(&N) + Send>>> = Mutex::new(Vec::new())
+
+fn hooks() {
+    let mut bus = Bus { hooks: Vec::new(), one: Cell::new(None) }
+    let own = make("own")
+    bus.on(move fn(n) { println("{} {}", own.s, n.s) }).on(show)
+    add(bus.hooks())
+    bus.one.set(Some(Box::new(show)))
+    bus.fire(&make("bus"))
+    let all: Rc<RefCell<Vec<Hook>>> = Rc::new(RefCell::new(Vec::new()))
+    add(&mut all.borrow_mut())
+    for f in all.borrow().iter() { f(&make("cell")) }
+    let mut a: Hook = Box::new(show)
+    let mut b: Hook = Box::new(fn(n) { println("b {}", n.s) })
+    swap(&mut a, &mut b)
+    a(&make("swapped"))
+    HOOKS.lock().push(Box::new(show))
+    for f in HOOKS.lock().iter() { f(&make("static")) }
+}
+
+struct OnDrop<'a, F, T> where F: Fn(&N), T: Iterator<Item = u8> + Clone { f: F, t: T, n: &'a N }
+impl<'x, G, I> Drop for OnDrop<'x, G, I> where I: Iterator<Item = u8> + Clone, G: Fn(&N) {
+    fn drop(&mut self) {
+        (self.f)(&make("dropped"))
+        println("{} {}", self.t.clone().count(), self.n.s)
+    }
+}
+struct Tail<const K: usize, T> where T: ?Sized { a: [u8; K], t: T }
+impl<const K: usize, T> Drop for Tail<K, T> where T: ?Sized {
+    fn drop(&mut self) { println("tail {}", self.a.len()) }
+}
+struct Lent<'a> { n: &'a N }
+impl Drop for Lent<'_> {
+    fn drop(&mut self) { println("lent {}", self.n.s) }
+}
+
+fn drops() {
+    let n = make("n")
+    let _ = OnDrop { f: show, t: [1u8, 2].to_vec().into_iter(), n: &n }
+    let _ = Tail { a: [0; 3], t: 1 }
+    let _ = Lent { n: &n }
+}
+
+struct Calls<F>(F)
+impl<F> Clone for Calls<F> where F: Fn(&N) + Copy {
+    fn clone(&self) -> Calls<F> {
+        (self.0)(&make("cloned"))
+        Calls(self.0)
+    }
+}
+fn copy<T>(t: &T) -> T where T: Clone { t.clone() }
+
+fn clones() {
+    let w = Calls(show)
+    let c = move fn() { (w.0)(&make("called")) }
+    let d = c.clone()
+    d()
+    let _ = copy(&(Calls(show), 1))
+    let _ = [Calls(show)].clone()
+    let s = "text".to_string()
+    let n = make("n")
+    let r = &n
+    let e = move fn() { s.len() + r.s.len() }
+    println("{}", e.clone()() + copy(&e)() + e())
+}
+
+fn main() {
+    owned()
+    borrowed()
+    hooks()
+    drops()
+    clones()
+}

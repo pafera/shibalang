@@ -20,7 +20,7 @@ impl<T> Drop for W<T> {
     fn drop(&mut self) {}
 }
 
-struct C<F> { f: F }
+struct C<F> where F: Fn() { f: F }
 
 impl<F> Drop for C<F> where F: Fn() {
     fn drop(&mut self) { (self.f)() }

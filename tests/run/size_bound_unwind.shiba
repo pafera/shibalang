@@ -14,7 +14,7 @@ const MAX: usize = usize::MAX
 
 const HUGE: [(); MAX] = [(); MAX]
 
-struct Loud<T> { x: T }
+struct Loud<T> where T: Display { x: T }
 
 impl<T> Drop for Loud<T> where T: Display {
     fn drop(&mut self) {
@@ -26,7 +26,7 @@ trait Shape {
     fn sides(&self) -> u8
 }
 
-struct Square<T> { x: Loud<T> }
+struct Square<T> where T: Display { x: Loud<T> }
 
 impl<T> Shape for Square<T> where T: Display {
     fn sides(&self) -> u8 {

@@ -21,7 +21,7 @@ trait Fixed: Get<&'static str> {
 }
 
 impl<'a> Fixed for Text<'a> {
-    type Item<'x> = Option<&'static Text<'a>>
+    type Item<'x> = Option<&'static Text<'a>> //~ E0805 24:5
 }
 
 // Nor the caller's `'x`, by a field that is never filled.

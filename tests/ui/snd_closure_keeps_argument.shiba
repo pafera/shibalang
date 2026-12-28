@@ -1,0 +1,65 @@
+// What a closure keeps in its own state lives as long as the closure does, and the value it is
+// called with may not.
+use std::cell::{Cell, RefCell}
+
+pub struct N { s: String }
+
+fn make() -> N { N { s: "own".to_string() } }
+
+fn twice(mut f: impl FnMut(&N)) {
+    f(&make())
+    f(&make())
+}
+fn boxed<'a>(mut f: Box<dyn FnMut(&N) + 'a>) { f(&make()) }
+fn object(f: &mut dyn FnMut(&N)) { f(&make()) }
+
+trait Go { fn go(&mut self) }
+impl<F> Go for F where F: FnMut(&N) { fn go(&mut self) { self(&make()) } }
+
+struct Each<F> where F: FnMut(&N) { f: F }
+
+fn main() {
+    let mut last: Option<&N> = None
+    twice(move fn(n) { //~ E0805 23:5
+        if let Some(old) = last { println("{}", old.s) }
+        last = Some(n)
+    })
+    let mut last: Option<&N> = None
+    twice(move fn(n) { if last.is_none() { last = Some(n) } }) //~ E0805 28:5
+    let mut last: Option<&N> = None
+    boxed(Box::new(move fn(n) { last = Some(n) })) //~ E0805 30:11
+    let mut last: Option<&N> = None
+    object(&mut move fn(n) { last = Some(n) }) //~ E0805 32:12
+    let mut last: Option<&N> = None
+    let _ = Each { f: move fn(n) { last = Some(n) } } //~ E0805 34:13
+    let mut all: Vec<&str> = Vec::new()
+    twice(move fn(n) { all.push(&n.s) }) //~ E0805 36:5
+    let all: RefCell<Vec<&N>> = RefCell::new(Vec::new())
+    twice(move fn(n) { all.borrow_mut().push(n) }) //~ E0805 38:5
+    let last: Cell<Option<&N>> = Cell::new(None)
+    twice(move fn(n) { last.set(Some(n)) }) //~ E0805 40:5
+    let mut last: (Option<&N>, i64) = (None, 0)
+    twice(move fn(n) { last.0 = Some(n) }) //~ E0805 42:5
+    let mut last: Option<&N> = None
+    twice(move fn(n) { //~ E0805 44:5
+        let mut inner = fn(m) { last = Some(m) }
+        inner(n)
+    })
+}
+
+fn later() {
+    let first = make()
+    let mut last = &first
+    let mut c = move fn(n) { last = n }
+    {
+        let short = make()
+        c(&short) //~ E0805 56:11
+    }
+    c(&first)
+}
+
+fn written() {
+    let mut last: Option<&N> = None
+    let mut c = move fn(n: &N) { last = Some(n) } //~ E0805 63:34
+    c.go()
+}

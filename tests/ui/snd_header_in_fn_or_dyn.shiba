@@ -1,0 +1,47 @@
+// An impl takes it that the types in its header are well formed, those in a `fn` or a `dyn` too, so
+// a call of it proves that.
+struct N { s: String }
+trait Tr<T> {}
+trait Say { fn say(&self) -> usize }
+impl<'a> Say for &'a N { fn say(&self) -> usize { self.s.len() } }
+struct Lent<'a, T> where T: 'a {
+    t: T
+    s: &'a str
+}
+trait Mk<T> { fn mk(self) -> Box<dyn Say> }
+struct C<T>(T)
+struct D<T>(T)
+struct E<T>(T)
+impl<T> Mk<Box<dyn Tr<&'static T>>> for C<T> where T: Say {
+    fn mk(self) -> Box<dyn Say> { Box::new(self.0) }
+}
+impl<T> Mk<fn(&'static T)> for D<T> where T: Say {
+    fn mk(self) -> Box<dyn Say> { Box::new(self.0) }
+}
+impl<T> Mk<fn() -> Lent<'static, T>> for E<T> where T: Say {
+    fn mk(self) -> Box<dyn Say> { Box::new(self.0) } //~ E0805 22:35
+}
+fn mk<A, M>(m: M) -> Box<dyn Say> where M: Mk<A> { m.mk() }
+fn a() -> Box<dyn Say> {
+    let s = N { s: "own".to_string() }
+    mk::<Box<dyn Tr<&'static _>>, _>(C(&s)) //~ E0805 27:40
+}
+fn b() -> Box<dyn Say> {
+    let s = N { s: "own".to_string() }
+    mk::<fn(&'static _), _>(D(&s)) //~ E0805 31:31
+}
+fn c() -> Box<dyn Say> {
+    let s = N { s: "own".to_string() }
+    mk::<fn() -> Lent<'static, _>, _>(E(&s)) //~ E0805 35:41
+}
+fn d() -> Box<dyn Say> {
+    let s = N { s: "own".to_string() }
+    mk(C(&s)) //~ E0805 39:10
+}
+fn e() -> Box<dyn Say> {
+    let s = N { s: "own".to_string() }
+    C(&s).mk() //~ E0805 43:7
+}
+fn main() {
+    let _ = (a().say(), b().say(), c().say(), d().say(), e().say())
+}

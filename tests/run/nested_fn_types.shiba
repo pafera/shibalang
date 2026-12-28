@@ -1,0 +1,15 @@
+//! stdout:
+//! 24
+// Two uses of a deeply nested `dyn Fn` type are related once at each level.
+type Deep = Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(Box<dyn Fn(&i64)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>)>
+
+fn put(all: &mut Vec<Deep>, more: &mut Vec<Deep>) -> usize {
+    all.append(more)
+    all.len()
+}
+
+fn main() {
+    let mut all: Vec<Deep> = Vec::new()
+    let mut more: Vec<Deep> = Vec::new()
+    println("{}", put(&mut all, &mut more) + 24)
+}

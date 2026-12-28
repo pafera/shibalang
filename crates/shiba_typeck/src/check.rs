@@ -1605,6 +1605,9 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
         for ty in self.results.reified_from.values_mut() {
             *ty = normalize(*ty);
         }
+        for ty in self.results.closure_binds.values_mut().flatten() {
+            ty.1 = normalize(binds(self.ctxt, infcx, ty.1));
+        }
         self.results.closure_kinds = closures;
         self.results.closure_sigs = sigs;
         for (key, written) in std::mem::take(&mut self.user_paths) {
@@ -1621,6 +1624,63 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
     fn hir(&self, id: shiba_ast::NodeId) -> HirId {
         HirId::new(self.owner, id)
     }
+}
+
+/// `ty`, written in a closure's parameters, with the lifetimes unnamed that the closure does
+/// not bind: those of what fills a `_`, and that of a `dyn` with none beside it.
+fn binds(ctxt: &GlobalCtxt<'_>, infcx: &InferCtxt<'_, '_>, ty: Ty) -> Ty {
+    struct Binds<'x, 'a, 'pkg> {
+        ctxt: &'x GlobalCtxt<'pkg>,
+        infcx: &'x InferCtxt<'a, 'pkg>,
+        filled: bool,
+        behind: bool,
+    }
+    impl Folder for Binds<'_, '_, '_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let (filled, behind) = (self.filled, std::mem::take(&mut self.behind));
+            let mut own = ty;
+            match tcx.kind_ref(ty) {
+                TyKind::Infer(_) => {
+                    self.filled = true;
+                    own = self.infcx.resolve(ty);
+                }
+                TyKind::Ref(..) => self.behind = true,
+                _ => {}
+            }
+            // An erased one in a `fn` type is that type's own.
+            let calls = match tcx.kind_ref(own) {
+                TyKind::FnPtr(..) => true,
+                TyKind::Dyn(refs, ..) => (refs.iter()).any(|r| {
+                    let name = self.ctxt.lang_name(r.trait_);
+                    matches!(name, Some("Fn" | "FnMut" | "FnOnce"))
+                }),
+                _ => false,
+            };
+            if !calls {
+                own = shiba_types::fold_ty(self, tcx, own);
+            }
+            (self.filled, self.behind) = (filled, false);
+            match tcx.kind(own) {
+                TyKind::Dyn(refs, bindings, Region::Erased) if !behind => {
+                    tcx.intern(TyKind::Dyn(refs, bindings, Region::UNNAMED))
+                }
+                _ => own,
+            }
+        }
+        fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
+            match region {
+                Region::Erased if self.filled => Region::UNNAMED,
+                region => region,
+            }
+        }
+    }
+    let mut fold = Binds {
+        ctxt,
+        infcx,
+        filled: false,
+        behind: false,
+    };
+    fold.fold_ty(ctxt.tcx(), ty)
 }
 
 /// `ty`, a fn item a qualified path names, with the lifetimes the path
