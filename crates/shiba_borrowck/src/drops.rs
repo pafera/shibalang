@@ -8,7 +8,7 @@ use shiba_sir::{
     Place, Proj, Rvalue, Stmt, Terminator, UnwindDrop,
 };
 use shiba_span::Span;
-use shiba_typeck::{type_size, AdtKind, GlobalCtxt};
+use shiba_typeck::{in_std, type_size, AdtKind, GlobalCtxt};
 use shiba_types::{GenericArg, Region, Ty, TyCtxt, TyKind, UintTy};
 
 use crate::dataflow::Location;
@@ -236,6 +236,152 @@ fn needs_drop_in(
         TyKind::Param(..) => true,
         _ => false,
     }
+}
+
+/// The number of types in `ty`, itself included, or [`MAX_TYPES`] if there are more. `known` has
+/// those of the types in it: one that doubles is much larger than what it is made of.
+fn count_types(tcx: &TyCtxt<'_>, ty: Ty, known: &mut FxHashMap<Ty, usize>) -> usize {
+    if let Some(&count) = known.get(&ty) {
+        return count;
+    }
+    let inner = ty.walk(tcx).map(|inner| count_types(tcx, inner, known));
+    let count = inner.fold(1, |sum: usize, count| sum.saturating_add(count));
+    let count = count.min(MAX_TYPES);
+    known.insert(ty, count);
+    count
+}
+
+/// The ADT for which the drop of a value of `ty` has no end, as it holds one at a larger type
+/// that holds one at a still larger type: `struct E<T>(Option<Box<E<Vec<T>>>>)`.
+///
+/// A build would stop at its limit for nested instances, but only after it made all up to
+/// there, or, with two such fields, not in any time.
+pub fn endless_drop(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<shiba_hir::DefId> {
+    let find = || {
+        let mut seen = FxHashSet::default();
+        let found = find_endless(ctxt, ty, &mut seen);
+        if found.is_none() {
+            // Nor has the drop of what it holds.
+            for inner in seen.into_iter().filter(|&inner| inner != ty) {
+                ctxt.memo(inner, || Endless(None));
+            }
+        }
+        Endless(found)
+    };
+    ctxt.memo(ty, find).0
+}
+
+/// How often the types around one may grow. More than a build allows for nested instances: a
+/// type with an end is left to that limit.
+const MAX_GROWTH: usize = 512;
+/// Fewer are enough this deep, for a circle of many structs that grows once each time round.
+const DEEP: usize = 1 << 13;
+const MAX_DEEP_GROWTH: usize = 32;
+/// The size of a type that is too large to make.
+const MAX_TYPES: usize = 1 << 20;
+
+/// What [`endless_drop`] found for a type.
+#[derive(Clone, Copy)]
+struct Endless(Option<shiba_hir::DefId>);
+
+/// The ADTs around a type.
+#[derive(Default)]
+struct Around {
+    path: Vec<shiba_hir::DefId>,
+    /// For each one of an ADT, the number of types in the largest up to it, and how often that
+    /// grew. Many of one size are only nesting, as the `Vec`s in a line of structs.
+    largest: FxHashMap<shiba_hir::DefId, Vec<(usize, usize)>>,
+}
+
+impl Around {
+    /// Go into an `adt` with `size` types in it; `false` if the types grow without end.
+    fn enter(&mut self, adt: shiba_hir::DefId, size: usize) -> bool {
+        let largest = self.largest.entry(adt).or_default();
+        let (most, growth) = largest.last().copied().unwrap_or((size, 0));
+        let growth = growth + usize::from(size > most);
+        let deep = self.path.len() >= DEEP;
+        if size == MAX_TYPES || growth >= if deep { MAX_DEEP_GROWTH } else { MAX_GROWTH } {
+            return false;
+        }
+        largest.push((size.max(most), growth));
+        self.path.push(adt);
+        true
+    }
+
+    /// The first ADT of those that grow, the same one wherever in their circle it began. Not the
+    /// `Option` or `Box` it holds itself in.
+    fn named(&self, ctxt: &GlobalCtxt<'_>) -> Option<shiba_hir::DefId> {
+        let grows = |adt: shiba_hir::DefId| {
+            let largest = self.largest.get(&adt).and_then(|largest| largest.last());
+            largest.is_some_and(|&(_, growth)| growth > 1)
+        };
+        (self.path.iter().copied())
+            .filter(|&adt| grows(adt) && !in_std(ctxt, adt))
+            .min()
+    }
+
+    fn leave(&mut self) {
+        let left = self.path.pop().and_then(|adt| self.largest.get_mut(&adt));
+        if let Some(largest) = left {
+            largest.pop();
+        }
+    }
+}
+
+/// See [`endless_drop`]; `seen` gets all types it looked at. No recursion: a type may be
+/// deeper than the stack.
+fn find_endless(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    seen: &mut FxHashSet<Ty>,
+) -> Option<shiba_hir::DefId> {
+    let tcx = ctxt.tcx();
+    let mut around = Around::default();
+    let mut known = FxHashMap::default();
+    // `None` is where the last ADT that was gone into ends.
+    let mut stack = vec![Some(ty)];
+    while let Some(next) = stack.pop() {
+        let Some(ty) = next else {
+            around.leave();
+            continue;
+        };
+        if !seen.insert(ty) {
+            continue;
+        }
+        if (ctxt.memoized::<Endless>(ty)).is_some_and(|known| known.0.is_none()) {
+            continue;
+        }
+        let inner = match tcx.kind(ty) {
+            TyKind::Adt(def, substs) => {
+                let Some(adt) = ctxt.adt_def(def).filter(|_| !no_drop(ctxt, def)) else {
+                    continue;
+                };
+                if !around.enter(def, count_types(tcx, ty, &mut known)) {
+                    return around.named(ctxt).or(Some(def));
+                }
+                stack.push(None);
+                // A `Box` or `Vec` holds a pointer, and drops what it points at.
+                let attrs = drop_impl(ctxt, def).map(|impl_| &ctxt.pkg().def(impl_).attrs);
+                let drops_args = attrs.is_some_and(|attrs| {
+                    (attrs.iter()).any(|attr| attr.name.name.as_str() == "may_dangle")
+                });
+                let mut inner: Vec<Ty> = Vec::new();
+                if drops_args {
+                    inner.extend(substs.tys());
+                }
+                let fields = adt.variants.iter().flat_map(|variant| &variant.fields);
+                inner.extend(fields.map(|field| ctxt.field_ty(field, &substs)));
+                inner
+            }
+            TyKind::Tuple(items) => items.into_iter().collect(),
+            TyKind::Array(_, len) if tcx.const_value(len) == Some(0) => continue,
+            TyKind::Array(item, _) | TyKind::Slice(item) => vec![item],
+            TyKind::Closure(_, substs) => substs.ty(0).into_iter().collect(),
+            _ => continue,
+        };
+        stack.extend(inner.into_iter().rev().map(Some));
+    }
+    None
 }
 
 /// Whether the fields of `adt` are never dropped with it: std's `ManuallyDrop`, which is

@@ -15,7 +15,9 @@ mod tests;
 mod universal;
 
 pub use dataflow::Location;
-pub use drops::{drop_impl, drop_method, elaborate, elaborate_keeping, kept_moves, needs_drop};
+pub use drops::{
+    drop_impl, drop_method, elaborate, elaborate_keeping, endless_drop, kept_moves, needs_drop,
+};
 pub use higher::{check_fn_types, hr_closures};
 pub use liveness::{liveness, Liveness};
 pub use loans::{borrows_nonstatic, static_dyn, Closures};

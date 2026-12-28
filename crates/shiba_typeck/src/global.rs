@@ -745,21 +745,26 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// The `T` memoized for `ty`, computed with `compute` the first time.
     /// Two threads may race to compute it; the first value stored wins.
     pub fn memo<T: Any + Send + Sync>(&self, ty: Ty, compute: impl FnOnce() -> T) -> Arc<T> {
-        let key = (TypeId::of::<T>(), ty);
-        let shard = &self.memos.shards[(FxBuildHasher.hash_one(key) as usize) % MEMO_SHARDS];
-        let found = shard
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .cloned();
-        if let Some(value) = found.and_then(|value| value.downcast::<T>().ok()) {
+        if let Some(value) = self.memoized(ty) {
             return value;
         }
         // Computed outside the lock: `compute` may memoize other types.
         let value = Arc::new(compute());
+        let key = (TypeId::of::<T>(), ty);
+        let shard = &self.memos.shards[(FxBuildHasher.hash_one(key) as usize) % MEMO_SHARDS];
         let mut map = shard.write().unwrap_or_else(PoisonError::into_inner);
         let stored = map.entry(key).or_insert_with(|| value.clone());
         stored.clone().downcast::<T>().unwrap_or(value)
+    }
+
+    /// The `T` that [`Self::memo`] stored for `ty`, if it did.
+    pub fn memoized<T: Any + Send + Sync>(&self, ty: Ty) -> Option<Arc<T>> {
+        let key = (TypeId::of::<T>(), ty);
+        let shard = &self.memos.shards[(FxBuildHasher.hash_one(key) as usize) % MEMO_SHARDS];
+        let found = (shard.read().unwrap_or_else(PoisonError::into_inner))
+            .get(&key)
+            .cloned();
+        found.and_then(|value| value.downcast::<T>().ok())
     }
 
     fn auto_shard(&self, pair: (DefId, Ty)) -> &RwLock<FxHashSet<(DefId, Ty)>> {

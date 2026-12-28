@@ -1,0 +1,577 @@
+//! stdout:
+//! 1
+//! 2 1
+//! 7
+//! x
+//! 5
+//! 4 0
+//! q
+//! dropped
+//! dropped
+// A type that names itself at a larger type is fine where the drop does not go into it. So are
+// many types that hold larger and larger ones, if they end.
+use std::marker::PhantomData
+
+struct Link<'a, T> {
+    next: Option<&'a Link<'a, Vec<T>>>
+    value: T
+}
+
+impl<'a, T> Drop for Link<'a, T> {
+    fn drop(&mut self) {
+        println("dropped")
+    }
+}
+
+struct Id<T> {
+    number: u32
+    of: PhantomData<fn() -> T>
+}
+
+struct Named<T> {
+    id: Id<Named<Vec<T>>>
+    value: T
+}
+
+struct Unused<T> {
+    next: Option<Box<Unused<Vec<T>>>>
+    value: T
+}
+
+impl<T> Drop for Unused<T> {
+    fn drop(&mut self) {}
+}
+
+fn value(unused: &Unused<i32>) -> i32 {
+    unused.value
+}
+
+struct S0<T> {
+    next: Option<Box<S1<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S1<T> {
+    next: Option<Box<S2<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S2<T> {
+    next: Option<Box<S3<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S3<T> {
+    next: Option<Box<S4<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S4<T> {
+    next: Option<Box<S5<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S5<T> {
+    next: Option<Box<S6<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S6<T> {
+    next: Option<Box<S7<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S7<T> {
+    next: Option<Box<S8<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S8<T> {
+    next: Option<Box<S9<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S9<T> {
+    next: Option<Box<S10<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S10<T> {
+    next: Option<Box<S11<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S11<T> {
+    next: Option<Box<S12<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S12<T> {
+    next: Option<Box<S13<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S13<T> {
+    next: Option<Box<S14<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S14<T> {
+    next: Option<Box<S15<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S15<T> {
+    next: Option<Box<S16<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S16<T> {
+    next: Option<Box<S17<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S17<T> {
+    next: Option<Box<S18<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S18<T> {
+    next: Option<Box<S19<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S19<T> {
+    next: Option<Box<S20<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S20<T> {
+    next: Option<Box<S21<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S21<T> {
+    next: Option<Box<S22<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S22<T> {
+    next: Option<Box<S23<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S23<T> {
+    next: Option<Box<S24<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S24<T> {
+    next: Option<Box<S25<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S25<T> {
+    next: Option<Box<S26<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S26<T> {
+    next: Option<Box<S27<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S27<T> {
+    next: Option<Box<S28<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S28<T> {
+    next: Option<Box<S29<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S29<T> {
+    next: Option<Box<S30<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S30<T> {
+    next: Option<Box<S31<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S31<T> {
+    next: Option<Box<S32<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S32<T> {
+    next: Option<Box<S33<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S33<T> {
+    next: Option<Box<S34<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S34<T> {
+    next: Option<Box<S35<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S35<T> {
+    next: Option<Box<S36<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S36<T> {
+    next: Option<Box<S37<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S37<T> {
+    next: Option<Box<S38<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S38<T> {
+    next: Option<Box<S39<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S39<T> {
+    next: Option<Box<S40<Vec<T>>>>
+    value: Vec<T>
+}
+
+struct S40<T> { value: T }
+
+// The arguments change at each step, until they come back to the first.
+trait Step {
+    type Next: Step
+    type Item
+}
+
+struct Node<'a, A> where A: Step {
+    next: Vec<Node<'a, A::Next>>
+    items: Vec<A::Item>
+    name: &'a str
+}
+
+struct N0
+
+impl Step for N0 {
+    type Next = N1
+    type Item = i64
+}
+
+struct N1
+
+impl Step for N1 {
+    type Next = N2
+    type Item = i64
+}
+
+struct N2
+
+impl Step for N2 {
+    type Next = N3
+    type Item = i64
+}
+
+struct N3
+
+impl Step for N3 {
+    type Next = N4
+    type Item = i64
+}
+
+struct N4
+
+impl Step for N4 {
+    type Next = N5
+    type Item = i64
+}
+
+struct N5
+
+impl Step for N5 {
+    type Next = N6
+    type Item = i64
+}
+
+struct N6
+
+impl Step for N6 {
+    type Next = N7
+    type Item = i64
+}
+
+struct N7
+
+impl Step for N7 {
+    type Next = N8
+    type Item = i64
+}
+
+struct N8
+
+impl Step for N8 {
+    type Next = N9
+    type Item = i64
+}
+
+struct N9
+
+impl Step for N9 {
+    type Next = N10
+    type Item = i64
+}
+
+struct N10
+
+impl Step for N10 {
+    type Next = N11
+    type Item = i64
+}
+
+struct N11
+
+impl Step for N11 {
+    type Next = N12
+    type Item = i64
+}
+
+struct N12
+
+impl Step for N12 {
+    type Next = N13
+    type Item = i64
+}
+
+struct N13
+
+impl Step for N13 {
+    type Next = N14
+    type Item = i64
+}
+
+struct N14
+
+impl Step for N14 {
+    type Next = N15
+    type Item = i64
+}
+
+struct N15
+
+impl Step for N15 {
+    type Next = N16
+    type Item = i64
+}
+
+struct N16
+
+impl Step for N16 {
+    type Next = N17
+    type Item = i64
+}
+
+struct N17
+
+impl Step for N17 {
+    type Next = N18
+    type Item = i64
+}
+
+struct N18
+
+impl Step for N18 {
+    type Next = N19
+    type Item = i64
+}
+
+struct N19
+
+impl Step for N19 {
+    type Next = N20
+    type Item = i64
+}
+
+struct N20
+
+impl Step for N20 {
+    type Next = N21
+    type Item = i64
+}
+
+struct N21
+
+impl Step for N21 {
+    type Next = N22
+    type Item = i64
+}
+
+struct N22
+
+impl Step for N22 {
+    type Next = N23
+    type Item = i64
+}
+
+struct N23
+
+impl Step for N23 {
+    type Next = N24
+    type Item = i64
+}
+
+struct N24
+
+impl Step for N24 {
+    type Next = N25
+    type Item = i64
+}
+
+struct N25
+
+impl Step for N25 {
+    type Next = N26
+    type Item = i64
+}
+
+struct N26
+
+impl Step for N26 {
+    type Next = N27
+    type Item = i64
+}
+
+struct N27
+
+impl Step for N27 {
+    type Next = N28
+    type Item = i64
+}
+
+struct N28
+
+impl Step for N28 {
+    type Next = N29
+    type Item = i64
+}
+
+struct N29
+
+impl Step for N29 {
+    type Next = N30
+    type Item = i64
+}
+
+struct N30
+
+impl Step for N30 {
+    type Next = N31
+    type Item = i64
+}
+
+struct N31
+
+impl Step for N31 {
+    type Next = N32
+    type Item = i64
+}
+
+struct N32
+
+impl Step for N32 {
+    type Next = N33
+    type Item = i64
+}
+
+struct N33
+
+impl Step for N33 {
+    type Next = N34
+    type Item = i64
+}
+
+struct N34
+
+impl Step for N34 {
+    type Next = N35
+    type Item = i64
+}
+
+struct N35
+
+impl Step for N35 {
+    type Next = N36
+    type Item = i64
+}
+
+struct N36
+
+impl Step for N36 {
+    type Next = N37
+    type Item = i64
+}
+
+struct N37
+
+impl Step for N37 {
+    type Next = N38
+    type Item = i64
+}
+
+struct N38
+
+impl Step for N38 {
+    type Next = N39
+    type Item = i64
+}
+
+struct N39
+
+impl Step for N39 {
+    type Next = N40
+    type Item = i64
+}
+
+struct N40
+
+impl Step for N40 {
+    type Next = N0
+    type Item = Vec<Vec<Vec<i64>>>
+}
+
+struct Empty<T> {
+    none: [Option<Box<Empty<Vec<T>>>>; 0]
+    value: T
+}
+
+fn main() {
+    let first = Link { next: None, value: vec![1] }
+    println("{}", first.value.len())
+    let second = Link { next: Some(&first), value: 2 }
+    println("{} {}", second.value, second.next.map_or(0, fn(link) { link.value.len() }))
+    let named = Named { id: Id { number: 7, of: PhantomData }, value: 1 }
+    println("{}", named.id.number)
+    let long = S0 { next: None, value: vec!["x"] }
+    println("{}", long.value[0])
+    let name = "abc".to_string()
+    let node: Node<N0> = Node { next: Vec::new(), items: Vec::new(), name: &name }
+    let size = fn(text: &str) -> usize {
+        let node = &node
+        node.name.len() + text.len()
+    }
+    {
+        let short = "zz".to_string()
+        println("{}", size(short.as_str()))
+    }
+    println("{} {}", size("a"), node.items.len())
+    let empty = Empty { none: [], value: "q".to_string() }
+    println("{}", empty.value)
+}
