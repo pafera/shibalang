@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::{Mutability, Symbol, Vis};
-use shiba_borrowck::{drop_method, needs_drop};
+use shiba_borrowck::{drop_method, endless_drop, needs_drop};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, ItemKind, VariantKind};
 use shiba_hir::{Reader, Reading};
@@ -511,6 +511,15 @@ struct Held {
     errors: Vec<(shiba_diag::Code, String, Span)>,
 }
 
+/// Why an item has no finite set of instances.
+#[derive(Clone, Copy)]
+enum TooDeep {
+    Nested,
+    Long,
+    /// A type that holds itself at a larger type, which its drop goes into.
+    Drop,
+}
+
 /// The instances a body was reached through, innermost first.
 struct Chain {
     def: DefId,
@@ -559,7 +568,7 @@ struct Collector<'a, 'pkg> {
     /// The instance being visited and how it was reached.
     chain: Option<Rc<Chain>>,
     /// Callees refused for [`INSTANTIATION_LIMIT`], reported at the next visit's end.
-    too_deep: Vec<(DefId, bool)>,
+    too_deep: Vec<(DefId, TooDeep)>,
     reported_deep: FxHashSet<DefId>,
     seen: FxHashSet<(DefId, String)>,
     /// Keep each instance's name and uses.
@@ -647,11 +656,11 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
     fn enqueue(&mut self, def: DefId, substs: Substs) {
         let chain = Chain::push(&self.chain, def);
         if chain.nested > INSTANTIATION_LIMIT {
-            self.too_deep.push((def, false));
+            self.too_deep.push((def, TooDeep::Nested));
             return;
         }
         if too_long(self.tcx(), &substs) {
-            self.too_deep.push((def, true));
+            self.too_deep.push((def, TooDeep::Long));
             return;
         }
         let hash = mangle::hash(self.ctxt, &substs);
@@ -985,7 +994,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     /// `E0758` for each callee `enqueue` refused, at its call in `body`.
     fn report_too_deep(&mut self, body: &Body) {
-        for (def, long) in std::mem::take(&mut self.too_deep) {
+        for (def, why) in std::mem::take(&mut self.too_deep) {
             if !self.reported_deep.insert(def) {
                 continue;
             }
@@ -1001,19 +1010,26 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 })
                 .map_or(body.span, |block| block.term_span);
             let name = self.ctxt.pkg().def(def).name;
-            let message = if long {
-                format!(
+            let message = match why {
+                TooDeep::Long => format!(
                     "reached the type-length limit while instantiating `{name}`: its type arguments exceed {TYPE_LENGTH_LIMIT} type nodes"
-                )
-            } else {
-                format!(
+                ),
+                TooDeep::Nested => format!(
                     "`{name}` is instantiated {INSTANTIATION_LIMIT} levels deep: each call to it needs another instance at a larger type"
-                )
+                ),
+                TooDeep::Drop => format!(
+                    "a value of `{name}` cannot be dropped: it holds `{name}` at a larger type, which holds it at a still larger one, without end"
+                ),
             };
-            let diag = Diagnostic::error(codes::E0758, span, message).with_extra(
-                "note",
-                "a function that calls itself at a growing type argument (`f(Some(x))`) has no finite set of instances; keep the type argument fixed",
-            );
+            let note = match why {
+                TooDeep::Drop => {
+                    "hold the inner value at the same type arguments, or behind a reference, which is not dropped"
+                }
+                _ => {
+                    "a function that calls itself at a growing type argument (`f(Some(x))`) has no finite set of instances; keep the type argument fixed"
+                }
+            };
+            let diag = Diagnostic::error(codes::E0758, span, message).with_extra("note", note);
             self.sink.emit(diag);
         }
     }
@@ -2203,6 +2219,10 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
     /// Record the drop glue of `ty`, and of the fields it drops in turn.
     fn drop_glue(&mut self, ty: Ty) {
         if !needs_drop(self.ctxt, ty) {
+            return;
+        }
+        if let Some(def) = endless_drop(self.ctxt, ty) {
+            self.too_deep.push((def, TooDeep::Drop));
             return;
         }
         let key = mangle::type_key(self.ctxt, ty);
