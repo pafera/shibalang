@@ -31,7 +31,9 @@ use crate::Options;
 /// 10: a key covers what the names it reads resolve to.
 ///
 /// 11: a body beside a large length counts as clean, and the manifest has the length.
-pub const CACHE_FORMAT: u32 = 11;
+///
+/// 12: an instance's key covers the types that the closures it names take and return.
+pub const CACHE_FORMAT: u32 = 12;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
