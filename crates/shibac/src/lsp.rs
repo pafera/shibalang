@@ -1023,23 +1023,9 @@ impl Server {
         };
         // The item's body is the whole function, not just its name.
         let body = symbol_at(&all, target).map_or(target, |symbol| symbol.span);
-        let mut groups: Vec<(Span, Vec<Span>)> = Vec::new();
-        for entry in &analysis.index {
-            let Some(def) = entry.def else {
-                continue;
-            };
-            // A call's target is a function; a local or a type is not a call.
-            if symbol_at(&all, def).is_none_or(|symbol| symbol.kind != KIND_FUNCTION) {
-                continue;
-            }
-            if def == target || entry.span == def || !contains(body, entry.span) {
-                continue;
-            }
-            match groups.iter_mut().find(|(to, _)| *to == def) {
-                Some((_, spans)) => spans.push(entry.span),
-                None => groups.push((def, vec![entry.span])),
-            }
-        }
+        let groups = calls_from(&analysis.index, target, body, |def| {
+            symbol_at(&all, def).is_some_and(|symbol| symbol.kind == KIND_FUNCTION)
+        });
         let calls: Vec<Value> = groups
             .into_iter()
             .filter(|(to, _)| (to.file.0 as usize) < sources.files().len())
@@ -1833,6 +1819,34 @@ fn enclosing_fn(all: &[(PathBuf, Vec<Symbol>)], span: Span) -> (Span, Span) {
     best
 }
 
+/// The functions that `body`, of the function `target`, calls, and where. `is_function` looks
+/// through the symbols of `std` too, so it is asked only about a name in `body`.
+fn calls_from(
+    index: &[IndexEntry],
+    target: Span,
+    body: Span,
+    mut is_function: impl FnMut(Span) -> bool,
+) -> Vec<(Span, Vec<Span>)> {
+    let mut groups: Vec<(Span, Vec<Span>)> = Vec::new();
+    for entry in index {
+        let Some(def) = entry.def else {
+            continue;
+        };
+        if def == target || entry.span == def || !contains(body, entry.span) {
+            continue;
+        }
+        // A call's target is a function; a local or a type is not a call.
+        if !is_function(def) {
+            continue;
+        }
+        match groups.iter_mut().find(|(to, _)| *to == def) {
+            Some((_, spans)) => spans.push(entry.span),
+            None => groups.push((def, vec![entry.span])),
+        }
+    }
+    groups
+}
+
 /// The symbol whose name span is `selection`.
 fn symbol_at(all: &[(PathBuf, Vec<Symbol>)], selection: Span) -> Option<&Symbol> {
     fn walk(symbols: &[Symbol], selection: Span) -> Option<&Symbol> {
@@ -2256,6 +2270,34 @@ mod tests {
 
     fn abs(rel: &str) -> PathBuf {
         std::env::current_dir().expect("cwd").join(rel)
+    }
+
+    /// It asked about every name of the package and `std`: 14 s for a small program.
+    #[test]
+    fn outgoing_calls_look_up_only_the_names_in_the_body() {
+        let span = |lo, hi| Span::new(shiba_span::FileId(0), lo, hi);
+        let entry = |at, def| IndexEntry {
+            span: at,
+            ty: None,
+            sig: None,
+            def: Some(def),
+            shorthand: false,
+        };
+        let (target, body) = (span(3, 7), span(0, 100));
+        let (called, local) = (span(200, 205), span(10, 11));
+        let mut index = vec![
+            entry(span(20, 25), called),
+            entry(span(30, 35), called),
+            entry(span(40, 41), local),
+        ];
+        index.extend((0..1000).map(|at| entry(span(1000 + at, 1001 + at), called)));
+        let mut asked = 0;
+        let groups = calls_from(&index, target, body, |def| {
+            asked += 1;
+            def == called
+        });
+        assert_eq!(groups, [(called, vec![span(20, 25), span(30, 35)])]);
+        assert_eq!(asked, 3);
     }
 
     /// Flag > initializationOptions > env > default.
