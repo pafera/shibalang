@@ -290,27 +290,60 @@ fn a_git_dependency_is_fetched_and_locked() {
     assert_eq!(crate::sync_lockfile(&app, &packages, false, None), Ok(true));
     let text = std::fs::read_to_string(app.join(crate::LOCKFILE)).expect("lockfile");
     assert!(text.contains(&format!("git+{url}#")), "{text}");
-    // The lock holds the commit, whatever the package's version is.
-    for version in ["1.2.0", "1.3.0"] {
-        std::fs::write(repo.join("shiba.toml"), LEFT.replace("0.1.0", version)).expect("manifest");
-        git(&repo, &["add", "."]);
-        let name = ["-c", "user.email=test@example.com", "-c", "user.name=Test"];
-        git(
-            &repo,
-            &[&name[..], &["commit", "--quiet", "-m", version]].concat(),
-        );
+}
+
+/// Two tags of one repository are two packages, and another tag is another one.
+#[test]
+fn a_git_tag_is_what_the_manifest_says() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let repo = dir.path().join("lib");
+    let manifest = |version: &str| format!("[package]\nname = \"lib\"\nversion = \"{version}\"\n");
+    let url = git_repo(
+        &repo,
+        &[
+            ("shiba.toml", &manifest("1.0.0")),
+            ("src/lib.shiba", LEFT_LIB),
+        ],
+    );
+    git(&repo, &["tag", "v1"]);
+    std::fs::write(repo.join("shiba.toml"), manifest("2.0.0")).expect("manifest");
+    let name = ["-c", "user.email=test@example.com", "-c", "user.name=Test"];
+    let commit = ["commit", "--quiet", "-a", "-m", "second"];
+    git(&repo, &[&name[..], &commit[..]].concat());
+    git(&repo, &["tag", "v2"]);
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(app.join("src")).expect("app src");
+    let versions = |deps: &[(&str, &str)]| {
+        let mut text =
+            String::from("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+        for (key, tag) in deps {
+            text.push_str(&format!(
+                "{key} = {{ git = \"{url}\", tag = \"{tag}\", package = \"lib\" }}\n"
+            ));
+        }
+        std::fs::write(app.join("shiba.toml"), text).expect("app manifest");
         let options = crate::ResolveOptions {
-            locked: if version == "1.2.0" {
-                crate::Locked::new()
-            } else {
-                crate::Locked::read(&app)
-            },
+            locked: crate::Locked::read(&app),
             offline: false,
         };
-        let packages = crate::resolve_with(&app, &mut sink, &options).expect("a graph");
-        let found = packages[0].manifest.package.version.to_string();
-        assert_eq!(found, "1.2.0");
+        let mut sink = ErrorSink::new();
+        let packages = crate::resolve_with(&app, &mut sink, &options);
+        let packages = packages.unwrap_or_else(|| panic!("{:?}", sink.diagnostics()));
         crate::sync_lockfile(&app, &packages, false, None).expect("a lock");
+        let app = packages.last().expect("the app");
+        let deps = app.deps.iter();
+        deps.map(|&dep| packages[dep].manifest.package.version.to_string())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            versions(&[("one", "v1"), ("two", "v2")]),
+            ["1.0.0", "2.0.0"]
+        );
+    }
+    for (tag, version) in [("v1", "1.0.0"), ("v2", "2.0.0"), ("v1", "1.0.0")] {
+        assert_eq!(versions(&[("one", tag)]), [version]);
     }
 }
 
@@ -969,14 +1002,21 @@ fn a_yanked_version_stays_for_those_who_pin_it() {
         index: format!("file://{}", index.display()),
     };
     let picked = |pinned: Option<&str>| {
+        let version = pinned.and_then(crate::Version::parse);
+        let release = crate::registry::fetch_index(&registry, "left", false).expect("an index");
+        let mut releases = release.versions.iter();
+        let release = releases.find(|one| Some(one.version.as_str()) == pinned);
+        let pins: Vec<_> = version
+            .zip(release.map(|one| one.checksum.as_str()))
+            .into_iter()
+            .collect();
         crate::registry::install(
             &registry,
             &crate::registry::Request {
                 name: "left",
                 req: &crate::VersionReq::parse("1").expect("req"),
                 others: &[],
-                pinned_version: pinned,
-                pinned_checksum: None,
+                pins: &pins,
                 offline: false,
             },
             &mut crate::registry::Cache::default(),
@@ -2863,6 +2903,16 @@ fn chosen_in(
     deps: &str,
     most: usize,
 ) -> Result<Vec<String>, String> {
+    chosen_after(versions, deps, most, &|_| ())
+}
+
+/// [`chosen_in`] once `change` was made to the registry.
+fn chosen_after(
+    versions: &[(&str, &str, &str)],
+    deps: &str,
+    most: usize,
+    change: &dyn Fn(&Path),
+) -> Result<Vec<String>, String> {
     let dir = tempfile::tempdir().expect("tempdir");
     let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
     let registry = crate::registry::find(None).expect("a registry");
@@ -2877,6 +2927,7 @@ fn chosen_in(
     for (name, version, rest) in versions {
         crate::registry::publish(&write(name, version, rest), &registry).expect("publish");
     }
+    change(&dir.path().join("registry"));
     let app = write("app", "0.1.0", deps);
     let resolved = |most: usize| {
         let mut sink = ErrorSink::new();
@@ -2940,6 +2991,121 @@ fn a_missing_dependency_that_is_off_says_why_it_is_asked_for() {
     let deps = "[dependencies]\nnone = { version = \"1\", optional = true }\n";
     let why = chosen(&[("low", "1.0.0", "")], deps).expect_err("not there");
     assert!(why.contains("is needed even when it is off"), "{why}");
+}
+
+/// Each version that the lock names is checked, also one beside another of its major.
+#[test]
+fn every_locked_version_has_its_checksum() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    for version in ["1.1.0", "1.2.0"] {
+        publish(&index, "left", version);
+    }
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let registry = crate::registry::find(None).expect("a registry");
+    let releases = crate::registry::fetch_index(&registry, "left", false).expect("an index");
+    for wrong in ["1.1.0", "1.2.0"] {
+        let packages = (releases.versions.iter())
+            .map(|release| crate::LockedPackage {
+                name: String::from("left"),
+                version: release.version.clone(),
+                source: format!("registry+{}", registry.index),
+                checksum: if release.version == wrong {
+                    String::from("sha256:00")
+                } else {
+                    release.checksum.clone()
+                },
+                dependencies: Vec::new(),
+            })
+            .collect();
+        let locked = crate::Locked::of(&crate::Lockfile { packages });
+        for version in ["1.1.0", "1.2.0"] {
+            let app = app_wanting(&format!("={version}"));
+            let mut sink = ErrorSink::new();
+            let options = crate::ResolveOptions {
+                locked: locked.clone(),
+                offline: false,
+            };
+            let found = crate::resolve_with(app.path(), &mut sink, &options);
+            assert_eq!(
+                found.is_none(),
+                version == wrong,
+                "{:?}",
+                sink.diagnostics()
+            );
+            if version == wrong {
+                assert_eq!(codes(&sink), ["E1002"]);
+                let message = &sink.diagnostics()[0].message;
+                assert!(message.contains("pins sha256:00"), "{message}");
+            }
+        }
+    }
+}
+
+/// A lock is written from the manifest, so the registry must agree with it.
+#[test]
+fn a_registry_may_not_give_a_package_another_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    publish(&index, "left", "1.0.0");
+    let _env = env_for(&dir.path().join("home"), Some(&index));
+    let list = index.join("index/left.json");
+    let text = std::fs::read_to_string(&list).expect("the index");
+    std::fs::write(&list, text.replace("1.0.0", "1.1.0")).expect("the index");
+    let tar = |version: &str| index.join(format!("packages/left/left-{version}.tar"));
+    std::fs::rename(tar("1.0.0"), tar("1.1.0")).expect("the tarball");
+    let mut sink = ErrorSink::new();
+    assert!(resolve(app_wanting("1").path(), &mut sink).is_none());
+    assert_eq!(codes(&sink), ["E1002"], "{:?}", sink.diagnostics());
+    let message = &sink.diagnostics()[0].message;
+    assert!(
+        message.contains("`left 1.1.0`") && message.contains("`left 1.0.0`"),
+        "{message}"
+    );
+}
+
+/// What a version that is not in the graph asks for changes no locked version.
+#[test]
+fn a_locked_version_stays_when_only_a_version_that_is_gone_is_against_it() {
+    let versions = [
+        ("cc", "1.1.0", ""),
+        ("cc", "1.2.0", ""),
+        ("x", "1.1.0", "[dependencies]\ncc = \"1\"\n"),
+        ("x", "1.2.0", "[dependencies]\ncc = \"<1.2\"\n"),
+        ("y", "1.0.0", "[dependencies]\nx = \"<1.2\"\n"),
+    ];
+    let wanted = ["app 0.1.0", "cc 1.2.0", "x 1.1.0", "y 1.0.0"];
+    let deps = "[dependencies]\ncc = \"1\"\nx = \"1\"\ny = \"1\"\n";
+    assert_eq!(chosen(&versions, deps).expect("a graph"), wanted);
+}
+
+/// An older version that is broken is not passed over: the error names it.
+#[test]
+fn an_older_version_that_is_broken_is_named() {
+    let old = "[dependencies]\nnone = { path = \"../none\" }\n";
+    let versions = [
+        ("p1", "1.0.0", ""),
+        ("p1", "1.1.0", ""),
+        ("p1", "1.2.0", "[dependencies]\np2 = \"=1.0.0\"\n"),
+        ("p2", "1.0.0", ""),
+        ("p2", "1.1.0", ""),
+    ];
+    let deps = "[dependencies]\np1 = \"1\"\np2 = \"1.1\"\n";
+    let wanted = ["app 0.1.0", "p1 1.1.0", "p2 1.1.0"];
+    assert_eq!(chosen(&versions, deps).expect("a graph"), wanted);
+    let broken = |registry: &Path| {
+        let tar = registry.join("packages/p1/p1-1.1.0.tar");
+        std::fs::write(tar, "no tarball").expect("write");
+    };
+    let said = chosen_after(&versions, deps, 10_000, &broken).expect_err("no graph");
+    assert!(said.contains("`p1`: `p1 1.1.0` is sha256:"), "{said}");
+    assert!(said.contains("satisfies all of"), "{said}");
+    // One that is never tried does not matter.
+    let broken = |registry: &Path| {
+        std::fs::write(registry.join("packages/p1/p1-1.0.0.tar"), old).expect("write");
+    };
+    let found = chosen_after(&versions, deps, 10_000, &broken);
+    assert_eq!(found.expect("a graph"), wanted);
 }
 
 /// A search that goes on and on ends with an error, not with a graph that is not finished.

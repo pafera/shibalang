@@ -1,6 +1,6 @@
 //! Walking a manifest's dependencies: a directory, a repository or a registry.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -60,11 +60,10 @@ pub struct Pinned {
     pub checksum: Option<String>,
 }
 
-/// What a lockfile pins, by package name and major version, so that two majors
-/// of one package can both be held.
+/// What a lockfile pins: each package's name, version and place.
 #[derive(Debug, Clone, Default)]
 pub struct Locked {
-    entries: HashMap<(String, u64), Pinned>,
+    entries: Vec<(String, Version, Pinned)>,
 }
 
 impl Locked {
@@ -88,7 +87,7 @@ impl Locked {
     /// The pins of `lockfile`.
     #[must_use]
     pub fn of(lockfile: &crate::Lockfile) -> Locked {
-        let mut entries = HashMap::new();
+        let mut entries = Vec::new();
         for package in &lockfile.packages {
             let Some(version) = Version::parse(&package.version) else {
                 continue;
@@ -105,38 +104,38 @@ impl Locked {
             if package.source.starts_with("registry+") {
                 pinned.checksum = Some(package.checksum.clone());
             }
-            entries.insert((package.name.clone(), version.major), pinned);
+            entries.push((package.name.clone(), version, pinned));
         }
         Locked { entries }
     }
 
-    /// The versions the lock pins for `name`, highest first.
-    fn versions(&self, name: &str) -> Vec<(Version, &Pinned)> {
-        let mut found: Vec<(Version, &Pinned)> = (self.entries.iter())
-            .filter(|((held, _), pinned)| held == name && pinned.checksum.is_some())
-            .filter_map(|(_, pinned)| Some((Version::parse(pinned.version.as_ref()?)?, pinned)))
+    /// The registry versions the lock names for `name`, highest first, with
+    /// their checksums.
+    fn versions(&self, name: &str) -> Vec<(Version, &str)> {
+        let mut found: Vec<(Version, &str)> = (self.entries.iter())
+            .filter(|(held, ..)| held == name)
+            .filter_map(|(_, version, pinned)| Some((version.clone(), pinned.checksum.as_deref()?)))
             .collect();
         found.sort_by(|left, right| right.0.cmp(&left.0));
         found
     }
 
-    /// The commit the lock pins for `name`.
+    /// The commit the lock pins for `name`, of a version `0.x`.
     fn commit(&self, name: &str) -> Option<&str> {
-        let mut entries = self.entries.iter().filter(|((held, _), _)| held == name);
-        entries.find_map(|(_, pinned)| pinned.commit.as_deref())
+        let mut entries = self.entries.iter().rev();
+        let entry = entries.find(|(held, version, _)| held == name && version.major == 0);
+        entry.and_then(|(.., pinned)| pinned.commit.as_deref())
     }
 
     /// The same pins without `name`, which `shibac update <name>` re-resolves.
     #[must_use]
     pub fn without(&self, name: Option<&str>) -> Locked {
-        let entries = self
-            .entries
-            .iter()
-            // `None` drops every pin; `Some(name)` only that package's.
-            .filter(|((held, _), _)| name.is_some_and(|name| held != name))
-            .map(|(key, pinned)| (key.clone(), pinned.clone()))
-            .collect();
-        Locked { entries }
+        // `None` drops every pin; `Some(name)` only that package's.
+        let stays = |held: &String| name.is_some_and(|name| held != name);
+        let entries = self.entries.iter().filter(|(held, ..)| stays(held));
+        Locked {
+            entries: entries.cloned().collect(),
+        }
     }
 }
 
@@ -215,7 +214,7 @@ pub(crate) fn resolve_within(
         Err((why, wanted)) => (Some(why), wanted),
     };
     let known = sink.diagnostics().len();
-    let stopped = world.stopped.clone();
+    let unusable = world.unusable.take();
     let mut resolver = Resolver {
         sink,
         sources,
@@ -238,12 +237,13 @@ pub(crate) fn resolve_within(
         undefined_features(&packages, sink);
     }
     let shown = root.display();
-    match (why, stopped) {
-        // Not reached by the walk that the errors are from.
-        (Some(_), Some(why)) if !has_errors(sink) => sink.emit(Diagnostic::error(
+    match (why, unusable) {
+        // No error names it yet.
+        (Some(why @ (Unsolved::Unusable | Unsolved::UnusableOlder)), Some(text))
+            if why == Unsolved::UnusableOlder || !has_errors(sink) => sink.emit(Diagnostic::error(
             codes::E1002,
             Span::dummy(),
-            format!("a dependency of `{shown}` could not be installed: {why}"),
+            format!("a dependency of `{shown}` cannot be used: {text}"),
         )),
         (Some(Unsolved::Steps), _) => sink.emit(Diagnostic::error(
             codes::E1007,
@@ -410,6 +410,9 @@ type Turned = FxHashMap<PathBuf, BTreeSet<String>>;
 /// The directory and version of each `path` package, by name and major.
 type Local = FxHashMap<(String, u64), (PathBuf, Version)>;
 
+/// What [`git::fetch`] is asked for: URL, revision and its kind, commit, `local`.
+type Asked = (String, String, u8, Option<String>, bool);
+
 /// The packages on this machine and in the registries, each read once.
 struct World<'a> {
     options: &'a ResolveOptions,
@@ -418,12 +421,11 @@ struct World<'a> {
     has_new_local: bool,
     cache: registry::Cache,
     registries: FxHashMap<String, registry::Registry>,
-    /// Why a package that is needed cannot be had.
-    stopped: Option<String>,
-    manifests: FxHashMap<Place, Option<(PathBuf, Rc<Manifest>)>>,
-    versions: FxHashMap<Key, Rc<[Version]>>,
-    /// By URL, revision, kind of revision and [`git::fetch`]'s `local`.
-    checkouts: FxHashMap<(String, String, u8, bool), Result<git::Checkout, String>>,
+    /// Why the last package that could not be used could not.
+    unusable: Option<String>,
+    manifests: FxHashMap<Place, Result<(PathBuf, Rc<Manifest>), String>>,
+    versions: FxHashMap<Key, Result<Rc<[Version]>, String>>,
+    checkouts: FxHashMap<Asked, Result<git::Checkout, String>>,
 }
 
 impl<'a> World<'a> {
@@ -434,7 +436,7 @@ impl<'a> World<'a> {
             has_new_local: false,
             cache: registry::Cache::default(),
             registries: FxHashMap::default(),
-            stopped: None,
+            unusable: None,
             manifests: FxHashMap::default(),
             versions: FxHashMap::default(),
             checkouts: FxHashMap::default(),
@@ -443,7 +445,7 @@ impl<'a> World<'a> {
 
     /// The directory of a package that was read.
     fn root(&self, place: &Place) -> Option<PathBuf> {
-        let (root, _) = self.manifests.get(place)?.as_ref()?;
+        let (root, _) = self.manifests.get(place)?.as_ref().ok()?;
         Some(root.clone())
     }
 
@@ -470,7 +472,8 @@ impl<'a> World<'a> {
             (None, None, None) => (git::Selector::Head, "", 3),
         };
         let locked = self.options.locked.commit(dependency.package_name());
-        let key = (url.clone(), name.to_string(), kind, local);
+        let commit = locked.map(ToString::to_string);
+        let key = (url.clone(), name.to_string(), kind, commit, local);
         (self.checkouts.entry(key))
             .or_insert_with(|| git::fetch(url, selector, locked, local, self.options.offline))
             .clone()
@@ -507,46 +510,72 @@ impl<'a> World<'a> {
             version: version.clone(),
             given: 3,
         };
-        let pins = self.options.locked.versions(&key.1);
-        let pinned = pins.into_iter().find(|(pinned, _)| pinned == version);
-        let pinned = pinned.map(|(_, pinned)| pinned);
         let request = registry::Request {
             name: &key.1,
             req: &VersionReq {
                 comparators: vec![exact],
             },
             others: &[],
-            pinned_version: pinned.and_then(|pinned| pinned.version.as_deref()),
-            pinned_checksum: pinned.and_then(|pinned| pinned.checksum.as_deref()),
+            pins: &self.options.locked.versions(&key.1),
             offline: self.options.offline,
         };
         registry::install(registry, &request, &mut self.cache)
     }
+
+    /// Read the manifest of the package at `place`, or why not.
+    fn read(&mut self, place: &Place) -> Result<(PathBuf, Rc<Manifest>), String> {
+        let (root, version) = match place {
+            Place::Path(root) | Place::Git(root) => (root.clone(), None),
+            Place::Release(key, version) => {
+                let installed = self.release(key, version);
+                let installed =
+                    installed.map_err(|refused| format!("`{}`: {}", key.1, refused.why))?;
+                (normalize(&installed.root), Some(version))
+            }
+        };
+        let path = root.join(MANIFEST);
+        let text = crate::lockfile::read_regular(&path)
+            .map_err(|why| format!("cannot read `{}`: {why}", path.display()))?;
+        let (manifest, mut sink) = Manifest::parse(&text, FileId(0));
+        let has_errors = sink.has_errors();
+        let wrong = || match sink.take().into_iter().next() {
+            Some(first) => format!("`{}`: {}", path.display(), first.message),
+            None => format!("`{}` is not a manifest", path.display()),
+        };
+        let manifest = manifest.filter(|_| !has_errors).ok_or_else(wrong)?;
+        if let Some(why) = version.and_then(|version| other_version(&manifest, version)) {
+            return Err(why);
+        }
+        Ok((root, Rc::new(manifest)))
+    }
+
+    /// The value of `found`, or `None` and why.
+    fn usable<T>(&mut self, found: Result<T, String>) -> Option<T> {
+        found.map_err(|why| self.unusable = Some(why)).ok()
+    }
+}
+
+/// What is wrong when the registry has `manifest` under `version`: the lock is
+/// written from the manifest, and would not hold the version that was checked.
+fn other_version(manifest: &Manifest, version: &Version) -> Option<String> {
+    let package = &manifest.package;
+    (package.version != *version).then(|| {
+        format!(
+            "the registry has `{0} {version}`, whose own `{MANIFEST}` says that it is `{0} {1}`",
+            package.name, package.version
+        )
+    })
 }
 
 impl solve::Packages for World<'_> {
     fn manifest(&mut self, place: &Place) -> Option<Rc<Manifest>> {
-        if let Some(known) = self.manifests.get(place) {
-            return known.as_ref().map(|(_, manifest)| manifest.clone());
-        }
-        let root = match place {
-            Place::Path(root) | Place::Git(root) => Some(root.clone()),
-            Place::Release(key, version) => match self.release(key, version) {
-                Ok(installed) => Some(normalize(&installed.root)),
-                Err(refused) => {
-                    self.stopped = Some(format!("`{}`: {}", key.1, refused.why));
-                    None
-                }
-            },
-        };
-        let found = root.and_then(|root| {
-            let text = crate::lockfile::read_regular(&root.join(MANIFEST)).ok()?;
-            let (manifest, sink) = Manifest::parse(&text, FileId(0));
-            let manifest = manifest.filter(|_| !sink.has_errors())?;
-            Some((root, Rc::new(manifest)))
+        let known = self.manifests.get(place).cloned();
+        let found = known.unwrap_or_else(|| {
+            let found = self.read(place);
+            self.manifests.insert(place.clone(), found.clone());
+            found
         });
-        self.manifests.insert(place.clone(), found.clone());
-        found.map(|(_, manifest)| manifest)
+        self.usable(found).map(|(_, manifest)| manifest)
     }
 
     fn target(&mut self, from: &Place, dependency: &crate::Dependency) -> Option<Target> {
@@ -554,7 +583,11 @@ impl solve::Packages for World<'_> {
         match &dependency.spec {
             DepSpec::Path { path, .. } => {
                 let Place::Path(root) = from else {
-                    return None;
+                    let why = format!(
+                        "`{}` is a `path` dependency of a package that is not a path package",
+                        dependency.name
+                    );
+                    return self.usable(Err(why));
                 };
                 let place = Place::Path(normalize(&root.join(path)));
                 if let Some(manifest) = self.manifest(&place) {
@@ -569,13 +602,12 @@ impl solve::Packages for World<'_> {
                 }
                 Some(Target::Place(place))
             }
-            DepSpec::Git { .. } => match self.checkout(dependency, local) {
-                Ok(checkout) => Some(Target::Place(Place::Git(normalize(&checkout.root)))),
-                Err(why) => {
-                    self.stopped = Some(format!("`{}`: {why}", dependency.name));
-                    None
-                }
-            },
+            DepSpec::Git { .. } => {
+                let found = self.checkout(dependency, local);
+                let found = found.map_err(|why| format!("`{}`: {why}", dependency.name));
+                let root = normalize(&self.usable(found)?.root);
+                Some(Target::Place(Place::Git(root)))
+            }
             DepSpec::Registry {
                 version, registry, ..
             } => {
@@ -583,7 +615,8 @@ impl solve::Packages for World<'_> {
                 if let Some(near) = self.stand_in(root.as_deref(), dependency) {
                     return Some(Target::Place(Place::Path(near.clone())));
                 }
-                let found = registry::find(registry.as_deref()).ok()?;
+                let found = registry::find(registry.as_deref());
+                let found = self.usable(found)?;
                 let key = (found.index.clone(), dependency.package_name().to_string());
                 self.registries.entry(key.0.clone()).or_insert(found);
                 Some(Target::Registry(key, version.clone()))
@@ -591,27 +624,28 @@ impl solve::Packages for World<'_> {
         }
     }
 
-    fn versions(&mut self, key: &Key) -> Rc<[Version]> {
-        if let Some(known) = self.versions.get(key) {
-            return known.clone();
+    fn versions(&mut self, key: &Key) -> Option<Rc<[Version]>> {
+        if let Some(known) = self.versions.get(key).cloned() {
+            return self.usable(known);
         }
         let pins = self.pins(key);
         let offline = self.options.offline;
-        let mut found: Vec<Version> = Vec::new();
-        if let Some(registry) = self.registries.get(&key.0) {
-            match registry::index_of(registry, &key.1, offline, &mut self.cache) {
-                Ok(index) => found.extend(index.versions.iter().filter_map(|release| {
+        let registry = self.registries.get(&key.0)?;
+        let index = registry::index_of(registry, &key.1, offline, &mut self.cache);
+        let found = index.map(|index| {
+            let mut found: Vec<Version> = (index.versions.iter())
+                .filter_map(|release| {
                     let version = Version::parse(&release.version)?;
                     // A lockfile keeps working after a version it pins is yanked.
                     (!release.yanked || pins.contains(&version)).then_some(version)
-                })),
-                Err(refused) => self.stopped = Some(format!("`{}`: {}", key.1, refused.why)),
-            }
-        }
-        found.sort_by(|left, right| right.cmp(left));
-        let found: Rc<[Version]> = found.into();
+                })
+                .collect();
+            found.sort_by(|left, right| right.cmp(left));
+            found.into()
+        });
+        let found = found.map_err(|refused| format!("`{}`: {}", key.1, refused.why));
         self.versions.insert(key.clone(), found.clone());
-        found
+        self.usable(found)
     }
 
     fn pins(&self, key: &Key) -> Vec<Version> {
@@ -619,8 +653,8 @@ impl solve::Packages for World<'_> {
         pins.map(|(version, _)| version).collect()
     }
 
-    fn is_stopped(&self) -> bool {
-        self.stopped.is_some() || self.has_new_local
+    fn has_moved(&self) -> bool {
+        self.has_new_local
     }
 }
 
@@ -693,6 +727,14 @@ impl Resolver<'_, '_> {
         manifest
             .bins
             .retain(|bin| !(bin.inferred && bin.path == Path::new("src/main.shiba")));
+        if let Source::Registry { version, .. } = &source {
+            let version = Version::parse(version);
+            if let Some(why) = version.and_then(|version| other_version(&manifest, &version)) {
+                let at = Span::new(id, 0, 0);
+                self.sink.emit(Diagnostic::error(codes::E1002, at, why));
+                return None;
+            }
+        }
         let major = manifest.package.version.major;
         match self.names.get(&(name.clone(), major)) {
             Some(first) if *first != root => {
@@ -915,12 +957,12 @@ impl Resolver<'_, '_> {
                     self.world.release(&key, picked)
                 } else {
                     let options = self.world.options;
+                    let pins = options.locked.versions(dependency.package_name());
                     let request = registry::Request {
                         name: dependency.package_name(),
                         req: version,
                         others: self.wanted.get(&key).map_or(&[], Vec::as_slice),
-                        pinned_version: None,
-                        pinned_checksum: None,
+                        pins: &pins,
                         offline: options.offline,
                     };
                     registry::install(&found, &request, &mut self.world.cache)
