@@ -576,7 +576,10 @@ impl Parser<'_> {
             // `x as (usize) << 3` is unambiguous — the
             // parentheses close the type — so rustc accepts it.
             let parenthesised = self.at_punct(Punct::LParen);
-            let Some(ty) = self.parse_type() else { break };
+            self.cast = true;
+            let ty = self.parse_type();
+            self.cast = false;
+            let Some(ty) = ty else { break };
             // rustc reads the `<<` of `x as usize << 3` as the start of
             // `usize`'s generic arguments and refuses. shibac has no generic
             // arguments on a cast type here, so it would silently shift.
@@ -693,8 +696,7 @@ impl Parser<'_> {
                     continue;
                 }
                 let mut turbofish = None;
-                if self.at_punct(Punct::ColonColon) && self.peek_n(1) == TokenKind::Punct(Punct::Lt)
-                {
+                if self.at_turbofish() {
                     self.bump();
                     turbofish = Some(self.parse_type_args());
                 }
@@ -2226,8 +2228,7 @@ impl Parser<'_> {
                 path.segments.insert(0, Ident::new("self", token.span));
                 path.span = self.span_from(lo);
                 let mut turbofish = None;
-                if self.at_punct(Punct::ColonColon) && self.peek_n(1) == TokenKind::Punct(Punct::Lt)
-                {
+                if self.at_turbofish() {
                     self.bump();
                     turbofish = Some(self.parse_type_args());
                 }
@@ -2255,8 +2256,7 @@ impl Parser<'_> {
                 }
                 let mut path = path;
                 let mut turbofish = None;
-                if self.at_punct(Punct::ColonColon) && self.peek_n(1) == TokenKind::Punct(Punct::Lt)
-                {
+                if self.at_turbofish() {
                     self.bump();
                     let fish_lo = self.lo();
                     let mut args = self.parse_type_args();
@@ -2272,9 +2272,7 @@ impl Parser<'_> {
                             kind: TypeKind::Qualifier(args),
                         };
                         args = vec![qualifier];
-                        if self.at_punct(Punct::ColonColon)
-                            && self.peek_n(1) == TokenKind::Punct(Punct::Lt)
-                        {
+                        if self.at_turbofish() {
                             self.bump();
                             args.extend(self.parse_type_args());
                         }
@@ -3059,7 +3057,7 @@ impl Parser<'_> {
             span: at,
             kind: first,
         }];
-        if self.at_punct(Punct::ColonColon) && self.peek_n(1) == TokenKind::Punct(Punct::Lt) {
+        if self.at_turbofish() {
             self.bump();
             args.extend(self.parse_type_args());
         }
