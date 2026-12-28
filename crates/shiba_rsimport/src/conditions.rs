@@ -16,7 +16,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::{is_idle_attribute, is_known, range, whole_line};
-use crate::{features, Finding, Kind};
+use crate::{features, names, tree, Finding, Kind};
 
 /// More conditions on one item would write it more than four times.
 const MOST: usize = 2;
@@ -41,12 +41,17 @@ pub fn run(
         if !texts.iter().any(|(_, text)| text.text.contains("cfg_attr")) {
             continue;
         }
+        let place = |file: &Path| {
+            let root = source.join(&package.dir);
+            Place::of(file.strip_prefix(root).unwrap_or(file))
+        };
         let mut types = Types::default();
-        for parsed in texts
-            .iter()
-            .filter_map(|(_, text)| syn::parse_file(&text.text).ok())
-        {
-            types.visit_file(&parsed);
+        for (file, text) in &texts {
+            if let Ok(parsed) = syn::parse_file(&text.text) {
+                types.at = place(file);
+                types.list(&parsed.items);
+                types.visit_file(&parsed);
+            }
         }
         let has_serde = package.deps.iter().any(|dep| dep.package == "serde");
         if has_serde {
@@ -66,6 +71,7 @@ pub fn run(
                 };
                 let mut found = Found {
                     text: &text.text,
+                    at: place(&file),
                     types: (pass == 0).then_some(&types),
                     always: 0,
                     places: Vec::new(),
@@ -87,24 +93,88 @@ pub fn run(
         let mut find = |text| findings.push(Finding::new(Kind::Manifest, &manifest, 0, text));
         if always > 0 {
             find(format!(
-                "the `serde` derives of {always} types are always there, not only with the \
-                 feature that gives them: they need no crate here"
+                "the `serde` derives of {} are always there, not only with the feature that gives \
+                 them: they need no crate here",
+                counted(always, "type")
             ));
         }
         if copied > 0 {
             find(format!(
-                "{copied} items with a `cfg_attr` are written once for each case of its \
-                 condition, under a `#[cfg(..)]`: change them together"
+                "{} with a `cfg_attr`: there is a copy for each case of the condition, under a \
+                 `#[cfg(..)]`; change them together",
+                counted(copied, "item")
             ));
         }
     }
 }
 
+fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A module: the root of its crate, as far as the file tells it, and its path there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    root: PathBuf,
+    path: Vec<String>,
+    /// Whether it is the body of a function.
+    is_block: bool,
+}
+
+impl Place {
+    /// The module in `file`, which is relative to its package.
+    fn of(file: &Path) -> Place {
+        let stem = file.with_extension("");
+        let parts: Vec<String> = (stem.iter())
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        match parts.as_slice() {
+            [src, rest @ ..] if src == "src" && rest.first().is_some_and(|it| it != "bin") => {
+                let end = match rest {
+                    [only] if only == "lib" || only == "main" => 0,
+                    [before @ .., last] if last == "mod" => before.len(),
+                    _ => rest.len(),
+                };
+                Place {
+                    root: PathBuf::from("src"),
+                    path: rest[..end].to_vec(),
+                    is_block: false,
+                }
+            }
+            _ => Place {
+                root: file.to_path_buf(),
+                ..Place::default()
+            },
+        }
+    }
+
+    /// The module that `path` of a `use` here leads to; `None` in another crate.
+    fn to(&self, path: &[String]) -> Option<Place> {
+        let mut place = self.clone();
+        let mut rest = path;
+        match path.first()?.as_str() {
+            "crate" => place.path.clear(),
+            "self" => {}
+            "super" => {
+                while let ["super", ..] = rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    place.path.pop()?;
+                    rest = &rest[1..];
+                }
+                place.path.extend_from_slice(rest);
+                return Some(place);
+            }
+            _ => return None,
+        }
+        place.path.extend_from_slice(&rest[1..]);
+        Some(place)
+    }
+}
+
 /// An item, and what each copy of it changes in its text.
-type Place = (Range<usize>, Vec<Spans>);
+type Copies = (Range<usize>, Vec<Spans>);
 
 /// `old` with each place replaced by its copies.
-fn written(old: &Expanded, places: &[Place]) -> Expanded {
+fn written(old: &Expanded, places: &[Copies]) -> Expanded {
     let breaks = |text: &str| text.matches('\n').count();
     let mut text = String::new();
     let mut lines = vec![old.lines[0]];
@@ -224,45 +294,154 @@ fn serdes(path: &syn::Path) -> Option<String> {
 struct Type {
     /// The traits of `serde` it derives, with or without a condition.
     traits: BTreeSet<String>,
-    /// The types of the project in it that need them too.
+    /// The names of those that it derives without a path.
+    bare: BTreeSet<String>,
+    /// The names of the types in it, which need them too.
     needs: BTreeSet<String>,
+    /// Whether an option asks for its `Default`, which it may not have always.
+    lacks_default: bool,
     /// Whether they may be there always.
     is_simple: bool,
 }
 
-/// The types of a package by name.
+/// What the `use` items of a module bring in.
+#[derive(Default)]
+struct Uses {
+    /// The path of each name.
+    names: BTreeMap<String, BTreeSet<Vec<String>>>,
+    /// Whether there is all of a module of another crate.
+    is_open: bool,
+}
+
+type Key = (Place, String);
+
+/// The types of a package.
 #[derive(Default)]
 struct Types {
-    all: BTreeMap<String, Vec<Type>>,
+    /// The module at hand.
+    at: Place,
+    all: BTreeMap<Key, Vec<Type>>,
+    uses: BTreeMap<Place, Uses>,
+    /// Names of `std` or the prelude that something else has somewhere.
+    taken: BTreeSet<String>,
+    /// Whether a module is in a file that its name does not tell.
+    has_paths: bool,
+    /// Those with a `Default` by hand, without a condition.
+    defaults: BTreeSet<Key>,
     /// Those with such an impl by hand.
     by_hand: BTreeSet<String>,
 }
 
 impl Types {
+    /// Read the names that `items`, the list of the module at hand, brings in.
+    fn list(&mut self, items: &[syn::Item]) {
+        for item in items {
+            match item {
+                syn::Item::Use(item) => {
+                    let mut leaves = Vec::new();
+                    names::flatten(&item.tree, &mut Vec::new(), &mut leaves);
+                    let uses = self.uses.entry(self.at.clone()).or_default();
+                    for leaf in leaves {
+                        let is_std = (leaf.path.first())
+                            .is_some_and(|head| matches!(head.as_str(), "std" | "core" | "alloc"));
+                        if leaf.glob {
+                            let head = leaf.path.first().map_or("", String::as_str);
+                            uses.is_open |=
+                                !is_std && !matches!(head, "crate" | "self" | "super" | "serde");
+                            continue;
+                        }
+                        let Some(last) = leaf.path.last().cloned() else {
+                            continue;
+                        };
+                        let name = leaf.alias.unwrap_or_else(|| last.clone());
+                        if !is_std || last != name {
+                            self.taken.insert(name.clone());
+                        }
+                        uses.names.entry(name).or_default().insert(leaf.path);
+                    }
+                }
+                syn::Item::Struct(item) => _ = self.taken.insert(item.ident.to_string()),
+                syn::Item::Enum(item) => _ = self.taken.insert(item.ident.to_string()),
+                syn::Item::Union(item) => _ = self.taken.insert(item.ident.to_string()),
+                syn::Item::Type(item) => _ = self.taken.insert(item.ident.to_string()),
+                syn::Item::Mod(item) => {
+                    self.has_paths |= tree::path_attribute(&item.attrs).is_some()
+                        || tree::conditional_path(&item.attrs);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The type of the project that `name` is in `place`. `None` if that is not sure.
+    fn find(&self, place: &Place, name: &str) -> Option<Key> {
+        let paths = |place: &Place| self.uses.get(place).and_then(|uses| uses.names.get(name));
+        let own = (place.clone(), name.to_string());
+        let Some(all) = paths(place) else {
+            return Some(own);
+        };
+        let path = all.first().filter(|_| all.len() == 1 && !self.has_paths)?;
+        let (last, before) = path.split_last()?;
+        let to = place.to(before).filter(|_| last == name)?;
+        // It may only pass there.
+        (!self.all.contains_key(&own) && paths(&to).is_none()).then(|| (to, name.to_string()))
+    }
+
+    /// Whether `name` is that of `std` in `place`.
+    fn is_std(&self, place: &Place, name: &str) -> bool {
+        let uses = self.uses.get(place);
+        let is_open = uses.is_some_and(|uses| uses.is_open);
+        let is_used = uses.is_some_and(|uses| uses.names.contains_key(name));
+        !self.taken.contains(name)
+            && if name.ends_with("Map") {
+                is_used
+            } else {
+                !is_open
+            }
+    }
+
+    /// Whether what `one`, a type in `place`, has by itself may be there always.
+    fn is_always(&self, (place, name): &Key, one: &Type) -> bool {
+        let is_serde = |name: &String| {
+            let uses = self.uses.get(place).and_then(|uses| uses.names.get(name));
+            uses.is_some_and(|all| all.iter().all(|path| *path == ["serde", name.as_str()]))
+        };
+        one.is_simple
+            && one.bare.iter().all(is_serde)
+            && (one.needs.iter()).all(|name| !is_std(name) || self.is_std(place, name))
+            && (!one.lacks_default || self.defaults.contains(&(place.clone(), name.clone())))
+    }
+
     /// Leave the types whose parts have the traits always, too.
     fn settle(&mut self) {
-        for name in &self.by_hand {
-            self.all.remove(name);
+        let gone: Vec<Key> = (self.all.iter())
+            .filter(|(key, all)| {
+                self.by_hand.contains(&key.1) || !all.iter().all(|one| self.is_always(key, one))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in gone {
+            self.all.remove(&key);
         }
         loop {
-            let has = |name: &String, traits: &BTreeSet<String>| {
-                self.all.get(name).is_some_and(|all| {
-                    (all.iter()).all(|one| one.is_simple && one.traits.is_superset(traits))
-                })
+            let has = |place: &Place, name: &String, traits: &BTreeSet<String>| {
+                let all = self.find(place, name).and_then(|key| self.all.get(&key));
+                all.is_some_and(|all| all.iter().all(|one| one.traits.is_superset(traits)))
             };
-            let gone: Vec<String> = (self.all.iter())
-                .filter(|(_, all)| {
+            let gone: Vec<Key> = (self.all.iter())
+                .filter(|((place, _), all)| {
                     !all.iter().all(|one| {
-                        one.is_simple && one.needs.iter().all(|need| has(need, &one.traits))
+                        let mut own = one.needs.iter().filter(|name| !is_std(name));
+                        own.all(|name| has(place, name, &one.traits))
                     })
                 })
-                .map(|(name, _)| name.clone())
+                .map(|(key, _)| key.clone())
                 .collect();
             if gone.is_empty() {
                 return;
             }
-            for name in gone {
-                self.all.remove(&name);
+            for key in gone {
+                self.all.remove(&key);
             }
         }
     }
@@ -276,15 +455,21 @@ impl Types {
         parts: &[&syn::Fields],
     ) {
         let mut plain = BTreeSet::new();
+        let mut derives_default = false;
         for attribute in all.iter().filter(|one| one.path().is_ident("derive")) {
             let paths =
                 attribute.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated);
-            plain.extend(paths.into_iter().flatten().filter_map(|path| serdes(&path)));
+            for path in paths.into_iter().flatten() {
+                derives_default |= path.is_ident("Default");
+                plain.extend(serdes(&path));
+            }
         }
         let (whens, traits) = conditional(all);
         let mut one = Type {
-            is_simple,
+            is_simple: is_simple && !self.at.is_block,
             needs: BTreeSet::new(),
+            bare: bare(all),
+            lacks_default: false,
             traits,
         };
         if whens.is_empty() {
@@ -296,6 +481,8 @@ impl Types {
             one.is_simple &= parts.iter().all(|fields| one_shape(fields));
             let newtype = matches!(parts, [syn::Fields::Unnamed(_)]);
             one.is_simple &= options(own).is_some_and(|all| {
+                one.lacks_default = !derives_default
+                    && (all.iter()).any(|option| option.path().is_ident("default"));
                 (all.iter()).all(|one| {
                     is_plain_option(one) || newtype && one.path().is_ident("transparent")
                 })
@@ -313,7 +500,8 @@ impl Types {
                 };
             }
         }
-        self.all.entry(name.to_string()).or_default().push(one);
+        let key = (self.at.clone(), name.to_string());
+        self.all.entry(key).or_default().push(one);
     }
 }
 
@@ -332,6 +520,20 @@ fn conditional(attributes: &[syn::Attribute]) -> (BTreeSet<(String, bool)>, BTre
         }
     }
     (whens, traits)
+}
+
+/// The names in the derives under a condition that are not paths.
+fn bare(attributes: &[syn::Attribute]) -> BTreeSet<String> {
+    let found = attributes.iter().filter_map(condition);
+    let lists = found.flat_map(|one| one.metas).filter_map(|meta| {
+        let list = meta.require_list().ok()?;
+        let paths = list.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated);
+        paths.ok().filter(|_| list.path.is_ident("derive"))
+    });
+    let names = lists
+        .flatten()
+        .filter_map(|path| path.get_ident().map(ToString::to_string));
+    names.collect()
 }
 
 /// Whether `std::json` derives for such fields without any condition of its own.
@@ -407,7 +609,7 @@ fn is_std(name: &str) -> bool {
     ALL.contains(&name)
 }
 
-/// Whether `ty` is of such types and the project's own, which go to `needs`.
+/// Whether `ty` is of such types and the project's own; the names of all go to `needs`.
 fn simple(ty: &syn::Type, needs: &mut BTreeSet<String>) -> bool {
     let syn::Type::Path(syn::TypePath {
         qself: None, path, ..
@@ -419,11 +621,8 @@ fn simple(ty: &syn::Type, needs: &mut BTreeSet<String>) -> bool {
         return false;
     };
     let name = last.ident.to_string();
+    needs.insert(name.clone());
     let types: Vec<&syn::Type> = match &last.arguments {
-        syn::PathArguments::None if !is_std(&name) => {
-            needs.insert(name);
-            return true;
-        }
         syn::PathArguments::None => return true,
         syn::PathArguments::AngleBracketed(list) => (list.args.iter())
             .filter_map(|arg| match arg {
@@ -444,6 +643,21 @@ fn simple(ty: &syn::Type, needs: &mut BTreeSet<String>) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Types {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &item.content {
+            self.at.path.push(item.ident.to_string());
+            self.list(items);
+            visit::visit_item_mod(self, item);
+            self.at.path.pop();
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let is_block = std::mem::replace(&mut self.at.is_block, true);
+        visit::visit_block(self, block);
+        self.at.is_block = is_block;
+    }
+
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
         let mut all = Attributes::default();
         all.visit_item_struct(item);
@@ -475,6 +689,14 @@ impl<'ast> Visit<'ast> for Types {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         if let (Some((path, _)), syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) {
             let last = path.segments.last().map(|part| part.ident.to_string());
+            let is_conditional = |one: &syn::Attribute| {
+                one.path().is_ident("cfg") || one.path().is_ident("cfg_attr")
+            };
+            if let (Some("Default"), Some(name)) = (last.as_deref(), ty.path.get_ident()) {
+                if !item.attrs.iter().any(is_conditional) {
+                    self.defaults.insert((self.at.clone(), name.to_string()));
+                }
+            }
             if matches!(last.as_deref(), Some("Serialize" | "Deserialize")) {
                 self.by_hand
                     .extend(ty.path.segments.last().map(|part| part.ident.to_string()));
@@ -486,10 +708,12 @@ impl<'ast> Visit<'ast> for Types {
 
 struct Found<'a> {
     text: &'a str,
+    /// The module at hand.
+    at: Place,
     /// The types whose derives need no condition.
     types: Option<&'a Types>,
     always: usize,
-    places: Vec<Place>,
+    places: Vec<Copies>,
 }
 
 impl Found<'_> {
@@ -513,10 +737,8 @@ impl Found<'_> {
             })
             .collect();
         let is_always = name.is_some_and(|name| {
-            let types = self
-                .types
-                .and_then(|types| types.all.get(&name.to_string()));
-            types.is_some()
+            let key = (self.at.clone(), name.to_string());
+            self.types.is_some_and(|types| types.all.contains_key(&key))
         });
         let is_serde = |one: &Condition| one.metas.iter().all(|meta| derives(meta).is_some());
         let relative = |at: &Range<usize>| at.start - place.start..at.end - place.start;
@@ -589,6 +811,12 @@ impl Found<'_> {
 }
 
 impl<'ast> Visit<'ast> for Found<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let is_block = std::mem::replace(&mut self.at.is_block, true);
+        visit::visit_block(self, block);
+        self.at.is_block = is_block;
+    }
+
     fn visit_item(&mut self, item: &'ast syn::Item) {
         let mut all = Attributes::default();
         let (name, own) = match item {
@@ -605,7 +833,13 @@ impl<'ast> Visit<'ast> for Found<'_> {
                 (None, &it.attrs[..])
             }
             // A module's file is found by the walk.
-            syn::Item::Mod(_) | syn::Item::Macro(_) => return visit::visit_item(self, item),
+            syn::Item::Mod(it) => {
+                self.at.path.push(it.ident.to_string());
+                visit::visit_item(self, item);
+                self.at.path.pop();
+                return;
+            }
+            syn::Item::Macro(_) => return visit::visit_item(self, item),
             _ => (None, crate::rules::attributes(item)),
         };
         if all.0.is_empty() {
