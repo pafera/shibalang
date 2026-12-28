@@ -7,7 +7,7 @@
 //! directory and a test needs no server; publishing to an `http` registry is
 //! refused rather than attempted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -797,9 +797,16 @@ pub fn cache_dir(registry: &Registry) -> PathBuf {
     home().join("registry").join(shiba_span::hex(&digest[..8]))
 }
 
-/// The indexes one resolve has read, by registry URL and package name, so
-/// each is fetched once.
-pub type IndexCache = HashMap<(String, String), Index>;
+/// What one resolve has read, so that each is read once.
+#[derive(Debug, Default)]
+pub struct Cache {
+    /// By registry URL and package name.
+    indexes: HashMap<(String, String), Index>,
+    /// The unpacked packages known to be whole, with their checksum.
+    whole: HashSet<(PathBuf, String)>,
+    /// Those whose native declarations stay inside them.
+    pub(crate) safe: HashSet<PathBuf>,
+}
 
 /// What [`install`] is asked for.
 #[derive(Debug, Clone, Copy)]
@@ -839,7 +846,7 @@ impl From<String> for Refused {
 pub fn install(
     registry: &Registry,
     request: &Request<'_>,
-    indexes: &mut IndexCache,
+    cache: &mut Cache,
 ) -> Result<Installed, Refused> {
     let Request {
         name,
@@ -851,7 +858,7 @@ pub fn install(
     } = *request;
     checked_name(name)?;
     let key = (registry.index.clone(), name.to_string());
-    if !indexes.contains_key(&key) {
+    if !cache.indexes.contains_key(&key) {
         // `--offline` forbids the network, not a directory: a `file://`
         // index is read like the cache is, so a shipped registry still works.
         let index = if offline && local(registry).is_err() {
@@ -872,9 +879,9 @@ pub fn install(
         } else {
             fetch_index(registry, name, false)?
         };
-        indexes.insert(key.clone(), index);
+        cache.indexes.insert(key.clone(), index);
     }
-    let release = choose(&indexes[&key], req, others, pinned_version)?;
+    let release = choose(&cache.indexes[&key], req, others, pinned_version)?;
     let version = Version::parse(&release.version)
         .ok_or_else(|| format!("`{}` is not a version", release.version))?;
     let root = cache_dir(registry)
@@ -891,7 +898,9 @@ pub fn install(
         }
     }
     // An edited tree is not trusted: it is unpacked again.
-    if intact(&root, &release.checksum) {
+    let whole = (root.clone(), release.checksum.clone());
+    if cache.whole.contains(&whole) || intact(&root, &release.checksum) {
+        cache.whole.insert(whole);
         return Ok(Installed {
             root,
             version,
@@ -912,6 +921,7 @@ pub fn install(
         )));
     }
     install_tarball(&tarball, &root, &release.checksum)?;
+    cache.whole.insert(whole);
     Ok(Installed {
         root,
         version,
@@ -1672,7 +1682,7 @@ mod tests {
             pinned_checksum: None,
             offline: false,
         };
-        let why = install(&registry, &request, &mut IndexCache::new()).expect_err("refused");
+        let why = install(&registry, &request, &mut Cache::default()).expect_err("refused");
         assert!(why.why.contains("not a package name"), "{why:?}");
     }
 
