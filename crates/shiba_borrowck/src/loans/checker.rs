@@ -1447,8 +1447,10 @@ impl LoanChecker<'_, '_> {
                 Some(DefKind::Const | DefKind::AssocConst | DefKind::Static)
             )
             && decl.name.is_none()
-            && !crate::drops::needs_drop(self.ctxt, decl.ty)
-            && shiba_typeck::frozen(self.ctxt, decl.ty)
+            // A value that typeck works out is never dropped.
+            && (self.owner.is_some_and(|def| shiba_typeck::has_value(self.ctxt, def))
+                || (!crate::drops::needs_drop(self.ctxt, decl.ty)
+                    && shiba_typeck::frozen(self.ctxt, decl.ty)))
     }
 
     /// A borrow of a local returned from the body outlives the local.

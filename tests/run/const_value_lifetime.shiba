@@ -1,0 +1,96 @@
+//! stdout:
+//! ab ab x ab x ab
+//! ab x 3 ab ab
+//! ab ab ab x 2 ab
+//! x 7 true a 3
+//! exit: 0
+// Constants whose values keep the lifetimes of their types. The refused neighbours are in
+// tests/ui/const_value_lifetime.shiba.
+type Keeps = fn(&str) -> &'static str
+type Same = fn(&str) -> &str
+
+fn id(s: &str) -> &str {
+    s
+}
+
+fn fixed(_s: &str) -> &'static str {
+    "x"
+}
+
+const ID: Same = id
+const AGAIN: Same = ID
+const FIXED: Keeps = fixed
+// A `fn` that promises more is one that promises less.
+const WEAKER: Same = FIXED
+const CLOSURE: Same = fn(s) { s }
+const FROM_CLOSURE: Same = CLOSURE
+
+const fn get() -> Same {
+    id
+}
+
+const fn first(items: &[Same]) -> Same {
+    items[0]
+}
+
+const CALL: Same = get()
+const SLICE: &[Same] = &[ID, WEAKER, fn(s) { s }]
+const SLICE_CONST: &[Same] = SLICE
+const PICKED: Same = first(SLICE)
+const TUPLE: (u8, (Same, Keeps)) = (3, (ID, FIXED))
+const FIELD: Same = TUPLE.1.0
+
+struct Pin<'p> { f: fn(&'p str) -> &'p str, g: Same, h: Keeps }
+
+const PIN: Pin<'static> = Pin { f: ID, g: CALL, h: FIXED }
+
+struct Of<T>(T)
+
+impl<'b> Of<&'b str> {
+    const SAME: fn(&'b str) -> &'b str = ID
+    const AGAIN: fn(&'b str) -> &'b str = Self::SAME
+    const CLOSURE: fn(&'b str) -> &'b str = fn(s) { s }
+    const TEXT: &'b str = "a"
+    const TEXTS: &'b [&'b str] = &[Self::TEXT, "b"]
+}
+
+// What the bounds of the impl say holds in it.
+impl<'a, 'b> Of<(&'a str, &'b str)> where 'b: 'a {
+    const SHORTER: fn(&'b str) -> &'a str = ID
+}
+
+impl<T> Of<Vec<T>> where T: 'static {
+    const NONE: Option<&'static T> = None
+}
+
+// No destructor runs for the elements.
+const EMPTY: &[Option<String>] = &[None, None]
+static HELD: &[Pin<'static>] = &[Pin { f: ID, g: WEAKER, h: FIXED }, PIN]
+
+trait Say {
+    fn say(&self) -> i32
+}
+
+struct Seven
+
+impl Say for Seven {
+    fn say(&self) -> i32 {
+        7
+    }
+}
+
+const SAYS: &[&dyn Say] = &[&Seven]
+
+fn elided<'x>(s: &'x str) -> &'x str {
+    (Of::<&'x str>::CLOSURE)(s)
+}
+
+fn main() {
+    let own = "ab".to_string()
+    let s = own.as_str()
+    println("{} {} {} {} {} {}", ID(s), AGAIN(s), WEAKER(s), CLOSURE(s), FIXED(s), FROM_CLOSURE(s))
+    println("{} {} {} {} {}", CALL(s), SLICE[1](s), SLICE_CONST.len(), SLICE_CONST[2](s), PICKED(s))
+    println("{} {} {} {} {} {}", FIELD(s), (PIN.g)(s), elided(s), (HELD[0].g)(s), EMPTY.len(), (HELD[1].f)("ab"))
+    println("{} {} {} {} {}", (TUPLE.1.1)(s), SAYS[0].say(), Of::<Vec<i32>>::NONE.is_none(), Of::<&str>::TEXTS[0], TUPLE.0)
+    assert_eq!((Of::<&str>::AGAIN)(s), (Of::<(&str, &str)>::SHORTER)(s))
+}

@@ -2059,7 +2059,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             annotated: Vec::new(),
             unwind: Vec::new(),
             promoted: Vec::new(),
-            user_fns: Box::default(),
+            written: None,
             deaths: Box::default(),
         }
     }

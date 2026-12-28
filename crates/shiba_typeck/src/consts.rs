@@ -243,6 +243,12 @@ pub fn eval_declared(ctxt: &GlobalCtxt<'_>, def: DefId) -> Result<ConstValue, Co
     eval(ctxt, def, Substs::empty())
 }
 
+/// Whether the constant `def` has a value, or one at each type of its impl or trait.
+#[must_use]
+pub fn has_value(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    eval_declared(ctxt, def).map_or_else(|error| error.waits, |_| true)
+}
+
 /// The value of the associated const `def` read at `substs`, the arguments of
 /// its impl, or of its trait and then `Self`, whose impl gives the value.
 ///

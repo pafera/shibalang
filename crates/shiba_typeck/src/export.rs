@@ -255,6 +255,9 @@ pub fn body_digest(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -
     for &user in results.user_fns.values() {
         facts.push(format!("user {}", show(user)));
     }
+    for (index, ty) in results.closure_binds.values().flatten() {
+        facts.push(format!("binds {index} {}", show(*ty)));
+    }
     for kind in results.closure_kinds.values() {
         facts.push(format!("capture closure {kind:?}"));
     }

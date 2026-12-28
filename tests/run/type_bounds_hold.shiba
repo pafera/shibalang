@@ -1,0 +1,114 @@
+//! stdout:
+//! 0
+//! 0
+//! show option
+//! own shared
+//! show first
+//! show second
+//! texttext 2
+//! each 1
+//! each 2
+//! hits 2
+//! next a
+//! rest b
+//! true
+//! 0
+// Types with bounds that their `Drop` impls rely on, made, changed and passed on in each way.
+use std::cell::{Cell, RefCell}
+use std::mem
+use std::rc::Rc
+
+pub struct N { s: String }
+
+static N1: N = N { s: String::new() }
+
+fn make(s: &str) -> N { N { s: s.to_string() } }
+fn show(n: &N) { println("show {}", n.s) }
+
+struct Lit<'a> where 'a: 'static { n: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) { println("{}", self.n.s.len()) } }
+impl<'a> Lit<'a> where 'a: 'static {
+    fn new(n: &'a N) -> Lit<'a> { Lit { n } }
+    fn set(&mut self, n: &'a N) { self.n = n }
+}
+fn len<'a>(d: &Lit<'a>, n: &'a N) -> usize where 'a: 'static { d.n.s.len() + n.s.len() }
+
+struct Call<F> where F: Fn(&N) {
+    f: F
+    name: &'static str
+}
+impl<F> Drop for Call<F> where F: Fn(&N) { fn drop(&mut self) { (self.f)(&make(self.name)) } }
+fn call<F>(f: F, name: &'static str) -> Call<F> where F: Fn(&N) { Call { f, name } }
+fn keep<F>(v: &mut Vec<Call<F>>, f: F) where F: Fn(&N) + Clone {
+    v.push(call(f.clone(), "first"))
+    v.push(Call { f, name: "second" })
+}
+
+struct Lent<'a, T> where T: 'a {
+    t: T
+    hits: Cell<Option<&'a Cell<i64>>>
+}
+fn boxed<'a, T>(r: Lent<'a, T>) -> Box<dyn Fn() -> String + 'a> where T: ToString + 'a {
+    Box::new(move fn() {
+        if let Some(hits) = r.hits.get() { hits.set(hits.get() + 1) }
+        r.t.to_string()
+    })
+}
+fn each<T>(all: Vec<T>, f: impl Fn(Lent<'_, T>)) {
+    let hits = Cell::new(0)
+    for t in all { f(Lent { t, hits: Cell::new(Some(&hits)) }) }
+    println("hits {}", hits.get())
+}
+
+struct Rest<'a, I> where I: Iterator<Item = &'a N> { all: I }
+impl<'a, I> Drop for Rest<'a, I> where I: Iterator<Item = &'a N> {
+    fn drop(&mut self) {
+        for n in self.all.by_ref() { println("rest {}", n.s) }
+    }
+}
+
+struct Tree<T> where T: Ord {
+    left: Option<Box<Tree<T>>>
+    value: T
+}
+impl<T> Drop for Tree<T> where T: Ord { fn drop(&mut self) {} }
+fn tree<T>(all: Vec<T>) -> Option<Box<Tree<T>>> where T: Ord {
+    let mut top: Option<Box<Tree<T>>> = None
+    for value in all {
+        let left = top.take_if(fn(t) { t.value < value })
+        top = Some(Box::new(Tree { left, value }))
+    }
+    top
+}
+
+fn main() {
+    let mut d = Lit::new(&N1)
+    d.set(&N1)
+    println("{}", len(&d, &N1))
+    let _ = mem::replace(&mut d, Lit { n: &N1 })
+
+    let mut v = Vec::new()
+    keep(&mut v, show)
+    let mut one: Option<Call<fn(&N)>> = Some(call(show as fn(&N), "option"))
+    let gone = one.take()
+    drop(gone)
+    let shared: Rc<RefCell<Option<Call<Box<dyn Fn(&N)>>>>> = Rc::new(RefCell::new(None))
+    let own = make("own")
+    *shared.borrow_mut() = Some(call(Box::new(move fn(n) { println("{} {}", own.s, n.s) }), "shared"))
+    mem::forget(call(show, "never"))
+    drop(shared)
+    drop(v)
+
+    let text = "text".to_string()
+    let hits = Cell::new(0)
+    let f = boxed(Lent { t: text.as_str(), hits: Cell::new(Some(&hits)) })
+    println("{}{} {}", f(), f(), hits.get())
+    each([1, 2].to_vec(), fn(r) { println("each {}", boxed(r)()) })
+
+    let all = [make("a"), make("b")]
+    let mut rest = Rest { all: all.iter() }
+    println("next {}", rest.all.next().map_or("", fn(n) { n.s.as_str() }))
+    drop(rest)
+    let words = tree(["b", text.as_str()].to_vec())
+    println("{}", words.is_some_and(fn(t) { t.left.is_some() && t.value == "text" }))
+}

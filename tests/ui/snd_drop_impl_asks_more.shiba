@@ -1,0 +1,52 @@
+// Nothing checks the bounds of a `Drop` impl where a value is made, so it may ask for no more
+// than its type does (Rust's E0366, E0367).
+pub struct N { s: String }
+
+trait Put { fn put(&self) }
+
+struct Call<F> { f: F }
+impl<F> Drop for Call<F> where F: Fn(&N) { //~ E0756 8:18
+    fn drop(&mut self) { (self.f)(&N { s: "own".to_string() }) }
+}
+struct Hold<'a> { n: &'a N }
+impl Drop for Hold<'static> { fn drop(&mut self) {} } //~ E0756 12:15
+struct Puts<T> { t: T }
+impl<T> Drop for Puts<T> where T: Put { fn drop(&mut self) { self.t.put() } } //~ E0756 14:18
+struct Bytes<T> { t: T }
+impl Drop for Bytes<Vec<u8>> { fn drop(&mut self) {} } //~ E0756 16:15
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+impl<A> Drop for Pair<A, A> { fn drop(&mut self) {} } //~ E0756 21:18
+struct Long<'a> { n: &'a N }
+impl<'a> Drop for Long<'a> where 'a: 'static { fn drop(&mut self) {} } //~ E0756 23:19
+struct Owned<T> { t: T }
+impl<T> Drop for Owned<T> where T: 'static { fn drop(&mut self) {} } //~ E0756 25:18
+struct Lent<'a, T> {
+    t: T
+    n: &'a N
+}
+impl<'a, T> Drop for Lent<'a, T> where T: 'a { fn drop(&mut self) {} } //~ E0756 30:22
+struct Wider<F> where F: Fn(&'static N) { f: F }
+impl<F> Drop for Wider<F> where F: Fn(&N) { fn drop(&mut self) {} } //~ E0756 32:18
+struct Items<I> where I: Iterator { i: I }
+impl<I> Drop for Items<I> where I: Iterator<Item = u8> { fn drop(&mut self) {} } //~ E0756 34:18
+struct Tail<T> where T: ?Sized {
+    n: u8
+    t: T
+}
+impl<T> Drop for Tail<T> { fn drop(&mut self) {} } //~ E0756 39:18
+struct Copied<T> { t: T }
+impl<T> Drop for Copied<T> where T: Copy { fn drop(&mut self) {} } //~ E0756 41:18
+struct Sent<T> { t: T }
+impl<T> Drop for Sent<T> where T: Send { fn drop(&mut self) {} } //~ E0756 43:18
+struct Block<const K: usize> { t: [u8; K] }
+impl Drop for Block<3> { fn drop(&mut self) {} } //~ E0756 45:15
+enum Maybe<T> {
+    One(T)
+    Zero
+}
+impl<T> Drop for Maybe<T> where T: Put { fn drop(&mut self) {} } //~ E0756 50:18
+
+fn main() {}

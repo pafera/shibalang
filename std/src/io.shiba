@@ -2035,7 +2035,7 @@ fn trim_newline(line: String) -> String {
 }
 
 /// A writer that collects bytes and hands them on a block at a time.
-pub struct BufWriter<W> {
+pub struct BufWriter<W> where W: Write {
     inner: W
     buffer: Vec<u8>
     capacity: usize

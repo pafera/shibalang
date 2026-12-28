@@ -24,7 +24,9 @@ use shiba_typeck::{
     ClosureKind, ConstValue, CopyCx, Count, GlobalCtxt, InferCtxt, MethodResolution, Piece, Solver,
     Spec, TypeckResults,
 };
-use shiba_types::{GenericArg, IntTy, Region, Substs, TraitRef, Ty, TyCtxt, TyKind, UintTy};
+use shiba_types::{
+    GenericArg, IntTy, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind, UintTy,
+};
 
 use crate::body::{
     AggKind, BasicBlock, BinOp, BlockId, Body, CastKind, Const, ConstKind, Local, LocalDecl,
@@ -40,9 +42,8 @@ pub struct Lowered {
     pub body: Body,
     /// Each closure body, keyed by the definition the closure introduced.
     pub closures: Vec<(DefId, Body)>,
-    /// A constant evaluated to its value, lowered only for the
-    /// closures it coerces to `fn` pointers (and to check those): `body`
-    /// is not run.
+    /// A constant evaluated to its value, lowered to be borrow-checked and
+    /// for the closures it coerces to `fn` pointers: `body` is not run.
     pub valued: bool,
 }
 
@@ -52,15 +53,8 @@ pub fn lower_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) ->
     // A constant with a value is evaluated, never run: its `&[..]` is static.
     let kind = ctxt.pkg().def(def).kind;
     let valued = matches!(kind, DefKind::Const | DefKind::AssocConst | DefKind::Static)
-        && shiba_typeck::eval_declared(ctxt, def).map_or_else(|error| error.waits, |_| true);
-    if valued
-        && !(ctxt.pkg().children(def).iter())
-            .any(|&child| ctxt.pkg().def(child).kind == DefKind::Closure)
-        // A `fn` item made a pointer is checked.
-        && results.reified_from.is_empty()
-        // What has locals is borrow-checked.
-        && hir.locals.is_empty()
-    {
+        && shiba_typeck::has_value(ctxt, def);
+    if valued && plain_value(ctxt, results, hir, def) {
         return None;
     }
     // A `const` or `static` has no signature: its body's value is the item's
@@ -78,6 +72,38 @@ pub fn lower_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) ->
         closures: lowerer.closures,
         valued,
     })
+}
+
+/// Whether the constant `def` has nothing to borrow-check: it is made of literals and of
+/// constants whose types name no lifetime, and nothing in it is a `fn` or a `dyn`.
+fn plain_value(ctxt: &GlobalCtxt<'_>, results: &TypeckResults, hir: &HirBody, def: DefId) -> bool {
+    let tcx = ctxt.tcx();
+    let hides = TyFlags::DYN | TyFlags::FN_PTR;
+    let names = hides | TyFlags::REGION | TyFlags::ERASED | TyFlags::PARAM | TyFlags::PROJECTION;
+    let has = |ty: Ty, flags| tcx.flags(ty).intersects(flags);
+    let mut stack = vec![&hir.value];
+    while let Some(expr) = stack.pop() {
+        if results
+            .expr(HirId::new(def, expr.id))
+            .is_none_or(|ty| has(ty, hides))
+        {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Lit(_)
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Array(_)
+            | ExprKind::ArrayRepeat(..)
+            | ExprKind::Tuple(_)
+            | ExprKind::Ref(Mutability::Not, _) => push_children(expr, &mut stack),
+            ExprKind::Res(Res::Def(read), _)
+                if ctxt.pkg().def(*read).kind == DefKind::Const
+                    && ctxt.type_of(*read).is_some_and(|ty| !has(ty, names)) => {}
+            _ => return false,
+        }
+    }
+    ctxt.type_of(def).is_some_and(|ty| !has(ty, hides))
 }
 
 /// Where a `break` or `continue` goes, and where a `break` leaves its value.
@@ -202,7 +228,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             annotated: Vec::new(),
             unwind: Vec::new(),
             promoted: Vec::new(),
-            user_fns: Box::default(),
+            written: None,
             deaths: Box::default(),
         };
         body.locals.push(LocalDecl {
@@ -289,6 +315,8 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             if let Some(tail) = &block.tail {
                 self.span = tail.span;
             }
+        } else if self.ctxt.fn_sig(self.hir_owner).is_none() {
+            self.span = hir.value.span;
         }
         self.finish(Some(value));
     }
@@ -442,6 +470,10 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             }
         }
         inner.body.arg_count = 1 + params.len();
+        if let Some(binds) = self.results.closure_binds.get(&def) {
+            let binds = binds.iter().map(|&(index, ty)| (Local(index + 2), ty));
+            inner.body.written.get_or_insert_default().binds = binds.collect();
+        }
         let value = inner.block_value(block);
         inner.finish(value);
         let mut body = inner.body;
@@ -503,9 +535,8 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         if let Some(&user) = self.results.user_fns.get(&key) {
             let block = self.here();
             let at = self.body.block(block).stmts.len();
-            let mut all = std::mem::take(&mut self.body.user_fns).into_vec();
-            all.push((block, at, user));
-            self.body.user_fns = all.into_boxed_slice();
+            let written = self.body.written.get_or_insert_default();
+            written.fns.push((block, at, user));
         }
     }
 

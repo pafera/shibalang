@@ -4740,7 +4740,7 @@ impl<T> BinaryHeap<T> where T: Ord {
 
 /// The largest value of a `BinaryHeap`, mutably. When it has been changed the
 /// heap is put back in order as the guard drops.
-pub struct PeekMut<'a, T> {
+pub struct PeekMut<'a, T> where T: Ord {
     heap: &'a mut BinaryHeap<T>
     changed: bool
 }
@@ -4754,14 +4754,14 @@ impl<'a, T> PeekMut<'a, T> where T: Ord {
     }
 }
 
-impl<'a, T> Deref for PeekMut<'a, T> {
+impl<'a, T> Deref for PeekMut<'a, T> where T: Ord {
     type Target = T
     fn deref(&self) -> &T {
         &self.heap.items.as_slice()[0]
     }
 }
 
-impl<'a, T> DerefMut for PeekMut<'a, T> {
+impl<'a, T> DerefMut for PeekMut<'a, T> where T: Ord {
     fn deref_mut(&mut self) -> &mut T {
         self.changed = true
         &mut self.heap.items.as_mut_slice()[0]

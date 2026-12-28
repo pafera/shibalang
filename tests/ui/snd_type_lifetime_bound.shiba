@@ -1,0 +1,81 @@
+// A type that declares `'a: 'static` holds only what lasts for the whole program, however its
+// value is made or changed: its `Drop` impl may rely on it.
+use std::mem
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+static HELD: Mutex<Option<Lit<'static>>> = Mutex::new(None)
+
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Lit<'a> where 'a: 'static { n: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) {} }
+struct Tup<'a: 'static>(&'a N)
+impl<'a: 'static> Drop for Tup<'a> { fn drop(&mut self) {} }
+enum Var<'a> where 'a: 'static {
+    One(&'a N)
+    Named { n: &'a N }
+}
+struct Both<'a, T> where 'a: 'static {
+    n: &'a N
+    t: T
+}
+struct Outer<'a> { d: Lit<'a> } //~ E0805 24:20
+
+fn new<'a>(n: &'a N) -> Lit<'a> where 'a: 'static { Lit { n } }
+fn set<'a>(mut d: Lit<'a>, n: &'a N) where 'a: 'static { d.n = n }
+fn set_ref<'a>(d: &mut Lit<'a>, n: &'a N) where 'a: 'static { d.n = n }
+
+trait Make<'a> { fn make(n: &'a N) -> Self }
+impl<'a> Make<'a> for Lit<'a> where 'a: 'static { fn make(n: &'a N) -> Lit<'a> { Lit { n } } }
+fn generic<'a, T>(n: &'a N) where T: Make<'a> { let _ = T::make(n) }
+
+fn made() {
+    let n = make()
+    let _ = Lit { n: &n } //~ E0805 36:22
+    let n = make()
+    let _ = Tup(&n) //~ E0805 38:17
+    let n = make()
+    let f = Tup
+    let _ = f(&n) //~ E0805 41:15
+    let n = make()
+    let _ = Some(&n).map(Tup) //~ E0805 43:18
+    let n = make()
+    let _ = Var::One(&n) //~ E0805 45:22
+    let n = make()
+    let _ = Var::Named { n: &n } //~ E0805 47:29
+    let n = make()
+    let _ = Both { n: &n, t: 1 } //~ E0805 49:23
+}
+
+fn passed(all: &'static N) {
+    let n = make()
+    let _ = new(&n) //~ E0805 54:17
+    let n = make()
+    generic::<Lit>(&n) //~ E0805 56:20
+    let n = make()
+    set(Lit { n: all }, &n) //~ E0805 58:25
+    let n = make()
+    let c = fn() { new(&n) } //~ E0805 60:13
+    let _ = c()
+}
+
+fn changed(all: &'static N) {
+    let n = make()
+    let mut d = Lit { n: all }
+    d.n = &n //~ E0805 67:11
+    let n = make()
+    let mut d = Lit { n: all }
+    set_ref(&mut d, &n) //~ E0805 70:21
+    let n = make()
+    let mut d = Lit { n: all }
+    let _ = mem::replace(&mut d.n, &n) //~ E0805 73:36
+    let n = make()
+    *HELD.lock() = Some(Lit { n: &n }) //~ E0810 75:5
+    let mut v = Vec::new()
+    let n = make()
+    v.push(Lit { n: &n }) //~ E0805 78:21
+}
+
+fn main() {}

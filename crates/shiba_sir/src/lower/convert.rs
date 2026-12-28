@@ -429,7 +429,7 @@ impl Lowerer<'_, '_> {
                     shiba_typeck::eval_expr(self.ctxt, (self.hir_owner, self.results), inner, ty)
                         .ok()?;
                 // The value says how its lifetimes relate: `&[Of::<&'y str>::O]`.
-                let like = if self.ties_regions(ty) {
+                let like = if self.ties_any(inner) {
                     self.checked_only(inner, ty)
                 } else {
                     0..0
@@ -461,14 +461,37 @@ impl Lowerer<'_, '_> {
         first..self.body.locals.len() as u32
     }
 
+    /// Whether `expr` or a part of it, as the `ID` in `takes(ID)`, is of a type that
+    /// `ties_regions`.
+    fn ties_any(&self, expr: &HirExpr) -> bool {
+        let mut stack = vec![expr];
+        while let Some(expr) = stack.pop() {
+            if self.ties_regions(self.ty_of(expr), &mut Vec::new()) {
+                return true;
+            }
+            push_children(expr, &mut stack);
+        }
+        false
+    }
+
     /// Whether a value of type `ty` can hold a `fn` whose lifetimes depend on each other. The
     /// data of a constant is `'static`, so that those of a plain reference are free.
-    fn ties_regions(&self, ty: Ty) -> bool {
+    /// `seen`: the types whose fields are looked at.
+    fn ties_regions(&self, ty: Ty, seen: &mut Vec<DefId>) -> bool {
         match self.tcx().kind(ty) {
             TyKind::Ref(_, _, inner) | TyKind::Array(inner, _) | TyKind::Slice(inner) => {
-                self.ties_regions(inner)
+                self.ties_regions(inner, seen)
             }
-            TyKind::Tuple(items) => items.iter().any(|&item| self.ties_regions(item)),
+            TyKind::Tuple(items) => items.iter().any(|&item| self.ties_regions(item, seen)),
+            TyKind::Adt(def, _) if !self.names_region(ty) => {
+                if seen.contains(&def) {
+                    return false;
+                }
+                seen.push(def);
+                let fields = (self.ctxt.adt_def(def).into_iter()).flat_map(|adt| &adt.variants);
+                (fields.flat_map(|variant| &variant.fields))
+                    .any(|field| self.ties_regions(field.ty, seen))
+            }
             _ => self.names_region(ty),
         }
     }

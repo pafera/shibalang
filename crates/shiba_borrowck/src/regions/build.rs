@@ -87,7 +87,12 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             proved_at: body.span,
             elided: FxHashMap::default(),
             has_regions: FxHashMap::default(),
+            has_bounds: FxHashMap::default(),
+            forming: Vec::new(),
+            formed: FxHashSet::default(),
+            lenient: false,
             locals: Vec::new(),
+            binds: Vec::new(),
             next: universals + (param_vars.len() + proj_vars.len()) as u32,
             universals,
             placeholders: FxHashSet::default(),
@@ -331,6 +336,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             .collect();
         self.selected.clear();
         self.proved.clear();
+        self.formed.clear();
         for bound in self.env.clone() {
             if ctxt.lang_name(bound.trait_) == Some("Static") {
                 let ty = self.own(bound.self_ty);
@@ -442,6 +448,22 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         let out = self.own_at(ty, Site::Body);
         self.objects_outlive(out);
         out
+    }
+
+    /// `own`, of a type that a closure writes for a parameter.
+    pub(super) fn own_bound(&mut self, ty: Ty) -> Ty {
+        // Before `own`, a number that no region has yet for each it binds.
+        let mut binds = std::mem::take(&mut self.binds);
+        let ty = with_captures(self.ctxt, ty);
+        let ty = map(self.ctxt, ty, Site::Plain, false, &mut |region| {
+            if region != Region::Erased {
+                return region;
+            }
+            binds.push(self.next);
+            infer(self.fresh())
+        });
+        self.binds = binds;
+        self.own(ty)
     }
 
     fn own_at(&mut self, ty: Ty, site: Site) -> Ty {

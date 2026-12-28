@@ -5033,12 +5033,24 @@ impl Session {
         let indexing = self.index.is_some();
         let mut raw = Vec::new();
         let digesting = self.digests.is_some();
-        let impls: Vec<DefId> = (ctxt.impls().iter().copied())
+        // As for a body, no lifetimes of a type that is wrong.
+        let wrong = self.has_errors();
+        let headers: Vec<DefId> = (ctxt.impls().iter().copied())
+            .chain(package.iter_defs().filter_map(|(id, data)| {
+                matches!(data.kind, DefKind::Struct | DefKind::Enum).then_some(id)
+            }))
             .filter(|&id| !self.std_files.contains(&package.def(id).span.file))
             .collect();
-        for mut sink in parallel_map(self.threads, &impls, |&id| {
+        for mut sink in parallel_map(self.threads, &headers, |&id| {
             let mut sink = ErrorSink::new();
-            shiba_borrowck::check_impl(ctxt, id, &mut sink);
+            if package.def(id).kind == DefKind::Impl {
+                if !wrong {
+                    shiba_borrowck::check_types(ctxt, id, &mut sink);
+                }
+                shiba_borrowck::check_impl(ctxt, id, &mut sink);
+            } else if !wrong {
+                shiba_borrowck::check_fields(ctxt, id, &mut sink);
+            }
             sink
         }) {
             for diag in sink.take() {

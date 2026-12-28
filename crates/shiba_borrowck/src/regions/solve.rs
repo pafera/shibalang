@@ -2,7 +2,7 @@
 //! escape, and where each loan is live.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use shiba_hir::DefId;
+use shiba_hir::{DefId, DefKind};
 use shiba_sir::{Body, Local};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
@@ -70,6 +70,28 @@ pub(crate) fn solve(
             }
         }
     }
+    // A closure's parameter may be as short as the call.
+    for (from, to, span) in build.escapes(&mut graph, vars_of(tcx, build.locals[0])) {
+        let kept = vars_of(tcx, build.locals[1]).contains(&to);
+        let to = match to {
+            _ if build.placeholders.contains(&to) => "'static".to_string(),
+            _ if kept => "what it captures".to_string(),
+            to => build.describe(to),
+        };
+        let advice = if kept {
+            "keep a clone of the value"
+        } else {
+            "leave out the parameter's type, or name the lifetime in it"
+        };
+        errors.push((
+            span,
+            format!(
+                "borrowed data escapes the closure: {} must outlive {to}, but the type written \
+                 for it takes any; {advice}",
+                build.describe(from)
+            ),
+        ));
+    }
     // A closure's env reference: its call may be short.
     if closure.is_some() && matches!(tcx.kind_ref(build.locals[1]), TyKind::Ref(..)) {
         let env = build.universals - 1;
@@ -78,7 +100,7 @@ pub(crate) fn solve(
                 errors.push((
                     span,
                     format!(
-                        "captured variable cannot escape: the closure's environment `'?{env}` must outlive `{}`",
+                        "captured variable cannot escape: the closure's environment must outlive {}",
                         build.describe(to)
                     ),
                 ));
@@ -396,6 +418,63 @@ fn fields_show(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     })
 }
 
+/// Whether `def` is a constant or a static.
+fn is_value(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    matches!(
+        ctxt.pkg().def(def).kind,
+        DefKind::Const | DefKind::AssocConst | DefKind::Static
+    )
+}
+
+/// The declared type `ty` of the constant `owner`: an elided lifetime is `'static`, one of
+/// its impl or trait is itself.
+fn value_ty(build: &Build<'_, '_>, owner: DefId, ty: Ty) -> Ty {
+    let ty = build.ctxt.type_of(owner).unwrap_or(ty);
+    map(
+        build.ctxt,
+        ty,
+        Site::Plain,
+        false,
+        &mut |region| match region {
+            Region::Param(index) if index < build.named => infer(1 + index),
+            _ => infer(STATIC),
+        },
+    )
+}
+
+/// What `owner` may assume of the lifetimes it and the impl it is in name.
+fn assume_header(build: &mut Build<'_, '_>, owner: DefId) {
+    let ctxt = build.ctxt;
+    let self_outlives = ctxt.declared_self_outlives(owner);
+    for (long, short) in ctxt
+        .declared_outlives(owner)
+        .into_iter()
+        .chain(self_outlives)
+    {
+        build.known.insert((1 + long, 1 + short));
+    }
+    for long in ctxt.declared_static(owner) {
+        build.known.insert((1 + long, STATIC));
+    }
+    if let Some(parent) = ctxt.pkg().def(owner).parent {
+        // A constant has no receiver whose type gives this.
+        if is_value(ctxt, owner) && ctxt.pkg().def(parent).kind == DefKind::Impl {
+            if let Some(ty) = ctxt.type_of(parent) {
+                let ty = build.own(ty);
+                build.implied(ty);
+            }
+        }
+        if let Some(header) = ctxt.impl_trait_ref(parent) {
+            let ty = build.own(header.self_ty);
+            build.implied(ty);
+            for ty in header.substs.tys() {
+                let ty = build.own(ty);
+                build.implied(ty);
+            }
+        }
+    }
+}
+
 fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
     let body = build.body;
     let ctxt = build.ctxt;
@@ -410,6 +489,9 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         build.instantiate_from(&inputs, output, receiver, true, &names, true);
     let mut opaques = Vec::new();
     opaque_regions(tcx, out, &mut opaques);
+    if is_value(ctxt, owner) {
+        out = value_ty(build, owner, output);
+    }
     if !opaques.is_empty() {
         build.opaque = Some(owner);
         let captured = build.captured(&names, &ins, &sources);
@@ -428,28 +510,11 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
     for &ty in &ins {
         build.implied(ty);
     }
-    build.implied(out);
-    let self_outlives = ctxt.declared_self_outlives(owner);
-    for (long, short) in ctxt
-        .declared_outlives(owner)
-        .into_iter()
-        .chain(self_outlives)
-    {
-        build.known.insert((1 + long, 1 + short));
+    // Nobody who reads a constant proves its type for it.
+    if !is_value(ctxt, owner) {
+        build.implied(out);
     }
-    for long in ctxt.declared_static(owner) {
-        build.known.insert((1 + long, STATIC));
-    }
-    if let Some(parent) = ctxt.pkg().def(owner).parent {
-        if let Some(header) = ctxt.impl_trait_ref(parent) {
-            let ty = build.own(header.self_ty);
-            build.implied(ty);
-            for ty in header.substs.tys() {
-                let ty = build.own(ty);
-                build.implied(ty);
-            }
-        }
-    }
+    assume_header(build, owner);
     // Each may hold whatever an argument lends.
     for region in opaques {
         for &ty in &ins {
@@ -479,21 +544,22 @@ pub fn check_valued(
     sink: &mut shiba_diag::ErrorSink,
 ) {
     let mut build = Build::new(ctxt, body, &facts.summaries, Some(owner));
+    // With the variables of the type parameters.
+    build.universals = build.next;
     for (index, decl) in body.locals.iter().enumerate() {
         let ty = if index == 0 {
-            map(
-                ctxt,
-                ctxt.type_of(owner).unwrap_or(decl.ty),
-                Site::Plain,
-                false,
-                &mut |_| infer(STATIC),
-            )
+            value_ty(&build, owner, decl.ty)
         } else {
             local_ty(&mut build, Local(index as u32))
         };
         build.locals.push(ty);
     }
+    assume_header(&mut build, owner);
+    for v in 1..build.universals {
+        build.known.insert((STATIC, v));
+    }
     build.walk();
+    build.close();
     build.dump();
     // A constant's borrows are promoted.
     let loans: FxHashSet<u32> = build.loans.values().copied().collect();
@@ -522,7 +588,9 @@ pub fn check_valued(
             if to != p
                 && !build.known.contains(&(p, to))
                 && !loans.contains(&to)
-                && (to == STATIC || build.placeholders.contains(&to) || build.early.contains(&to))
+                && (to < build.universals
+                    || build.placeholders.contains(&to)
+                    || build.early.contains(&to))
             {
                 sink.emit(shiba_diag::Diagnostic::error(
                     shiba_diag::codes::E0805,
@@ -555,6 +623,10 @@ pub fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut shiba_diag::Error
         return;
     };
     if header.self_ty.has_error(ctxt.tcx()) {
+        return;
+    }
+    if ctxt.lang_name(header.trait_) == Some("Drop") {
+        super::drop_impl::check(ctxt, id, header.self_ty, sink);
         return;
     }
     let pkg = ctxt.pkg();
@@ -662,6 +734,18 @@ fn header_faults<'pkg>(
     let Some(header) = ctxt.impl_trait_ref(id) else {
         return (Vec::new(), false);
     };
+    faults_of(ctxt, header, id, owner, deep, demand)
+}
+
+/// [`header_faults`] of the header `header`, whose own bounds `id` declares.
+pub(super) fn faults_of<'pkg>(
+    ctxt: &GlobalCtxt<'pkg>,
+    header: &TraitRef,
+    id: DefId,
+    owner: DefId,
+    deep: bool,
+    demand: &impl Fn(&mut Build<'_, 'pkg>, &TraitRef),
+) -> (Vec<shiba_diag::Diagnostic>, bool) {
     let span = match ctxt.pkg().item(id) {
         Some(shiba_hir::ItemKind::Impl(def)) if owner == id => def.self_ty.span,
         _ => ctxt.pkg().def(owner).span,
@@ -677,7 +761,7 @@ fn header_faults<'pkg>(
         annotated: Vec::new(),
         unwind: Vec::new(),
         promoted: Vec::new(),
-        user_fns: Box::default(),
+        written: None,
     };
     let summaries = Summaries::default();
     let mut build = Build::new(ctxt, &body, &summaries, Some(owner));

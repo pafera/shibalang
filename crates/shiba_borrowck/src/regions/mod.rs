@@ -5,6 +5,7 @@ mod assign;
 mod build;
 mod closure;
 mod coerce;
+mod drop_impl;
 mod project;
 mod prove;
 mod relate;
@@ -12,9 +13,10 @@ mod solve;
 mod ty;
 
 pub(crate) use assign::{
-    function_of, hides_any, hides_fn, opaque_regions, same_head, split, unsizes,
+    any_part, function_of, hides_any, hides_fn, opaque_regions, same_head, split, unsizes,
 };
 pub(crate) use closure::summaries;
+pub use drop_impl::{check_fields, check_types};
 pub(crate) use solve::solve;
 pub use solve::{check_impl, check_valued};
 
@@ -73,7 +75,16 @@ pub(super) struct Build<'a, 'pkg> {
     /// statement for the same bound on the same type.
     elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,
     has_regions: FxHashMap<Ty, bool>,
+    has_bounds: FxHashMap<Ty, bool>,
+    /// The types that `formed` looks at, each for the one before it.
+    forming: Vec<Ty>,
+    /// Those of one statement that it has looked at.
+    formed: FxHashSet<Ty>,
+    /// Whether what no impl gives may be left to a bound.
+    lenient: bool,
     locals: Vec<Ty>,
+    /// The lifetimes that a closure's written parameter types bind: a call picks them.
+    binds: Vec<u32>,
     next: u32,
     /// Universal regions: numbered below this, and placeholders.
     universals: u32,
@@ -156,6 +167,8 @@ pub(crate) struct Gap {
     span: Span,
     /// An associated type that is a type with itself in it.
     no_end: Option<NoEnd>,
+    /// The bounds of a type ask for ever larger types.
+    grows: bool,
 }
 
 /// The associated type `name` of `trait_`, which has no end.
@@ -178,7 +191,10 @@ pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_dia
             other.span == gap.span || (gap.no_end.is_some() && other.no_end == gap.no_end)
         };
         match found.iter_mut().find(same) {
-            Some(other) => other.no_end = other.no_end.or(gap.no_end),
+            Some(other) => {
+                other.no_end = other.no_end.or(gap.no_end);
+                other.grows |= gap.grows;
+            }
             None => found.push(gap),
         }
     }
@@ -212,6 +228,18 @@ pub(crate) fn gap_diagnostics(tcx: &TyCtxt<'_>, gaps: Vec<Gap>) -> Vec<shiba_dia
                     format!("replacing `{trait_}::{name}` by what the bound says never stops");
                 return shiba_diag::Diagnostic::error(shiba_diag::codes::E0723, gap.span, text)
                     .with_extra("note", note);
+            }
+            if gap.grows {
+                return shiba_diag::Diagnostic::error(
+                    shiba_diag::codes::E0723,
+                    gap.span,
+                    "the bounds of a type here have no end: each asks for a larger type",
+                )
+                .with_extra(
+                    "note",
+                    "leave out the bound that names the type itself with more around it, or \
+                     nest the type less deep",
+                );
             }
             shiba_diag::Diagnostic::error(
                 shiba_diag::codes::E0805,
@@ -297,6 +325,7 @@ impl Build<'_, '_> {
         self.gaps.push(Gap {
             span: self.span,
             no_end: None,
+            grows: false,
         });
     }
 
@@ -342,10 +371,10 @@ impl Build<'_, '_> {
             {
                 return format!("'{name}");
             }
-            return format!("'?{v}");
+            return "a lifetime of the signature".to_string();
         }
         if self.placeholders.contains(&v) {
-            return format!("'?{v} (higher-ranked: any lifetime the callee picks)");
+            return "any lifetime the callee picks".to_string();
         }
         if v < self.universals {
             // An elided lifetime of the signature has no name, so it is
@@ -358,9 +387,9 @@ impl Build<'_, '_> {
                     }
                 }
             }
-            return format!("'?{v} (a region of the signature)");
+            return "an elided lifetime of the signature".to_string();
         }
-        format!("'?{v} (a region inferred for this borrow)")
+        "a borrow in this body".to_string()
     }
 
     /// `SHIBA_DUMP_REGIONS=1`: the body's locals, placeholders and edges, on stderr.

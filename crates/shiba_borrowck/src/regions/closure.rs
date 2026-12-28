@@ -6,7 +6,7 @@ use shiba_sir::{AggKind, Body, ConstKind, Local, Operand, Rvalue, Stmt, Terminat
 use shiba_typeck::GlobalCtxt;
 use shiba_types::{Ty, TyCtxt, TyKind};
 
-use super::ty::{vars_of, Summaries, Summary};
+use super::ty::{erase, vars_of, Summaries, Summary};
 use super::{function_of, infer, Build, STATIC};
 
 /// Whether closure `def` writes its result's type, then each parameter's.
@@ -67,6 +67,13 @@ pub(super) fn closure_build<'a, 'pkg>(
     let written = written(ctxt, def);
     let typed = |build: &mut Build<'a, 'pkg>, at: usize, local: u32| {
         let ty = body.local(Local(local)).ty;
+        if let Some(&(_, bound)) =
+            (body.written.iter().flat_map(|written| &written.binds)).find(|(at, _)| at.0 == local)
+        {
+            if erase(tcx, bound) == erase(tcx, ty) {
+                return build.own_bound(bound);
+            }
+        }
         if written.get(at).copied().unwrap_or(false) {
             build.own(ty)
         } else {
@@ -176,7 +183,12 @@ pub(crate) fn summaries(ctxt: &GlobalCtxt<'_>, closures: &[(DefId, Body)]) -> Su
                 build.close();
                 build.dump();
                 let mut graph = build.solve();
+                let escaped = build.escapes(&mut graph, vars_of(ctxt.tcx(), summary.output));
                 for from in 1..summary.count {
+                    // Reported in the closure's own body.
+                    if escaped.iter().any(|&(own, ..)| own == from) {
+                        continue;
+                    }
                     for (to, _) in graph.reach(from, &|_| false) {
                         if to < summary.count && to != from && !build.known.contains(&(from, to)) {
                             summary.needs.push((from, to));

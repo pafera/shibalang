@@ -468,11 +468,12 @@ pub(crate) fn box_deref(ctxt: &GlobalCtxt<'_>, body: &Body, place: &Place) -> bo
 /// Whether `local` is a closure body's captured environment: its first
 /// argument, which lowering names `env` and spans like the body.
 pub(crate) fn is_env(body: &Body, local: Local) -> bool {
+    // The body of a constant may have no local but its result.
+    if local != Local(1) || body.arg_count == 0 {
+        return false;
+    }
     let decl = body.local(local);
-    local == Local(1)
-        && body.arg_count >= 1
-        && decl.span == body.span
-        && decl.name.is_some_and(|name| name.as_str() == "env")
+    decl.span == body.span && decl.name.is_some_and(|name| name.as_str() == "env")
 }
 
 /// How a diagnostic names `local`; the closure environment is not a name the

@@ -1,0 +1,44 @@
+// A `dyn Fn(&'static N)` is not a `dyn Fn(&N)`: where both can be written and read, neither
+// stands for the other.
+use std::cell::{Cell, RefCell}
+use std::rc::Rc
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+fn keep(n: &'static N) { println("{}", n.s) }
+fn any(n: &N) { println("{}", n.s) }
+
+type Late = Box<dyn Fn(&'static N)>
+type Any = Box<dyn Fn(&N)>
+
+fn put(v: &mut Late) { *v = Box::new(keep) }
+fn put_cell(v: &RefCell<Vec<Late>>) { v.borrow_mut().push(Box::new(keep)) }
+fn put_rc(v: Rc<Cell<Option<Late>>>) { v.set(Some(Box::new(keep))) }
+fn put_static(v: &'static Mutex<Vec<Box<dyn Fn(&'static N) + Send>>>) { v.lock().push(Box::new(keep)) }
+
+static HOOKS: Mutex<Vec<Box<dyn Fn(&N) + Send>>> = Mutex::new(Vec::new())
+
+struct Bus { hooks: Vec<Any> }
+impl Bus { fn hooks(&mut self) -> &mut Vec<Late> { &mut self.hooks } } //~ E0805 23:52
+
+struct Takes<T> { f: fn(T) }
+fn takes(t: Takes<Any>) -> Takes<Late> { t } //~ E0805 26:42
+fn slice(v: &mut [Any]) -> &mut [Late] { v } //~ E0805 27:42
+fn inner(v: &mut &Any) { let _: &mut &Late = v } //~ E0805 28:26
+fn mutable(v: &mut Box<dyn FnMut(&N)>) { let _: &mut Box<dyn FnMut(&'static N)> = v } //~ E0805 29:42
+fn second(v: &mut Box<dyn Fn(&N, &N)>) { let _: &mut Box<dyn Fn(&N, &'static N)> = v } //~ E0805 30:42
+fn result(v: &mut Box<dyn Fn(&N) -> &str>) {
+    let _: &mut Box<dyn Fn(&'static N) -> &'static str> = v //~ E0805 32:5
+}
+fn forward(v: Late) -> Any { v } //~ E0805 34:30
+
+fn main() {
+    let mut v: Any = Box::new(any)
+    put(&mut v) //~ E0805 38:5
+    let v: RefCell<Vec<Any>> = RefCell::new(Vec::new())
+    put_cell(&v) //~ E0805 40:5
+    let v: Rc<Cell<Option<Any>>> = Rc::new(Cell::new(None))
+    put_rc(v.clone()) //~ E0805 42:5
+    put_static(&HOOKS) //~ E0805 43:5
+}

@@ -2,7 +2,7 @@
 // stores its arguments, or when another closure may be assigned to it.
 fn stores_in_a_capture() {
     let mut out: Vec<&String> = Vec::new()
-    let mut add = fn(s: &String) { out.push(s) }
+    let mut add = fn(s) { out.push(s) }
     {
         let own = String::from("a")
         let mut go = fn() { add(&own) }
@@ -14,7 +14,7 @@ fn stores_in_a_capture() {
 
 fn stores_an_item() {
     let mut out: Vec<&String> = Vec::new()
-    let mut add = fn(s: &String) { out.push(s) }
+    let mut add = fn(s) { out.push(s) }
     {
         let own = vec![String::from("a")]
         own.iter().for_each(fn(s) { add(s) })

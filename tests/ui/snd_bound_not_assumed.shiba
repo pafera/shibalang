@@ -1,0 +1,62 @@
+// A bound that a type declares is assumed nowhere: a caller that passes no value of the type,
+// or that knows only a `fn` or a `dyn` that names it, has not proved it.
+use std::marker::PhantomData
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+static KEPT: Mutex<Option<&'static N>> = Mutex::new(None)
+
+struct Lit<'a> where 'a: 'static { s: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) { *KEPT.lock() = Some(self.s) } } //~ E0810 11:68
+trait Tr<T> {}
+trait Get<T> { fn get(&self) -> T }
+
+fn boxed<'a>(_f: Option<Box<dyn Fn(Lit<'a>)>>, s: &'a N) { let _ = Lit { s } } //~ E0805 15:68
+fn object<'a>(_f: Option<&dyn Tr<Lit<'a>>>, s: &'a N) { let _ = Lit { s } } //~ E0805 16:65
+fn item<'a>(_f: Option<Box<dyn Iterator<Item = Lit<'a>>>>, s: &'a N) { let _ = Lit { s } } //~ E0805 17:80
+fn pointer<'a>(_f: Option<fn() -> Lit<'a>>, s: &'a N) { let _ = Lit { s } } //~ E0805 18:65
+fn phantom<'a>(_f: PhantomData<dyn Tr<Lit<'a>>>, s: &'a N) { let _ = Lit { s } } //~ E0805 19:70
+fn output<'a>(s: &'a N) -> Option<fn() -> Lit<'a>> {
+    let _ = Lit { s } //~ E0805 21:13
+    None
+}
+
+impl<'a> Get<fn() -> Lit<'a>> for &'a N {
+    fn get(&self) -> fn() -> Lit<'a> {
+        let _ = Lit { s: *self } //~ E0805 27:17
+        loop {}
+    }
+}
+impl<'a> Get<Lit<'a>> for &'a N { fn get(&self) -> Lit<'a> { Lit { s: *self } } } //~ E0805 31:62
+trait Go { fn go(&self) }
+impl<T> Go for Box<dyn Get<T> + '_> { fn go(&self) { let _ = self.get() } }
+
+trait Out {
+    type O
+    fn out(&self)
+}
+impl<'a> Out for &'a N {
+    type O = fn() -> Lit<'a>
+    fn out(&self) { let _ = Lit { s: *self } } //~ E0805 41:29
+}
+
+struct Lent<'a, T> where T: 'a {
+    t: T
+    s: &'a str
+}
+trait Mk<T> { fn mk(self) -> Box<dyn Fn() -> usize> }
+struct C<T>(T)
+impl<T> Mk<fn() -> Lent<'static, T>> for C<T> where T: Fn() -> usize {
+    fn mk(self) -> Box<dyn Fn() -> usize> {
+        let t = self.0
+        Box::new(move fn() { t() }) //~ E0748 53:9
+    }
+}
+
+fn main() {
+    let s = N { s: "own".to_string() }
+    boxed(None, &s)
+    let g: Box<dyn Get<Lit<'_>>> = Box::new(&s) //~ E0805 60:45
+    g.go()
+}

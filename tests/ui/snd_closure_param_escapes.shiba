@@ -1,0 +1,80 @@
+// A closure that writes a parameter's type takes any lifetime there, so what it is passed
+// cannot be kept, whatever is done with the closure: an impl may call it with a short one.
+use std::collections::HashMap
+use std::sync::Mutex
+
+pub struct N { s: String }
+
+static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
+
+fn keep(n: &'static N) { KEPT.lock().push(&n.s) }
+fn all(n: &'static mut N) -> &'static mut N { n }
+
+trait Run { fn run(&self, n: &mut N) }
+impl<F> Run for F where F: Fn(&mut N) { fn run(&self, n: &mut N) { self(n) } }
+
+trait Look { fn look(&self, n: &N) }
+impl<F> Look for F where F: Fn(&N) { fn look(&self, n: &N) { self(n) } }
+
+fn go<R>(r: R) where R: Run {
+    let mut n = N { s: "own".to_string() }
+    r.run(&mut n)
+}
+
+fn dynamic(r: &dyn Run) {
+    let mut n = N { s: "own".to_string() }
+    r.run(&mut n)
+}
+
+fn see<R>(r: R) where R: Look { r.look(&N { s: "own".to_string() }) }
+
+struct OnDrop<R> where R: Look { r: R }
+impl<R> Drop for OnDrop<R> where R: Look {
+    fn drop(&mut self) { self.r.look(&N { s: "own".to_string() }) }
+}
+
+fn through_impls() {
+    let c = fn(x: &mut N) { keep(&*x) } //~ E0805 37:29
+    go(c)
+    let c = fn(x: &mut N) {
+        all(&mut *x).s.push('a') //~ E0805 40:9
+    }
+    dynamic(&c)
+    let c = fn(x: &mut N) { KEPT.lock().push(&x.s) } //~ E0805 43:29
+    go(c)
+    see(fn(x: &N) { keep(x) }) //~ E0805 45:21
+}
+
+// These write no lifetime, so it is what the call asks for that does not hold.
+fn inferred() {
+    see(keep) //~ E0805 50:5
+    let c = fn(x) { [x].into_iter().for_each(keep) }
+    see(c) //~ E0805 52:5
+    let c = fn(x) { [x].into_iter().for_each(keep) }
+    let _ = OnDrop { r: c } //~ E0805 54:13
+}
+
+fn never_called() {
+    let _a = fn(x: &N) { fn() { keep(x) }() } //~ E0805 58:33
+    let _b = fn(v: &mut Vec<&N>, x: &N) { v.push(x) } //~ E0805 59:43
+    let _c = fn(m: &mut HashMap<i32, &str>, s: &str) { let _ = m.insert(1, s) } //~ E0805 60:64
+    let _d = fn(f: &dyn Fn(&'static N), x: &N) { f(x) } //~ E0805 61:50
+}
+
+struct Names<'a> { v: Vec<&'a N> }
+
+impl<'a> Names<'a> {
+    fn add(&mut self, n: &'a N) {
+        let mut own = fn(x: &'a N) { self.v.push(x) }
+        own(n)
+        let mut any = fn(x: &N) { self.v.push(x) } //~ E0805 70:35
+        any(n)
+    }
+}
+
+fn main() {
+    through_impls()
+    inferred()
+    never_called()
+    Names { v: Vec::new() }.add(&N { s: String::new() })
+}
