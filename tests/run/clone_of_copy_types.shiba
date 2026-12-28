@@ -1,0 +1,74 @@
+//! stdout:
+//! 5 Some(5) (2, 'b') [2, 3] true b
+//! 5 None z
+//! 7 9
+//! [1, 2] ["a"] [Some(1)] ["s"]
+//! 3 true 0 Less
+//! 4 q
+// The `clone` of a number is the language's own: it has no function, and `clone_from` is the
+// trait's.
+use std::cmp::Ordering
+
+fn set<T>(a: &mut T, b: &T) where T: Clone {
+    a.clone_from(b)
+}
+
+fn all<T>(list: &[T]) -> Vec<T> where T: Clone {
+    list.iter().map(T::clone).collect()
+}
+
+fn cloner<T>() -> fn(&T) -> T where T: Clone {
+    T::clone
+}
+
+fn equal<T>() -> fn(&T, &T) -> bool where T: PartialEq {
+    T::eq
+}
+
+fn default<T>() -> fn() -> T where T: Default {
+    T::default
+}
+
+fn compare<T>() -> fn(&T, &T) -> Ordering where T: Ord {
+    T::cmp
+}
+
+struct Hook { clone: fn(&i64) -> i64 }
+
+fn main() {
+    let mut a = 1
+    a.clone_from(&5)
+    let mut b = Some(1)
+    b.clone_from(&Some(5))
+    let mut c = (1, 'a')
+    c.clone_from(&(2, 'b'))
+    let mut d = [0, 1]
+    d.clone_from(&[2, 3])
+    let mut e = false
+    e.clone_from(&true)
+    let mut f = "a"
+    f.clone_from(&"b")
+    println("{a} {b:?} {c:?} {d:?} {e} {f}")
+    let mut g = 1
+    set(&mut g, &5)
+    let mut h = Some(1)
+    set(&mut h, &None)
+    let mut i = "".to_string()
+    set(&mut i, &"z".to_string())
+    println("{g} {h:?} {i}")
+    let mut j = 1
+    Clone::clone_from(&mut j, &7)
+    let mut k = 2 as u8
+    u8::clone_from(&mut k, &9)
+    println("{j} {k}")
+    println(
+        "{:?} {:?} {:?} {:?}",
+        all(&[1, 2]),
+        all(&["a".to_string()]),
+        all(&[Some(1)]),
+        all(&["s"]),
+    )
+    println("{} {} {} {:?}", cloner()(&3), equal()(&1, &1), default::<i32>()(), compare()(&1, &2))
+    let hook = Hook { clone: i64::clone }
+    println("{} {}", (hook.clone)(&4), cloner::<char>()(&'q'))
+}

@@ -902,7 +902,10 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         let once = substs.0.is_empty() && no_generics(self.ctxt, def);
         let found = match self.elaborated.body(def, once) {
             Some(body) => Some(Some(body)),
-            None => self.lazy(def, once),
+            None => match self.builtin_body(def, substs) {
+                Some(body) => Some(Some(body)),
+                None => self.lazy(def, once),
+            },
         };
         let bodies = match found {
             Some(Some(body)) => vec![(def, body)],
@@ -1775,6 +1778,33 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         None
     }
 
+    /// The body of a trait method without one, at a type for which it is the language's own
+    /// operation. Calls do that in place; `T::clone` as a value needs a function.
+    fn builtin_body(&self, def: DefId, substs: &Substs) -> Option<Body> {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        if ctxt.pkg().bodies.contains_key(&def) || !self.is_trait_method(def) {
+            return None;
+        }
+        let Some(Target::Builtin(builtin)) = self.resolve_trait_method(def, substs, None) else {
+            return None;
+        };
+        let sig = ctxt.fn_sig(def)?;
+        let inputs: Vec<Ty> = (sig.inputs.iter())
+            .map(|&ty| normalize(ctxt, substs.subst(tcx, ty)))
+            .collect();
+        let args: Vec<Operand> = (1..=inputs.len())
+            .map(|at| Operand::Copy(Place::new(Local(at as u32))))
+            .collect();
+        let value = builtin_rvalue(builtin, &args, inputs.first().copied(), ctxt);
+        let output = normalize(ctxt, substs.subst(tcx, sig.output));
+        Some(one_step_body(
+            output,
+            inputs,
+            value,
+            ctxt.pkg().def(def).span,
+        ))
+    }
+
     fn is_trait_method(&self, def: DefId) -> bool {
         let pkg = self.ctxt.pkg();
         let data = pkg.def(def);
@@ -1894,19 +1924,22 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             self_ty: receiver,
             substs: Substs::new(tys.iter().take(own).map(|&ty| GenericArg::Ty(ty)).collect()),
         };
+        // The trait's default body, at the receiver's type.
+        let default_body = || {
+            let mut args = substs.clone();
+            let mut types = args.0.iter_mut().filter_map(|arg| match arg {
+                GenericArg::Ty(ty) => Some(ty),
+                GenericArg::Region(_) => None,
+            });
+            if let Some(self_arg) = types.nth(own) {
+                *self_arg = receiver;
+            }
+            Target::Impl(def, args)
+        };
         match select(ctxt, &reference) {
             Ok(ImplSource::Impl(impl_id, impl_substs)) => {
                 let Some(method) = impl_method(ctxt, impl_id, name) else {
-                    // The trait's default body, at the receiver's type.
-                    let mut args = substs.clone();
-                    let mut types = args.0.iter_mut().filter_map(|arg| match arg {
-                        GenericArg::Ty(ty) => Some(ty),
-                        GenericArg::Region(_) => None,
-                    });
-                    if let Some(self_arg) = types.nth(own) {
-                        *self_arg = receiver;
-                    }
-                    return Some(Target::Impl(def, args));
+                    return Some(default_body());
                 };
                 // The method's own arguments follow the impl's.
                 let mut args = impl_substs.0;
@@ -1926,6 +1959,12 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                     }
                 }
                 Some(Target::Builtin(Builtin::Copy))
+            }
+            // `clone_from`.
+            Ok(ImplSource::Builtin(BuiltinImpl::Clone | BuiltinImpl::Copy))
+                if ctxt.pkg().bodies.contains_key(&def) =>
+            {
+                Some(default_body())
             }
             Err(SelectionError::NotImplemented) => {
                 builtin_op(ctxt, &reference, name.as_str()).map(Target::Builtin)
@@ -2708,37 +2747,36 @@ fn constructor_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<Body> {
     // substitution is applied to this body as to any other.
     let substs = ctxt.generics_of(adt).identity(tcx);
     let span = data.span;
-    let mut locals = vec![LocalDecl {
-        ty: tcx.intern(TyKind::Adt(adt, substs.clone())),
-        mutable: true,
-        name: None,
-        span,
-    }];
-    let mut operands = Vec::with_capacity(found.fields.len());
-    for (index, field) in found.fields.iter().enumerate() {
-        let local = Local((index + 1) as u32);
-        locals.push(LocalDecl {
-            ty: field.ty,
-            mutable: false,
+    let fields: Vec<Ty> = found.fields.iter().map(|field| field.ty).collect();
+    let operands = (1..=fields.len())
+        .map(|at| Operand::Move(Place::new(Local(at as u32))))
+        .collect();
+    let whole = tcx.intern(TyKind::Adt(adt, substs.clone()));
+    let value = Rvalue::Aggregate(AggKind::Adt(adt, variant, substs), operands);
+    Some(one_step_body(whole, fields, value, span))
+}
+
+/// The body of a function that takes `inputs` and returns `value`, made from its arguments.
+fn one_step_body(output: Ty, inputs: Vec<Ty>, value: Rvalue, span: Span) -> Body {
+    let arg_count = inputs.len();
+    let locals = std::iter::once(output)
+        .chain(inputs)
+        .enumerate()
+        .map(|(at, ty)| LocalDecl {
+            ty,
+            mutable: at == 0,
             name: None,
             span,
-        });
-        operands.push(Operand::Move(Place::new(local)));
-    }
+        })
+        .collect();
     let mut block = BasicBlock::new();
-    block.push(
-        Stmt::Assign(
-            Place::new(Local::RETURN),
-            Rvalue::Aggregate(AggKind::Adt(adt, variant, substs), operands),
-        ),
-        span,
-    );
+    block.push(Stmt::Assign(Place::new(Local::RETURN), value), span);
     block.term = Terminator::Return;
     block.term_span = span;
-    Some(Body {
+    Body {
         locals,
         blocks: vec![block],
-        arg_count: found.fields.len(),
+        arg_count,
         span,
         guard_views: Box::default(),
         fake_borrows: Box::default(),
@@ -2747,7 +2785,7 @@ fn constructor_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<Body> {
         promoted: Vec::new(),
         written: None,
         deaths: Box::default(),
-    })
+    }
 }
 
 fn const_dyns(value: &shiba_typeck::ConstValue, found: &mut Vec<(Ty, Ty)>) {

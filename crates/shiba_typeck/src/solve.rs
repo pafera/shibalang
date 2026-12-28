@@ -2595,7 +2595,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         for &(self_ty, takes) in &selfs {
             out.extend(self.impl_methods(self_ty, name, param_env, Some(takes)));
             // `rr.clone()` on `&&X` is `<&X as Clone>::clone`: `&X`.
-            if takes == Takes::Ref(Mutability::Not) && name.as_str() == "clone" && out.is_empty() {
+            let is_clone = match takes {
+                Takes::Ref(Mutability::Not) => name.as_str() == "clone",
+                Takes::Ref(Mutability::Mut) => name.as_str() == "clone_from",
+                _ => false,
+            };
+            if is_clone && out.is_empty() {
                 out.extend(self.builtin_clone(self_ty, name, param_env));
             }
         }
@@ -2860,7 +2865,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         out
     }
 
-    /// `clone` of a built-in `Clone` type (`&T` for any `T`, a `fn`
+    /// `clone` or `clone_from` of a built-in `Clone` type (`&T` for any `T`, a `fn`
     /// pointer), which has no impl to find: Rust's `impl Clone for &T`.
     fn builtin_clone(
         &self,
