@@ -290,6 +290,28 @@ fn a_git_dependency_is_fetched_and_locked() {
     assert_eq!(crate::sync_lockfile(&app, &packages, false, None), Ok(true));
     let text = std::fs::read_to_string(app.join(crate::LOCKFILE)).expect("lockfile");
     assert!(text.contains(&format!("git+{url}#")), "{text}");
+    // The lock holds the commit, whatever the package's version is.
+    for version in ["1.2.0", "1.3.0"] {
+        std::fs::write(repo.join("shiba.toml"), LEFT.replace("0.1.0", version)).expect("manifest");
+        git(&repo, &["add", "."]);
+        let name = ["-c", "user.email=test@example.com", "-c", "user.name=Test"];
+        git(
+            &repo,
+            &[&name[..], &["commit", "--quiet", "-m", version]].concat(),
+        );
+        let options = crate::ResolveOptions {
+            locked: if version == "1.2.0" {
+                crate::Locked::new()
+            } else {
+                crate::Locked::read(&app)
+            },
+            offline: false,
+        };
+        let packages = crate::resolve_with(&app, &mut sink, &options).expect("a graph");
+        let found = packages[0].manifest.package.version.to_string();
+        assert_eq!(found, "1.2.0");
+        crate::sync_lockfile(&app, &packages, false, None).expect("a lock");
+    }
 }
 
 /// The `file://` url of the local repository at `path`: `file:///C:/x/repo`
@@ -2830,7 +2852,17 @@ fn a_deep_chain_of_optional_dependencies_settles() {
 }
 
 /// The versions in the graph of an app that needs `deps`, or what is said.
+/// A second build with the lock must be the same.
 fn chosen(versions: &[(&str, &str, &str)], deps: &str) -> Result<Vec<String>, String> {
+    chosen_in(versions, deps, 10_000)
+}
+
+/// [`chosen`] with at most `most` steps.
+fn chosen_in(
+    versions: &[(&str, &str, &str)],
+    deps: &str,
+    most: usize,
+) -> Result<Vec<String>, String> {
     let dir = tempfile::tempdir().expect("tempdir");
     let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
     let registry = crate::registry::find(None).expect("a registry");
@@ -2845,12 +2877,24 @@ fn chosen(versions: &[(&str, &str, &str)], deps: &str) -> Result<Vec<String>, St
     for (name, version, rest) in versions {
         crate::registry::publish(&write(name, version, rest), &registry).expect("publish");
     }
-    let mut sink = ErrorSink::new();
-    let found = crate::resolve(&write("app", "0.1.0", deps), &mut sink);
-    let Some(found) = found else {
-        let said: Vec<String> = sink.take().into_iter().map(|one| one.message).collect();
-        return Err(said.join("; "));
+    let app = write("app", "0.1.0", deps);
+    let resolved = |most: usize| {
+        let mut sink = ErrorSink::new();
+        let options = crate::ResolveOptions {
+            locked: crate::Locked::read(&app),
+            offline: false,
+        };
+        let mut sources = shiba_span::SourceMap::new();
+        let found = crate::resolve::resolve_within(&app, &mut sink, &mut sources, &options, most);
+        found.ok_or_else(|| {
+            let said: Vec<String> = sink.take().into_iter().map(|one| one.message).collect();
+            said.join("; ")
+        })
     };
+    let found = resolved(most)?;
+    crate::sync_lockfile(&app, &found, false, None).expect("a lock");
+    let again = resolved(0).expect("a graph for the lock");
+    crate::sync_lockfile(&app, &again, true, None).expect("the same lock");
     let mut names: Vec<String> = (found.iter())
         .map(|one| {
             format!(
@@ -2882,8 +2926,12 @@ fn a_version_that_is_gone_asks_for_nothing() {
         let wanted = ["app 0.1.0", "p1 1.0.0", "p2 1.0.0", "p3 1.0.0", "p4 1.1.0"];
         assert_eq!(chosen(&versions, &app("1.1")).expect("a graph"), wanted);
         // One that is there still counts.
-        let said = chosen(&versions[..4], &app("1.1").replace("p2 = \"1\"\n", "")).map(|_| ());
+        let deps = app("1.1").replace("p2 = \"1\"\n", "");
+        let said = chosen(&versions[..4], &deps.replace("p1 = \"1\"", "p1 = \"1.1\"")).map(|_| ());
         assert!(said.expect_err("a conflict").contains("`p4`"));
+        // An older version that does not ask for it will do.
+        let wanted = ["app 0.1.0", "p1 1.0.0", "p4 1.1.0"];
+        assert_eq!(chosen(&versions[..4], &deps).expect("a graph"), wanted);
     }
 }
 
@@ -2894,23 +2942,63 @@ fn a_missing_dependency_that_is_off_says_why_it_is_asked_for() {
     assert!(why.contains("is needed even when it is off"), "{why}");
 }
 
-/// Walks that go on and on end with an error, not with a graph that is not finished.
+/// A search that goes on and on ends with an error, not with a graph that is not finished.
 #[test]
-fn walks_without_an_end_are_an_error() {
-    let dir = chain(6);
-    let _env = env_for(&dir.path().join("home"), Some(&dir.path().join("registry")));
-    let mut sink = ErrorSink::new();
-    let found = crate::resolve::resolve_within(
-        &dir.path().join("app"),
-        &mut sink,
-        &mut shiba_span::SourceMap::new(),
-        &crate::ResolveOptions::default(),
-        5,
+fn a_search_without_an_end_is_an_error() {
+    let versions = [
+        ("p1", "1.0.0", "[dependencies]\np3 = \"2\"\n"),
+        ("p1", "1.1.0", "[dependencies]\np2 = \"=1.0.0\"\n"),
+        ("p2", "1.0.0", ""),
+        ("p2", "1.1.0", ""),
+        ("p3", "2.0.0", "[dependencies]\np2 = \"=1.0.0\"\n"),
+    ];
+    let deps = "[dependencies]\np1 = \"1\"\np2 = \"1.1\"\n";
+    let said = chosen_in(&versions, deps, 1).expect_err("no graph");
+    assert!(said.contains("in 1 steps"), "{said}");
+    let said = chosen(&versions, deps).expect_err("no graph");
+    assert!(
+        said.contains("satisfies all of") && !said.contains("steps"),
+        "{said}"
     );
-    assert!(found.is_none());
-    assert_eq!(codes(&sink), ["E1007"]);
-    let message = &sink.diagnostics()[0].message;
-    assert!(message.contains("do not settle"), "{message}");
+}
+
+/// The lock of these was refused, or a graph that they have was not found.
+#[test]
+fn a_lock_is_good_for_the_next_build() {
+    let (old, new) = ("1.0.0", "1.1.0");
+    let first: &[(&str, &str, &str)] = &[
+        ("p0", old, ""),
+        ("p0", new, ""),
+        ("p1", old, "[dependencies]\np3 = \"1\"\np0 = { version = \">=1, <1.1\", optional = true }\n\n[features]\nf = [\"dep:p0\"]\n"),
+        ("p3", "1.2.1", "[dependencies]\np0 = \"1.0\"\n"),
+    ];
+    for any in ["<1.2", "*"] {
+        let app = format!(
+            "[dependencies]\np0 = \"{any}\"\np1 = \"=1.0.0\"\n\n[features]\nb = [\"p1/f\"]\n"
+        );
+        let wanted = ["app 0.1.0", "p0 1.0.0", "p1 1.0.0", "p3 1.2.1"];
+        assert_eq!(chosen(first, &app).expect("a graph"), wanted, "{any}");
+    }
+    let second: &[(&str, &str, &str)] = &[
+        ("p3", "2.1.0", "[dependencies]\np5 = { version = \"~2.0\", optional = true }\n\n[features]\ndefault = [\"p5\"]\n"),
+        ("p4", new, ""),
+        ("p4", "1.2.0", ""),
+        ("p5", "2.0.0", "[dependencies]\np4 = \"1.2\"\n"),
+        ("p5", "2.1.0", "[dependencies]\np4 = \"=1.1.0\"\n"),
+    ];
+    let app = "[dependencies]\np5 = \">=1\"\np3 = \"2.0\"\n";
+    let found = chosen(second, app).expect("a graph");
+    assert!(found.contains(&"p5 2.0.0".to_string()), "{found:?}");
+    let third: &[(&str, &str, &str)] = &[
+        ("p1", old, ""),
+        ("p1", "1.2.0", ""),
+        ("p5", "1.2.0", "[dependencies]\np6 = { version = \"~1.1\", optional = true }\n\n[features]\ng = [\"dep:p6\"]\n"),
+        ("p6", new, ""),
+        ("p6", "1.2.1", "[dependencies]\np1 = \"1.2\"\n"),
+    ];
+    let app = "[dependencies]\np1 = \"=1.0.0\"\np5 = { version = \"=1.2.0\", features = [\"g\"] }\np6 = \"1\"\n";
+    let wanted = ["app 0.1.0", "p1 1.0.0", "p5 1.2.0", "p6 1.1.0"];
+    assert_eq!(chosen(third, app).expect("a graph"), wanted);
 }
 
 /// As in Cargo: on with the default features, and only if there is such a list.

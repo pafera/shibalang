@@ -1,0 +1,453 @@
+//! Random graphs in memory, with fixed seeds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
+use shiba_span::FileId;
+
+use super::{solve, Key, Packages, Place, Target, Unsolved, Walk};
+use crate::manifest::{DepSpec, Dependency, Manifest};
+use crate::semver::{Version, VersionReq};
+
+/// As in [`crate::resolve`].
+const MOST: usize = 10_000;
+
+/// Numbers that only depend on the seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        // splitmix64
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        usize::try_from((mixed ^ (mixed >> 31)) % sides as u64).expect("small")
+    }
+
+    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.roll(of.len())]
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Dep {
+    name: String,
+    req: String,
+    optional: bool,
+    default: bool,
+    features: Vec<String>,
+}
+
+/// A version of a package, or the app.
+#[derive(Debug, Clone, Default)]
+struct Entry {
+    deps: Vec<Dep>,
+    features: BTreeMap<String, Vec<String>>,
+}
+
+impl Entry {
+    fn text(&self, name: &str, version: &str) -> String {
+        let mut out = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        out.push_str("\n[dependencies]\n");
+        for dep in &self.deps {
+            out.push_str(&format!(
+                "{} = {{ version = \"{}\", optional = {}, default-features = {}, features = {:?} }}\n",
+                dep.name, dep.req, dep.optional, dep.default, dep.features
+            ));
+        }
+        out.push_str("\n[features]\n");
+        for (name, list) in &self.features {
+            out.push_str(&format!("{name} = {list:?}\n"));
+        }
+        out
+    }
+
+    /// Every feature, with those of the optional dependencies no list names.
+    fn defined(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out = self.features.clone();
+        for dep in self.deps.iter().filter(|dep| dep.optional) {
+            let named = format!("dep:{}", dep.name);
+            if !self.features.values().flatten().any(|one| *one == named) {
+                out.insert(dep.name.clone(), vec![named]);
+            }
+        }
+        out
+    }
+}
+
+type Registry = BTreeMap<String, BTreeMap<Version, Entry>>;
+
+#[derive(Debug, Clone)]
+struct Graph {
+    app: Entry,
+    registry: Registry,
+}
+
+const REQS: &[&str] = &[
+    "1",
+    "1",
+    "1",
+    "1.1",
+    "1.2",
+    "=1.0.0",
+    "=1.1.0",
+    "~1.0",
+    "~1.1",
+    "<1.2",
+    ">=1, <1.2",
+    "2",
+    "=2.0.0",
+    "~2.1",
+    ">=1",
+    "*",
+];
+
+fn entry(dice: &mut Dice, names: &[String], at: usize, optional: bool, most: usize) -> Entry {
+    let mut out = Entry::default();
+    for (to, name) in names.iter().enumerate() {
+        // Some go back, which can be a cycle.
+        let sides = if to > at { names.len() } else { 30 };
+        if name == &names[at] || out.deps.len() == most || dice.roll(sides) > 1 {
+            continue;
+        }
+        let mut features = Vec::new();
+        if dice.roll(3) == 0 {
+            features.push(dice.one(&["f", "g"]).to_string());
+        }
+        out.deps.push(Dep {
+            name: name.clone(),
+            req: dice.one(REQS).to_string(),
+            optional: optional && dice.roll(2) == 0,
+            default: dice.roll(4) > 0,
+            features,
+        });
+    }
+    for name in ["f", "g", "default"] {
+        // Few versions lack one.
+        if name != "default" && dice.roll(25) == 0 {
+            continue;
+        }
+        let mut list = Vec::new();
+        for dep in &out.deps {
+            let name = &dep.name;
+            match dice.roll(8) {
+                0 | 1 if dep.optional => list.push(format!("dep:{name}")),
+                2 => list.push(format!("{name}/{}", dice.one(&["f", "g"]))),
+                3 if dep.optional => list.push(format!("{name}?/{}", dice.one(&["f", "g"]))),
+                _ => {}
+            }
+        }
+        if name == "g" && dice.roll(3) == 0 && out.features.contains_key("f") {
+            list.push("f".to_string());
+        }
+        out.features.insert(name.to_string(), list);
+    }
+    out
+}
+
+fn graph(seed: u64, optional: bool) -> Graph {
+    let mut dice = Dice(seed);
+    let count = 5 + dice.roll(4);
+    // The first is the app.
+    let names: Vec<String> = (0..=count).map(|at| format!("p{at}")).collect();
+    let mut registry = Registry::new();
+    for (at, name) in names.iter().enumerate().skip(1) {
+        let mut versions = BTreeMap::new();
+        for text in ["1.0.0", "1.1.0", "1.2.0", "1.2.1", "2.0.0", "2.1.0"] {
+            if dice.roll(5) < 3 {
+                let version = Version::parse(text).expect("a version");
+                versions.insert(version, entry(&mut dice, &names, at, optional, 3));
+            }
+        }
+        registry.insert(name.clone(), versions);
+    }
+    Graph {
+        app: entry(&mut dice, &names, 0, optional, 5),
+        registry,
+    }
+}
+
+/// `graph` as the solver sees it.
+struct Memory<'a> {
+    graph: &'a Graph,
+    pins: BTreeSet<(String, Version)>,
+    read: FxHashMap<Place, Rc<Manifest>>,
+}
+
+impl Packages for Memory<'_> {
+    fn manifest(&mut self, place: &Place) -> Option<Rc<Manifest>> {
+        if let Some(known) = self.read.get(place) {
+            return Some(known.clone());
+        }
+        let text = match place {
+            Place::Release((_, name), version) => {
+                self.graph.registry[name][version].text(name, &version.to_string())
+            }
+            _ => self.graph.app.text("p0", "0.1.0"),
+        };
+        let (manifest, sink) = Manifest::parse(&text, FileId(0));
+        assert!(!sink.has_errors(), "{text}\n{:?}", sink.diagnostics());
+        let manifest = Rc::new(manifest.expect("a manifest"));
+        self.read.insert(place.clone(), manifest.clone());
+        Some(manifest)
+    }
+
+    fn target(&mut self, _: &Place, dependency: &Dependency) -> Option<Target> {
+        let DepSpec::Registry { version, .. } = &dependency.spec else {
+            return None;
+        };
+        let key = (String::new(), dependency.name.clone());
+        Some(Target::Registry(key, version.clone()))
+    }
+
+    fn versions(&mut self, key: &Key) -> Rc<[Version]> {
+        let versions = self.graph.registry.get(&key.1);
+        (versions.into_iter())
+            .flat_map(|versions| versions.keys().rev().cloned())
+            .collect()
+    }
+
+    fn pins(&self, key: &Key) -> Vec<Version> {
+        let pins = self.pins.iter().rev().filter(|(name, _)| *name == key.1);
+        pins.map(|(_, version)| version.clone()).collect()
+    }
+
+    fn is_stopped(&self) -> bool {
+        false
+    }
+}
+
+type Chosen = BTreeSet<(String, Version)>;
+
+/// The versions `graph` gets with `pins`, and the walk over them.
+fn solved(graph: &Graph, pins: &Chosen, most: usize) -> Result<(Chosen, Walk), Unsolved> {
+    let mut memory = Memory {
+        graph,
+        pins: pins.clone(),
+        read: FxHashMap::default(),
+    };
+    let (walk, done) = solve(&mut memory, &Place::Path(PathBuf::from("app")), most);
+    done.map_err(|(why, _)| why)?;
+    let versions = walk.versions().into_iter();
+    let chosen = versions
+        .flat_map(|((_, name), versions)| versions.into_iter().map(move |one| (name.clone(), one)))
+        .collect();
+    Ok((chosen, walk))
+}
+
+/// What the graph of `chosen` is like, worked out apart from the solver.
+#[derive(Debug, PartialEq)]
+enum Checked {
+    /// Nothing is missing, and these are all that is needed.
+    Whole(Chosen),
+    /// No version is there for this requirement.
+    Open(String, String),
+    Wrong,
+}
+
+fn check(graph: &Graph, chosen: &Chosen) -> Checked {
+    let app = ("p0".to_string(), Version::new(0, 1, 0));
+    let entry = |id: &(String, Version)| {
+        if *id == app {
+            &graph.app
+        } else {
+            &graph.registry[&id.0][&id.1]
+        }
+    };
+    let mut on: BTreeMap<(String, Version), BTreeSet<String>> = BTreeMap::new();
+    on.insert(app.clone(), graph.app.defined().into_keys().collect());
+    let mut edges: BTreeSet<[(String, Version); 2]> = BTreeSet::new();
+    loop {
+        let before = (on.clone(), edges.len());
+        for (id, features) in &before.0 {
+            let (own, defined) = (entry(id), entry(id).defined());
+            let lists = || {
+                (features.iter())
+                    .filter_map(|one| defined.get(one))
+                    .flatten()
+            };
+            for one in lists() {
+                let more = match one.split_once('/') {
+                    None if one.starts_with("dep:") => continue,
+                    None => one,
+                    Some((dep, _)) => {
+                        let optional = own.deps.iter().any(|own| own.name == dep && own.optional);
+                        if !optional || !defined.contains_key(dep) {
+                            continue;
+                        }
+                        &dep.to_string()
+                    }
+                };
+                on.get_mut(id).expect("there").insert(more.clone());
+            }
+            for dep in &own.deps {
+                let named = [format!("dep:{}", dep.name), format!("{}/", dep.name)];
+                let is_on = |one: &String| *one == named[0] || one.starts_with(&named[1]);
+                if dep.optional && !lists().any(is_on) {
+                    continue;
+                }
+                let req = VersionReq::parse(&dep.req).expect("a requirement");
+                let fits =
+                    (chosen.iter()).filter(|(name, one)| *name == dep.name && req.matches(one));
+                let Some(to) = fits.max() else {
+                    return Checked::Open(dep.name.clone(), dep.req.clone());
+                };
+                let theirs = entry(to).defined();
+                let asked = |one: &String| {
+                    let (name, feature) = one.split_once('/')?;
+                    (name.trim_end_matches('?') == dep.name).then(|| feature.to_string())
+                };
+                let mut all = dep.features.iter().cloned();
+                let mut listed = defined.values().flatten().filter_map(asked);
+                if !all.all(|one| theirs.contains_key(&one))
+                    || !listed.all(|one| theirs.contains_key(&one))
+                {
+                    return Checked::Wrong;
+                }
+                let held = on.entry(to.clone()).or_default();
+                held.extend(dep.features.iter().cloned());
+                held.extend(lists().filter_map(asked));
+                if dep.default && theirs.contains_key("default") {
+                    held.insert("default".to_string());
+                }
+                edges.insert([id.clone(), to.clone()]);
+            }
+        }
+        if before == (on.clone(), edges.len()) {
+            break;
+        }
+    }
+    // Take out what needs nothing that is left, until only a cycle is.
+    while !edges.is_empty() {
+        let from: BTreeSet<_> = edges.iter().map(|[from, _]| from.clone()).collect();
+        let before = edges.len();
+        edges.retain(|[_, to]| from.contains(to));
+        if edges.len() == before {
+            return Checked::Wrong;
+        }
+    }
+    on.remove(&app);
+    Checked::Whole(on.into_keys().collect())
+}
+
+/// Whether some versions fulfil every requirement, by trying all of them.
+fn has_answer(graph: &Graph, chosen: &Chosen, tried: &mut BTreeSet<Chosen>) -> bool {
+    if !tried.insert(chosen.clone()) {
+        return false;
+    }
+    let is_whole = match check(graph, chosen) {
+        Checked::Whole(needed) => needed == *chosen,
+        _ => false,
+    };
+    is_whole
+        || (graph.registry.iter()).any(|(name, versions)| {
+            versions.keys().any(|version| {
+                let taken =
+                    |(held, one): &(String, Version)| held == name && one.major == version.major;
+                // Only what something asks for.
+                let is_asked = || {
+                    let entries = (graph.registry.iter())
+                        .flat_map(|(name, all)| {
+                            all.iter().map(move |(one, entry)| (name, one, entry))
+                        })
+                        .filter(|(name, one, _)| {
+                            chosen.contains(&((*name).clone(), (*one).clone()))
+                        })
+                        .map(|(.., entry)| entry);
+                    entries
+                        .chain([&graph.app])
+                        .flat_map(|entry| &entry.deps)
+                        .any(|dep| {
+                            let req = VersionReq::parse(&dep.req).expect("a requirement");
+                            dep.name == *name && req.matches(version)
+                        })
+                };
+                if chosen.iter().any(taken) || !is_asked() {
+                    return false;
+                }
+                let mut more = chosen.clone();
+                more.insert((name.clone(), version.clone()));
+                has_answer(graph, &more, tried)
+            })
+        })
+}
+
+/// What `run` counts.
+#[derive(Debug, Default)]
+struct Counts {
+    solved: usize,
+    refused: usize,
+}
+
+fn run(seeds: std::ops::Range<u64>) -> Counts {
+    let mut counts = Counts::default();
+    for seed in seeds {
+        let graph = graph(seed, seed % 4 > 0);
+        let none = Chosen::new();
+        let found = solved(&graph, &none, MOST);
+        // The order of the manifest does not matter.
+        let mut turned = graph.clone();
+        for entry in
+            (turned.registry.values_mut().flat_map(BTreeMap::values_mut)).chain([&mut turned.app])
+        {
+            entry.deps.reverse();
+            entry.features.values_mut().for_each(|list| list.reverse());
+        }
+        let other = solved(&turned, &none, MOST).map(|(chosen, _)| chosen);
+        match found {
+            Ok((chosen, walk)) => {
+                counts.solved += 1;
+                assert_eq!(
+                    check(&graph, &chosen),
+                    Checked::Whole(chosen.clone()),
+                    "{seed}"
+                );
+                assert_eq!(other, Ok(chosen.clone()), "{seed}");
+                // The lock is taken as it is.
+                let (again, same) = solved(&graph, &chosen, 0).expect("a lock that is taken");
+                assert_eq!(again, chosen, "{seed}");
+                assert!(walk.turned().eq(same.turned()), "{seed}");
+                // One that lacks a package is still enough for a graph.
+                for gone in &chosen {
+                    let mut pins = chosen.clone();
+                    pins.remove(gone);
+                    let (chosen, _) = solved(&graph, &pins, MOST).expect("a graph");
+                    assert_eq!(
+                        check(&graph, &chosen),
+                        Checked::Whole(chosen.clone()),
+                        "{seed}"
+                    );
+                }
+            }
+            Err(why) => {
+                counts.refused += 1;
+                assert_eq!(why, Unsolved::Conflict, "{seed}");
+                assert_eq!(other, Err(Unsolved::Conflict), "{seed}");
+                let tried = &mut BTreeSet::new();
+                assert!(!has_answer(&graph, &none, tried), "{seed}: {graph:#?}");
+            }
+        }
+    }
+    counts
+}
+
+/// The result fulfils every requirement and is stable, and a graph without one has none.
+#[test]
+fn random_graphs_get_versions_that_stay() {
+    let counts = run(0..150);
+    assert!(counts.solved > 50 && counts.refused > 50, "{counts:?}");
+    // A pinned version that lacks a feature, which another one has.
+    run(1597..1598);
+}
+
+/// `SHIBA_GRAPHS=60000 cargo test --release -p shiba_pkg -- --ignored many_random`
+#[test]
+#[ignore = "takes minutes"]
+fn many_random_graphs_get_versions_that_stay() {
+    let count = std::env::var("SHIBA_GRAPHS").map_or(50_000, |text| text.parse().expect("a count"));
+    let from = std::env::var("SHIBA_FROM").map_or(0, |text| text.parse().expect("a seed"));
+    println!("{:?}", run(from..from + count));
+}

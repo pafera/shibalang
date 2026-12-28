@@ -2,15 +2,17 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_span::{FileId, SourceMap, Span};
 
 use crate::git;
-use crate::manifest::{DepSpec, Manifest, Turn, MANIFEST};
+use crate::manifest::{DepSpec, Manifest, MANIFEST};
 use crate::registry;
-use crate::semver::{Version, VersionReq};
+use crate::semver::{Comparator, Op, Version, VersionReq};
+use crate::solve::{self, Key, Place, Target, Unsolved, Wanted};
 
 /// One package of the graph.
 #[derive(Debug, Clone)]
@@ -108,10 +110,20 @@ impl Locked {
         Locked { entries }
     }
 
-    /// What the lock pins for `name` at `major`.
-    #[must_use]
-    pub fn get(&self, name: &str, major: u64) -> Option<&Pinned> {
-        self.entries.get(&(name.to_string(), major))
+    /// The versions the lock pins for `name`, highest first.
+    fn versions(&self, name: &str) -> Vec<(Version, &Pinned)> {
+        let mut found: Vec<(Version, &Pinned)> = (self.entries.iter())
+            .filter(|((held, _), pinned)| held == name && pinned.checksum.is_some())
+            .filter_map(|(_, pinned)| Some((Version::parse(pinned.version.as_ref()?)?, pinned)))
+            .collect();
+        found.sort_by(|left, right| right.0.cmp(&left.0));
+        found
+    }
+
+    /// The commit the lock pins for `name`.
+    fn commit(&self, name: &str) -> Option<&str> {
+        let mut entries = self.entries.iter().filter(|((held, _), _)| held == name);
+        entries.find_map(|(_, pinned)| pinned.commit.as_deref())
     }
 
     /// The same pins without `name`, which `shibac update <name>` re-resolves.
@@ -171,13 +183,13 @@ pub fn resolve_in(
     sources: &mut SourceMap,
     options: &ResolveOptions,
 ) -> Option<Vec<Package>> {
-    resolve_within(root, sink, sources, options, MOST_WALKS)
+    resolve_within(root, sink, sources, options, MOST_STEPS)
 }
 
-/// More walks than any graph takes: each but the last finds something new.
-const MOST_WALKS: usize = 10_000;
+/// More steps than a graph that has an answer should take.
+const MOST_STEPS: usize = 10_000;
 
-/// [`resolve_in`] with at most `most` walks.
+/// [`resolve_in`] with at most `most` steps of the search for versions.
 pub(crate) fn resolve_within(
     root: &Path,
     sink: &mut ErrorSink,
@@ -185,146 +197,67 @@ pub(crate) fn resolve_within(
     options: &ResolveOptions,
     most: usize,
 ) -> Option<Vec<Package>> {
-    // A requirement found late (in a registry package, or deeper in the
-    // graph) can change what an earlier one should pick, so the walk repeats
-    // with every requirement seen so far until it finds no new one.
-    let mut cache = registry::Cache::default();
-    let mut wanted = Wanted::default();
-    let mut local = Local::default();
-    // The optional dependencies known to be on, which more walks find.
-    let mut turned = Turned::default();
-    // Whether some were found before the last new requirement, which may have
-    // changed what turns them on.
-    let mut carried = false;
-    let mut exact = false;
-    // What was asked for where a walk began again after an error.
-    let mut tried: Vec<Wanted> = Vec::new();
-    for _ in 0..most {
-        let mut scratch = ErrorSink::new();
-        let mut scratch_sources = sources.clone();
-        let mut resolver = Resolver {
-            sink: &mut scratch,
-            sources: &mut scratch_sources,
-            options,
-            wanted: &wanted,
-            local: &local,
-            turned: &turned,
-            seen: Wanted::default(),
-            cache: &mut cache,
-            packages: Vec::new(),
-            done: FxHashMap::default(),
-            stack: Vec::new(),
-            names: FxHashMap::default(),
-            ids: FxHashMap::default(),
-            found_local: Local::default(),
-        };
-        let found = resolver.visit(root, Source::Root);
-        let seen = std::mem::take(&mut resolver.seen);
-        let packages = std::mem::take(&mut resolver.packages);
-        let found_local = std::mem::take(&mut resolver.found_local);
-        let known = local.len();
-        for (key, found) in found_local {
-            // The first place stays, so that the walks come to an end.
-            local.entry(key).or_insert(found);
+    let mut world = World::new(options);
+    let place = Place::Path(normalize(root));
+    let (walk, solved) = loop {
+        world.has_new_local = false;
+        let found = solve::solve(&mut world, &place, most);
+        // What a package that is replaced now asked for does not count.
+        if !world.has_new_local {
+            break found;
         }
-        if local.len() > known {
-            // What a package that is replaced now asked for does not count.
-            wanted.clear();
-            turned.clear();
-            carried = false;
-            continue;
-        }
-        let mut grew = false;
-        for (key, reqs) in &seen {
-            let held = wanted.entry(key.clone()).or_default();
-            for req in reqs {
-                if !held.contains(req) {
-                    held.push(req.clone());
-                    grew = true;
-                }
-            }
-        }
-        if grew {
-            // Another version may turn on others.
-            if exact {
-                turned.clear();
-            }
-            carried = !turned.is_empty();
-            continue;
-        }
-        if found.is_some() && !scratch.has_errors() {
-            undefined_features(&packages, &mut scratch);
-            if !scratch.has_errors() && turn_on(&packages, &mut turned) {
-                continue;
-            }
-        }
-        if found.is_none() || scratch.has_errors() {
-            // A version that is gone may have asked for what is at fault, or
-            // turned it on. Beginning the same way twice would not end.
-            let is_gone = |(key, reqs): (&(String, String), &Vec<VersionReq>)| {
-                let seen = seen.get(key);
-                (reqs.iter()).any(|req| seen.is_none_or(|seen| !seen.contains(req)))
-            };
-            if (carried || wanted.iter().any(is_gone)) && !tried.contains(&seen) {
-                exact |= carried;
-                carried = false;
-                turned.clear();
-                wanted.clone_from(&seen);
-                tried.push(seen);
-                continue;
-            }
-        }
-        *sources = scratch_sources;
-        let failed = scratch.has_errors();
-        sink.extend(scratch.take());
-        if found.is_none() || failed {
-            return None;
-        }
-        return Some(packages);
-    }
-    sink.emit(Diagnostic::error(
-        codes::E1007,
-        Span::dummy(),
-        format!("the dependencies of `{}` do not settle: {most} walks over them each found another requirement", root.display()),
-    ));
-    None
-}
-
-/// Make `turned` the optional dependencies that all the root's features turn
-/// on in `packages`; whether that changed it. New ones go in before any go out.
-fn turn_on(packages: &[Package], turned: &mut Turned) -> bool {
-    let Some(root) = packages.last() else {
-        return false;
     };
-    let Ok(active) = activate(packages, &root.manifest.features, false) else {
-        return false;
+    let turned = (walk.turned())
+        .filter_map(|(place, on)| Some((world.root(place)?, on)))
+        .collect();
+    let (why, wanted) = match solved {
+        Ok(()) => (None, Wanted::default()),
+        Err((why, wanted)) => (Some(why), wanted),
     };
-    let mut more = false;
-    let mut on = Turned::default();
-    for (package, active) in packages.iter().zip(active) {
-        for name in active.optional {
-            let is_new = package.off.contains(&name);
-            more |= is_new;
-            if is_new {
-                (turned.entry(package.root.clone()).or_default()).insert(name.clone());
-            }
-            on.entry(package.root.clone()).or_default().insert(name);
-        }
+    let known = sink.diagnostics().len();
+    let stopped = world.stopped.clone();
+    let mut resolver = Resolver {
+        sink,
+        sources,
+        wanted: &wanted,
+        picks: &walk.picks,
+        turned: &turned,
+        world: &mut world,
+        packages: Vec::new(),
+        done: FxHashMap::default(),
+        stack: Vec::new(),
+        names: FxHashMap::default(),
+        ids: FxHashMap::default(),
+    };
+    let found = resolver.visit(root, Source::Root);
+    let packages = std::mem::take(&mut resolver.packages);
+    let has_errors = |sink: &ErrorSink| {
+        (sink.diagnostics()[known..].iter()).any(|one| one.severity == shiba_diag::Severity::Error)
+    };
+    if found.is_some() && !has_errors(sink) {
+        undefined_features(&packages, sink);
     }
-    if more {
-        return true;
+    let shown = root.display();
+    match (why, stopped) {
+        // Not reached by the walk that the errors are from.
+        (Some(_), Some(why)) if !has_errors(sink) => sink.emit(Diagnostic::error(
+            codes::E1002,
+            Span::dummy(),
+            format!("a dependency of `{shown}` could not be installed: {why}"),
+        )),
+        (Some(Unsolved::Steps), _) => sink.emit(Diagnostic::error(
+            codes::E1007,
+            Span::dummy(),
+            format!("no versions for the dependencies of `{shown}` were found in {most} steps; narrower requirements in its `{MANIFEST}` make the search shorter"),
+        )),
+        (Some(_), _) if !has_errors(sink) => sink.emit(Diagnostic::error(
+            codes::E1007,
+            Span::dummy(),
+            format!("no versions satisfy every requirement of the dependencies of `{shown}`"),
+        )),
+        _ => {}
     }
-    // Those of packages that are gone do no harm.
-    let is_stale = packages[..packages.len() - 1].iter().any(|package| {
-        let on = on.get(&package.root);
-        (turned.get(&package.root).into_iter().flatten()).any(|name| {
-            package.manifest.is_optional(name) && on.is_none_or(|on| !on.contains(name))
-        })
-    });
-    if is_stale {
-        *turned = on;
-    }
-    is_stale
+    (found.is_some() && !has_errors(sink)).then_some(packages)
 }
 
 /// Report each feature a package asks of a dependency that does not define it.
@@ -333,20 +266,7 @@ fn undefined_features(packages: &[Package], sink: &mut ErrorSink) {
         let by = &package.manifest.package.name;
         for (dependency, &index) in package.manifest.dependencies.iter().zip(&package.deps) {
             let target = &packages[index].manifest;
-            let mut asked: Vec<&str> = (dependency.features().iter().map(String::as_str))
-                .chain(
-                    (package.manifest.feature_sets.values().flatten())
-                        .filter_map(|other| match Turn::of(other) {
-                            Turn::In { dep, feature, .. } => Some((dep, feature)),
-                            _ => None,
-                        })
-                        .filter(|(dep, _)| *dep == dependency.name)
-                        .map(|(_, feature)| feature),
-                )
-                .filter(|feature| !target.feature_sets.contains_key(*feature))
-                .collect();
-            asked.sort_unstable();
-            asked.dedup();
+            let asked = solve::missing_features(&package.manifest, dependency, target);
             for feature in asked {
                 let defined = if target.features.is_empty() {
                     "none".to_string()
@@ -369,7 +289,6 @@ fn undefined_features(packages: &[Package], sink: &mut ErrorSink) {
 /// What is on in one package.
 struct Active {
     features: Vec<String>,
-    optional: BTreeSet<String>,
     /// Which of its `deps` are on.
     deps: Vec<bool>,
 }
@@ -415,11 +334,7 @@ fn activate(
         }
         let mut features = found.on;
         features.sort();
-        out.push(Active {
-            features,
-            optional: found.deps.iter().map(ToString::to_string).collect(),
-            deps,
-        });
+        out.push(Active { features, deps });
     }
     out.reverse();
     Ok(out)
@@ -492,27 +407,233 @@ fn if_off(dependency: &crate::Dependency) -> &'static str {
 /// The optional dependencies that are on, by the directory of their package.
 type Turned = FxHashMap<PathBuf, BTreeSet<String>>;
 
-/// Every registry requirement on a package, by registry URL and name.
-type Wanted = FxHashMap<(String, String), Vec<VersionReq>>;
-
 /// The directory and version of each `path` package, by name and major.
 type Local = FxHashMap<(String, u64), (PathBuf, Version)>;
 
-struct Resolver<'a> {
+/// The packages on this machine and in the registries, each read once.
+struct World<'a> {
+    options: &'a ResolveOptions,
+    /// The `path` packages found so far: they stand in for the registry's.
+    local: Local,
+    has_new_local: bool,
+    cache: registry::Cache,
+    registries: FxHashMap<String, registry::Registry>,
+    /// Why a package that is needed cannot be had.
+    stopped: Option<String>,
+    manifests: FxHashMap<Place, Option<(PathBuf, Rc<Manifest>)>>,
+    versions: FxHashMap<Key, Rc<[Version]>>,
+    /// By URL, revision, kind of revision and [`git::fetch`]'s `local`.
+    checkouts: FxHashMap<(String, String, u8, bool), Result<git::Checkout, String>>,
+}
+
+impl<'a> World<'a> {
+    fn new(options: &'a ResolveOptions) -> World<'a> {
+        World {
+            options,
+            local: Local::default(),
+            has_new_local: false,
+            cache: registry::Cache::default(),
+            registries: FxHashMap::default(),
+            stopped: None,
+            manifests: FxHashMap::default(),
+            versions: FxHashMap::default(),
+            checkouts: FxHashMap::default(),
+        }
+    }
+
+    /// The directory of a package that was read.
+    fn root(&self, place: &Place) -> Option<PathBuf> {
+        let (root, _) = self.manifests.get(place)?.as_ref()?;
+        Some(root.clone())
+    }
+
+    /// Fetch what `dependency` names, or why not.
+    fn checkout(
+        &mut self,
+        dependency: &crate::Dependency,
+        local: bool,
+    ) -> Result<git::Checkout, String> {
+        let DepSpec::Git {
+            url,
+            rev,
+            tag,
+            branch,
+            ..
+        } = &dependency.spec
+        else {
+            return Err(String::from("it is not a git dependency"));
+        };
+        let (selector, name, kind) = match (rev.as_deref(), tag.as_deref(), branch.as_deref()) {
+            (Some(name), _, _) => (git::Selector::Rev(name), name, 0),
+            (None, Some(name), _) => (git::Selector::Tag(name), name, 1),
+            (None, None, Some(name)) => (git::Selector::Branch(name), name, 2),
+            (None, None, None) => (git::Selector::Head, "", 3),
+        };
+        let locked = self.options.locked.commit(dependency.package_name());
+        let key = (url.clone(), name.to_string(), kind, local);
+        (self.checkouts.entry(key))
+            .or_insert_with(|| git::fetch(url, selector, locked, local, self.options.offline))
+            .clone()
+    }
+
+    /// The `path` package that stands in for the registry's, for a requirement
+    /// of the package in `root`.
+    fn stand_in(&self, root: Option<&Path>, dependency: &crate::Dependency) -> Option<&PathBuf> {
+        let DepSpec::Registry {
+            version, registry, ..
+        } = &dependency.spec
+        else {
+            return None;
+        };
+        // One that names its registry, or several majors, asks for the registry's.
+        let major = version.major().filter(|_| registry.is_none())?;
+        if version.matches(&Version::new(major + 1, 0, 0)) {
+            return None;
+        }
+        let name = dependency.package_name().to_string();
+        let (near, own) = self.local.get(&(name, major))?;
+        (Some(near.as_path()) != root && version.matches(own)).then_some(near)
+    }
+
+    /// Install `version` of the package `key`.
+    fn release(
+        &mut self,
+        key: &Key,
+        version: &Version,
+    ) -> Result<registry::Installed, registry::Refused> {
+        let registry = (self.registries.get(&key.0)).ok_or_else(|| "no registry".to_string())?;
+        let exact = Comparator {
+            op: Op::Exact,
+            version: version.clone(),
+            given: 3,
+        };
+        let pins = self.options.locked.versions(&key.1);
+        let pinned = pins.into_iter().find(|(pinned, _)| pinned == version);
+        let pinned = pinned.map(|(_, pinned)| pinned);
+        let request = registry::Request {
+            name: &key.1,
+            req: &VersionReq {
+                comparators: vec![exact],
+            },
+            others: &[],
+            pinned_version: pinned.and_then(|pinned| pinned.version.as_deref()),
+            pinned_checksum: pinned.and_then(|pinned| pinned.checksum.as_deref()),
+            offline: self.options.offline,
+        };
+        registry::install(registry, &request, &mut self.cache)
+    }
+}
+
+impl solve::Packages for World<'_> {
+    fn manifest(&mut self, place: &Place) -> Option<Rc<Manifest>> {
+        if let Some(known) = self.manifests.get(place) {
+            return known.as_ref().map(|(_, manifest)| manifest.clone());
+        }
+        let root = match place {
+            Place::Path(root) | Place::Git(root) => Some(root.clone()),
+            Place::Release(key, version) => match self.release(key, version) {
+                Ok(installed) => Some(normalize(&installed.root)),
+                Err(refused) => {
+                    self.stopped = Some(format!("`{}`: {}", key.1, refused.why));
+                    None
+                }
+            },
+        };
+        let found = root.and_then(|root| {
+            let text = crate::lockfile::read_regular(&root.join(MANIFEST)).ok()?;
+            let (manifest, sink) = Manifest::parse(&text, FileId(0));
+            let manifest = manifest.filter(|_| !sink.has_errors())?;
+            Some((root, Rc::new(manifest)))
+        });
+        self.manifests.insert(place.clone(), found.clone());
+        found.map(|(_, manifest)| manifest)
+    }
+
+    fn target(&mut self, from: &Place, dependency: &crate::Dependency) -> Option<Target> {
+        let local = matches!(from, Place::Path(_));
+        match &dependency.spec {
+            DepSpec::Path { path, .. } => {
+                let Place::Path(root) = from else {
+                    return None;
+                };
+                let place = Place::Path(normalize(&root.join(path)));
+                if let Some(manifest) = self.manifest(&place) {
+                    let package = &manifest.package;
+                    let key = (package.name.clone(), package.version.major);
+                    // The first place stays, so that this comes to an end.
+                    if let (Place::Path(root), false) = (&place, self.local.contains_key(&key)) {
+                        let own = (root.clone(), package.version.clone());
+                        self.local.insert(key, own);
+                        self.has_new_local = true;
+                    }
+                }
+                Some(Target::Place(place))
+            }
+            DepSpec::Git { .. } => match self.checkout(dependency, local) {
+                Ok(checkout) => Some(Target::Place(Place::Git(normalize(&checkout.root)))),
+                Err(why) => {
+                    self.stopped = Some(format!("`{}`: {why}", dependency.name));
+                    None
+                }
+            },
+            DepSpec::Registry {
+                version, registry, ..
+            } => {
+                let root = self.root(from);
+                if let Some(near) = self.stand_in(root.as_deref(), dependency) {
+                    return Some(Target::Place(Place::Path(near.clone())));
+                }
+                let found = registry::find(registry.as_deref()).ok()?;
+                let key = (found.index.clone(), dependency.package_name().to_string());
+                self.registries.entry(key.0.clone()).or_insert(found);
+                Some(Target::Registry(key, version.clone()))
+            }
+        }
+    }
+
+    fn versions(&mut self, key: &Key) -> Rc<[Version]> {
+        if let Some(known) = self.versions.get(key) {
+            return known.clone();
+        }
+        let pins = self.pins(key);
+        let offline = self.options.offline;
+        let mut found: Vec<Version> = Vec::new();
+        if let Some(registry) = self.registries.get(&key.0) {
+            match registry::index_of(registry, &key.1, offline, &mut self.cache) {
+                Ok(index) => found.extend(index.versions.iter().filter_map(|release| {
+                    let version = Version::parse(&release.version)?;
+                    // A lockfile keeps working after a version it pins is yanked.
+                    (!release.yanked || pins.contains(&version)).then_some(version)
+                })),
+                Err(refused) => self.stopped = Some(format!("`{}`: {}", key.1, refused.why)),
+            }
+        }
+        found.sort_by(|left, right| right.cmp(left));
+        let found: Rc<[Version]> = found.into();
+        self.versions.insert(key.clone(), found.clone());
+        found
+    }
+
+    fn pins(&self, key: &Key) -> Vec<Version> {
+        let pins = self.options.locked.versions(&key.1).into_iter();
+        pins.map(|(version, _)| version).collect()
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.is_some() || self.has_new_local
+    }
+}
+
+struct Resolver<'a, 'w> {
     sink: &'a mut ErrorSink,
     sources: &'a mut SourceMap,
-    options: &'a ResolveOptions,
-    /// The requirements the previous walk found.
+    world: &'a mut World<'w>,
+    /// Every requirement on each package, when there is no version for each.
     wanted: &'a Wanted,
-    /// The `path` packages the previous walks found: they stand in for the registry's.
-    local: &'a Local,
-    /// The optional dependencies the previous walks turned on. All of the root's are.
+    /// The version of each requirement.
+    picks: &'a solve::Picks,
+    /// The optional dependencies that are on. All of the root's are.
     turned: &'a Turned,
-    /// The ones this walk finds.
-    found_local: Local,
-    /// The requirements this walk finds.
-    seen: Wanted,
-    cache: &'a mut registry::Cache,
     packages: Vec<Package>,
     /// The package each finished directory resolved to.
     done: FxHashMap<PathBuf, usize>,
@@ -524,7 +645,7 @@ struct Resolver<'a> {
     ids: FxHashMap<PathBuf, FileId>,
 }
 
-impl Resolver<'_> {
+impl Resolver<'_, '_> {
     fn visit(&mut self, root: &Path, source: Source) -> Option<usize> {
         let root = normalize(root);
         if let Some(&index) = self.done.get(&root) {
@@ -572,12 +693,6 @@ impl Resolver<'_> {
         manifest
             .bins
             .retain(|bin| !(bin.inferred && bin.path == Path::new("src/main.shiba")));
-        if source == Source::Path {
-            let package = &manifest.package;
-            (self.found_local)
-                .entry((package.name.clone(), package.version.major))
-                .or_insert_with(|| (root.clone(), package.version.clone()));
-        }
         let major = manifest.package.version.major;
         match self.names.get(&(name.clone(), major)) {
             Some(first) if *first != root => {
@@ -598,11 +713,11 @@ impl Resolver<'_> {
             }
         }
         let local = matches!(source, Source::Root | Source::Path);
-        if !local && !self.cache.safe.contains(&root) {
+        if !local && !self.world.cache.safe.contains(&root) {
             if !self.native_decls_are_safe(&root, &manifest, id) {
                 return None;
             }
-            self.cache.safe.insert(root.clone());
+            self.world.cache.safe.insert(root.clone());
         }
         self.stack.push(root.clone());
         let mut off = Vec::new();
@@ -755,61 +870,31 @@ impl Resolver<'_> {
     ) -> Option<(PathBuf, Source)> {
         match &dependency.spec {
             DepSpec::Path { path, .. } => Some((root.join(path), Source::Path)),
-            DepSpec::Git {
-                url,
-                rev,
-                tag,
-                branch,
-                ..
-            } => {
-                let selector = match (rev.as_deref(), tag.as_deref(), branch.as_deref()) {
-                    (Some(name), _, _) => git::Selector::Rev(name),
-                    (None, Some(name), _) => git::Selector::Tag(name),
-                    (None, None, Some(name)) => git::Selector::Branch(name),
-                    (None, None, None) => git::Selector::Head,
-                };
-                let pinned = self.options.locked.get(dependency.package_name(), 0);
-                let locked = pinned.and_then(|pinned| pinned.commit.as_deref());
-                match git::fetch(url, selector, locked, local, self.options.offline) {
-                    Ok(checkout) => Some((
-                        checkout.root,
-                        Source::Git {
-                            url: url.clone(),
-                            commit: checkout.commit,
-                        },
-                    )),
-                    Err(why) => {
-                        self.sink.emit(Diagnostic::error(
-                            codes::E1002,
-                            dependency.span,
-                            format!(
-                                "`{}` could not be fetched: {why}{}",
-                                dependency.name,
-                                if_off(dependency)
-                            ),
-                        ));
-                        None
-                    }
+            DepSpec::Git { url, .. } => match self.world.checkout(dependency, local) {
+                Ok(checkout) => Some((
+                    checkout.root,
+                    Source::Git {
+                        url: url.clone(),
+                        commit: checkout.commit,
+                    },
+                )),
+                Err(why) => {
+                    self.sink.emit(Diagnostic::error(
+                        codes::E1002,
+                        dependency.span,
+                        format!(
+                            "`{}` could not be fetched: {why}{}",
+                            dependency.name,
+                            if_off(dependency)
+                        ),
+                    ));
+                    None
                 }
-            }
+            },
             DepSpec::Registry {
                 version, registry, ..
             } => {
-                // One that names its registry, or several majors, asks for the registry's.
-                let next = |major| Version {
-                    major: major + 1,
-                    minor: 0,
-                    patch: 0,
-                    pre: Vec::new(),
-                };
-                let near = (version.major())
-                    .filter(|major| registry.is_none() && !version.matches(&next(*major)))
-                    .and_then(|major| {
-                        let name = dependency.package_name().to_string();
-                        self.local.get(&(name, major))
-                    })
-                    .filter(|(near, own)| near != root && version.matches(own));
-                if let Some((near, _)) = near {
+                if let Some(near) = self.world.stand_in(Some(root), dependency) {
                     return Some((near.clone(), Source::Path));
                 }
                 let found = match registry::find(registry.as_deref()) {
@@ -823,23 +908,23 @@ impl Resolver<'_> {
                         return None;
                     }
                 };
-                let pinned = version
-                    .major()
-                    .and_then(|major| self.options.locked.get(dependency.package_name(), major));
                 let key = (found.index.clone(), dependency.package_name().to_string());
-                let seen = self.seen.entry(key.clone()).or_default();
-                if !seen.contains(version) {
-                    seen.push(version.clone());
-                }
-                let request = registry::Request {
-                    name: dependency.package_name(),
-                    req: version,
-                    others: self.wanted.get(&key).map_or(&[], Vec::as_slice),
-                    pinned_version: pinned.and_then(|pinned| pinned.version.as_deref()),
-                    pinned_checksum: pinned.and_then(|pinned| pinned.checksum.as_deref()),
-                    offline: self.options.offline,
+                let picks = self.picks.get(&key).into_iter().flatten();
+                let picked = picks.into_iter().find(|(req, _)| req == version);
+                let installed = if let Some((_, picked)) = picked {
+                    self.world.release(&key, picked)
+                } else {
+                    let options = self.world.options;
+                    let request = registry::Request {
+                        name: dependency.package_name(),
+                        req: version,
+                        others: self.wanted.get(&key).map_or(&[], Vec::as_slice),
+                        pinned_version: None,
+                        pinned_checksum: None,
+                        offline: options.offline,
+                    };
+                    registry::install(&found, &request, &mut self.world.cache)
                 };
-                let installed = registry::install(&found, &request, self.cache);
                 match installed {
                     Ok(installed) => Some((
                         installed.root,

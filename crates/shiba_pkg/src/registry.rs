@@ -840,22 +840,13 @@ impl From<String> for Refused {
     }
 }
 
-/// Install the highest version `request` allows: from the cache when it holds
-/// the tarball, from the registry otherwise, and never from the network when
-/// `offline` is set.
-pub fn install(
+/// The versions of `name`, read once for each `cache`.
+pub(crate) fn index_of<'a>(
     registry: &Registry,
-    request: &Request<'_>,
-    cache: &mut Cache,
-) -> Result<Installed, Refused> {
-    let Request {
-        name,
-        req,
-        others,
-        pinned_version,
-        pinned_checksum,
-        offline,
-    } = *request;
+    name: &str,
+    offline: bool,
+    cache: &'a mut Cache,
+) -> Result<&'a Index, Refused> {
     checked_name(name)?;
     let key = (registry.index.clone(), name.to_string());
     if !cache.indexes.contains_key(&key) {
@@ -881,7 +872,27 @@ pub fn install(
         };
         cache.indexes.insert(key.clone(), index);
     }
-    let release = choose(&cache.indexes[&key], req, others, pinned_version)?;
+    Ok(&cache.indexes[&key])
+}
+
+/// Install the highest version `request` allows: from the cache when it holds
+/// the tarball, from the registry otherwise, and never from the network when
+/// `offline` is set.
+pub fn install(
+    registry: &Registry,
+    request: &Request<'_>,
+    cache: &mut Cache,
+) -> Result<Installed, Refused> {
+    let Request {
+        name,
+        req,
+        others,
+        pinned_version,
+        pinned_checksum,
+        offline,
+    } = *request;
+    let index = index_of(registry, name, offline, cache)?;
+    let release = choose(index, req, others, pinned_version)?;
     let version = Version::parse(&release.version)
         .ok_or_else(|| format!("`{}` is not a version", release.version))?;
     let root = cache_dir(registry)
@@ -889,7 +900,8 @@ pub fn install(
         .join(format!("{name}-{version}"));
     // The lock's checksum is checked before the cache answers: a cache hit
     // must not hide a lockfile the registry disagrees with.
-    if let Some(pinned) = pinned_checksum {
+    let is_pinned = pinned_version.and_then(Version::parse) == Some(version.clone());
+    if let Some(pinned) = pinned_checksum.filter(|_| is_pinned) {
         if pinned != release.checksum {
             return Err(Refused::from(format!(
                 "`{name} {version}` is {} in `{}`, but `shiba.lock` pins {pinned}",
@@ -939,41 +951,52 @@ fn range_of(version: &Version) -> (u64, Option<u64>, Option<u64>) {
     }
 }
 
-/// The highest release `req` allows that also satisfies every requirement in
-/// `others` that allows some version of the same range, preferring the
-/// pinned one when it still qualifies.
+/// The version `req` takes: the highest it allows that also satisfies every
+/// requirement in `others` that allows some version of the same range, but a
+/// pinned one before all others.
+pub(crate) fn fit<'a>(
+    versions: &'a [Version],
+    req: &VersionReq,
+    others: &[VersionReq],
+    pins: &[Version],
+) -> Option<&'a Version> {
+    let fits = |version: &Version| {
+        let range = range_of(version);
+        others
+            .iter()
+            .filter(|other| {
+                (versions.iter()).any(|held| range_of(held) == range && other.matches(held))
+            })
+            .all(|other| other.matches(version))
+    };
+    (versions.iter())
+        .filter(|version| req.matches(version) && fits(version))
+        .max_by_key(|version| (pins.contains(version), *version))
+}
+
+/// The release [`fit`] gives.
 fn choose(
     index: &Index,
     req: &VersionReq,
     others: &[VersionReq],
     pinned: Option<&str>,
 ) -> Result<Release, Refused> {
-    let releases: Vec<(Version, &Release)> = index
+    let (versions, releases): (Vec<Version>, Vec<&Release>) = index
         .versions
         .iter()
         // A lockfile keeps working after a version it pins is yanked.
         .filter(|release| !release.yanked || Some(release.version.as_str()) == pinned)
         .filter_map(|release| Some((Version::parse(&release.version)?, release)))
-        .collect();
-    let fits = |version: &Version| {
-        let range = range_of(version);
-        others
-            .iter()
-            .filter(|other| {
-                releases
-                    .iter()
-                    .any(|(held, _)| range_of(held) == range && other.matches(held))
-            })
-            .all(|other| other.matches(version))
-    };
-    let allowed: Vec<&(Version, &Release)> = releases
-        .iter()
-        .filter(|(version, _)| req.matches(version))
-        .collect();
-    if allowed.is_empty() {
+        .unzip();
+    let pins: Vec<Version> = pinned.and_then(Version::parse).into_iter().collect();
+    if let Some(found) = fit(&versions, req, others, &pins) {
+        let at = versions.iter().position(|version| version == found);
+        return Ok(releases[at.unwrap_or_default()].clone());
+    }
+    if !versions.iter().any(|version| req.matches(version)) {
         let held: Vec<&str> = releases
             .iter()
-            .map(|(_, release)| release.version.as_str())
+            .map(|release| release.version.as_str())
             .collect();
         return Err(Refused::from(if held.is_empty() {
             format!("`{}` has no published version", index.name)
@@ -984,19 +1007,6 @@ fn choose(
                 held.join(", ")
             )
         }));
-    }
-    if let Some((_, release)) = allowed
-        .iter()
-        .find(|(version, release)| Some(release.version.as_str()) == pinned && fits(version))
-    {
-        return Ok((*release).clone());
-    }
-    if let Some((_, release)) = allowed
-        .iter()
-        .filter(|(version, _)| fits(version))
-        .max_by(|left, right| left.0.cmp(&right.0))
-    {
-        return Ok((*release).clone());
     }
     let mut wanted = vec![req.to_string()];
     for other in others.iter().map(ToString::to_string) {
