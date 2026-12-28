@@ -2,13 +2,12 @@
 //! and `#[debug_middleware]` only check, and go. What a panic handler looks into is always a
 //! `String`.
 
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::edits::Edits;
 use crate::names::{self, Crate};
-use crate::rules::{count, range, whole_line, Rewritten};
+use crate::rules::{conditions, count, range, whole_line, Rewritten};
 
 const RULE: &str = "R39 axum";
 const CHECKS: [&str; 2] = ["debug_handler", "debug_middleware"];
@@ -190,10 +189,7 @@ impl Macros<'_> {
                 .as_ref()
                 .map_or(index.to_string(), ToString::to_string);
             let ty = &self.text[range(&field.ty)];
-            let cfg: String = (field.attrs.iter())
-                .filter(|one| one.path().is_ident("cfg"))
-                .map(|one| format!("{}\n", one.to_token_stream()))
-                .collect();
+            let cfg = conditions(&item.attrs, self.text) + &conditions(&field.attrs, self.text);
             impls.push_str(&format!(
                 "\n\n{cfg}impl {head}::extract::FromRef<{of}> for {ty} {{\n    fn from_ref(input: &{of}) -> Self {{\n        input.{name}.clone()\n    }}\n}}"
             ));

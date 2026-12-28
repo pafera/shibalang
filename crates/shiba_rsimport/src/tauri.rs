@@ -12,7 +12,7 @@ use syn::{ReturnType, Token, Type};
 
 use crate::edits::Edits;
 use crate::names::Crate;
-use crate::rules::{count, range, Rewritten};
+use crate::rules::{conditions, count, range, Rewritten};
 use crate::scopes::{Called, Here, Ty};
 use crate::{calls, paths};
 
@@ -307,10 +307,7 @@ impl Commands<'_, '_> {
         } else {
             format!("Ok(std::json::to_value(&{call}))")
         };
-        let attributes: String = (item.attrs.iter())
-            .filter(|one| one.path().is_ident("cfg"))
-            .map(|one| format!("{}\n", &self.text[range(one)]))
-            .collect();
+        let attributes = conditions(&item.attrs, self.text);
         let vis = match &item.vis {
             syn::Visibility::Inherited => String::new(),
             vis => format!("{} ", &self.text[range(vis)]),
