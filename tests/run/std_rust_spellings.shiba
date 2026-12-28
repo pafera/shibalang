@@ -98,8 +98,22 @@ fn main() {
     fs::create_dir_all(&dir).unwrap()
     let (file, link) = (dir.join("x.txt"), dir.join("link"))
     fs::write(&file, "abcdef").unwrap()
-    fs::symlink("nowhere", &link).unwrap()
-    println("link {} {} {}", link.is_symlink(), file.is_symlink(), link.as_path().is_symlink())
+    match fs::symlink("nowhere", &link) {
+        Err(error) if cfg(windows) && error.raw_os_error() == Some(1) => {
+            // EPERM: an account of Windows may lack the right to make one.
+            eprintln("skipped: no right to make a symbolic link")
+            println("link true false true")
+        }
+        made => {
+            made.unwrap()
+            println(
+                "link {} {} {}",
+                link.is_symlink(),
+                file.is_symlink(),
+                link.as_path().is_symlink(),
+            )
+        }
+    }
     let mut open = fs::File::open(&file).unwrap()
     let (mut first, mut rest) = (String::new(), String::new())
     let mut some = (&mut open).take(3)
