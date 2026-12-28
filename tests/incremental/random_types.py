@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seeded random edits to the types of a small program, each build against a clean one.
 
-    python3 tests/incremental/random_types.py <shibac> [--seed S] [--edits N] [--dependency] [--keep]
+    python3 tests/incremental/random_types.py <shibac> [--seed S] [--edits N] [--dependency] [--release] [--keep]
 
 The program is a line of types that hold one another, and a `main` that only names the first:
 it makes, clones, compares, prints and drops one, also through generic functions, a closure, an
@@ -226,12 +226,12 @@ def put(path, text):
         f.write(text)
 
 
-def run(shibac, package, verify=False):
+def run(shibac, package, release, verify=False):
     env = dict(os.environ, SHIBA_DAEMON="0", SHIBA_TIMINGS="1")
     env.pop("SHIBA_MONO_VERIFY", None)
     if verify:
         env["SHIBA_MONO_VERIFY"] = "1"
-    done = subprocess.run([shibac, "run"], cwd=package, env=env, capture_output=True, text=True)
+    done = subprocess.run([shibac, "run"] + ["--release"] * release, cwd=package, env=env, capture_output=True, text=True)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -242,6 +242,7 @@ def main():
     parser.add_argument("--edits", type=int, default=100)
     parser.add_argument("--types", type=int, default=6)
     parser.add_argument("--dependency", action="store_true", help="the types in a package of their own")
+    parser.add_argument("--release", action="store_true", help="release builds, which need LLVM")
     parser.add_argument("--keep", action="store_true", help="keep the package")
     args = parser.parse_args()
     shibac = os.path.abspath(args.shibac)
@@ -268,12 +269,12 @@ def main():
         if step:
             edit = rng.choice(types).edit(rng)
         put(place, source(types))
-        built = run(shibac, package, verify=step % 2 == 1)
+        built = run(shibac, package, args.release, verify=step % 2 == 1)
         partial += "mono partial" in built[2]
         clean = os.path.join(root, "clean")
         shutil.rmtree(clean, ignore_errors=True)
         shutil.copytree(os.path.join(root, "edited"), clean, ignore=shutil.ignore_patterns("target"))
-        whole = run(shibac, os.path.join(clean, "app"))
+        whole = run(shibac, os.path.join(clean, "app"), args.release)
         if whole[0] != 0:
             print(f"seed {args.seed}, edit {step} ({edit}): the clean build fails; this script is wrong\n{whole[1]}{whole[2]}")
             failed = True
