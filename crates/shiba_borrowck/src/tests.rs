@@ -1036,6 +1036,7 @@ fn variances_of_the_shapes_rustc_gives() {
 mod std {
     pub struct Cell<T> { value: T }
     pub struct Cow<'a, T> { x: &'a T, y: *mut T }
+    pub struct Ref<'a, T> { x: *mut T }
 }
 struct A<'a> { x: &'a str }
 struct B<'a> { x: std::Cell<&'a str> }
@@ -1045,6 +1046,7 @@ trait Tr<'a> { fn f(&self, x: &'a str) }
 struct E<'a> { x: &'static dyn Tr<'a> }
 struct L<T> { next: Option<Box<L<T>>>, t: T }
 struct F<'a, T> { x: std::Cow<'a, T> }
+struct G<'a> { x: std::Ref<'a, i32> }
 ";
     let ctxt = leaked(source);
     assert_eq!(lifetime_variance(ctxt, "A"), Var::Co);
@@ -1055,6 +1057,7 @@ struct F<'a, T> { x: std::Cow<'a, T> }
     assert_eq!(type_variance(ctxt, "L"), Var::Co);
     assert_eq!(lifetime_variance(ctxt, "F"), Var::Co);
     assert_eq!(type_variance(ctxt, "F"), Var::Inv);
+    assert_eq!(lifetime_variance(ctxt, "G"), Var::Co);
 }
 
 /// The variance of the first type parameter of `name`.

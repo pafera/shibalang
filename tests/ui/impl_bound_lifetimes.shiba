@@ -49,8 +49,60 @@ impl Keep for Kept {
 
     fn give<F>(&self, f: F) where F: Fn(&str) -> &'static str {}
 }
+
+trait Show<'a> {
+    fn shown<T>(&self, t: T, s: &'a str) -> Box<dyn std::fmt::Display + 'a> where T: std::fmt::Display
+
+    fn held(&self, s: &'a str)
+
+    fn behind<T>(&self, t: &'a T)
+}
+
+struct Shown<T> {
+    t: T
+}
+
+impl<'a, T> Show<'a> for Shown<T> {
+    fn shown<U>(&self, t: U, s: &'a str) -> Box<dyn std::fmt::Display + 'a> where U: std::fmt::Display + 'a {
+        Box::new(t)
+    }
+
+    fn held(&self, s: &'a str) where T: 'a {}
+
+    fn behind<U>(&self, t: &'a U) where U: 'a {}
+}
+
+// What an impl for every `F: Fn(&str)` gives is no more than `F: Fn(&str)`.
+trait Tell {
+    fn tell(&self, s: &str)
+}
+
+impl<F> Tell for F where F: Fn(&str) {
+    fn tell(&self, s: &str) {
+        self(s)
+    }
+}
+
+trait Hear {
+    fn hear<F>(&self, f: F) where F: Fn(&'static str)
+
+    fn heard<F>(&self, f: F) where F: Fn(&str)
+}
+
+impl Hear for Kept {
+    fn hear<F>(&self, f: F) where F: Tell {
+        f.tell(&"short".to_string())
+    }
+
+    fn heard<F>(&self, f: F) where F: Tell {
+        f.tell(&"short".to_string())
+    }
+}
 //~ E0805 33:5
 //~ E0756 37:5
 //~ E0805 41:5
 //~ E0805 45:5
 //~ E0805 50:5
+//~ E0756 66:5
+//~ E0756 70:5
+//~ E0805 93:5

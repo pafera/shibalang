@@ -1,0 +1,32 @@
+// `Ref` and `RefMut` hold a raw pointer, and their lifetime counts all the same.
+
+use std::cell::{Ref, RefCell, RefMut}
+
+struct Held<'a> {
+    r: Ref<'a, String>
+}
+
+fn longer<'a>(r: Ref<'a, String>) -> Ref<'static, String> {
+    r
+}
+
+fn longer_mut<'a>(r: RefMut<'a, String>) -> RefMut<'static, String> {
+    r
+}
+
+fn longer_held<'a>(r: Held<'a>) -> Held<'static> {
+    r
+}
+
+fn main() {
+    let mut kept: Vec<Ref<'_, String>> = Vec::new()
+    {
+        let c = RefCell::new("text".to_string())
+        kept.push(c.borrow())
+    }
+    println("{}", kept[0])
+}
+//~ E0805 10:5
+//~ E0805 14:5
+//~ E0805 18:5
+//~ E0805 25:19

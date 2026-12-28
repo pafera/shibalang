@@ -1,10 +1,11 @@
-//! stdout: kept
-//! stdout: kept
-//! stdout: kept 1
-//! stdout: 4
-//! stdout: 3
-//! stdout: kept
-//! stdout: 5
+//! stdout:
+//! kept
+//! kept
+//! kept 1
+//! 4
+//! 3
+//! kept
+//! 5
 //! exit: 0
 
 // The result of an impl's method may last longer than its trait's says, in each lifetime

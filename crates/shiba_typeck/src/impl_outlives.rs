@@ -12,9 +12,9 @@ use crate::global::GlobalCtxt;
 
 /// What the impl may assume: `'a: 'b`, and `T: 'a` by parameter index.
 #[derive(Default)]
-struct Facts {
-    regions: FxHashSet<(Region, Region)>,
-    params: FxHashSet<(u32, Region)>,
+pub(crate) struct Facts {
+    pub(crate) regions: FxHashSet<(Region, Region)>,
+    pub(crate) params: FxHashSet<(u32, Region)>,
 }
 
 impl Facts {
@@ -45,11 +45,64 @@ impl Facts {
     }
 
     /// `ty: long` gives each of its parts `: long`.
-    fn add(&mut self, tcx: &TyCtxt<'_>, ty: Ty, long: Region) {
+    pub(crate) fn add(&mut self, tcx: &TyCtxt<'_>, ty: Ty, long: Region) {
         let (regions, params) = parts(tcx, ty);
         self.regions.extend(regions.into_iter().map(|r| (r, long)));
         self.params
             .extend(params.into_iter().map(|(p, _)| (p, long)));
+    }
+
+    /// What the well-formed `types` give: `&'a T` says that `T: 'a`.
+    pub(crate) fn implied(&mut self, ctxt: &GlobalCtxt<'_>, types: Vec<Ty>) {
+        let tcx = ctxt.tcx();
+        // Bounded: a polymorphically recursive struct expands without end.
+        let mut seen = FxHashSet::default();
+        let mut stack = types;
+        while let Some(ty) = stack.pop() {
+            if seen.len() > 512 || !seen.insert(ty) {
+                continue;
+            }
+            match tcx.kind(ty) {
+                TyKind::Ref(region, _, inner) => self.add(tcx, inner, region),
+                TyKind::Adt(def, substs) => {
+                    // Its declared `T: 'a` and `'a: 'b` hold where it is well-formed.
+                    let region = |index: u32| substs.region(index as usize);
+                    for (long, short) in ctxt.declared_outlives(def) {
+                        if let (Some(long), Some(short)) = (region(long), region(short)) {
+                            self.regions.insert((long, short));
+                        }
+                    }
+                    for long in ctxt.declared_static(def).into_iter().filter_map(region) {
+                        self.regions.insert((long, Region::Static));
+                    }
+                    for (p, short) in ctxt.declared_param_outlives(def) {
+                        if let (Some(arg), Some(short)) = (substs.ty(p as usize), region(short)) {
+                            self.add(tcx, arg, short);
+                        }
+                    }
+                    let statics = (ctxt.predicates_of(def).iter())
+                        .filter(|bound| ctxt.lang_name(bound.trait_) == Some("Static"))
+                        .map(|bound| substs.subst(tcx, bound.self_ty));
+                    for arg in statics.collect::<Vec<_>>() {
+                        self.add(tcx, arg, Region::Static);
+                    }
+                    let params = ctxt.declared_param_static(def).into_iter();
+                    for arg in params.filter_map(|p| substs.ty(p as usize)) {
+                        self.add(tcx, arg, Region::Static);
+                    }
+                    for variant in ctxt.adt_def(def).map_or(&[][..], |adt| &adt.variants) {
+                        stack.extend(
+                            variant
+                                .fields
+                                .iter()
+                                .map(|field| substs.subst(tcx, field.ty)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(ty.walk(tcx));
+        }
     }
 }
 
@@ -167,54 +220,7 @@ fn facts(ctxt: &GlobalCtxt<'_>, id: DefId, header: Vec<Ty>) -> Facts {
             }
         }
     }
-    // Bounded: a polymorphically recursive struct expands without end.
-    let mut seen = FxHashSet::default();
-    let mut stack = header;
-    while let Some(ty) = stack.pop() {
-        if seen.len() > 512 || !seen.insert(ty) {
-            continue;
-        }
-        match tcx.kind(ty) {
-            TyKind::Ref(region, _, inner) => facts.add(tcx, inner, region),
-            TyKind::Adt(def, substs) => {
-                // Its declared `T: 'a` and `'a: 'b` hold where it is well-formed.
-                let region = |index: u32| substs.region(index as usize);
-                for (long, short) in ctxt.declared_outlives(def) {
-                    if let (Some(long), Some(short)) = (region(long), region(short)) {
-                        facts.regions.insert((long, short));
-                    }
-                }
-                for long in ctxt.declared_static(def).into_iter().filter_map(region) {
-                    facts.regions.insert((long, Region::Static));
-                }
-                for (p, short) in ctxt.declared_param_outlives(def) {
-                    if let (Some(arg), Some(short)) = (substs.ty(p as usize), region(short)) {
-                        facts.add(tcx, arg, short);
-                    }
-                }
-                let statics = (ctxt.predicates_of(def).iter())
-                    .filter(|bound| ctxt.lang_name(bound.trait_) == Some("Static"))
-                    .map(|bound| substs.subst(tcx, bound.self_ty));
-                for arg in statics.collect::<Vec<_>>() {
-                    facts.add(tcx, arg, Region::Static);
-                }
-                let params = ctxt.declared_param_static(def).into_iter();
-                for arg in params.filter_map(|p| substs.ty(p as usize)) {
-                    facts.add(tcx, arg, Region::Static);
-                }
-                for variant in ctxt.adt_def(def).map_or(&[][..], |adt| &adt.variants) {
-                    stack.extend(
-                        variant
-                            .fields
-                            .iter()
-                            .map(|field| substs.subst(tcx, field.ty)),
-                    );
-                }
-            }
-            _ => {}
-        }
-        stack.extend(ty.walk(tcx));
-    }
+    facts.implied(ctxt, header);
     facts
 }
 

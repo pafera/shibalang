@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
 use super::{Erase, Named, ToImpl};
 use crate::binding::Binding;
 use crate::global::GlobalCtxt;
+use crate::impl_outlives::Facts;
 use crate::infer::InferCtxt;
 use crate::method_regions::{calls, Mark, Regions};
 use crate::solve::{ImplSource, Solver};
@@ -20,10 +21,12 @@ const DEPTH: u32 = 16;
 
 /// `E0805` for a where-clause of `method` that the trait's `wanted` has with other
 /// lifetimes, `T: Conv<&'static str>` for `T: Conv<&'a str>`, and `E0756` for one that
-/// says more of an associated type.
+/// says more of an associated type, or that a type outlives a lifetime. `inputs` are those
+/// of the trait's.
 pub(super) fn check<'pkg>(
     ctxt: &GlobalCtxt<'pkg>,
     (id, wanted, method): (DefId, DefId, DefId),
+    inputs: &[Ty],
     folder: &ToImpl<'_, '_>,
     mark: &mut Mark,
     regions: &mut Regions<'_, 'pkg>,
@@ -32,7 +35,11 @@ pub(super) fn check<'pkg>(
     let tcx = ctxt.tcx();
     let have = ctxt.predicates_of(method);
     let bindings = ctxt.own_bindings(method);
-    if bindings.is_empty() && !have.iter().any(|bound| names_lifetimes(tcx, bound)) {
+    // The impl's own bounds hold for every method of it.
+    let of_impl = ctxt.declared_param_outlives(id);
+    let mut outlive = ctxt.declared_param_outlives(method);
+    outlive.retain(|bound| !of_impl.contains(bound));
+    if bindings.is_empty() && have.is_empty() && outlive.is_empty() {
         return;
     }
     let mut folder = ToImpl {
@@ -73,6 +80,41 @@ pub(super) fn check<'pkg>(
             value: value.self_ty,
         });
     }
+    // `T: 'a`, in the trait's and in the impl's lifetimes.
+    let param = |of: DefId, index: u32| {
+        let owner = std::iter::successors(Some(of), |&id| ctxt.pkg().scope_parent(id))
+            .find(|&id| ctxt.generics_of(id).offset <= index)?;
+        let generics = ctxt.generics_of(owner);
+        let own = generics.params.get((index - generics.offset) as usize)?;
+        Some(tcx.intern(TyKind::Param(index, own.name)))
+    };
+    let mut facts = Facts::default();
+    for (ty, lifetime) in ctxt.declared_param_outlives(wanted) {
+        let Some(ty) = param(wanted, ty) else {
+            continue;
+        };
+        let bound = to_impl(&TraitRef {
+            trait_: wanted,
+            self_ty: ty,
+            substs: Substs::new(vec![GenericArg::Region(Region::Param(lifetime))]),
+        });
+        if let Some(region) = bound.substs.region(0) {
+            facts.add(tcx, bound.self_ty, region);
+        }
+    }
+    for (ty, lifetime) in of_impl {
+        facts.params.insert((ty, Region::Param(lifetime)));
+    }
+    let asked = if outlive.is_empty() { &[] } else { inputs };
+    let given = asked.iter().map(|&ty| {
+        let bound = to_impl(&TraitRef {
+            trait_: wanted,
+            self_ty: ty,
+            substs: Substs::empty(),
+        });
+        bound.self_ty
+    });
+    facts.implied(ctxt, given.collect());
     env.extend(ctxt.predicates_of(id).iter().cloned());
     let env = crate::check::elaborate(ctxt, env);
     let known = crate::check::bindings_under(ctxt, &env, known);
@@ -85,6 +127,35 @@ pub(super) fn check<'pkg>(
         GenericArg::Ty(ty) => GenericArg::Ty(Named::put(ctxt, &own, &own_env, ty)),
         region @ GenericArg::Region(_) => region,
     };
+    let name = ctxt.pkg().def(method).name;
+    let of_trait = ctxt.pkg().def(wanted).name;
+    let span = ctxt.pkg().def(method).span;
+    for bound in &env {
+        if ctxt.lang_name(bound.trait_) == Some("Static") {
+            facts.add(tcx, bound.self_ty, Region::Static);
+        }
+        for index in ctxt.trait_self_outlives(bound.trait_) {
+            if let Some(region) = bound.substs.region(index as usize) {
+                facts.add(tcx, bound.self_ty, region);
+            }
+        }
+    }
+    for (ty, lifetime) in outlive {
+        let short = Region::Param(lifetime);
+        let known = facts.params.iter().any(|&(one, long)| {
+            one == ty && regions.attempt(|regions| regions.outlives(long, short))
+        });
+        if !known {
+            let show = |name: Option<shiba_ast::Symbol>| name.map(|name| name.to_string());
+            let message = format!(
+                "`{name}` has the bound `{}: '{}`, which the trait's `{of_trait}` does not",
+                param(method, ty).map_or_else(String::new, |ty| ty.display(tcx).to_string()),
+                show(ctxt.lifetime_name(method, lifetime)).unwrap_or_default(),
+            );
+            sink.emit(Diagnostic::error(codes::E0756, span, message));
+            return;
+        }
+    }
     let mut bounds = Bounds {
         ctxt,
         solver: Solver::new(ctxt, &infcx, &closures).with_bindings(&known),
@@ -93,9 +164,6 @@ pub(super) fn check<'pkg>(
         known: &known,
         regions,
     };
-    let name = ctxt.pkg().def(method).name;
-    let of_trait = ctxt.pkg().def(wanted).name;
-    let span = ctxt.pkg().def(method).span;
     for bound in have {
         let bound = map(bound, &mut put);
         if !bounds.holds(&bound, 0) {
@@ -155,13 +223,17 @@ impl Bounds<'_, '_, '_, '_> {
     fn holds(&mut self, bound: &TraitRef, depth: u32) -> bool {
         let ctxt = self.ctxt;
         let tcx = ctxt.tcx();
-        if !names_lifetimes(tcx, bound) || has_error(tcx, bound) {
+        if has_error(tcx, bound) {
             return true;
         }
         if depth > DEPTH {
             return false;
         }
         let same = erased(tcx, bound);
+        // One without lifetimes may be there by an impl that asks for one with them.
+        if !names_lifetimes(tcx, bound) && self.erased.contains(&same) {
+            return true;
+        }
         for (one, plain) in self.env.iter().zip(&self.erased) {
             if *plain == same && self.regions.same_bound(one, bound) {
                 return true;

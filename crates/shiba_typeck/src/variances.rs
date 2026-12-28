@@ -109,12 +109,11 @@ fn variance_of(
         guess.insert(def, all_of(all, (lifetimes, params)));
         return;
     }
-    guess.entry(def).or_insert_with(|| {
-        (
-            vec![Var::Bi; lifetimes],
-            vec![std.unwrap_or(Var::Bi); params],
-        )
-    });
+    // `Ref<'a, T>` holds a raw pointer: no field of it tells of `'a`.
+    let least = if std.is_some() { Var::Co } else { Var::Bi };
+    guess
+        .entry(def)
+        .or_insert_with(|| (vec![least; lifetimes], vec![std.unwrap_or(Var::Bi); params]));
     for variant in &adt.variants {
         for field in &variant.fields {
             let mut uses = (vec![Var::Bi; lifetimes], vec![Var::Bi; params]);
