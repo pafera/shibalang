@@ -1,0 +1,28 @@
+// The body of a `fn(Option<&'x T>, T) -> Box<dyn Tr + 'x>` takes `T: 'x` as given, so who calls
+// one shows it: `None` does not.
+use std::fmt::Display
+use std::rc::Rc
+fn g<'x, T>(o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> where T: Display { Box::new(t) }
+fn r1<T>(t: T, f: fn(Option<&T>, T) -> Box<dyn Display + '_>) -> Box<dyn Display> { f(None, t) } //~ E0805 6:85
+fn r2<T, F>(t: T, f: F) -> Box<dyn Display> where F: Fn(Option<&T>, T) -> Box<dyn Display + '_> { f(None, t) } //~ E0805 7:99
+fn r3<T>(t: T, f: Box<dyn Fn(Option<&T>, T) -> Box<dyn Display + '_>>) -> Box<dyn Display> { f(None, t) } //~ E0805 8:94
+fn r4<T, F>(t: T, f: F) -> Box<dyn Display> where F: FnOnce(Option<&T>, T) -> Box<dyn Display + '_> { f(None, t) } //~ E0805 9:103
+fn r5<T>(t: T, f: impl Fn(Option<&T>, T) -> Box<dyn Display + '_>) -> Box<dyn Display> { f(None, t) } //~ E0805 10:90
+fn r6<T>(t: T, f: &dyn Fn(Option<&T>, T) -> Box<dyn Display + '_>) -> Box<dyn Display> { f(None, t) } //~ E0805 11:90
+fn r7<T>(t: T, f: Rc<dyn Fn(Option<&T>, T) -> Box<dyn Display + '_>>) -> Box<dyn Display> { f(None, t) } //~ E0805 12:93
+fn r8<T>(t: T, f: fn(Option<&T>, T) -> Box<dyn Display + '_>) -> Box<dyn Display> {
+    let c = fn(t) { f(None, t) }
+    c(t) //~ E0805 15:5
+}
+fn r9<T>(t: T) -> Box<dyn Display> where T: Display {
+    let c = fn(o: Option<&T>, t: T) -> Box<dyn Display + '_> { g(o, t) }
+    c(None, t) //~ E0805 19:5
+}
+// These have it.
+fn ok1<T>(t: T, f: fn(Option<&T>, T) -> Box<dyn Display + '_>) -> Box<dyn Display> where T: 'static { f(None, t) }
+fn ok2<T>(t: T, f: fn(Option<&T>, T) -> Box<dyn Display + '_>) -> String { f(None, t).to_string() }
+fn dies() -> Box<dyn Display> {
+    let s = "own".to_string()
+    r1(s.as_str(), g)
+}
+fn main() { println("{}", dies()) }

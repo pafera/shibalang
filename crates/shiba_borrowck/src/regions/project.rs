@@ -79,7 +79,6 @@ impl Build<'_, '_> {
         self.gaps.push(Gap {
             span: self.span,
             no_end: if self.endless { self.no_end } else { item },
-            grows: false,
         });
     }
 
@@ -117,6 +116,15 @@ impl Build<'_, '_> {
                 inputs.into_iter().map(|ty| self.normalize(ty)).collect(),
                 self.normalize(output),
             ),
+            TyKind::Dyn(mut refs, mut bindings, region) if self.in_dyns => {
+                for reference in &mut refs {
+                    reference.substs = self.normalize_args(&reference.substs);
+                }
+                for (_, value) in &mut bindings {
+                    *value = self.normalize(*value);
+                }
+                TyKind::Dyn(refs, bindings, region)
+            }
             TyKind::Projection {
                 trait_,
                 substs,
@@ -337,6 +345,7 @@ impl Build<'_, '_> {
 
     /// Call `callee` on values of `args`; the result is used as `out`.
     pub(super) fn call(&mut self, callee: Ty, args: &[Ty], out: Ty, exact: bool) {
+        crate::tally(1);
         let tcx = self.tcx();
         let (inputs, output) = match tcx.kind(callee) {
             TyKind::FnDef(def, substs) => {
@@ -417,14 +426,20 @@ impl Build<'_, '_> {
 
             return;
         }
-        // The callee takes it that they are well formed.
+        // The body of a `fn(Option<&'x T>) -> Box<dyn Tr + 'x>` takes `T: 'x` as given, and `None`
+        // does not say it. `item` asks it of a function that is known.
+        let asks = !matches!(tcx.kind_ref(callee), TyKind::FnDef(..));
         for (&have, want) in args.iter().zip(inputs) {
             let want = self.normalize(want);
-            self.formed(want);
+            if asks {
+                self.well_formed(want, false);
+            }
             self.sub(have, want);
         }
         let output = self.normalize(output);
-        self.formed(output);
+        if asks {
+            self.well_formed(output, false);
+        }
         if exact {
             self.eq(output, out);
         } else {

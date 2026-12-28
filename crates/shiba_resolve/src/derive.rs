@@ -660,16 +660,17 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
                 .filter_map(|field| field.json.with.clone())
                 .collect();
             // The type's `where` clause holds in the impl too, as rustc's derive.
-            let where_ = match &item.kind {
-                ItemKind::Struct(decl) => decl.where_.as_slice(),
-                ItemKind::Enum(decl) => decl.where_.as_slice(),
-                _ => &[],
+            let (where_, outlives) = match &item.kind {
+                ItemKind::Struct(decl) => (&decl.where_, &decl.generics.outlives),
+                ItemKind::Enum(decl) => (&decl.where_, &decl.generics.outlives),
+                _ => (&Vec::new(), &Vec::new()),
             };
             for generated_item in &mut generated.items {
                 respan::item(generated_item, span);
                 respan::with_paths(generated_item, &with);
                 if let ItemKind::Impl(decl) = &mut generated_item.kind {
                     decl.where_.extend(where_.iter().cloned());
+                    decl.generics.outlives.extend(outlives.iter().cloned());
                     projection_bounds(&target, trait_, &mut decl.where_);
                 }
                 // The impl itself is reported at the declaration.

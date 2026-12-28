@@ -503,7 +503,12 @@ impl Build<'_, '_> {
             // signature) it is a demand, never `known`: that would
             // turn any callee mentioning `&'static T` into an assumption of
             // `T: 'static` for the rest of the body.
-            for long in self.params_of(inner) {
+            let longs = if assume {
+                self.params_of(inner)
+            } else {
+                self.owes(inner)
+            };
+            for long in longs {
                 if erased {
                     continue;
                 }
@@ -534,7 +539,7 @@ impl Build<'_, '_> {
                     continue;
                 }
                 let short = var(region);
-                for long in vars_of(tcx, arg).into_iter().chain(self.params_of(arg)) {
+                for long in vars_of(tcx, arg).into_iter().chain(self.owes(arg)) {
                     self.outlives(long, short);
                 }
             }

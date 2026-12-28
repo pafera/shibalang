@@ -14,7 +14,7 @@ use super::ty::{
     capture, erase, is_fn_trait, map, opaque_method, vars_of, with_captures, Site, Var,
 };
 use super::{
-    any_part, hides_any, hides_fn, infer, opaque_regions, split, var, Build, Gap, Given, STATIC,
+    any_part, hides_any, hides_fn, infer, opaque_regions, split, var, Build, Given, STATIC,
 };
 
 impl Build<'_, '_> {
@@ -184,9 +184,12 @@ impl Build<'_, '_> {
     /// and variance gives a value a type that it was not made at.
     pub(super) fn formed(&mut self, ty: Ty) {
         let tcx = self.tcx();
-        if !self.bounded(ty) && !hides_fn(tcx, ty) {
+        // Proving a bound comes here for the types of a `fn` item, which `ty` names too.
+        // Those that only a bound names are asked where a value has them.
+        if self.forming || (!self.bounded(ty) && !hides_fn(tcx, ty)) {
             return;
         }
+        self.forming = true;
         let lenient = std::mem::replace(&mut self.lenient, true);
         let ty = self.normalize(ty);
         self.new_statement();
@@ -194,24 +197,11 @@ impl Build<'_, '_> {
             self.formed_once(ty);
         }
         self.lenient = lenient;
+        self.forming = false;
     }
 
     fn formed_once(&mut self, ty: Ty) {
         let tcx = self.tcx();
-        // Each asks for the one after it, so the last never comes.
-        if self.forming.len() >= DEPTH_LIMIT as usize {
-            self.gaps.push(Gap {
-                span: self.span,
-                no_end: None,
-                grows: true,
-            });
-            return;
-        }
-        let plain = erase(tcx, ty);
-        if self.forming.contains(&plain) {
-            return;
-        }
-        self.forming.push(plain);
         let mut seen = FxHashSet::default();
         let mut stack = vec![ty];
         while let Some(part) = stack.pop() {
@@ -226,13 +216,14 @@ impl Build<'_, '_> {
                     continue;
                 }
                 TyKind::Adt(def, substs) if declares(self.ctxt, def) => {
+                    let asked = self.edges.len();
                     self.require(def, &substs, 0);
+                    self.asked.push((asked..self.edges.len(), def));
                 }
                 _ => {}
             }
             stack.extend(part.walk(tcx));
         }
-        self.forming.pop();
     }
 
     /// The bounds `T: 'a` that `def` declares hold at `substs`: `F: 'a` lets a
@@ -248,7 +239,7 @@ impl Build<'_, '_> {
                 continue;
             };
             let ty = self.normalize(ty);
-            for long in vars_of(tcx, ty).into_iter().chain(self.owed_by(ty)) {
+            for long in vars_of(tcx, ty).into_iter().chain(self.owes(ty)) {
                 self.outlives(long, short);
             }
         }
@@ -726,7 +717,7 @@ impl Build<'_, '_> {
                 let ty = self.unowned(self_ty);
                 let mut longs = vars_of(tcx, ty);
                 if self.of_impl {
-                    longs.extend(self.owed_by(ty));
+                    longs.extend(self.owes(ty));
                 }
                 for long in longs {
                     self.outlives(long, STATIC);
@@ -1294,6 +1285,7 @@ fn declares(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     let own = ctxt.generics_of(def);
     !own.outlives.is_empty()
         || !own.type_outlives.is_empty()
+        || !ctxt.declared_proj_outlives(def).is_empty()
         || !ctxt.predicates_of(def).is_empty()
         || !ctxt.own_bindings(def).is_empty()
 }
