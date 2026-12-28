@@ -278,10 +278,8 @@ fn header_args_from(target: &Triple, host: &Triple, words: &[String]) -> Vec<Str
     let mut args = vec![format!("--target={triple}")];
     let dirs = header_dirs(words);
     let rooted = |arg: &String| arg.starts_with("--sysroot") || arg.starts_with("-isysroot");
-    let alike =
-        target.operating_system == host.operating_system && target.environment == host.environment;
-    if !alike && !dirs.iter().any(rooted) {
-        // Else `/usr/include` of this machine answers for another system.
+    if !dirs.iter().any(rooted) {
+        // Else `/usr/include` of this machine answers for another system or processor.
         args.push(String::from("-nostdlibinc"));
     }
     args.extend(dirs);
@@ -302,13 +300,8 @@ pub fn build_header_args(target: &Triple) -> Vec<String> {
         return args;
     }
     let dirs = compiler_header_dirs(target);
-    if !dirs.is_empty() {
-        if !args.iter().any(|arg| arg == "-nostdlibinc") {
-            args.push(String::from("-nostdlibinc"));
-        }
-        for dir in dirs {
-            args.extend([String::from("-idirafter"), dir]);
-        }
+    for dir in dirs {
+        args.extend([String::from("-idirafter"), dir]);
     }
     args
 }
@@ -1807,13 +1800,18 @@ mod tests {
                 "-Xclang -isystem -Xclang /a -iquote /q -isystem",
                 "--target=x86_64-unknown-linux-gnu -nostdlibinc -isystem /a -iquote /q",
             ),
-            // Another processor, the same system: clang knows where its headers are.
-            (arm, linux, "", "--target=aarch64-unknown-linux-gnu"),
+            // Another processor, the same system.
+            (
+                arm,
+                linux,
+                "",
+                "--target=aarch64-unknown-linux-gnu -nostdlibinc",
+            ),
             (
                 "riscv64gc-unknown-linux-gnu",
                 linux,
                 "",
-                "--target=riscv64-unknown-linux-gnu",
+                "--target=riscv64-unknown-linux-gnu -nostdlibinc",
             ),
             ("x86_64-apple-darwin", mac, "-arch x86_64", "-arch x86_64"),
             (mac, "x86_64-apple-darwin", "", "-arch arm64"),

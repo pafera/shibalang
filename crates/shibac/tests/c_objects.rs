@@ -235,7 +235,8 @@ fn a_header_is_read_for_the_target() {
             .env_remove(target_variable(target))
             .output()
             .expect("run shibac");
-        let errors = String::from_utf8_lossy(&output.stderr);
+        let errors = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{target}: {errors}");
         let out = dir.join("target/shiba");
         let triple: target_lexicon::Triple = target.parse().expect("a triple");
