@@ -3510,6 +3510,83 @@ fn main() {
     );
 }
 
+/// Not more than four copies of an item, with those of what it is in.
+#[test]
+fn copies_for_a_cfg_attr_do_not_multiply() {
+    let deep = |a: &str, b: &str| {
+        format!("#[cfg_attr({a}, cfg_attr({b}, cfg_attr({a}, cfg_attr({b}, cfg_attr(not({a}), inline), inline))), must_use)]")
+    };
+    let (a, b) = ("feature = \"a\"", "feature = \"b\"");
+    // A hint of its own is dropped, one in another `cfg_attr` is not.
+    let main = format!(
+        "{}\n{}\nfn deep() -> u8 {{ 1 }}\n\
+         #[cfg_attr({a}, derive(Clone))]\nstruct Own(u8);\n\
+         #[cfg_attr({a}, cfg_attr({a}, must_use))]\nfn outer() -> u8 {{\n    \
+         #[cfg_attr({b}, derive(Clone))]\n    struct Inner(u8);\n    Inner(2).0\n}}\n\
+         fn main() {{ println!(\"{{}}\", deep() + outer() + Own(3).0); }}\n",
+        deep(a, b),
+        deep(b, a),
+    );
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [features]\na = []\nb = []\n";
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", &main)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let code = &files["src/main.shiba"];
+    assert_eq!(code.matches("fn deep").count(), 4, "{code}");
+    assert_eq!(code.matches("struct Inner").count(), 4, "{code}");
+    as_cargo(
+        &dir.path().join("rs"),
+        &dir.path().join("out"),
+        &[&[], &["--features", "a"], &["--features", "a,b"]],
+    );
+
+    let main = format!(
+        "struct Own(u8);\n#[cfg_attr({a}, cfg_attr({a}, must_use))]\n#[cfg_attr({b}, cfg_attr({b}, must_use))]\n\
+         fn outer(own: &Own) -> u8 {{\n    \
+         #[cfg_attr({a}, derive(Clone))]\n    struct Inner(u8);\n    Inner(own.0).0\n}}\n\
+         fn main() {{ println!(\"{{}}\", outer(&Own(1))); }}\n"
+    );
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", &main)]);
+    let (data, files) = import(&dir);
+    let code = &files["src/main.shiba"];
+    assert_eq!(code.matches("struct Inner").count(), 4, "{code}");
+    assert_eq!(code.matches("cfg_attr").count(), 4, "{code}");
+    has(&findings(&data), "more than four copies of it");
+}
+
+/// `Copy` and `Eq` beside a `Clone` and `PartialEq` by hand keep the condition.
+#[test]
+fn a_conditional_copy_is_not_there_without_its_feature() {
+    let main = r#"#[cfg_attr(feature = "a", derive(Copy))]
+struct B(u8);
+impl Clone for B { fn clone(&self) -> B { B(self.0) } }
+
+trait Is { fn is(&self) -> bool; }
+#[cfg(feature = "a")]
+impl<T: Copy> Is for T { fn is(&self) -> bool { true } }
+#[cfg(not(feature = "a"))]
+impl Is for B { fn is(&self) -> bool { false } }
+
+fn main() { println!("{} {}", B(1).is(), B(2).clone().0); }
+"#;
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                    [features]\na = []\n";
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", main)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let code = &files["src/main.shiba"];
+    assert!(
+        code.contains("#[cfg(feature = \"a\")]\nimpl Copy for B {}"),
+        "{code}"
+    );
+    as_cargo(
+        &dir.path().join("rs"),
+        &dir.path().join("out"),
+        &[&[], &["--features", "a"]],
+    );
+}
+
 /// JSON of such types, with the feature that has it.
 #[test]
 fn conditional_serde_types_write_and_read_json() {
@@ -3521,6 +3598,9 @@ struct Row { #[cfg_attr(feature = "json", serde(rename = "n"))] name: String, al
 struct Part { at: u8 }
 #[cfg_attr(feature = "json", derive(serde::Serialize))]
 struct Pair(u8, u8);
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+#[cfg_attr(feature = "eq", derive(Clone, PartialEq))]
+struct Both { of: u8 }
 
 #[cfg(feature = "json")]
 fn show(row: &Row) {
@@ -3539,12 +3619,16 @@ fn main() { show(&Row { name: "a".to_string(), all: vec![Part { at: 7 }] }); }
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
              serde = { version = \"1\", features = [\"derive\"], optional = true }\n\
              serde_json = { version = \"1\", optional = true }\n\
-             [features]\njson = [\"dep:serde\", \"dep:serde_json\"]\n",
+             [features]\neq = []\njson = [\"dep:serde\", \"dep:serde_json\"]\n",
         ),
         ("rs/src/main.rs", main),
     ]);
     let (data, files) = import(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
+    let code = &files["src/main.shiba"];
+    // Only the other derives need the condition.
+    let both = "#[cfg(not(feature = \"eq\"))]\n#[derive(Serialize)]\nstruct Both";
+    assert!(code.contains(both), "{code}");
     let out = dir.path().join("out");
     let (code, _, all) = shibac(&out, &["run"]);
     assert_eq!(code, 0, "{all}\n{}", files["src/main.shiba"]);
