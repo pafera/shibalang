@@ -150,16 +150,19 @@ fn distance(left: &str, right: &str) -> usize {
     row[right.len()]
 }
 
-/// Calls `each` on every item from up to eight threads, each with a 256 MiB
-/// stack (deeply nested fixtures need it), then panics listing every item
-/// that panicked, in item order.
+/// The most threads of one test. `threads-required` in `.config/nextest.toml` says the same.
+pub const WORKERS: usize = 4;
+
+/// Calls `each` on every item from up to [`WORKERS`] threads, each with a
+/// 256 MiB stack (deeply nested fixtures need it), then panics listing every
+/// item that panicked, in item order.
 pub fn for_each<T: Sync + std::fmt::Debug>(items: &[T], each: impl Fn(&T) + Sync) {
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
     // `SHIBA_POOL_TIMES=1`: each item's wall time, slowest first, on stderr.
     let times = Mutex::new(Vec::new());
     let timed = std::env::var_os("SHIBA_POOL_TIMES").is_some();
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let workers = std::thread::available_parallelism().map_or(WORKERS, |n| n.get().min(WORKERS));
     std::thread::scope(|scope| {
         for _ in 0..workers.min(items.len()) {
             std::thread::Builder::new()
@@ -259,8 +262,36 @@ pub(crate) use shards;
 
 #[cfg(test)]
 mod tests {
-    use super::{matches_anywhere, select_anywhere};
-    use std::path::PathBuf;
+    use super::{matches_anywhere, select_anywhere, WORKERS};
+    use std::path::{Path, PathBuf};
+
+    /// nextest counts a test as one thread unless told, and starts too many of these at once.
+    #[test]
+    fn nextest_knows_the_threads_of_each_pool() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let config = std::fs::read_to_string(crates.join("../.config/nextest.toml"))
+            .expect("the settings of nextest")
+            .replace("\r\n", "\n");
+        let known: String = (config.split("[[profile.default.overrides]]"))
+            .filter(|part| part.contains(&format!("\nthreads-required = {WORKERS}\n")))
+            .collect();
+        let mut users = 0;
+        for tests in ["shiba_driver/tests", "shibac/tests"] {
+            for entry in std::fs::read_dir(crates.join(tests)).expect("tests") {
+                let path = entry.expect("entry").path();
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("a test file");
+                if text.contains("    pool::for_each(") {
+                    users += 1;
+                    let module = path.file_stem().expect("a name").to_string_lossy();
+                    assert!(known.contains(&format!("^{module}::")), "{module}");
+                }
+            }
+        }
+        assert!(users > 5, "{users}");
+    }
 
     /// A filter naming a fixture another suite owns selects nothing here
     /// and does not panic; one naming nothing anywhere still does.

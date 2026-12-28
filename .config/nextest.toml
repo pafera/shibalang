@@ -51,6 +51,19 @@ platform = 'cfg(windows)'
 filter = 'test(=packages::canonical_and_green::http)'
 threads-required = 'num-test-threads'
 
+# A loop over fixtures starts four threads (`WORKERS` in `tests/par/pool.rs`), and `lazy_select_..` and the
+# tests of `image` about as many. nextest counts a test as one, so some 60 threads ran on 8 cores and tests that
+# take 2 min alone passed 10. A machine with fewer cores runs such a test alone.
+[[profile.default.overrides]]
+filter = '''
+test(/^fix_property::fix_on_every_fixture/) | test(/^run::every_/) | test(/^ui::every_/)
+| test(/^check_implies_build::every_/) | test(/^fe_fmt_roundtrip::fe_formatted_/) | test(/^cli_explain::the_examples_/)
+| test(/^fuzz_found::every_/) | test(/^fz_differential::generated_/) | test(/^rust_habits::rust_habits_/)
+| test(/^lazy::tests::lazy_select_loads_every_std_module_mono_reaches::/)
+| test(=packages::canonical_and_green::image)
+'''
+threads-required = 4
+
 # The longest tests start first. Unordered, `shibac::main`'s ran last:
 # the 4 `fix_property` shards (~220 s each in the suite) began at ~230 s and
 # CPU sat 60% idle from 240 s on, the daemon and eval tests waiting on
