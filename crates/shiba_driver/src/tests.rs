@@ -3245,10 +3245,13 @@ fn a_type_too_big_is_rejected_by_check_and_build_each_time() {
 }
 
 /// The drop of a value goes into what it holds: here into larger and larger types. The error
-/// names each type once, not the `Box` or `Vec` it is in.
+/// names each type once, not the `Box` or `Vec` it is in. `Count` is larger only every 2^n
+/// times, as its argument counts in binary digits. `Cow` holds what an associated type says.
 #[test]
 fn a_drop_without_an_end_is_rejected() {
     let program = "\
+use std::borrow::{Borrow, Cow, ToOwned}
+
 struct List<T> { next: Option<Box<List<Vec<T>>>>, value: T }
 
 impl<T> Drop for List<T> {
@@ -3259,11 +3262,42 @@ struct Tree<T> { left: Option<Box<Tree<Vec<T>>>>, right: Option<Box<Tree<Option<
 
 struct Twice<T> { next: Vec<Twice<(T, T)>>, value: T }
 
+struct Zero
+
+struct Even<N> { half: std::marker::PhantomData<N> }
+
+struct Odd<N> { half: std::marker::PhantomData<N> }
+
+trait Number { type Next: Number }
+
+impl Number for Zero { type Next = Odd<Zero> }
+
+impl<N: Number> Number for Even<N> { type Next = Odd<N> }
+
+impl<N: Number> Number for Odd<N> { type Next = Even<N::Next> }
+
+struct Count<N: Number> { next: Option<Box<Count<N::Next>>>, value: N }
+
+struct Key<'a, T> { of: std::marker::PhantomData<&'a T> }
+
+impl<'a, T: 'a> Borrow<Key<'a, T>> for Vec<Cow<'a, Key<'a, Vec<T>>>> {
+    fn borrow(&self) -> &Key<'a, T> { panic(\"none\") }
+}
+
+impl<'a, T: 'a> ToOwned for Key<'a, T> {
+    type Owned = Vec<Cow<'a, Key<'a, Vec<T>>>>
+    fn to_owned(&self) -> Vec<Cow<'a, Key<'a, Vec<T>>>> { Vec::new() }
+}
+
+fn count<'a>(keys: Vec<Cow<'a, Key<'a, u8>>>) -> usize { keys.len() }
+
 fn main() {
+    println(\"{}\", count(Vec::new()))
     let list = List { next: None, value: 1 }
     let tree = Tree { left: None, right: None, value: 1 }
     let twice = Twice { next: Vec::new(), value: 1 }
-    println(\"{} {} {}\", list.value, tree.value, twice.value)
+    let count = Count { next: None, value: Zero }
+    println(\"{} {} {} {}\", list.value, tree.value, twice.value, count.next.is_none())
 }
 ";
     let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
@@ -3284,13 +3318,18 @@ fn main() {
             })
             .collect();
         errors.sort();
-        let named = ["`List`", "`Tree`", "`Twice`"].map(|name| format!("a value of {name}"));
+        let named = ["`Count`", "`Cow`", "`List`", "`Tree`", "`Twice`"]
+            .map(|name| format!("a value of {name}"));
         assert_eq!(errors, named, "round {round}");
     }
 }
 
-/// Two types that have an end, though large: a line of 129 structs, where the last holds more
-/// than the others, and one whose argument doubles 16 times.
+/// Types that have an end, though large: a line of 129 structs, where the last holds more than
+/// the others, one whose argument doubles 16 times, a line of 2,850 structs that hold larger
+/// and larger tuples, one of 4,200 in a wrapper, looked at from its middle first or last, and
+/// ones that grow in a struct that holds an associated type or that names itself at a larger
+/// type but holds none. `Run` grows 600 times, each by the impl of another mark. In `Turn` 720
+/// types lead to each other. One without an end is no error where nothing drops it.
 #[test]
 fn a_large_type_with_an_end_is_built() {
     let mut line = String::new();
@@ -3314,18 +3353,117 @@ fn a_large_type_with_an_end_is_built() {
         first.name.len() + text.len()\n    }\n    {\n        \
         let short = \"zz\".to_string()\n        println(\"{}\", size(short.as_str()))\n    }\n    \
         println(\"{}\", size(\"a\"))\n}\n";
-    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    for (program, emit) in [(line, Emit::Object), (doubles, Emit::Check)] {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut package = package(dir.path(), "app", &program);
-        package.add_dependency("std", &std_path).expect("load std");
-        let mut session = Session::new(Options {
-            emit,
-            ..options(dir.path())
-        });
-        let built = session.compile_package(&package);
-        assert!(built.is_ok(), "{}", session.render_diagnostics());
+    let wrapped = |first: usize, last: usize| {
+        let mut text = "struct Link<T> { next: T }\n\n".to_string();
+        for at in 0..4200 {
+            text += &format!("struct S{at} {{ next: Link<S{}> }}\n\n", at + 1);
+        }
+        text += &format!(
+            "struct S4200 {{ items: Vec<i64> }}\n\nfn main() {{\n    \
+             let first: Vec<S{first}> = Vec::new()\n    let last: Vec<S{last}> = Vec::new()\n    \
+             println(\"{{}}\", first.len() + last.len())\n}}\n"
+        );
+        text
+    };
+    let growing = |held: &str| {
+        let mut text = format!("use std::marker::PhantomData\n\n{held}\n\n");
+        for at in 0..2850 {
+            let next = at + 1;
+            let held = if at % 5 == 0 {
+                let tens = format!("({}), ", "u8, ".repeat(10)).repeat(at / 50);
+                format!("(S{next}, {tens}{})", "u8, ".repeat(at / 5 % 10 + 1))
+            } else {
+                format!("S{next}")
+            };
+            text += &format!("struct S{at} {{ next: Option<Box<Held<{held}>>> }}\n\n");
+        }
+        text += "struct S2850 { items: Vec<i64> }\n\nstruct Hub { ";
+        for at in (0..2850).step_by(40) {
+            text += &format!("f{at}: Vec<S{at}>, ");
+        }
+        text += "}\n\nfn main() {\n    let hubs: Vec<Hub> = Vec::new()\n    \
+            println(\"{}\", hubs.len())\n}\n";
+        text
+    };
+    let associated = "trait Same { type Out }\n\nimpl<T> Same for T { type Out = T }\n\n\
+        struct Held<T: Same> { value: T::Out }";
+    let never = "struct Mark<T> { of: PhantomData<T> }\n\n\
+        struct Held<T> { mark: Mark<Held<Vec<T>>>, value: T }";
+    let mut starts = String::new();
+    let mut steps = "trait Step { type Next }\n\n\
+        struct Run<K: Step> { next: Option<Box<K::Next>> }\n\n\
+        trait Same { type Out }\n\nimpl<T> Same for T { type Out = T }\n\n\
+        struct Marks<T: Same> { all: Option<T::Out> }\n\n"
+        .to_string();
+    for at in 0..600 {
+        let mark = |at: usize| {
+            let tens = format!("({}), ", "u8, ".repeat(10)).repeat(at / 10);
+            format!("(M{at}, {tens}{})", "u8, ".repeat(at % 10 + 1))
+        };
+        let next = match at {
+            599 => "String".to_string(),
+            _ => format!("Run<{}>", mark(at + 1)),
+        };
+        steps += &format!(
+            "struct M{at}\n\nimpl Step for {} {{ type Next = {next} }}\n\n",
+            mark(at)
+        );
+        if at % 40 == 0 {
+            starts += &format!("f{at}: Vec<Run<{}>>, ", mark(at));
+        }
     }
+    steps += &format!(
+        "struct Hub {{ marks: Vec<Marks<({})>>, {starts} }}\n\nfn main() {{\n    let hubs: Vec<Hub> = Vec::new()\n    \
+         println(\"{{}}\", hubs.len())\n}}\n",
+        (0..600).map(|at| format!("M{at}, ")).collect::<String>()
+    );
+    let turns = "\
+trait Same { type Out }
+
+impl<T> Same for T { type Out = T }
+
+struct Turn<A: Same, B, C, D, E, F> {
+    swap: Option<Box<Turn<B, A, C, D, E, F>>>
+    turn: Option<Box<Turn<B, C, D, E, F, A>>>
+    last: Option<A::Out>
+}
+
+fn main() {
+    let turn: Turn<u8, i8, u16, i16, u32, String> = Turn { swap: None, turn: None, last: Some(3) }
+    println(\"{}\", turn.last.is_some())
+}
+";
+    let endless = "struct Loan<'a, T> { next: Option<Box<Loan<'a, &'a T>>>, value: T }\n\n\
+        fn pass<'a>(loan: Loan<'a, u8>) -> Loan<'a, u8> {\n    loan\n}\n\n\
+        fn main() {\n    println(\"x\")\n}\n";
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let build = move || {
+        for (program, emit) in [
+            (line, Emit::Object),
+            (doubles, Emit::Check),
+            (growing("struct Held<T> { value: T }"), Emit::Object),
+            (wrapped(0, 2100), Emit::Object),
+            (wrapped(2100, 0), Emit::Object),
+            (growing(associated), Emit::Object),
+            (growing(never), Emit::Object),
+            (steps, Emit::Object),
+            (turns.to_string(), Emit::Object),
+            (endless.to_string(), Emit::Object),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut package = package(dir.path(), "app", &program);
+            package.add_dependency("std", &std_path).expect("load std");
+            let mut session = Session::new(Options {
+                emit,
+                ..options(dir.path())
+            });
+            let built = session.compile_package(&package);
+            assert!(built.is_ok(), "{}", session.render_diagnostics());
+        }
+    };
+    // As the compiler has: these are deeper than the stack of a test.
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    thread.spawn(build).expect("spawn").join().expect("built");
 }
 
 /// A destructor the last build cut, as nothing ran it, is not reused by

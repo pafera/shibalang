@@ -518,6 +518,8 @@ enum TooDeep {
     Long,
     /// A type that holds itself at a larger type, which its drop goes into.
     Drop,
+    /// One that seems to, by an associated type: the search for its end was given up.
+    GivenUp,
 }
 
 /// The instances a body was reached through, innermost first.
@@ -1020,9 +1022,12 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 TooDeep::Drop => format!(
                     "a value of `{name}` cannot be dropped: it holds `{name}` at a larger type, which holds it at a still larger one, without end"
                 ),
+                TooDeep::GivenUp => format!(
+                    "a value of `{name}` cannot be dropped: it holds `{name}` at other types again and again, and no end was found"
+                ),
             };
             let note = match why {
-                TooDeep::Drop => {
+                TooDeep::Drop | TooDeep::GivenUp => {
                     "hold the inner value at the same type arguments, or behind a reference, which is not dropped"
                 }
                 _ => {
@@ -2221,8 +2226,13 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         if !needs_drop(self.ctxt, ty) {
             return;
         }
-        if let Some(def) = endless_drop(self.ctxt, ty) {
-            self.too_deep.push((def, TooDeep::Drop));
+        if let Some(endless) = endless_drop(self.ctxt, ty) {
+            let why = if endless.certain {
+                TooDeep::Drop
+            } else {
+                TooDeep::GivenUp
+            };
+            self.too_deep.push((endless.adt, why));
             return;
         }
         let key = mangle::type_key(self.ctxt, ty);
