@@ -2,7 +2,7 @@
 //! `.txt` is the output of the Rust program beside it.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::import::{findings, has, import, shibac, tree};
 
@@ -26,6 +26,18 @@ fn with<'a>(files: &'a BTreeMap<String, String>, part: &str) -> (&'a str, &'a st
     (path, text)
 }
 
+/// [`shibac`] for a command that builds Tauri, which has a `build.shiba`.
+fn built(dir: &Path, args: &[&str]) -> (i32, String) {
+    let output = crate::shibac_build_cmd()
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let all = text + &String::from_utf8_lossy(&output.stderr);
+    (output.status.code().unwrap_or(-1), all)
+}
+
 /// Where the project went without `shibac fix`, and as an import does it by itself.
 #[track_caller]
 fn places(dir: &tempfile::TempDir) -> [PathBuf; 2] {
@@ -43,7 +55,7 @@ fn same(name: &str, crates: &str, files: &[(&str, &str)], wanted: &str) {
     let wrong = |one: &String| one.contains("TypeScript") || one.contains("importer bug");
     assert!(!found.iter().any(wrong), "{found:#?}");
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         assert_eq!(code, 0, "{all}");
         for (line, (got, wanted)) in all.lines().zip(wanted.lines()).enumerate() {
             assert_eq!(got, wanted, "line {}", line + 1);
@@ -169,7 +181,7 @@ fn a_name_that_is_given_on_goes_without_an_export() {
     ]);
     import(&dir);
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         assert!(code == 0 && all.starts_with("ran\n"), "{all}");
     }
 }
@@ -220,7 +232,7 @@ fn a_type_of_another_crate_is_not_reported() {
         "{found:#?}"
     );
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         let wanted = "export type Own = boolean\n1\n";
         assert!(code == 0 && all.starts_with(wanted), "{all}");
     }
@@ -266,7 +278,7 @@ fn such_names_go_without_an_export() {
         assert!(!text.contains("impl specta::Type"), "{path}: {text}");
     }
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         assert!(code == 0 && all.starts_with("ran\n"), "{all}");
     }
 }
@@ -317,10 +329,14 @@ fn a_condition_that_asks_for_debug_is_copied() {
         "{text}"
     );
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         let wanted = "export type Own = boolean\ntrue\n";
         assert!(code == 0 && all.starts_with(wanted), "{all}");
-        let (code, _, all) = shibac(&place, &["run", "--release"]);
+        // `--release` needs LLVM.
+        if !cfg!(feature = "llvm") {
+            continue;
+        }
+        let (code, all) = built(&place, &["run", "--release"]);
         assert!(code == 0 && all.starts_with("true\n"), "{all}");
     }
 }
@@ -344,7 +360,7 @@ fn a_constant_keeps_its_order_when_asked() {
     ]);
     import(&dir);
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         let wanted = "size = {\"width\":0.5,\"height\":6} as const;";
         assert!(code == 0 && all.contains(wanted), "{all}");
     }
@@ -399,9 +415,9 @@ fn what_only_tests_export_is_only_in_tests() {
     let inner = path.strip_suffix("src/main.shiba").expect("the program");
     for place in places(&dir) {
         let place = place.join(inner);
-        let (code, _, all) = shibac(&place, &["test"]);
+        let (code, all) = built(&place, &["test"]);
         assert!(code == 0 && all.contains("1 passed"), "{all}\n{text}");
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         assert!(code == 0 && all.starts_with("ran\n"), "{all}");
     }
 }
@@ -428,7 +444,7 @@ fn without_an_export_the_derives_go() {
         assert!(!text.contains(gone), "{gone} in {text}");
     }
     for place in places(&dir) {
-        let (code, _, all) = shibac(&place, &["run"]);
+        let (code, all) = built(&place, &["run"]);
         assert!(code == 0 && all.starts_with("own\n"), "{all}\n{text}");
     }
 }
@@ -455,6 +471,6 @@ fn a_type_that_is_not_known_is_told() {
         &found,
         "`C` has no TypeScript: a type of it is not known here",
     );
-    let (code, _, all) = shibac(&dir.path().join("out"), &["check"]);
+    let (code, all) = built(&dir.path().join("out"), &["check"]);
     assert!(code != 0 && all.contains("NamedType"), "{all}");
 }
