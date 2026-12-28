@@ -15,7 +15,10 @@ use shiba_hir::{
 };
 use shiba_span::FileId;
 use shiba_span::Span;
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind, TyStore};
+use shiba_types::{
+    erase_regions, fold_ty, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags,
+    TyKind, TyStore,
+};
 
 use crate::binding::Binding;
 use crate::infer::{ClosureKind, TypeckResults};
@@ -144,12 +147,14 @@ pub struct OpaqueBounds {
 }
 
 impl OpaqueBounds {
-    /// The type arguments of the traits, but the opaque type `ty` itself, which is `Rhs` in
-    /// `impl Add`: what walks a type would not end.
+    /// The type arguments of the traits, without the opaque type `ty` itself, which is `Rhs` in
+    /// `impl Add` and may be within one (`trait Tr<R = Option<Self>>`): what walks a type would
+    /// not end.
     pub(crate) fn args<'a>(&'a self, tcx: &'a TyCtxt<'_>, ty: Ty) -> impl Iterator<Item = Ty> + 'a {
         (self.traits.iter())
             .flat_map(|bound| bound.substs.tys())
             .filter(move |&arg| !same_opaque(tcx, arg, ty))
+            .map(move |arg| put_for_opaque(tcx, arg, ty, tcx.error()))
     }
 
     /// The bounds as the function's body has to meet them: `impl Add` for the `hidden` type is
@@ -158,18 +163,40 @@ impl OpaqueBounds {
         let named = (self.bindings.iter_mut()).map(|binding| &mut binding.bound);
         for bound in self.traits.iter_mut().chain(named) {
             for arg in &mut bound.substs.0 {
-                if matches!(*arg, GenericArg::Ty(arg) if same_opaque(tcx, arg, ty)) {
-                    *arg = GenericArg::Ty(hidden);
+                if let GenericArg::Ty(arg) = arg {
+                    *arg = put_for_opaque(tcx, *arg, ty, hidden);
                 }
             }
         }
     }
 }
 
-/// Whether both are one `impl Trait` of one function, at any arguments.
+/// Whether both are one `impl Trait` of one function at the same types, whatever its lifetimes:
+/// in `f(f(1))` the argument is not what the outer call returns.
 pub(crate) fn same_opaque(tcx: &TyCtxt<'_>, a: Ty, b: Ty) -> bool {
-    matches!((tcx.kind_ref(a), tcx.kind_ref(b)),
-        (TyKind::Opaque(a, i, _), TyKind::Opaque(b, j, _)) if (a, i) == (b, j))
+    let (TyKind::Opaque(x, i, xs), TyKind::Opaque(y, j, ys)) = (tcx.kind_ref(a), tcx.kind_ref(b))
+    else {
+        return false;
+    };
+    let erased = |ty| erase_regions(tcx, ty);
+    (x, i) == (y, j) && xs.tys().map(erased).eq(ys.tys().map(erased))
+}
+
+/// `ty` with `to` wherever it names the `impl Trait` that `opaque` is.
+pub(crate) fn put_for_opaque(tcx: &TyCtxt<'_>, ty: Ty, opaque: Ty, to: Ty) -> Ty {
+    struct Put {
+        opaque: Ty,
+        to: Ty,
+    }
+    impl Folder for Put {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if same_opaque(tcx, ty, self.opaque) {
+                return self.to;
+            }
+            fold_ty(self, tcx, ty)
+        }
+    }
+    Put { opaque, to }.fold_ty(tcx, ty)
 }
 
 /// The generic parameters of one definition.

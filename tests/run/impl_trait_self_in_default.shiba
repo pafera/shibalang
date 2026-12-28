@@ -1,0 +1,147 @@
+//! stdout:
+//! 3 9
+//! 3 3
+//! 4 5
+//! 6
+//! 3
+//! 7 1
+//! 8
+//! true true 9 1
+//! true 9
+// What a trait's parameter is when it is not written may have `Self` in it: for `impl Pick` that is
+// what the function returns.
+trait Pick<R = Option<Self>> where Self: Sized {
+    fn pick(&self, r: R) -> u8
+}
+
+impl Pick for u8 {
+    fn pick(&self, r: Option<u8>) -> u8 {
+        r.unwrap_or(9)
+    }
+}
+
+fn pick(n: u8) -> impl Pick {
+    n
+}
+
+trait List<R = Vec<(Self, u8)>> where Self: Sized {
+    fn size(&self) -> usize {
+        3
+    }
+}
+
+impl<T> List for Vec<T> {}
+
+fn list<T>(t: T) -> impl List {
+    vec![t]
+}
+
+trait Call<A = Self, R = fn(A) -> u8> where Self: Sized {
+    fn call(self, r: R) -> u8
+}
+
+impl Call for u8 {
+    fn call(self, r: fn(u8) -> u8) -> u8 {
+        r(self)
+    }
+}
+
+fn both() -> (impl Call, impl Call) {
+    (1 as u8, 2 as u8)
+}
+
+trait Take<R = Option<Self>> where Self: Sized {
+    type Out
+    fn take(self, r: R) -> Self::Out
+}
+
+impl Take for i32 {
+    type Out = i32
+    fn take(self, r: Option<i32>) -> i32 {
+        self + r.unwrap_or(0)
+    }
+}
+
+fn number(n: i32) -> impl Take<Out = i32> {
+    n
+}
+
+trait Make {
+    fn make(&self) -> impl List
+}
+
+impl Make for u8 {
+    fn make(&self) -> impl List {
+        vec![*self]
+    }
+}
+
+// A parameter named as those of the operators has the default that is written.
+trait Join<Rhs = Option<i32>> {
+    fn join(&self, r: Rhs) -> i32
+}
+
+struct One
+
+impl Join for One {
+    fn join(&self, r: Option<i32>) -> i32 {
+        r.unwrap_or(1)
+    }
+}
+
+fn join<T>(t: T) -> i32 where T: Join {
+    t.join(Some(8))
+}
+
+// What a function returns for its own result is another type than that result.
+trait With<T, R = Option<(Self, T)>> where Self: Sized {
+    fn with(self, t: T) -> Option<(Self, T)> {
+        Some((self, t))
+    }
+    fn count(&self, r: R) -> usize
+}
+
+impl<T> With<T> for Vec<T> {
+    fn count(&self, r: Option<(Vec<T>, T)>) -> usize {
+        r.map_or(9, fn(r) { r.0.len() })
+    }
+}
+
+fn with<T>(t: T) -> impl With<T> {
+    vec![t]
+}
+
+// A method with a parameter of its own.
+trait Own {
+    fn own<T>(&self, t: T) -> impl PartialEq
+    fn pick<T>(&self, t: T) -> impl Pick
+}
+
+impl Own for One {
+    fn own<T>(&self, t: T) -> impl PartialEq {
+        1 as u8
+    }
+    fn pick<T>(&self, t: T) -> impl Pick {
+        2 as u8
+    }
+}
+
+fn main() {
+    println("{} {}", pick(2).pick(Some(pick(3))), pick(1).pick(None))
+    println("{} {}", list(1).size(), list("a").size())
+    let (a, b) = both()
+    println("{} {}", a.call(fn(_) { 4 }), b.call(fn(_) { 5 }))
+    println("{}", number(1).take(Some(number(5))))
+    println("{}", (1 as u8).make().size())
+    println("{} {}", One.join(Some(7)), One.join(None))
+    println("{}", join(One))
+    let s = "a".to_string()
+    println(
+        "{} {} {} {}",
+        with(with(1)).with(with(2)).is_some(),
+        with(with(&s)).with(with(&s)).is_some(),
+        with(with(1)).count(None),
+        with(with(1)).count(Some((with(with(2)), with(3)))),
+    )
+    println("{} {}", One.own(1) == One.own(2), One.pick("a").pick(None))
+}
