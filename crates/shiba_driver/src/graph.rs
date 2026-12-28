@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::incremental::{self, Key};
 
 /// Bumped when the file's meaning changes.
-pub const GRAPH_FORMAT: u32 = 5;
+pub const GRAPH_FORMAT: u32 = 6;
 
 /// postcard, not JSON: 3 MB of JSON took 18 ms to read on a large package.
 const FILE: &str = "mono.bin";
@@ -112,6 +112,9 @@ pub struct Graph {
     /// Each definition a node names: its package, index and path. The path
     /// is what says the index still names it.
     pub defs: Vec<(u32, u32, String)>,
+    /// The deep key each item in the nodes' sources had, by its place in `defs`: what an
+    /// instance uses may change with a type it names, though its own body did not.
+    pub items: Vec<(u32, Option<Key>)>,
     pub nodes: Vec<Node>,
     /// The entry point's node, and whether it is emitted under the entry
     /// symbol.

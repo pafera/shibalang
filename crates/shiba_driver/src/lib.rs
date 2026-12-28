@@ -5326,7 +5326,7 @@ impl Session {
             .into_iter()
             .map(|def| (def, ctxt.generics_of(def).identity(ctxt.tcx())))
             .collect();
-        let (recorded, first) = self.collect_from(ctxt, bodies, &seeds, None, record);
+        let (recorded, first) = self.collect_from(ctxt, bodies, &seeds, &[], None, record);
         let instances = recorded.instances;
         if record && !recorded.cut {
             self.recorded = Some((recorded.ids, recorded.uses));
@@ -5349,7 +5349,7 @@ impl Session {
         (instances, first)
     }
 
-    /// Mono from `seeds`, lowering each skipped body it reaches on demand.
+    /// Mono from `seeds` and `types`, lowering each skipped body it reaches on demand.
     /// `known` names what an earlier build collected, which is not visited;
     /// `record` keeps each instance's name and uses.
     fn collect_from(
@@ -5357,6 +5357,7 @@ impl Session {
         ctxt: &GlobalCtxt<'_>,
         bodies: Elaborated<'_>,
         seeds: &[(DefId, shiba_types::Substs)],
+        types: &[shiba_mono::Instance],
         known: Option<&dyn Fn(&Use) -> bool>,
         record: bool,
     ) -> (Recorded, ErrorSink) {
@@ -5399,7 +5400,8 @@ impl Session {
                 .collect()
         };
         let mut recorded = if record {
-            collect_recording(ctxt, seeds, bodies, &self.kept_closures, &provide, known)
+            let kept = &self.kept_closures;
+            collect_recording(ctxt, seeds, types, bodies, kept, &provide, known)
         } else {
             let roots: Vec<DefId> = seeds.iter().map(|(def, _)| *def).collect();
             let (instances, sink) =
@@ -5585,8 +5587,15 @@ impl Session {
                 })
             })
         };
-        let mut found =
-            collect_recording(ctxt, &seeds, bodies, &self.kept_closures, &provide, None);
+        let mut found = collect_recording(
+            ctxt,
+            &seeds,
+            &[],
+            bodies,
+            &self.kept_closures,
+            &provide,
+            None,
+        );
         for diag in found.sink.take() {
             if matches!(diag.code, codes::E1021 | codes::E0729) {
                 sink.emit(diag);

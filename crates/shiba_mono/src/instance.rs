@@ -364,11 +364,13 @@ pub struct Recorded {
 }
 
 /// [`collect_instances_lazy`] from `seeds`, recording each instance's uses.
+/// `types` are drop glue and vtables to start from too.
 /// An item `known` answers for is used but not collected, nor is anything
 /// only it reaches.
 pub fn collect_recording<'a>(
     ctxt: &'a GlobalCtxt<'_>,
     seeds: &[(DefId, Substs)],
+    types: &[Instance],
     elaborated: impl Into<Elaborated<'a>>,
     kept: &FxHashSet<DefId>,
     provide: &'a Provide<'a>,
@@ -381,6 +383,15 @@ pub fn collect_recording<'a>(
     collector.known = known;
     for (def, substs) in seeds {
         collector.seed(*def, substs.clone());
+    }
+    for instance in types {
+        match instance {
+            Instance::DropGlue(ty) => collector.run_drop(*ty),
+            Instance::Vtable(ty, reference) => {
+                collector.vtables_of(*ty, vec![reference.clone()]);
+            }
+            Instance::Fn { .. } => {}
+        }
     }
     collector.run();
     let mut uses = collector.uses;
