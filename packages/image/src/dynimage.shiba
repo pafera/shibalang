@@ -407,6 +407,16 @@ fn vertical16(i: &Img16, c: usize, new_h: u32) -> Vec<f32> {
     out
 }
 
+/// `v.round()` of a `v` from 0 to 65535, without a call for each sample.
+fn round_small(v: f32) -> f32 {
+    let whole = v as u32 as f32
+    if v - whole >= 0.5 {
+        whole + 1.0
+    } else {
+        whole
+    }
+}
+
 /// Horizontal pass: f32 rows of width `w` to rows of `new_w`, clamped to
 /// `[0, max]` and rounded half away from zero (`FloatNearest`) as f32.
 fn horizontal(tmp: &Vec<f32>, w: u32, h: u32, c: usize, new_w: u32, max: f32) -> Vec<f32> {
@@ -416,17 +426,25 @@ fn horizontal(tmp: &Vec<f32>, w: u32, h: u32, c: usize, new_w: u32, max: f32) ->
     } else {
         ratio
     }
-    let mut out: Vec<f32> = vec![0.0; new_w as usize * h as usize * c]
+    // The weights of each column first, so that the pixels are written in the order they lie in.
+    let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(new_w as usize)
+    let mut all: Vec<f32> = Vec::new()
     let mut ws: Vec<f32> = Vec::new()
-    let wu = w as usize
-    let nwu = new_w as usize
     for outx in 0..new_w {
         let left = weights(outx, ratio, sratio, w, &mut ws) as usize
-        for y in 0..h as usize {
+        spans.push((left, all.len(), all.len() + ws.len()))
+        all.extend_from_slice(&ws)
+    }
+    let mut out: Vec<f32> = Vec::with_capacity(new_w as usize * h as usize * c)
+    let len = w as usize * c
+    for y in 0..h as usize {
+        let row = &tmp[y * len..(y + 1) * len]
+        for &(left, start, end) in &spans {
+            let ws = &all[start..end]
             for ch in 0..c {
                 let mut t: f32 = 0.0
                 for (k, &wt) in ws.iter().enumerate() {
-                    t += tmp[(y * wu + left + k) * c + ch] * wt
+                    t += row[(left + k) * c + ch] * wt
                 }
                 let v = if t < 0.0 {
                     0.0
@@ -435,7 +453,7 @@ fn horizontal(tmp: &Vec<f32>, w: u32, h: u32, c: usize, new_w: u32, max: f32) ->
                 } else {
                     t
                 }
-                out[(y * nwu + outx as usize) * c + ch] = v.round()
+                out.push(round_small(v))
             }
         }
     }
