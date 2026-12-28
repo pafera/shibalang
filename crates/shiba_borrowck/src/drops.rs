@@ -277,6 +277,9 @@ const MAX_GROWTH: usize = 512;
 /// Fewer are enough this deep, for a circle of many structs that grows once each time round.
 const DEEP: usize = 1 << 13;
 const MAX_DEEP_GROWTH: usize = 32;
+/// How often one ADT may be around a type, whatever its size: one that counts in binary digits
+/// grows only every 2^n times.
+const MAX_AROUND: usize = 1 << 12;
 /// The size of a type that is too large to make.
 const MAX_TYPES: usize = 1 << 20;
 
@@ -284,44 +287,48 @@ const MAX_TYPES: usize = 1 << 20;
 #[derive(Clone, Copy)]
 struct Endless(Option<shiba_hir::DefId>);
 
-/// The ADTs around a type.
+/// The generic ADTs of the user around a type. Of the others none need count: a struct without
+/// arguments is around itself at no other type, and std's hold only what a user's put in them.
 #[derive(Default)]
 struct Around {
-    path: Vec<shiba_hir::DefId>,
+    path: Vec<Option<shiba_hir::DefId>>,
     /// For each one of an ADT, the number of types in the largest up to it, and how often that
-    /// grew. Many of one size are only nesting, as the `Vec`s in a line of structs.
+    /// grew.
     largest: FxHashMap<shiba_hir::DefId, Vec<(usize, usize)>>,
 }
 
 impl Around {
-    /// Go into an `adt` with `size` types in it; `false` if the types grow without end.
-    fn enter(&mut self, adt: shiba_hir::DefId, size: usize) -> bool {
+    /// Go into an ADT with `size` types in it, `counted` if it may be around itself at another
+    /// type; `false` if the types have no end.
+    fn enter(&mut self, counted: Option<shiba_hir::DefId>, size: usize) -> bool {
+        if size == MAX_TYPES {
+            return false;
+        }
+        let deep = self.path.len() >= DEEP;
+        self.path.push(counted);
+        let Some(adt) = counted else {
+            return true;
+        };
         let largest = self.largest.entry(adt).or_default();
         let (most, growth) = largest.last().copied().unwrap_or((size, 0));
         let growth = growth + usize::from(size > most);
-        let deep = self.path.len() >= DEEP;
-        if size == MAX_TYPES || growth >= if deep { MAX_DEEP_GROWTH } else { MAX_GROWTH } {
-            return false;
-        }
         largest.push((size.max(most), growth));
-        self.path.push(adt);
-        true
+        growth < if deep { MAX_DEEP_GROWTH } else { MAX_GROWTH } && largest.len() < MAX_AROUND
     }
 
-    /// The first ADT of those that grow, the same one wherever in their circle it began. Not the
-    /// `Option` or `Box` it holds itself in.
-    fn named(&self, ctxt: &GlobalCtxt<'_>) -> Option<shiba_hir::DefId> {
+    /// The first ADT of those that grow, the same one wherever in their circle it began.
+    fn named(&self) -> Option<shiba_hir::DefId> {
         let grows = |adt: shiba_hir::DefId| {
             let largest = self.largest.get(&adt).and_then(|largest| largest.last());
             largest.is_some_and(|&(_, growth)| growth > 1)
         };
-        (self.path.iter().copied())
-            .filter(|&adt| grows(adt) && !in_std(ctxt, adt))
+        (self.path.iter().copied().flatten())
+            .filter(|&adt| grows(adt))
             .min()
     }
 
     fn leave(&mut self) {
-        let left = self.path.pop().and_then(|adt| self.largest.get_mut(&adt));
+        let left = (self.path.pop().flatten()).and_then(|adt| self.largest.get_mut(&adt));
         if let Some(largest) = left {
             largest.pop();
         }
@@ -356,8 +363,10 @@ fn find_endless(
                 let Some(adt) = ctxt.adt_def(def).filter(|_| !no_drop(ctxt, def)) else {
                     continue;
                 };
-                if !around.enter(def, count_types(tcx, ty, &mut known)) {
-                    return around.named(ctxt).or(Some(def));
+                let generic = (substs.0.iter()).any(|arg| !matches!(arg, GenericArg::Region(_)));
+                let counted = (generic && !in_std(ctxt, def)).then_some(def);
+                if !around.enter(counted, count_types(tcx, ty, &mut known)) {
+                    return around.named().or(Some(def));
                 }
                 stack.push(None);
                 // A `Box` or `Vec` holds a pointer, and drops what it points at.

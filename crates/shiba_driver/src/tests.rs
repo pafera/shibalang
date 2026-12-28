@@ -3212,7 +3212,8 @@ fn a_type_too_big_is_rejected_by_check_and_build_each_time() {
 }
 
 /// The drop of a value goes into what it holds: here into larger and larger types. The error
-/// names each type once, not the `Box` or `Vec` it is in.
+/// names each type once, not the `Box` or `Vec` it is in. `Count` is larger only every 2^n
+/// times, as its argument counts in binary digits.
 #[test]
 fn a_drop_without_an_end_is_rejected() {
     let program = "\
@@ -3226,11 +3227,28 @@ struct Tree<T> { left: Option<Box<Tree<Vec<T>>>>, right: Option<Box<Tree<Option<
 
 struct Twice<T> { next: Vec<Twice<(T, T)>>, value: T }
 
+struct Zero
+
+struct Even<N> { half: std::marker::PhantomData<N> }
+
+struct Odd<N> { half: std::marker::PhantomData<N> }
+
+trait Number { type Next: Number }
+
+impl Number for Zero { type Next = Odd<Zero> }
+
+impl<N: Number> Number for Even<N> { type Next = Odd<N> }
+
+impl<N: Number> Number for Odd<N> { type Next = Even<N::Next> }
+
+struct Count<N: Number> { next: Option<Box<Count<N::Next>>>, value: N }
+
 fn main() {
     let list = List { next: None, value: 1 }
     let tree = Tree { left: None, right: None, value: 1 }
     let twice = Twice { next: Vec::new(), value: 1 }
-    println(\"{} {} {}\", list.value, tree.value, twice.value)
+    let count = Count { next: None, value: Zero }
+    println(\"{} {} {} {}\", list.value, tree.value, twice.value, count.next.is_none())
 }
 ";
     let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
@@ -3251,13 +3269,15 @@ fn main() {
             })
             .collect();
         errors.sort();
-        let named = ["`List`", "`Tree`", "`Twice`"].map(|name| format!("a value of {name}"));
+        let named =
+            ["`Count`", "`List`", "`Tree`", "`Twice`"].map(|name| format!("a value of {name}"));
         assert_eq!(errors, named, "round {round}");
     }
 }
 
-/// Two types that have an end, though large: a line of 129 structs, where the last holds more
-/// than the others, and one whose argument doubles 16 times.
+/// Types that have an end, though large: a line of 129 structs, where the last holds more than
+/// the others, one whose argument doubles 16 times, and a line of 2,850 structs that hold larger
+/// and larger tuples. One without an end is no error where nothing drops it.
 #[test]
 fn a_large_type_with_an_end_is_built() {
     let mut line = String::new();
@@ -3281,8 +3301,31 @@ fn a_large_type_with_an_end_is_built() {
         first.name.len() + text.len()\n    }\n    {\n        \
         let short = \"zz\".to_string()\n        println(\"{}\", size(short.as_str()))\n    }\n    \
         println(\"{}\", size(\"a\"))\n}\n";
+    let mut deep = String::new();
+    for at in 0..2850 {
+        let next = at + 1;
+        let held = if at % 80 == 0 {
+            format!("(S{next}, {})", "u8, ".repeat(at / 80 + 1))
+        } else {
+            format!("S{next}")
+        };
+        deep += &format!("struct S{at} {{ next: Option<Box<{held}>> }}\n\n");
+    }
+    deep += "struct S2850 { items: Vec<i64> }\n\nstruct Hub { ";
+    for at in (0..2850).step_by(40) {
+        deep += &format!("f{at}: Vec<S{at}>, ");
+    }
+    deep += "}\n\nfn main() {\n    let hubs: Vec<Hub> = Vec::new()\n    println(\"{}\", hubs.len())\n}\n";
+    let endless = "struct Loan<'a, T> { next: Option<Box<Loan<'a, &'a T>>>, value: T }\n\n\
+        fn pass<'a>(loan: Loan<'a, u8>) -> Loan<'a, u8> {\n    loan\n}\n\n\
+        fn main() {\n    println(\"x\")\n}\n";
     let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-    for (program, emit) in [(line, Emit::Object), (doubles, Emit::Check)] {
+    for (program, emit) in [
+        (line, Emit::Object),
+        (doubles, Emit::Check),
+        (deep, Emit::Object),
+        (endless.to_string(), Emit::Object),
+    ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut package = package(dir.path(), "app", &program);
         package.add_dependency("std", &std_path).expect("load std");
