@@ -33,7 +33,7 @@ impl Leaf {
 }
 
 /// A `use` item: its place with attributes, what is before `use`, its names.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Use {
     pub place: Range<usize>,
     pub before: Range<usize>,

@@ -23,6 +23,13 @@ The importer writes what the macros stand for:
 
 These descriptions are only in builds that export: where only tests do, only tests have them.
 
+Two forms are not converted, and the program does not compile:
+
+- `collect_commands!` or `collect_events!` by a path of the project, as
+  `crate::prelude::collect_commands![a]`. Import the macro with `use`, by its own name.
+- A type with a default parameter that is a type of another crate, as `DateTime<Utc>`, in an
+  expression: write its arguments, as in `export::<Page<String>>(&ts)`.
+
 ## Differences from Rust
 
 - An event can be sent, with `emit` and `emit_to`, but not listened for: there is no `listen`,

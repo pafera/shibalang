@@ -2901,6 +2901,11 @@ impl<'a> Files<'a> {
                     *used.dropped.entry(name).or_default() += times;
                     used.files.insert(rust.to_path_buf());
                 }
+                for (package, name) in new.needs {
+                    let used = summary.crates.entry(package.to_string()).or_default();
+                    used.items.entry(name.to_string()).or_insert(1);
+                    used.files.insert(rust.to_path_buf());
+                }
                 for (line, what) in new.findings {
                     self.finding(rust, old(line), what);
                 }

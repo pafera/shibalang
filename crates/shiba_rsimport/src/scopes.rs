@@ -84,15 +84,21 @@ pub enum Ty {
     Unknown,
 }
 
-/// A type parameter and its default.
-pub type Param = (String, Option<Type>);
+/// A parameter, and the default of a type.
+pub enum Param {
+    /// `'a`
+    Life(String),
+    Type(String, Option<Box<Type>>),
+    /// shiba has no default for one.
+    Const(String),
+}
 
 /// What the path of a type leads to.
 pub enum Names<'a> {
     Outside(Vec<String>),
-    /// With its type parameters.
+    /// With its parameters.
     Own(Key, &'a [Param]),
-    /// Its type parameters and what it stands for, as written where it is.
+    /// Its parameters and what it stands for, as written where it is.
     Alias(Key, &'a [Param], &'a Type),
     Unknown,
     /// Nothing has the name, as with `u8` and `Vec`.
@@ -118,6 +124,8 @@ enum Full {
 enum Want {
     Value,
     Type,
+    /// A macro, a derive or an attribute: only `use` lines tell of one.
+    Macro,
 }
 
 #[derive(Default)]
@@ -206,12 +214,14 @@ fn params(generics: &syn::Generics) -> BTreeSet<String> {
 }
 
 fn ordered(generics: &syn::Generics) -> Vec<Param> {
-    (generics.type_params())
-        .map(|param| {
-            (
-                plain(&param.ident),
-                param.default.as_ref().map(|(_, ty)| ty.clone()),
-            )
+    (generics.params.iter())
+        .map(|param| match param {
+            syn::GenericParam::Type(param) => {
+                let default = param.default.as_ref().map(|(_, ty)| Box::new(ty.clone()));
+                Param::Type(plain(&param.ident), default)
+            }
+            syn::GenericParam::Const(param) => Param::Const(plain(&param.ident)),
+            syn::GenericParam::Lifetime(param) => Param::Life(param.lifetime.to_string()),
         })
         .collect()
 }
@@ -840,6 +850,7 @@ impl Calls {
                     found.push(item());
                 }
             }
+            Want::Macro => {}
         }
         for Import { leaf, picked, .. } in uses(false) {
             if leaf.local() == name {
@@ -1357,6 +1368,7 @@ impl<'a> Here<'a> {
             let own = match first {
                 Want::Value => block.functions.contains_key(head) || block.others.contains(head),
                 Want::Type => block.types.contains_key(head) || block.others.contains(head),
+                Want::Macro => false,
             };
             if own {
                 return Full::Unknown;
@@ -1436,6 +1448,16 @@ impl<'a> Here<'a> {
             }
             _ => Names::Unknown,
         }
+    }
+
+    /// The item of another crate that the path of a macro, a derive or an attribute leads to.
+    pub fn outside(&self, path: &[String]) -> Option<Vec<String>> {
+        [Want::Macro, Want::Type]
+            .into_iter()
+            .find_map(|want| match self.full(path, want) {
+                Full::Outside(path) => Some(path),
+                _ => None,
+            })
     }
 
     /// The path of an item of the project from here.

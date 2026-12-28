@@ -35,6 +35,8 @@ pub struct Rewritten {
     pub differ: Vec<(usize, String)>,
     /// Attributes and derives dropped with their crate: the crate, the name.
     pub dropped: BTreeMap<(String, String), usize>,
+    /// What it now needs of a crate: the Cargo package, the item.
+    pub needs: BTreeSet<(&'static str, &'static str)>,
 }
 
 pub fn range(node: &impl Spanned) -> Range<usize> {

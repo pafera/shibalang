@@ -1,0 +1,2 @@
+export type Card = { size: Size<number>; named: Named }
+export type Named = string

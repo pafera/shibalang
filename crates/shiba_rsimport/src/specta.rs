@@ -17,14 +17,16 @@ use syn::{Attribute, Fields, Lit, Meta, Token, Type};
 
 use crate::calls;
 use crate::consts::Place as Home;
+use crate::deps;
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{count, range, whole_line, Rewritten};
-use crate::scopes::{Here, Names, Ty};
+use crate::scopes::{Here, Names, Param, Ty};
 
 const RULE: &str = "R54 specta";
 pub const CRATE: &str = "specta";
 const TAURI: &str = "tauri-specta";
+const MACROS: [&str; 2] = ["collect_commands", "collect_events"];
 
 /// In which builds of a package something writes TypeScript.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -278,6 +280,12 @@ pub fn rewrite(
     }
     let mut own = Here::new(here.calls, here.at.clone());
     own.test.clone_from(&here.test);
+    let items = names::uses(file);
+    let skip: Vec<Range<usize>> = items.iter().map(|item| item.place.clone()).collect();
+    let named = (names::paths(text.parse().unwrap_or_default(), &skip).into_iter())
+        .filter(|path| !path.attribute)
+        .map(|path| path.parts[0].0.clone())
+        .collect();
     let mut specta = Specta {
         text,
         crates,
@@ -285,10 +293,11 @@ pub fn rewrite(
         when: crates.described.clone(),
         stands: crates.standing.contains(TAURI),
         lines: &here.lines,
-        uses: names::uses(file)
-            .into_iter()
-            .flat_map(|item| item.leaves)
+        uses: (items.iter())
+            .flat_map(|item| item.leaves.clone())
             .collect(),
+        items,
+        named,
         here: own,
         module: module.to_string(),
         rust: &here.rust,
@@ -325,7 +334,10 @@ struct Specta<'a, 'e> {
     stands: bool,
     /// The Rust file's line of each line.
     lines: &'a [usize],
+    items: Vec<names::Use>,
     uses: Vec<names::Leaf>,
+    /// First names of the file's paths that are not in an attribute.
+    named: BTreeSet<String>,
     here: Here<'a>,
     module: String,
     /// The Rust file, for the texts of errors.
@@ -337,6 +349,9 @@ struct Specta<'a, 'e> {
 type Paths = Punctuated<syn::Path, Token![,]>;
 /// A Cargo package and an item of it.
 type Name = (&'static str, &'static str);
+
+const TYPE: Name = (CRATE, "Type");
+const EVENT: Name = (TAURI, "Event");
 
 /// A derive of `Type` or `Event`, and the `cfg_attr` it is under.
 struct Derive {
@@ -359,9 +374,9 @@ struct Heading {
 impl Specta<'_, '_> {
     /// Whether `path` in an attribute is `name` of `package`.
     fn is(&self, path: &syn::Path, package: &str, name: &str) -> bool {
-        match self.here.names(&parts(path), None) {
-            Names::Outside(found) => self.is_of(&found, package, name),
-            _ => self.is_near(path, package, name),
+        match self.here.outside(&parts(path)) {
+            Some(found) => self.is_of(&found, package, name),
+            None => self.is_near(path, package, name),
         }
     }
 
@@ -399,12 +414,16 @@ impl Specta<'_, '_> {
     /// is: it goes with the others.
     fn unsure(&self, path: &syn::Path, name: &str) -> bool {
         let last = path.segments.last();
-        last.is_some_and(|last| last.ident == name)
-            && (path.segments.len() == 1
-                || matches!(
-                    self.here.names(&parts(path), None),
-                    Names::Unknown | Names::Missing
-                ))
+        let one = path.segments.len() == 1;
+        if last.is_none_or(|last| last.ident != name) {
+            return false;
+        }
+        if let Some(found) = self.here.outside(&parts(path)) {
+            // `use other::*` of what is not known may not be where it is from.
+            return one && self.package(&found[0]).is_none();
+        }
+        let found = self.here.names(&parts(path), None);
+        one || matches!(found, Names::Unknown | Names::Missing)
     }
 
     /// The derive of `package`'s `name` among the attributes.
@@ -579,8 +598,6 @@ impl Specta<'_, '_> {
     }
 
     fn item(&mut self, item: &syn::DeriveInput) {
-        const TYPE: Name = (CRATE, "Type");
-        const EVENT: Name = (TAURI, "Event");
         let described = !self.when.is_never();
         let found = self.derive(&item.attrs, TYPE);
         let event = self.derive(&item.attrs, EVENT).filter(|_| self.stands);
@@ -640,6 +657,7 @@ impl Specta<'_, '_> {
             Ok(text) => {
                 self.edits.after(range(item).end, text);
                 count(&mut self.out.counts, RULE, 1);
+                self.out.needs.insert(TYPE);
             }
             Err(error) => {
                 let text = format!("`{}` has no TypeScript: {error}", item.ident);
@@ -802,6 +820,7 @@ impl Specta<'_, '_> {
         );
         self.edits.after(range(item).end, text);
         count(&mut self.out.counts, RULE, 1);
+        self.out.needs.insert(EVENT);
     }
 
     fn cfgs_of(text: &str, attributes: &[Attribute]) -> String {
@@ -852,6 +871,7 @@ impl Specta<'_, '_> {
             Ok(text) => {
                 self.edits.after(range(item).end, text);
                 count(&mut self.out.counts, RULE, 1);
+                self.out.needs.insert(TYPE);
             }
             Err(error) => {
                 let text = format!("`{}` has no TypeScript: {error}", item.sig.ident);
@@ -1014,7 +1034,8 @@ impl Specta<'_, '_> {
             Type::Group(of) => return again(&of.elem),
             Type::Reference(of) => {
                 let (text, new) = again(&of.elem)?;
-                let life = of.lifetime.as_ref().map(|life| format!("{life} "));
+                let life = (of.lifetime.as_ref())
+                    .map(|life| format!("{} ", lasts(&life.to_string(), at, given)));
                 return Some((format!("&{}{text}", life.unwrap_or_default()), new));
             }
             Type::Slice(of) => {
@@ -1022,7 +1043,8 @@ impl Specta<'_, '_> {
             }
             Type::Array(of) => {
                 let (text, new) = again(&of.elem)?;
-                return Some((format!("[{text}; {}]", of.len.to_token_stream()), new));
+                let len = value(of.len.to_token_stream(), at, given)?;
+                return Some((format!("[{text}; {len}]"), new));
             }
             Type::Tuple(of) => {
                 let (text, new) = join(&all(&mut of.elems.iter())?);
@@ -1038,19 +1060,38 @@ impl Specta<'_, '_> {
             return Some(found.clone());
         }
         let last = ty.path.segments.last()?;
-        let (mut arguments, mut types) = (Vec::new(), Vec::new());
+        let found = self.here.names(&names, at);
+        let params: &[Param] = match &found {
+            Names::Own(_, params) | Names::Alias(_, params, _) => params,
+            _ => &[],
+        };
+        let lives = (params.iter()).filter(|one| matches!(one, Param::Life(_)));
+        let lives = lives.count();
+        // Lifetimes may be left out.
+        let mut own = vec![None; lives];
+        let mut arguments = Vec::new();
         match &last.arguments {
             syn::PathArguments::None => {}
             syn::PathArguments::AngleBracketed(all) => {
-                for one in &all.args {
-                    let one = match one {
-                        syn::GenericArgument::Type(one) => {
-                            types.push(again(one)?);
-                            types.last()?.clone()
+                for (index, one) in all.args.iter().enumerate() {
+                    let constant = matches!(params.get(own.len()), Some(Param::Const(_)));
+                    let new = match one {
+                        syn::GenericArgument::Lifetime(one) => {
+                            (lasts(&one.to_string(), at, given), false)
+                        }
+                        syn::GenericArgument::Type(one) if !constant => again(one)?,
+                        syn::GenericArgument::Type(_) | syn::GenericArgument::Const(_) => {
+                            (value(one.to_token_stream(), at, given)?, false)
                         }
                         one => (one.to_token_stream().to_string(), false),
                     };
-                    arguments.push(one);
+                    match one {
+                        syn::GenericArgument::Lifetime(_) if index < lives => {
+                            own[index] = Some(new.clone());
+                        }
+                        _ => own.push(Some(new.clone())),
+                    }
+                    arguments.push(new);
                 }
             }
             syn::PathArguments::Parenthesized(_) => return None,
@@ -1069,25 +1110,35 @@ impl Specta<'_, '_> {
             None => Some(path()),
             Some(_) => far,
         };
-        let found = self.here.names(&names, at);
         // With the defaults of the parameters that have no argument.
         let mut given = BTreeMap::new();
-        let mut whole = true;
+        let mut defaults = Vec::new();
         if let Names::Own(key, params) | Names::Alias(key, params, _) = &found {
-            for (at, (name, default)) in params.iter().enumerate() {
-                let one = types.get(at).cloned().or_else(|| {
-                    let new = self.expand(default.as_ref()?, Some(&key.0), &given, depth + 1)?;
-                    // It is written out only where it has to be.
-                    if new.1 {
-                        arguments.push(new.clone());
+            for (at, param) in params.iter().enumerate() {
+                let one = own.get(at).cloned().flatten().or_else(|| {
+                    if let Param::Life(_) = param {
+                        return Some(("'_".to_string(), false));
                     }
-                    Some(new)
+                    let new = match param {
+                        Param::Type(_, Some(default)) => {
+                            self.expand(default, Some(&key.0), &given, depth + 1)
+                        }
+                        _ => None,
+                    };
+                    defaults.push(new.clone());
+                    new
                 });
-                match one {
-                    Some(one) => drop(given.insert(name.clone(), one)),
-                    None => whole = false,
-                }
+                let (Param::Type(name, _) | Param::Const(name) | Param::Life(name)) = param;
+                given.extend(one.map(|one| (name.clone(), one)));
             }
+        }
+        let whole = given.len() == params.len();
+        // Only where one has to be written out, and then all before it.
+        let end = defaults
+            .iter()
+            .rposition(|one| matches!(one, Some((_, true))));
+        for one in defaults.into_iter().take(end.map_or(0, |end| end + 1)) {
+            arguments.push(one?);
         }
         let (list, new) = join(&arguments);
         let list = if arguments.is_empty() {
@@ -1116,9 +1167,45 @@ impl Specta<'_, '_> {
         Some((own? + &list, new))
     }
 
+    /// A `use` of `Type` or of a macro that comes by another module: `deps.toml` drops the first
+    /// one, and nothing is left for this one.
+    fn import(&mut self, item: &syn::ItemUse) {
+        let place = range(item);
+        let own = |one: &&names::Use| one.place.end == place.end;
+        let Some(whole) = self.items.iter().find(own).cloned() else {
+            return;
+        };
+        let mut leaves = Vec::new();
+        for leaf in &whole.leaves {
+            let far = leaf.path.len() > 1
+                && !leaf.glob
+                && !self.crates.crates.contains_key(&leaf.path[0]);
+            let Some(found) = self.here.outside(&leaf.path).filter(|_| far) else {
+                leaves.push(leaf.clone());
+                continue;
+            };
+            let is = |package, name| self.is_of(&found, package, name);
+            if is(CRATE, "Type") && !self.when.is_never() && self.named.contains(leaf.local()) {
+                // The trait itself.
+                leaves.push(names::Leaf {
+                    path: vec![self.head.clone(), "Type".to_string()],
+                    ..leaf.clone()
+                });
+            } else if !(is(CRATE, "Type")
+                || is(CRATE, "specta")
+                || self.stands && MACROS.iter().any(|name| is(TAURI, name)))
+            {
+                leaves.push(leaf.clone());
+            }
+        }
+        if leaves != whole.leaves {
+            deps::put(self.text, &whole, &leaves, self.edits);
+            count(&mut self.out.counts, RULE, 1);
+        }
+    }
+
     /// `collect_commands!` and `collect_events!`
     fn lists(&mut self, file: &syn::File) {
-        const MACROS: [&str; 2] = ["collect_commands", "collect_events"];
         let mut far = Vec::new();
         if let Some(head) = head(self.crates, TAURI) {
             let mut modules = Modules(Vec::new());
@@ -1130,12 +1217,8 @@ impl Specta<'_, '_> {
                 }
                 far.extend(MACROS.iter().filter_map(|name| {
                     let name = (*name).to_string();
-                    match self.here.names(std::slice::from_ref(&name), None) {
-                        Names::Outside(found) if self.is_of(&found, TAURI, &name) => {
-                            Some((name, head.to_string()))
-                        }
-                        _ => None,
-                    }
+                    let found = self.here.outside(std::slice::from_ref(&name))?;
+                    (self.is_of(&found, TAURI, &name)).then(|| (name, head.to_string()))
                 }));
                 for one in kept.into_iter().rev() {
                     self.here.leave(one);
@@ -1187,6 +1270,7 @@ impl Specta<'_, '_> {
             };
             self.edits.replace(place, new);
             count(&mut self.out.counts, RULE, 1);
+            self.out.needs.insert(EVENT);
         }
     }
 
@@ -1228,6 +1312,34 @@ fn derived(meta: &Meta) -> Option<Paths> {
     };
     let paths = list.parse_args_with(Paths::parse_terminated);
     paths.ok().filter(|_| list.path.is_ident("derive"))
+}
+
+/// A lifetime that is written in the module `at` or else here, as it can be written here.
+fn lasts(name: &str, at: Option<&Home>, given: &BTreeMap<String, (String, bool)>) -> String {
+    if at.is_none() || name == "'static" {
+        return name.to_string();
+    }
+    let found = given.get(name).map(|(text, _)| text.as_str());
+    found.unwrap_or("'_").to_string()
+}
+
+/// A constant argument or a length that is written in the module `at` or else here, as it can be
+/// written here: a literal, or a parameter of `given`.
+fn value(
+    text: TokenStream,
+    at: Option<&Home>,
+    given: &BTreeMap<String, (String, bool)>,
+) -> Option<String> {
+    let plain = text.to_string();
+    if at.is_none() {
+        return Some(plain);
+    }
+    let bare = plain.trim_matches(|ch| matches!(ch, '{' | '}' | ' '));
+    if let Some((found, _)) = given.get(bare) {
+        return Some(found.clone());
+    }
+    let number = bare.trim_start_matches(['-', ' ']);
+    syn::parse_str::<Lit>(number).ok().map(|_| plain)
 }
 
 fn second(name: &str) -> String {
@@ -1974,6 +2086,10 @@ impl<'ast> Visit<'ast> for Specta<'_, '_> {
         visit::visit_item_mod(self, item);
         self.module.truncate(outer);
         self.here.leave(kept);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.import(item);
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {

@@ -124,6 +124,108 @@ fn types_of_other_crates_are_known_by_any_way() {
     );
 }
 
+/// Most of the types are from a script that chose the parameters by chance.
+#[test]
+fn defaults_of_parameters_have_the_same_text() {
+    same(
+        "defaults",
+        "chrono = \"0.4\"\n\
+         specta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"chrono\"] }\n\
+         specta-typescript = \"0.0.9\"\n",
+        &[(
+            "rs/src/main.rs",
+            include_str!("import_fixtures/specta/defaults.rs"),
+        )],
+        include_str!("import_fixtures/specta/defaults.txt"),
+    );
+}
+
+const NAMED: &str = include_str!("import_fixtures/specta/named.rs");
+
+fn dated() -> String {
+    let dates = "chrono = { version = \"0.4\", features = [\"serde\"] }\n";
+    TAURI.replace("\"function\"]", "\"function\", \"chrono\"]") + dates
+}
+
+#[test]
+fn names_that_another_module_gives_on_are_known() {
+    let wanted = include_str!("import_fixtures/specta/named.txt");
+    same("app", &dated(), &[("rs/src/main.rs", NAMED)], wanted);
+}
+
+#[test]
+fn a_name_that_is_given_on_goes_without_an_export() {
+    let start = NAMED.find("    /// The trait itself.").expect("the bound");
+    let end = start + NAMED[start..].find("\n}\n").expect("its module's end") + 1;
+    let main = NAMED.find("fn main() {").expect("main");
+    let main = format!(
+        "{}{}fn main() {{\n    let _ = lists::builder().invoke_handler();\n    println!(\"ran\");\n}}\n",
+        &NAMED[..start],
+        &NAMED[end..main]
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", &dated())),
+        ("rs/src/main.rs", &main),
+    ]);
+    import(&dir);
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        assert!(code == 0 && all.starts_with("ran\n"), "{all}");
+    }
+}
+
+/// The program itself names `specta` only in its `Cargo.toml`.
+#[test]
+fn a_prelude_of_another_package_is_enough() {
+    let specta = "specta = { version = \"=2.0.0-rc.22\", features = [\"derive\"] }\n";
+    let types = manifest("types", specta);
+    same(
+        "only",
+        &format!("types = {{ path = \"types\" }}\nspecta-typescript = \"0.0.9\"\n{specta}"),
+        &[
+            ("rs/types/Cargo.toml", &types),
+            (
+                "rs/types/src/lib.rs",
+                include_str!("import_fixtures/specta/types.rs"),
+            ),
+            (
+                "rs/src/main.rs",
+                include_str!("import_fixtures/specta/only.rs"),
+            ),
+        ],
+        include_str!("import_fixtures/specta/only.txt"),
+    );
+}
+
+/// `sqlx` has a derive of that name, too.
+#[test]
+fn a_type_of_another_crate_is_not_reported() {
+    let crates = format!("{TAURI}sqlx = {{ version = \"0.8\", features = [\"sqlite\"] }}\n");
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", &crates)),
+        (
+            "rs/src/main.rs",
+            "mod a {\n    use sqlx::Type;\n    \
+             #[derive(Clone, Copy, Type)]\n    #[repr(i64)]\n    pub enum K { One = 1 }\n}\n\
+             #[derive(specta::Type)]\nstruct Own(bool);\n\
+             fn main() {\n    let ts = specta_typescript::Typescript::default();\n    \
+             println!(\"{}\", specta_typescript::export::<Own>(&ts).unwrap());\n    \
+             println!(\"{}\", a::K::One as i64);\n}\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    assert!(
+        !found.iter().any(|one| one.contains("TypeScript")),
+        "{found:#?}"
+    );
+    for place in places(&dir) {
+        let (code, _, all) = shibac(&place, &["run"]);
+        let wanted = "export type Own = boolean\n1\n";
+        assert!(code == 0 && all.starts_with(wanted), "{all}");
+    }
+}
+
 const GLOBS: [(&str, &str); 3] = [
     (
         "rs/src/main.rs",
