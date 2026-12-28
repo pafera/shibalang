@@ -1886,7 +1886,8 @@ fn stand_ins(
             }
             let order = "preserve_order";
             let ordered = crates.ordered && name.starts_with("tauri") && known.contains(order);
-            let mut features: Vec<String> = ordered.then(|| order.to_string()).into_iter().collect();
+            let mut features: Vec<String> =
+                ordered.then(|| order.to_string()).into_iter().collect();
             for feature in dep.features.iter().filter(|one| known.contains(*one)) {
                 if !features.contains(feature) {
                     features.push(feature.clone());
