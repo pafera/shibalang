@@ -589,9 +589,14 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         span: Span,
     ) -> Vec<GenericArg> {
         let count = self.ctxt.generics_of(item).lifetimes.len();
-        // None at all are elided ones. The types are those of the path before its name.
+        // None at all are elided ones, where those are allowed. The types are those of the
+        // path before its name.
         let given = lifetime_count(args);
-        if given != 0 && count != 0 && given != count {
+        let elides = matches!(
+            self.ctxt.pkg().def(owner).kind,
+            DefKind::Fn | DefKind::AssocFn | DefKind::ExternFn | DefKind::Closure
+        );
+        if count != 0 && given != count && (given != 0 || !elides) {
             self.wrong_lifetimes(count, given, span);
         }
         let mut names = args.iter().filter_map(|arg| match arg.kind {

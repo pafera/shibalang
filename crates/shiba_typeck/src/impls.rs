@@ -550,8 +550,6 @@ fn check_method(
     let mut mark = Mark::default();
     let count = want.inputs.len();
     let mut broken = None;
-    // The other results are borrowck's.
-    let chosen = crate::method_regions::compares_result(ctxt, wanted, method);
     let receiver = want.has_self
         && matches!(
             want.inputs.first().map(|&ty| tcx.kind(ty)),
@@ -559,11 +557,7 @@ fn check_method(
         );
     for (index, (what, w, h)) in pairs.into_iter().enumerate() {
         let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
-        if (index < count || chosen)
-            && broken.is_none()
-            && !marked.has_error(tcx)
-            && !h.has_error(tcx)
-        {
+        if broken.is_none() && !marked.has_error(tcx) && !h.has_error(tcx) {
             let have = Named::put(ctxt, &solver, &param_env, h);
             if index < count {
                 regions.param(marked, have);
@@ -592,6 +586,7 @@ fn check_method(
             w.display(tcx)
         ));
     }
+    let sound = broken.is_none();
     if let Some((what, h, param)) = broken {
         let wrong = if param {
             "whose lifetime the trait `{}` does not require"
@@ -610,6 +605,9 @@ fn check_method(
             )
             .with_span(pkg.def(wanted).span, "the trait declares it here"),
         );
+    }
+    if sound {
+        check_where_regions(ctxt, id, wanted, method, &folder, &mut regions, sink);
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {
@@ -636,6 +634,99 @@ fn check_method(
             span,
             sink,
         );
+    }
+}
+
+/// `E0805` for an impl method's where-clause that its trait's declaration has with other
+/// lifetimes: `T: Conv<&'static str>` for `T: Conv<&'a str>`.
+fn check_where_regions(
+    ctxt: &GlobalCtxt<'_>,
+    id: DefId,
+    wanted: DefId,
+    method: DefId,
+    folder: &ToImpl<'_, '_>,
+    regions: &mut Regions<'_, '_>,
+    sink: &mut ErrorSink,
+) {
+    let tcx = ctxt.tcx();
+    let flags = TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::ERASED;
+    let names = |bound: &&TraitRef| {
+        bound.substs.region(0).is_some()
+            || (std::iter::once(bound.self_ty).chain(bound.substs.tys()))
+                .any(|ty| tcx.flags(ty).intersects(flags) && !ty.has_error(tcx))
+    };
+    let have: Vec<&TraitRef> = ctxt.predicates_of(method).iter().filter(names).collect();
+    if have.is_empty() {
+        return;
+    }
+    let mut mark = Mark::default();
+    let mut folder = ToImpl {
+        impl_bindings: folder.impl_bindings.clone(),
+        want_own: folder.want_own.clone(),
+        own: folder.own.clone(),
+        ..*folder
+    };
+    let of_trait = ctxt.predicates_of(wanted).iter().map(|bound| {
+        let args = bound.substs.0.iter().map(|arg| match *arg {
+            GenericArg::Ty(ty) => {
+                let ty = mark.fold_ty(tcx, ty);
+                GenericArg::Ty(folder.fold_ty(tcx, ty))
+            }
+            GenericArg::Region(region) => GenericArg::Region(mark.fold_region(tcx, region)),
+        });
+        let substs = Substs(args.collect());
+        let self_ty = mark.fold_ty(tcx, bound.self_ty);
+        TraitRef {
+            trait_: bound.trait_,
+            self_ty: folder.fold_ty(tcx, self_ty),
+            substs,
+        }
+    });
+    let mut env: Vec<TraitRef> = of_trait.collect();
+    env.extend(ctxt.predicates_of(id).iter().cloned());
+    let env = crate::check::elaborate(ctxt, env);
+    let param_env = crate::check::param_env(ctxt, method);
+    let bindings = crate::check::body_bindings(ctxt, method);
+    let infcx = InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&bindings);
+    for bound in have {
+        let bound = TraitRef {
+            trait_: bound.trait_,
+            self_ty: Named::put(ctxt, &solver, &param_env, bound.self_ty),
+            substs: Substs(
+                (bound.substs.0.iter())
+                    .map(|arg| match *arg {
+                        GenericArg::Ty(ty) => {
+                            GenericArg::Ty(Named::put(ctxt, &solver, &param_env, ty))
+                        }
+                        GenericArg::Region(region) => GenericArg::Region(region),
+                    })
+                    .collect(),
+            ),
+        };
+        let erased = |bound: &TraitRef| {
+            let args = bound.substs.tys().map(|ty| Erase.fold_ty(tcx, ty));
+            (Erase.fold_ty(tcx, bound.self_ty), args.collect::<Vec<Ty>>())
+        };
+        let same = erased(&bound);
+        let mut alike = (env.iter())
+            .filter(|one| one.trait_ == bound.trait_ && erased(one) == same)
+            .peekable();
+        // One that an impl answers is `check_where`'s.
+        if alike.peek().is_none() || alike.any(|one| regions.same_bound(one, &bound)) {
+            continue;
+        }
+        let message = format!(
+            "`{}` has the bound `{}: {}` with other lifetimes than the trait's `{}`",
+            ctxt.pkg().def(method).name,
+            bound.self_ty.display(tcx),
+            bound.display(tcx),
+            ctxt.pkg().def(wanted).name,
+        );
+        let span = ctxt.pkg().def(method).span;
+        sink.emit(Diagnostic::error(codes::E0805, span, message));
+        return;
     }
 }
 
@@ -839,8 +930,8 @@ struct Named<'s, 'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
-    /// How many are around the one at hand, each the value of the one before.
-    depth: u32,
+    /// What was found, and those being looked at: one defined by itself is left.
+    known: FxHashMap<Ty, Option<Ty>>,
 }
 
 impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
@@ -857,7 +948,7 @@ impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
             ctxt,
             solver,
             env,
-            depth: 0,
+            known: FxHashMap::default(),
         };
         solver.normalize(named.fold_ty(ctxt.tcx(), ty), env)
     }
@@ -886,16 +977,21 @@ impl Folder for Named<'_, '_, '_> {
             self_ty: *self_ty,
             substs: Substs(rest.to_vec()),
         };
-        match self.solver.assoc_type_in(&reference, name, own, self.env) {
-            // `type A<'x> = <T as Tr>::B<'x>`; one that never ends is `normalize`'s to tell.
-            Some(value) if value != ty && self.depth < 16 => {
-                self.depth += 1;
-                let value = self.fold_ty(tcx, value);
-                self.depth -= 1;
-                value
-            }
-            value => value.unwrap_or(ty),
+        // One that never ends is `normalize`'s to tell.
+        if let Some(known) = self.known.get(&ty) {
+            return known.unwrap_or(ty);
         }
+        if self.known.len() >= 256 {
+            return ty;
+        }
+        self.known.insert(ty, None);
+        // `type A<'x> = <T as Tr>::B<'x>`.
+        let value = match self.solver.assoc_type_in(&reference, name, own, self.env) {
+            Some(value) if value != ty => self.fold_ty(tcx, value),
+            value => value.unwrap_or(ty),
+        };
+        self.known.insert(ty, Some(value));
+        value
     }
 }
 

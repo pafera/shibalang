@@ -1,0 +1,49 @@
+// An impl's method and its where-clauses have the lifetimes of the trait's, not only the types.
+struct Held<'b> {
+    lent: &'b str
+    own: String
+}
+
+trait Conv<T> {
+    fn conv(&self) -> T
+}
+
+trait Plain {
+    fn held<'a, 'b>(&self, x: &'a Held<'b>) -> &'b str
+    fn swapped<'a, 'b>(&self, x: &'a str, y: &'b str) -> (&'a str, &'b str)
+    fn callback(&self) -> fn(&str) -> usize
+}
+
+fn length(x: &'static str) -> usize {
+    x.len()
+}
+
+impl Plain for i32 {
+    fn held<'a, 'b>(&self, x: &'a Held<'b>) -> &'a str {
+        &x.own
+    }
+
+    fn swapped<'a, 'b>(&self, x: &'a str, y: &'b str) -> (&'b str, &'a str) {
+        (y, x)
+    }
+
+    fn callback(&self) -> fn(&'static str) -> usize {
+        length
+    }
+}
+
+trait Bound<T> {
+    fn get<'a>(&self, x: T, y: &'a str) -> &'static str where T: Conv<&'a str>
+}
+
+impl<T> Bound<T> for i32 {
+    fn get<'a>(&self, x: T, y: &'a str) -> &'static str where T: Conv<&'static str> {
+        x.conv()
+    }
+}
+
+fn main() {}
+//~ E0805 22:5
+//~ E0805 26:5
+//~ E0805 30:5
+//~ E0805 40:5

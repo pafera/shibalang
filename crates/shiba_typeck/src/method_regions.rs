@@ -515,6 +515,28 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         self.result = None;
     }
 
+    /// Whether the impl's bound `have` is the trait's `want`, the lifetimes too.
+    pub(crate) fn same_bound(&mut self, want: &TraitRef, have: &TraitRef) -> bool {
+        let before = self.needs.len();
+        self.relate(want.self_ty, have.self_ty, false);
+        self.relate(want.self_ty, have.self_ty, true);
+        for (x, y) in want.substs.0.iter().zip(&have.substs.0) {
+            match (x, y) {
+                (GenericArg::Region(x), GenericArg::Region(y)) => self.region(*x, *y, false, true),
+                (GenericArg::Ty(x), GenericArg::Ty(y)) => {
+                    self.relate(*x, *y, false);
+                    self.relate(*x, *y, true);
+                }
+                _ => {}
+            }
+        }
+        let holds = self.hold();
+        if !holds {
+            self.needs.truncate(before);
+        }
+        holds
+    }
+
     /// Whether the trait's lifetimes give all the impl's parameters need.
     pub(crate) fn hold(&self) -> bool {
         let reach = |from: Node, edges: &mut dyn Iterator<Item = (Node, Node)>| {
@@ -697,50 +719,6 @@ pub(crate) fn says_self(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
         find.walk_type(&sig.output);
     }
     find.0
-}
-
-/// Whether the result of the impl's `method` is compared with that of the trait's, `wanted`,
-/// here. Otherwise borrowck compares which parameters the two may borrow, and it does not see
-/// into an associated type.
-pub fn compares_result(ctxt: &GlobalCtxt<'_>, wanted: DefId, method: DefId) -> bool {
-    let tcx = ctxt.tcx();
-    let projects = |def| {
-        ctxt.fn_sig(def).is_some_and(|sig| {
-            (sig.inputs.iter().chain([&sig.output]))
-                .any(|&ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
-        })
-    };
-    chosen_result(ctxt, wanted) || projects(wanted) || projects(method)
-}
-
-/// Whether the trait's `method` gives a result that the impl chooses a part of: `Self`, a
-/// parameter, an associated type or a lifetime of the trait's. Or one with a `'static`
-/// part: `Option<&(dyn Error + 'static)>` borrows what `Option<&dyn Error>` does.
-fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
-    let tcx = ctxt.tcx();
-    let Some(sig) = ctxt.fn_sig(method) else {
-        return false;
-    };
-    let above = ctxt.lifetimes_above(ctxt.pkg().scope_parent(method));
-    let is_traits = |region| match region {
-        Region::Param(index) => index < above,
-        other => other == Region::Static,
-    };
-    let mut stack = vec![sig.output];
-    while let Some(ty) = stack.pop() {
-        let chosen = match tcx.kind(ty) {
-            TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) => true,
-            TyKind::Ref(region, _, _) | TyKind::Dyn(_, _, region) => is_traits(region),
-            TyKind::Adt(_, substs) => (substs.0.iter())
-                .any(|arg| matches!(arg, GenericArg::Region(region) if is_traits(*region))),
-            _ => false,
-        };
-        if chosen {
-            return true;
-        }
-        stack.extend(ty.walk(tcx));
-    }
-    false
 }
 
 impl Folder for Bind<'_> {
