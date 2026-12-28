@@ -192,7 +192,8 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
                 let infcx = InferCtxt::new(ctxt.tcx());
                 let closures = FxHashMap::default();
                 let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
-                let value = Named::put(ctxt, &solver, &crate::check::param_env(ctxt, id), value);
+                let env = crate::check::param_env(ctxt, id);
+                let value = [value, Named::put(ctxt, &solver, &env, value)];
                 let of = (id, wanted, item);
                 crate::impl_outlives::check_item(ctxt, of, reference, value, data.span, sink);
             }

@@ -240,10 +240,10 @@ struct Fresh<'c, 'pkg> {
 /// The first index [`Fresh`] gives.
 const FRESH: u32 = 1 << 29;
 
-impl Folder for Fresh<'_, '_> {
-    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        let bound = self.bound;
-        self.bound |= match tcx.kind(ty) {
+impl Fresh<'_, '_> {
+    /// Whether `ty` binds the lifetimes elided in it.
+    fn binds(&self, tcx: &TyCtxt, ty: Ty) -> bool {
+        match tcx.kind(ty) {
             TyKind::FnPtr(..) => true,
             TyKind::Dyn(refs, ..) => refs.iter().any(|r| {
                 matches!(
@@ -252,7 +252,14 @@ impl Folder for Fresh<'_, '_> {
                 )
             }),
             _ => false,
-        };
+        }
+    }
+}
+
+impl Folder for Fresh<'_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let bound = self.bound;
+        self.bound |= self.binds(tcx, ty);
         let ty = fold_ty(self, tcx, ty);
         self.bound = bound;
         ty
@@ -264,6 +271,31 @@ impl Folder for Fresh<'_, '_> {
         }
         self.next += 1;
         Region::Param(self.next - 1)
+    }
+}
+
+/// An impl's associated type with [`Fresh`] lifetimes: `Self` has the header's, and one that
+/// another impl's elided is known by nothing.
+struct OfImpl<'c, 'pkg> {
+    fresh: Fresh<'c, 'pkg>,
+    /// `Self` as it is written and as it is numbered.
+    own: (Ty, Ty),
+}
+
+impl Folder for OfImpl<'_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if ty == self.own.0 {
+            return self.own.1;
+        }
+        let bound = self.fresh.bound;
+        self.fresh.bound |= self.fresh.binds(tcx, ty);
+        let ty = fold_ty(self, tcx, ty);
+        self.fresh.bound = bound;
+        ty
+    }
+
+    fn fold_region(&mut self, tcx: &TyCtxt, region: Region) -> Region {
+        self.fresh.fold_region(tcx, region)
     }
 }
 
@@ -282,24 +314,35 @@ fn numbered(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> TraitRef {
     }
 }
 
-/// `E0744` unless `value`, the impl `id`'s `type Name`, outlives each lifetime that the
-/// trait's, `wanted`, has as a bound (rustc E0477). `item` is the impl's own.
+/// `E0744` unless the impl `id`'s `type Name` outlives each lifetime that the trait's,
+/// `wanted`, has as a bound (rustc E0477). `item` is the impl's own, and `values` is its type
+/// as it is written and with what other impls give put in: one that does will do.
 pub(crate) fn check_item(
     ctxt: &GlobalCtxt<'_>,
     (id, wanted, item): (DefId, DefId, DefId),
     reference: &TraitRef,
-    value: Ty,
+    values: [Ty; 2],
     span: Span,
     sink: &mut ErrorSink,
 ) {
     let tcx = ctxt.tcx();
     let asked = ctxt.item_outlives(wanted);
-    if asked.is_empty() || value.has_error(tcx) {
+    if asked.is_empty() || values.iter().any(|ty| ty.has_error(tcx)) {
         return;
     }
+    let written = reference.self_ty;
     let reference = numbered(ctxt, reference);
+    let mut of_impl = OfImpl {
+        fresh: Fresh {
+            ctxt,
+            next: FRESH + (1 << 28),
+            bound: false,
+        },
+        own: (written, reference.self_ty),
+    };
+    let values = values.map(|ty| of_impl.fold_ty(tcx, ty));
     let of_trait = ctxt.generics_of(reference.trait_).lifetimes.len() as u32;
-    let of_impl = ctxt.lifetimes_above(Some(id));
+    let above = ctxt.lifetimes_above(Some(id));
     let header = std::iter::once(reference.self_ty).chain(reference.substs.tys());
     let mut facts = facts(ctxt, id, header.collect());
     facts.said(ctxt, ctxt.predicates_of(id).to_vec());
@@ -313,19 +356,24 @@ pub(crate) fn check_item(
         // The lifetimes of `type Name<'x>` itself follow the impl's, as they do the trait's.
         let short = match index.checked_sub(of_trait) {
             None => reference.substs.region(index as usize),
-            Some(own) => Some(Region::Param(of_impl + own)),
+            Some(own) => Some(Region::Param(above + own)),
         };
         let Some(short) = short else {
             continue;
         };
         if index >= of_trait {
-            // `type Name<'x> = &'x T` stands for `where T: 'x`, which has no syntax there.
-            facts.implied(ctxt, vec![value]);
+            // `where Self: 'x` and `where T: 'x` have no syntax there. Nobody counts on the
+            // bound of a `type Name<'x>`.
+            facts.add(tcx, reference.self_ty, short);
+            facts.implied(ctxt, vec![values[0]]);
         }
-        let what = match facts.lacks(tcx, value, short) {
-            None => continue,
-            Some(Lacks::Type(name)) => name,
-            Some(Lacks::Region(region)) => show(ctxt, item, region),
+        let lacks = values.map(|ty| facts.lacks(tcx, ty, short));
+        let [Some(_), Some(lacks)] = lacks else {
+            continue;
+        };
+        let what = match lacks {
+            Lacks::Type(name) => name,
+            Lacks::Region(region) => show(ctxt, item, region),
         };
         let message = format!(
             "`type {}` has to outlive `{}`, as the trait `{}` says, which `{what}` may not",

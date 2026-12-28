@@ -13,6 +13,10 @@ trait Lends {
     type Part<'x>: 'x
 }
 
+trait Parts<'a> {
+    type Part<'x>: 'x
+}
+
 struct Text<'t> {
     text: &'t str
 }
@@ -51,6 +55,15 @@ impl Lends for Plain {
     type Part<'x> = &'x str
 }
 
+// Rust wants `where Self: 'x` for this, which there is no syntax for.
+impl<'t> Lends for Text<'t> {
+    type Part<'x> = Vec<&'t str>
+}
+
+impl Gives<'_> for bool {
+    type Out = Self
+}
+
 // None of these says that the type lives as long.
 impl<'a, 't> Gives<'a> for &'t Plain {
     type Out = &'t str
@@ -64,7 +77,7 @@ impl<'a, T> Gives<'a> for (T, u16) where T: Named, T::Name: Display {
     type Out = T::Name
 }
 
-impl<'t> Lends for Text<'t> {
+impl<'t> Parts<'t> for Plain {
     type Part<'x> = &'t str
 }
 
@@ -72,12 +85,27 @@ impl<'t> Gives<'_> for &'t Text<'t> {
     type Out = &'t str
 }
 
+impl Gives<'static> for &str {
+    type Out = Self
+}
+
+impl Named for Text<'_> {
+    type Name = &'static str
+}
+
+impl<'t> Gives<'t> for (Wrap<&str>, u32) {
+    type Out = Box<Self>
+}
+
 trait Unknown {
     type Out: 'z
 }
-//~ E0744 56:5
-//~ E0744 60:5
-//~ E0744 64:5
-//~ E0744 68:5
-//~ E0744 72:5
-//~ E0701 76:15
+//~ E0701 101:15
+//~ E0744 69:5
+//~ E0744 73:5
+//~ E0744 77:5
+//~ E0744 81:5
+//~ E0744 85:5
+//~ E0744 89:5
+//~ E0744 97:5
+//~ E0744 97:5
