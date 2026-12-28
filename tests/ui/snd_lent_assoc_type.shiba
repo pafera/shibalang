@@ -1,0 +1,64 @@
+// `X::O<'x>` may be a `&'x` of what `X` holds, and the method of the impl takes it that it is
+// well formed: who names it in generic code has `X: 'x`, or says so.
+use std::fmt::Display
+use std::marker::PhantomData
+
+struct Z<T>(PhantomData<T>)
+trait Tr {
+    type O<'x>
+    type A
+    fn m<'x>(&self, o: Option<Self::O<'x>>, t: Self::A) -> Box<dyn Display + 'x>
+    fn own(&self, t: Self::A) -> Box<dyn Display> { self.m(None, t) } //~ E0805 11:53
+}
+impl<T> Tr for Z<T> where T: Display {
+    type O<'x> = &'x T
+    type A = T
+    fn m<'x>(&self, o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> { Box::new(t) }
+}
+
+fn go<X>(x: &X, t: X::A) -> Box<dyn Display> where X: Tr { x.m(None, t) } //~ E0805 19:60
+fn closure<X>(x: &X, t: X::A) -> Box<dyn Display> where X: Tr {
+    let c = fn(t) -> Box<dyn Display> { x.m(None, t) }
+    c(t) //~ E0805 22:5
+}
+fn passed<'x, X>(x: &X, o: Option<X::O<'x>>, t: X::A) -> Box<dyn Display + 'x> where X: Tr { x.m(o, t) } //~ E0805 24:94
+fn pointer<X>(x: &X, t: X::A) -> Box<dyn Display> where X: Tr {
+    let f: fn(&X, Option<X::O<'static>>, X::A) -> Box<dyn Display> = X::m //~ E0805 26:9
+    f(x, None, t)
+}
+
+struct U
+trait Of<P> {
+    type O<'x>
+    fn m<'x>(&self, o: Option<Self::O<'x>>, t: P) -> Box<dyn Display + 'x>
+}
+impl<P> Of<P> for U where P: Display {
+    type O<'x> = &'x P
+    fn m<'x>(&self, o: Option<&'x P>, t: P) -> Box<dyn Display + 'x> { Box::new(t) }
+}
+fn argument<X, P>(x: &X, t: P) -> Box<dyn Display> where X: Of<P> + 'static { x.m(None, t) } //~ E0805 39:79
+fn lifetime<'p, X>(x: &X, t: &'p str) -> Box<dyn Display> where X: Of<&'p str> + 'static { x.m(None, t) } //~ E0805 40:92
+
+// These say it, or have it from `&'x mut self`.
+fn declared<X>(x: &X, t: X::A) -> Box<dyn Display> where X: Tr + 'static { x.m(None, t) }
+fn named<'x, X>(x: &X, o: Option<X::O<'x>>, t: X::A) -> Box<dyn Display + 'x> where X: Tr + 'x { x.m(o, t) }
+trait Lend {
+    type Item<'x>
+    fn next<'x>(&'x mut self) -> Option<Self::Item<'x>>
+}
+fn count<L>(mut l: L) -> usize where L: Lend {
+    let mut n = 0
+    while let Some(_) = l.next() { n += 1 }
+    n
+}
+fn first<'x, L>(l: &'x mut L) -> Option<L::Item<'x>> where L: Lend { l.next() }
+fn each<L>(mut l: L, f: impl Fn(L::Item<'_>)) where L: Lend {
+    while let Some(item) = l.next() { f(item) }
+}
+
+fn dies() -> Box<dyn Display> {
+    let s = "own".to_string()
+    go(&Z(PhantomData), s.as_str())
+}
+
+fn main() { println("{}", dies()) }

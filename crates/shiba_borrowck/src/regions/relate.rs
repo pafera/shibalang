@@ -455,7 +455,12 @@ impl Build<'_, '_> {
     pub(super) fn assume_own(&mut self, ty: Ty) {
         let known = std::mem::take(&mut self.known);
         self.implied(ty);
-        let given = std::mem::replace(&mut self.known, known);
+        let mut given = std::mem::replace(&mut self.known, known);
+        let mut parts = vec![ty];
+        while let Some(part) = parts.pop() {
+            given.extend(self.lent(part));
+            parts.extend(part.walk(self.tcx()));
+        }
         let own = &self.placeholders;
         self.known.extend(
             given
@@ -544,9 +549,45 @@ impl Build<'_, '_> {
                 }
             }
         }
+        if !assume {
+            for (long, short) in self.lent(ty) {
+                self.outlives(long, short);
+            }
+        }
         for part in ty.walk(tcx) {
             self.well_formed(part, assume);
         }
+    }
+
+    /// What `ty` asks for if it is an associated type with its own lifetime. A
+    /// `<X as Tr<P>>::Item<'x>` may be a `&'x X` or a `&'x P`: the trait does not say so, but
+    /// the methods of the impl take it as given.
+    fn lent(&mut self, ty: Ty) -> Vec<(u32, u32)> {
+        let tcx = self.tcx();
+        let TyKind::Projection {
+            trait_,
+            substs,
+            name,
+        } = tcx.kind(ty)
+        else {
+            return Vec::new();
+        };
+        let (of, own) = self.ctxt.split_projection(trait_, name, &substs);
+        let mut pairs = Vec::new();
+        for arg in own {
+            let short = match *arg {
+                GenericArg::Region(region) if region != Region::Erased => var(region),
+                _ => continue,
+            };
+            for arg in of {
+                let longs = match *arg {
+                    GenericArg::Region(region) => vec![var(region)],
+                    GenericArg::Ty(ty) => [vars_of(tcx, ty), self.owes(ty)].concat(),
+                };
+                pairs.extend(longs.into_iter().map(|long| (long, short)));
+            }
+        }
+        pairs
     }
 
     /// Seed the bounds a type's fields imply — `struct S<'x, T>(&'x T,
