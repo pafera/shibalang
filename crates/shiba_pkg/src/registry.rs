@@ -922,7 +922,8 @@ pub fn install(
             "`{name} {version}` is not in the cache, and `--offline` forbids fetching it"
         )));
     }
-    let tarball = fetch_tarball(registry, name, &release.version, offline)?;
+    let by = |why: String| format!("`{name} {version}`: {why}");
+    let tarball = fetch_tarball(registry, name, &release.version, offline).map_err(by)?;
     let actual = checksum_of(&tarball);
     if actual != release.checksum {
         return Err(Refused::from(format!(
@@ -930,7 +931,7 @@ pub fn install(
             registry.index, release.checksum
         )));
     }
-    install_tarball(&tarball, &root, &release.checksum)?;
+    install_tarball(&tarball, &root, &release.checksum).map_err(by)?;
     cache.whole.insert(whole);
     Ok(Installed {
         root,
