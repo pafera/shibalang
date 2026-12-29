@@ -35,7 +35,9 @@ use crate::Options;
 /// 12: an instance's key covers the types that the closures it names take and return.
 ///
 /// 13: it covers every type in the instance's code, with its layout.
-pub const CACHE_FORMAT: u32 = 13;
+///
+/// 14: no part of a key is a sum, so a swap of two items' contents changes it.
+pub const CACHE_FORMAT: u32 = 14;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -470,8 +472,10 @@ fn words(bytes: &[u8], lo: usize, hi: usize, mut each: impl FnMut(usize, u64, bo
 /// What a `use` binds a name to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Binding {
-    /// The sum of the keys of the definitions' paths.
-    paths: Lanes,
+    /// The name, and each definition's path with that of the module that binds it, sorted.
+    paths: Vec<Key>,
+    /// The key of `paths`.
+    key: Key,
     /// The names of those it renames, whose items a user of the name reads.
     renamed: Vec<u64>,
     /// Whether a path may start here: a `use` names it, in the type namespace.
@@ -558,13 +562,18 @@ impl Scopes {
                 .chain(items.iter().map(|id| (item(id), None, false)));
             let module = index[&bound.module] as usize;
             for (name, renamed, head) in names {
+                let mut hasher = KeyHash::new();
+                hasher.update(name.to_le_bytes());
+                hasher.update(scopes.paths[module].0);
+                hasher.update(path.0);
+                let path = finish(hasher);
                 let tables = [
                     Some(&mut scopes.modules[module]),
                     bound.exported.then_some(&mut scopes.exported),
                 ];
                 for table in tables.into_iter().flatten() {
                     let binding = table.entry(name).or_default();
-                    binding.paths.add(&path);
+                    binding.paths.push(path);
                     binding.renamed.extend(renamed);
                     binding.head |= head;
                 }
@@ -574,6 +583,7 @@ impl Scopes {
             for binding in table.values_mut() {
                 binding.renamed.sort_unstable();
                 binding.renamed.dedup();
+                binding.key = sorted_key(std::mem::take(&mut binding.paths));
             }
         }
         scopes
@@ -611,26 +621,23 @@ impl Scopes {
     }
 
     /// What `mentions` resolve to in any module of `file`.
-    fn mentioned(&self, file: FileId, mentions: &[(u64, bool)]) -> Lanes {
-        let mut sum = Lanes::default();
+    fn mentioned(&self, file: FileId, mentions: &[(u64, bool)]) -> Key {
+        let mut found = Vec::new();
         for module in self.held.get(&file).into_iter().flatten() {
             for &(name, tail) in mentions {
                 for binding in self.bindings(&self.chains[module], name, tail) {
-                    sum.add_lanes(binding.paths);
+                    found.push(binding.key);
                 }
             }
         }
-        sum
+        sorted_key(found)
     }
 
     /// What `std` is bound to: a name in no text is looked up there.
-    fn std(&self) -> Lanes {
-        let mut sum = Lanes::default();
+    fn std(&self) -> Key {
         let name = name_hash(b"std");
-        for binding in self.modules.iter().filter_map(|table| table.get(&name)) {
-            sum.add_lanes(binding.paths);
-        }
-        sum
+        let bound = self.modules.iter().filter_map(|table| table.get(&name));
+        sorted_key(bound.map(|binding| binding.key).collect())
     }
 
     /// The names some module or path binds otherwise than in `old`.
@@ -663,65 +670,36 @@ impl Scopes {
     }
 }
 
-/// Four wrapping `u64` sums of keys: a multiset of dependencies, combined
-/// in any order without the cancelling a XOR of repeats would cause.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Lanes([u64; 4]);
-
-impl Lanes {
-    fn add(&mut self, key: &Key) {
-        for (lane, chunk) in self.0.iter_mut().zip(key.0.chunks_exact(8)) {
-            let mut bytes = [0; 8];
-            bytes.copy_from_slice(chunk);
-            *lane = lane.wrapping_add(u64::from_le_bytes(bytes));
-        }
+/// One key for `keys` as a set of its own: how many there are and each, sorted. Never a sum or an
+/// XOR: two changes that swap what two names have would cancel. The caller's keys say what each
+/// belongs to.
+fn sorted_key(mut keys: Vec<Key>) -> Key {
+    keys.sort_unstable();
+    let mut hasher = KeyHash::new();
+    hasher.update((keys.len() as u64).to_le_bytes());
+    for key in keys {
+        hasher.update(key.0);
     }
+    finish(hasher)
+}
 
-    fn add_lanes(&mut self, other: Lanes) {
-        for (lane, add) in self.0.iter_mut().zip(other.0) {
-            *lane = lane.wrapping_add(add);
-        }
+/// One key for `keys` in this order.
+fn chain_key<const N: usize>(keys: [Key; N]) -> Key {
+    let mut hasher = KeyHash::new();
+    for key in keys {
+        hasher.update(key.0);
     }
-
-    /// `own` plus a bijective mix of `self`, lane by lane: a change to
-    /// either changes the result (SHA-256 keys make a cancelling pair of
-    /// changes as unlikely as a collision).
-    fn mixed_into(self, own: Key) -> Key {
-        let mut out = own;
-        for ((chunk, lane), salt) in out.0.chunks_exact_mut(8).zip(self.0).zip(1u64..) {
-            // splitmix64's finalizer, a bijection on `u64`.
-            let mut z = lane ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^= z >> 31;
-            let mut bytes = [0; 8];
-            bytes.copy_from_slice(chunk);
-            chunk.copy_from_slice(&u64::from_le_bytes(bytes).wrapping_add(z).to_le_bytes());
-        }
-        out
-    }
-
-    fn feed(self, hasher: &mut KeyHash) {
-        for lane in self.0 {
-            hasher.update(lane.to_le_bytes());
-        }
-    }
+    finish(hasher)
 }
 
 /// One key for `head` and the set `keys`, whatever order they come in.
 pub(crate) fn set_key<'a>(head: &[Key], keys: impl Iterator<Item = &'a Key>) -> Key {
-    let mut lanes = Lanes::default();
-    let mut count = 0u64;
-    for key in keys {
-        lanes.add(key);
-        count += 1;
-    }
     let mut hasher = KeyHash::new();
+    hasher.update((head.len() as u64).to_le_bytes());
     for key in head {
         hasher.update(key.0);
     }
-    hasher.update(count.to_le_bytes());
-    lanes.feed(&mut hasher);
+    hasher.update(sorted_key(keys.copied().collect()).0);
     finish(hasher)
 }
 
@@ -779,7 +757,7 @@ impl FileInterface {
             + items
             + self.decls.len() * 4
             + (self.coarse.len() + self.loose.len()) * 16
-            + self.uses.len() * (8 + std::mem::size_of::<Lanes>())
+            + self.uses.len() * (8 + std::mem::size_of::<Key>())
     }
 
     /// Whether `self` and `other` give the same graph and deep keys: all but
@@ -800,76 +778,91 @@ impl FileInterface {
     }
 }
 
-type Uses = FxHashMap<u64, Lanes>;
+/// Per name, the key of the file's `use`s that bind it, in their order.
+type Uses = FxHashMap<u64, Key>;
+
+/// Adds where `ident` is declared to `out`, if the file has its name there: the field `0` of
+/// `struct Meters(Length)` has the place of its type, which is a mention.
+fn declare(ident: &ast::Ident, bytes: &[u8], out: &mut FxHashSet<u32>) {
+    let at = bytes.get(ident.span.lo as usize..).unwrap_or_default();
+    let name = ident.name.as_str().as_bytes();
+    if at.starts_with(name) && !at.get(name.len()).is_some_and(|&next| is_word(next)) {
+        out.insert(ident.span.lo);
+    }
+}
 
 /// The declared names below `item`, by start offset: a declaration
 /// mentions no other item.
-fn decls(item: &ast::Item, out: &mut FxHashSet<u32>) {
-    fn generics(generics: &ast::Generics, out: &mut FxHashSet<u32>) {
-        out.extend(generics.types().map(|ident| ident.span.lo));
+fn decls(item: &ast::Item, bytes: &[u8], out: &mut FxHashSet<u32>) {
+    fn generics(generics: &ast::Generics, bytes: &[u8], out: &mut FxHashSet<u32>) {
+        for ident in generics.types() {
+            declare(ident, bytes, out);
+        }
     }
-    fn fields(fields: &[ast::Field], out: &mut FxHashSet<u32>) {
-        out.extend(fields.iter().map(|field| field.name.span.lo));
+    fn fields(fields: &[ast::Field], bytes: &[u8], out: &mut FxHashSet<u32>) {
+        for field in fields {
+            declare(&field.name, bytes, out);
+        }
     }
     match &item.kind {
         ast::ItemKind::Fn(decl) => {
-            out.insert(decl.name.span.lo);
-            generics(&decl.generics, out);
+            declare(&decl.name, bytes, out);
+            generics(&decl.generics, bytes, out);
             for param in &decl.params {
                 if let ast::Param::Named(param) = param {
-                    out.insert(param.name.span.lo);
+                    declare(&param.name, bytes, out);
                 }
             }
         }
         ast::ItemKind::Struct(decl) => {
-            out.insert(decl.name.span.lo);
-            generics(&decl.generics, out);
+            declare(&decl.name, bytes, out);
+            generics(&decl.generics, bytes, out);
             if let ast::StructKind::Named(list) | ast::StructKind::Tuple(list) = &decl.kind {
-                fields(list, out);
+                fields(list, bytes, out);
             }
         }
         ast::ItemKind::Enum(decl) => {
-            out.insert(decl.name.span.lo);
-            generics(&decl.generics, out);
+            declare(&decl.name, bytes, out);
+            generics(&decl.generics, bytes, out);
             for variant in &decl.variants {
-                out.insert(variant.name.span.lo);
+                declare(&variant.name, bytes, out);
                 if let ast::VariantKind::Struct(list) = &variant.kind {
-                    fields(list, out);
+                    fields(list, bytes, out);
                 }
             }
         }
         ast::ItemKind::Trait(decl) => {
-            out.insert(decl.name.span.lo);
-            generics(&decl.generics, out);
+            declare(&decl.name, bytes, out);
+            generics(&decl.generics, bytes, out);
             for member in &decl.members {
-                decls(member, out);
+                decls(member, bytes, out);
             }
         }
         ast::ItemKind::Impl(decl) => {
-            generics(&decl.generics, out);
+            generics(&decl.generics, bytes, out);
             for member in &decl.members {
-                decls(member, out);
+                decls(member, bytes, out);
             }
         }
         ast::ItemKind::Const(decl) => {
-            out.insert(decl.name.span.lo);
+            declare(&decl.name, bytes, out);
         }
         ast::ItemKind::Static(decl) => {
-            out.insert(decl.name.span.lo);
+            declare(&decl.name, bytes, out);
         }
         ast::ItemKind::TypeAlias(alias) => {
-            out.insert(alias.name.span.lo);
-            generics(&alias.generics, out);
+            declare(&alias.name, bytes, out);
+            generics(&alias.generics, bytes, out);
         }
         ast::ItemKind::Extern(block) => {
             for inner in &block.items {
-                decls(inner, out);
+                decls(inner, bytes, out);
             }
         }
         ast::ItemKind::Mod(decl) => {
-            out.insert(decl.name.span.lo);
+            declare(&decl.name, bytes, out);
             for inner in &decl.items {
-                decls(inner, out);
+                decls(inner, bytes, out);
             }
         }
         ast::ItemKind::Use(_) | ast::ItemKind::Import(_) => {}
@@ -1023,15 +1016,16 @@ impl FileItems<'_> {
     ) -> u32 {
         let mentions = self.mentions(segments);
         // The `use`s that bind a name it mentions.
-        let mut uses = Lanes::default();
+        let mut uses = KeyHash::new();
         for (name, _) in &mentions {
-            if let Some(lanes) = self.uses.get(name) {
-                uses.add_lanes(*lanes);
+            if let Some(key) = self.uses.get(name) {
+                uses.update(name.to_le_bytes());
+                uses.update(key.0);
             }
         }
         let mut hasher = KeyHash::new();
         field(&mut hasher, self.path);
-        uses.feed(&mut hasher);
+        hasher.update(finish(uses).0);
         let mut same = FxHasher::default();
         field(&mut hasher, tag.as_bytes());
         same.write(tag.as_bytes());
@@ -1107,9 +1101,8 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             names.dedup();
             for name in names {
                 bound.insert(name);
-                uses.entry(name_hash(name.as_str().as_bytes()))
-                    .or_default()
-                    .add(&key);
+                let entry = uses.entry(name_hash(name.as_str().as_bytes())).or_default();
+                *entry = chain_key([*entry, key]);
             }
         } else if let ast::ItemKind::Import(decl) = &item.kind {
             bound.insert(decl.module_name());
@@ -1128,7 +1121,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         items: Vec::new(),
     };
     for item in &file.items {
-        decls(item, &mut builder.decls);
+        decls(item, bytes, &mut builder.decls);
     }
     let mut structure: Vec<Key> = Vec::new();
     let mut coarse: Vec<(u64, bool)> = Vec::new();
@@ -1332,8 +1325,8 @@ pub struct Deps {
     /// changes and any signature edit does.
     pub surface: Key,
     files: FxHashMap<FileId, Arc<DepFile>>,
-    /// Per name, the sum of the deep keys of the items answering to it.
-    names: Arc<FxHashMap<u64, Lanes>>,
+    /// Per name, the key of the deep keys of the items answering to it.
+    names: Arc<FxHashMap<u64, Key>>,
     /// Per file, the hash of every file its `include_bytes`/`include_str`
     /// read: an edit to one changes the bodies that read it.
     includes: FxHashMap<FileId, [u8; 32]>,
@@ -1370,12 +1363,12 @@ impl Deps {
             field(&mut structure, path.as_os_str().as_encoded_bytes());
             structure.update([u8::from(file.std)]);
             structure.update(file.structure);
-            scopes.mentioned(*id, &file.coarse).feed(&mut structure);
+            structure.update(scopes.mentioned(*id, &file.coarse).0);
             if let Some(read) = includes.get(id).filter(|_| !file.loose.is_empty()) {
                 structure.update(read);
             }
         }
-        scopes.std().feed(&mut structure);
+        structure.update(scopes.std().0);
         let mut base = Vec::with_capacity(files.len());
         let mut all: Vec<&ItemInterface> = Vec::new();
         // Each item's own key and what its names resolve to.
@@ -1389,8 +1382,12 @@ impl Deps {
             }
             field(&mut hasher, path.as_os_str().as_encoded_bytes());
             let read = includes.get(id);
+            let first = own.len();
             for item in &file.items {
-                let mut key = (scopes.mentioned(*id, &item.mentions)).mixed_into(item.own);
+                // With its header's: the text of a member does not say whose it is.
+                let header = (item.parent).map_or(Key::default(), |at| own[first + at as usize]);
+                let mentioned = scopes.mentioned(*id, &item.mentions);
+                let mut key = chain_key([item.own, mentioned, header]);
                 // The text of `const A: &str = include_str("a.txt")` does not say what
                 // it is, and other files read it. Every item of such a file: an include
                 // is seldom edited, and a macro may hold it.
@@ -1446,57 +1443,46 @@ impl Deps {
         }
         let mut deep = vec![Key::default(); count];
         for comp in 0..count {
-            let mut reached = Lanes::default();
-            for &node in &members[comp] {
-                for &to in &adj[node as usize] {
-                    let to = component[to as usize] as usize;
-                    if to != comp {
-                        reached.add(&deep[to]);
-                    }
-                }
-            }
-            // A lone item adds what it reaches to its own key through a
-            // bijection, which saves most of the hashing.
-            if let [node] = members[comp][..] {
-                deep[comp] = reached.mixed_into(own[node as usize]);
-                continue;
-            }
-            let mut owns: Vec<Key> = members[comp].iter().map(|&n| own[n as usize]).collect();
-            owns.sort_unstable();
-            let mut hasher = KeyHash::new();
-            for own in owns {
-                hasher.update(own.0);
-            }
-            reached.feed(&mut hasher);
-            deep[comp] = finish(hasher);
+            let mut reached: Vec<u32> = members[comp]
+                .iter()
+                .flat_map(|&node| &adj[node as usize])
+                .map(|&to| component[to as usize])
+                .filter(|&to| to as usize != comp)
+                .collect();
+            reached.sort_unstable();
+            reached.dedup();
+            let reached = sorted_key(reached.iter().map(|&to| deep[to as usize]).collect());
+            let owns = members[comp].iter().map(|&n| own[n as usize]).collect();
+            deep[comp] = chain_key([sorted_key(owns), reached]);
         }
         let item_deep = |node: usize| deep[component[node] as usize];
-        let mut names: FxHashMap<u64, Lanes> = FxHashMap::default();
+        let mut names: FxHashMap<u64, Key> = FxHashMap::default();
         for (name, items) in &answering {
-            let mut sum = Lanes::default();
-            for &item in items {
-                sum.add(&item_deep(item as usize));
-            }
-            names.insert(*name, sum);
+            let deep = items.iter().map(|&item| item_deep(item as usize));
+            names.insert(*name, sorted_key(deep.collect()));
         }
         // An impl without an item of its own changes with what it names: a body
         // may use it and name neither.
-        let mut loose = Lanes::default();
+        let mut loose = Vec::new();
         for (id, _, file) in &files {
             for &(name, tail) in &file.loose {
-                if let Some(sum) = names.get(&name) {
-                    loose.add_lanes(*sum);
-                }
+                loose.extend(names.get(&name).map(|key| (name, *key)));
                 for module in scopes.held.get(id).into_iter().flatten() {
                     for binding in scopes.bindings(&scopes.chains[module], name, tail) {
-                        for sum in binding.renamed.iter().filter_map(|to| names.get(to)) {
-                            loose.add_lanes(*sum);
+                        for to in &binding.renamed {
+                            loose.extend(names.get(to).map(|key| (*to, *key)));
                         }
                     }
                 }
             }
         }
-        loose.feed(&mut structure);
+        loose.sort_unstable();
+        loose.dedup();
+        structure.update((loose.len() as u64).to_le_bytes());
+        for (name, key) in loose {
+            structure.update(name.to_le_bytes());
+            structure.update(key.0);
+        }
         let structure = finish(structure);
         let files = files
             .iter()
@@ -1595,7 +1581,7 @@ impl Deps {
             if !Arc::ptr_eq(old, &deps.names) {
                 cache.changed.extend(
                     (old.iter())
-                        .filter(|(name, lanes)| deps.names.get(name) != Some(lanes))
+                        .filter(|(name, key)| deps.names.get(name) != Some(key))
                         .map(|(name, _)| *name)
                         .chain(
                             deps.names
@@ -1657,8 +1643,8 @@ impl Deps {
     /// What a body's key adds to its text: for a user body, the items
     /// around it, and per word of its text (comments and strings too) not
     /// declaring a name, every item answering to it and every `use` of its
-    /// file binding it, counted with repeats; a std body names no user
-    /// item, and the structure holds std.
+    /// file binding it; a std body names no user item, and the structure
+    /// holds std.
     /// And what each word resolves to through the `use`s in reach of
     /// `chain`'s module.
     /// `seen` collects the names the words looked up.
@@ -1668,7 +1654,7 @@ impl Deps {
         chain: &[u32],
         text: &[u8],
         hasher: &mut KeyHash,
-        mut seen: Option<&mut Vec<u64>>,
+        seen: Option<&mut Vec<u64>>,
     ) {
         hasher.update(self.structure.0);
         // A file whose includes read something else has other bodies.
@@ -1683,60 +1669,61 @@ impl Deps {
         if file.std {
             return;
         }
-        let mut sum = Lanes::default();
-        let mut uses = Lanes::default();
-        let mut renamed: Vec<u64> = Vec::new();
-        let mut resolved = |name: u64, tail: bool| {
-            let mut sum = Lanes::default();
-            for binding in self.scopes.bindings(chain, name, tail) {
-                sum.add_lanes(binding.paths);
-                renamed.extend(&binding.renamed);
-            }
-            sum
+        // In the text's order, each after a byte that says what it is: which word a key is for
+        // counts as much as the key.
+        let mut feed = |what: u8, key: &Key| {
+            hasher.update([what]);
+            hasher.update(key.0);
         };
-        let mut bound = Lanes::default();
+        let mut renamed: Vec<u64> = Vec::new();
+        let mut looked: FxHashSet<(u64, bool)> = FxHashSet::default();
         let declares = |start: usize| (file.decls.binary_search(&(span.lo + start as u32))).is_ok();
         let wide = words(text, 0, text.len(), |start, name, tail| {
-            if declares(start) {
+            // The text says where a word is again.
+            if declares(start) || !looked.insert((name, tail)) {
                 return;
             }
-            bound.add_lanes(resolved(name, tail));
-            if let Some(seen) = seen.as_deref_mut() {
-                seen.push(name);
+            for binding in self.scopes.bindings(chain, name, tail) {
+                feed(0, &binding.key);
+                renamed.extend(&binding.renamed);
             }
-            if let Some(lanes) = self.names.get(&name) {
-                sum.add_lanes(*lanes);
+            if let Some(key) = self.names.get(&name) {
+                feed(1, key);
             }
-            if let Some(lanes) = file.uses.get(&name) {
-                uses.add_lanes(*lanes);
+            if let Some(key) = file.uses.get(&name) {
+                feed(2, key);
             }
         });
         if wide {
             words(text, 0, text.len(), |start, name, _| {
-                if !declares(start) {
-                    bound.add_lanes(resolved(name, true));
+                if declares(start) || !looked.insert((name, true)) {
+                    return;
+                }
+                for binding in self.scopes.bindings(chain, name, true) {
+                    feed(3, &binding.key);
+                    renamed.extend(&binding.renamed);
                 }
             });
         }
-        for name in renamed {
-            if let Some(seen) = seen.as_deref_mut() {
-                seen.push(name);
-            }
-            if let Some(lanes) = self.names.get(&name) {
-                sum.add_lanes(*lanes);
+        renamed.sort_unstable();
+        renamed.dedup();
+        for name in &renamed {
+            if let Some(key) = self.names.get(name) {
+                feed(4, key);
             }
         }
-        uses.feed(hasher);
-        bound.feed(hasher);
-        sum.add_lanes(self.around_sum(span));
-        sum.feed(hasher);
+        self.around(span, |key| feed(5, key));
+        if let Some(seen) = seen {
+            seen.extend(looked.iter().map(|&(name, _)| name));
+            seen.extend(renamed);
+        }
     }
 
-    /// The sum of the deep keys [`Deps::around`] gives.
-    fn around_sum(&self, span: Span) -> Lanes {
-        let mut sum = Lanes::default();
-        self.around(span, |key| sum.add(key));
-        sum
+    /// One key of the deep keys [`Deps::around`] gives.
+    fn around_key(&self, span: Span) -> Key {
+        let mut hasher = KeyHash::new();
+        self.around(span, |key| hasher.update(key.0));
+        finish(hasher)
     }
 }
 
@@ -1758,7 +1745,7 @@ pub fn include_key(pairs: &[(PathBuf, [u8; 32])], anchors: &shiba_span::Anchors)
 }
 
 /// A key no other build computes.
-fn fresh() -> Key {
+pub(crate) fn fresh() -> Key {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let mut hasher = KeyHash::new();
     let nanos = std::time::SystemTime::now()
@@ -1861,7 +1848,7 @@ struct Owned {
     object: Key,
     base: Key,
     /// The deep keys of the items around it.
-    around: Lanes,
+    around: Key,
     /// The names its words looked up, sorted.
     words: Arc<[u64]>,
     /// [`scoped_key`] of its body.
@@ -1886,7 +1873,7 @@ struct OwnedClosure {
     line: u32,
     col: u32,
     base: Option<Key>,
-    around: Lanes,
+    around: Key,
     own: Key,
 }
 
@@ -1921,7 +1908,7 @@ struct Made {
     base: Key,
     /// The cached owner taken, else what this one read.
     old: Option<Arc<Owned>>,
-    around: Lanes,
+    around: Key,
     words: Option<Arc<[u64]>>,
     site: u64,
     scoped: u64,
@@ -2019,9 +2006,9 @@ fn body_keys_timed(
         let (file, text) = text_of(span);
         let loc = sources.lookup(span);
         let (site, around) = if caching {
-            (site_id(package, owner), deps.around_sum(span))
+            (site_id(package, owner), deps.around_key(span))
         } else {
-            (0, Lanes::default())
+            (0, Key::default())
         };
         let scoped = scoped_key(package, owner);
         let found = olds
@@ -2287,9 +2274,9 @@ fn body_keys_timed(
                 col: at_loc.col,
                 base: key.base,
                 around: if caching {
-                    deps.around_sum(span)
+                    deps.around_key(span)
                 } else {
-                    Lanes::default()
+                    Key::default()
                 },
                 own: Key::default(),
             };

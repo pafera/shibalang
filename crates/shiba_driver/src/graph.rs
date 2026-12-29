@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::incremental::{self, Key};
 
 /// Bumped when the file's meaning changes.
-pub const GRAPH_FORMAT: u32 = 7;
+pub const GRAPH_FORMAT: u32 = 8;
 
 /// postcard, not JSON: 3 MB of JSON took 18 ms to read on a large package.
 const FILE: &str = "mono.bin";
@@ -31,8 +31,8 @@ pub enum Source {
     /// The object key of the body behind a `-> impl Trait`.
     Opaque(u32),
     /// The names and layouts of the types in the code (`partial::types_key`), the same until
-    /// another source changes.
-    Types(Key),
+    /// another source changes. `None`: collected again by each build.
+    Types(Option<Key>),
 }
 
 /// A type with no closure in it, by the definitions in [`Graph::defs`]: what

@@ -3306,9 +3306,10 @@ fn for_each_operand(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Operand)) {
     }
 }
 
-/// The types `body` names, each once: those of its locals and constants, of what it builds and
-/// converts to, of the functions it calls with their arguments, and of what it reads through a
-/// pointer. With their layouts they are all that its code depends on beyond itself.
+/// The types `body` names: those of its locals, in their order, and once each those of its
+/// constants, of what it builds and converts to, of the functions it calls with their arguments,
+/// and of what it reads through a pointer. With their layouts they are all that its code depends
+/// on beyond itself.
 #[must_use]
 pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
     struct Found {
@@ -3316,7 +3317,9 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
         seen: FxHashSet<Ty>,
     }
     impl Found {
-        fn add(&mut self, ty: Ty) {
+        /// The type of a method called on a `dyn` still has the trait's associated types.
+        fn add(&mut self, ctxt: &GlobalCtxt<'_>, ty: Ty) {
+            let ty = normalize(ctxt, ty);
             if self.seen.insert(ty) {
                 self.tys.push(ty);
             }
@@ -3331,7 +3334,7 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
                     local: place.local,
                     proj: place.proj[..=at + 1].to_vec(),
                 };
-                self.add(base.ty(body, ctxt));
+                self.add(ctxt, base.ty(body, ctxt));
             }
         }
 
@@ -3339,9 +3342,9 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
             match operand {
                 Operand::Copy(place) | Operand::Move(place) => self.place(ctxt, body, place),
                 Operand::Const(constant) => {
-                    self.add(constant.ty);
+                    self.add(ctxt, constant.ty);
                     if let ConstKind::FnItem(def, substs) = &constant.kind {
-                        self.add(ctxt.tcx().intern(TyKind::FnDef(*def, substs.clone())));
+                        self.add(ctxt, ctxt.tcx().intern(TyKind::FnDef(*def, substs.clone())));
                     }
                 }
             }
@@ -3351,11 +3354,14 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
         tys: Vec::new(),
         seen: FxHashSet::default(),
     };
+    // Each local's, also one another has: two associated types may swap what they are.
     for local in &body.locals {
-        found.add(local.ty);
+        let ty = normalize(ctxt, local.ty);
+        found.seen.insert(ty);
+        found.tys.push(ty);
     }
     for promoted in &body.promoted {
-        found.add(promoted.ty);
+        found.add(ctxt, promoted.ty);
     }
     for block in &body.blocks {
         for stmt in &block.stmts {
@@ -3366,7 +3372,7 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
             match rvalue {
                 Rvalue::Use(one) | Rvalue::UnOp(_, one) => found.operand(ctxt, body, one),
                 Rvalue::Cast(_, one, ty) | Rvalue::Repeat(one, ty) => {
-                    found.add(*ty);
+                    found.add(ctxt, *ty);
                     found.operand(ctxt, body, one);
                 }
                 Rvalue::BinOp(_, left, right) | Rvalue::CheckedBinOp(_, left, right) => {
@@ -3376,10 +3382,13 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
                 Rvalue::Aggregate(kind, operands) => {
                     match kind {
                         AggKind::Adt(def, _, substs) => {
-                            found.add(ctxt.tcx().intern(TyKind::Adt(*def, substs.clone())));
+                            found.add(ctxt, ctxt.tcx().intern(TyKind::Adt(*def, substs.clone())));
                         }
                         AggKind::Closure(def, substs) => {
-                            found.add(ctxt.tcx().intern(TyKind::Closure(*def, substs.clone())));
+                            found.add(
+                                ctxt,
+                                ctxt.tcx().intern(TyKind::Closure(*def, substs.clone())),
+                            );
                         }
                         AggKind::Tuple | AggKind::Array => {}
                     }
@@ -3406,7 +3415,7 @@ pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
             Terminator::SwitchInt(operand, ..) => found.operand(ctxt, body, operand),
             Terminator::Drop { place, .. } => {
                 found.place(ctxt, body, place);
-                found.add(place.ty(body, ctxt));
+                found.add(ctxt, place.ty(body, ctxt));
             }
             Terminator::Assert { cond, index, .. } => {
                 found.operand(ctxt, body, cond);

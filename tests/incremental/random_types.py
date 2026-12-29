@@ -5,11 +5,11 @@
         [--release] [--keep]
 
 The program is a line of types that hold one another, and one or two uses of them, in files that
-no edit touches. Each seed is for one kind of use, in turn (USES, then OPAQUE), so as many
+no edit touches. Each seed is for one kind of use, in turn (USES, OPAQUE, SWAPS), so as many
 `--programs` as there are kinds have each once. Each edit changes one type, mostly one that the
 uses name: what a field holds and in which container, a field or variant more or less, a `Drop`
 or a hand-written `Clone` added or removed. Some change a length, or which type a function, an
-associated type or an `impl Trait` stands for. Most edits leave the number of definitions as it
+associated type or an `impl Trait` stands for, or swap what two items have. Most edits leave the number of definitions as it
 is, as one that does not is always collected whole: an unused field holds a `()`, and a type
 without a `Drop` has a like impl of another trait. Then the package is built twice, on the last
 build's target and from nothing in the same place, and both must print the same.
@@ -109,6 +109,76 @@ impl<T: Debug> Show for T {
 
 pub fn boxed<T: Debug + 'static>(value: T) -> Box<dyn Show> {
     Box::new(value)
+}
+""",
+    "table": """use types::*
+
+pub trait Table {
+    type Key
+    fn key(&self) -> Self::Key
+}
+
+pub trait Whole: Table {
+    fn whole(&self) -> usize {
+        std::mem::size_of_val(&self.key())
+    }
+}
+
+pub trait Kept<A> {
+    type Got
+    fn keep(&self, one: A) -> Self::Got
+}
+
+pub struct Desk
+
+impl Table for Desk {
+    type Key = T3
+    fn key(&self) -> T3 {
+        make3()
+    }
+}
+
+impl Whole for Desk {}
+
+impl Kept<T2> for Desk {
+    type Got = T1
+    fn keep(&self, _one: T2) -> T1 {
+        make1()
+    }
+}
+""",
+    "asked": """use table::Table
+
+pub fn asked<K>(one: &dyn Table<Key = K>) -> usize {
+    let key = one.key()
+    std::mem::size_of_val(&key)
+}
+""",
+    "shell": """use types::T2
+
+pub struct Shell(T2)
+""",
+    "twin": """use types::{T1, T4}
+
+pub struct Twin(pub T1, T4)
+""",
+    "case": """use types::Core
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Case {
+    pub core: Core
+}
+""",
+    "again": """use types::Core
+
+pub fn again(core: &Core) -> i64 {
+    core.clone().n
+}
+""",
+    "both": """use types::Worthy
+
+pub fn both<W: Worthy>() -> i64 {
+    W::GOOD * 10 + W::BAD
 }
 """,
     # An edit that reaches one of these is always collected whole. Each is alone in its module,
@@ -358,6 +428,21 @@ impl Maker {
     println("{:?}", last((0..2).map(nested(1))).map(|it| it.0))""",
     """    println("{:?}", last((0..2).scan(1, |sum, at| { *sum += at; Some((*sum, make0())) })).map(|it| it.0))""",
     """    println("{}", (0..2).flat_map(|_| vec![make1(), make1()]).skip(1).count())""",
+    # A `dyn` with associated types: bound, through a supertrait, and of a generic trait.
+    """    let one: Box<dyn Table<Key = T3>> = Box::new(Desk)
+    println("{}", asked(&*one))""",
+    """    let one: &dyn Table<Key = T3> = &Desk
+    println("{}", last((0..2).map(|_| one.key())).is_some())""",
+    """    let one: Box<dyn Whole<Key = T3>> = Box::new(Desk)
+    println("{} {}", last((0..2).map(|_| one.key())).is_some(), one.whole())""",
+    """    let one: Box<dyn Kept<T2, Got = T1>> = Box::new(Desk)
+    println("{}", last((0..2).map(|_| one.keep(make2()))).is_some())""",
+    """    let mut one: Box<dyn Iterator<Item = T2>> = Box::new((0..3).map(|_| make2()))
+    println("{} {}", one.next().is_some(), last(one).is_some())""",
+    """    let mut one: Box<dyn DoubleEndedIterator<Item = T4>> = Box::new(vec![make4(), make4()].into_iter())
+    println("{} {}", one.next_back().is_some(), one.next().is_some())""",
+    """    let one: Box<dyn Fn(T1) -> T5> = Box::new(|_| make5())
+    println("{}", last((0..2).map(|_| one(make1()))).is_some())""",
     # Constants, statics and sizes.
     ("""static MAKE: fn(i64) -> T2 = give2
 
@@ -392,11 +477,30 @@ OPAQUE = [
     """    println("{}", shown(types::secrets()))""",
 ]
 
+# What two items have swaps, a method comes and goes beside a trait's of that name, and a field
+# without a name holds the edited type.
+SWAPS = [
+    """    println("{} {}", Left::WORTH, Right::WORTH)""",
+    """    println("{} {}", PORT, STARBOARD)""",
+    """    println("{} {}", std::mem::size_of::<Long>(), std::mem::size_of::<Short>())""",
+    """    println("{} {}", ebb(), flow())""",
+    """    println("{} {}", std::mem::size_of::<Ebb>(), std::mem::size_of::<Flow>())""",
+    """    println("{} {}", Left { n: 1 }.worth(), Right { n: 1 }.worth())""",
+    """    println("{} {}", Left { n: 1 }.first(), Left { n: 1 }.second())""",
+    """    println("{} {}", both::<Left>(), both::<Right>())""",
+    """    println("{}", std::mem::size_of::<Shell>())""",
+    """    println("{}", last((0..2).map(|_| Vec::<Shell>::with_capacity(2))).is_some())""",
+    """    println("{}", std::mem::size_of::<(Twin, u8)>())""",
+    """    println("{:?}", Case { core: Core { n: 1 } }.clone())""",
+    """    println("{}", std::json::to_string(&Case { core: Core { n: 1 } }))""",
+    """    println("{}", again(&Core { n: 1 }))""",
+]
+
 
 def chosen(rng, seed, opaque):
     """The kind of use this seed is for, each in turn, and in every other program one more: in an
     object with many uses some other instance makes it anew."""
-    kinds = OPAQUE if opaque else USES + OPAQUE
+    kinds = OPAQUE if opaque else USES + OPAQUE + SWAPS
     return [kinds[seed % len(kinds)]] + rng.sample(USES, rng.randrange(2))
 
 
@@ -505,9 +609,12 @@ class Type:
         return f"T{self.at}: {what}"
 
 
-def source(types, size, picked, uses):
+def source(types, size, picked, uses, turned=False):
     """The types and what `uses` needs beside them. `picked` is a type that some names stand for:
-    it changes, and they do not."""
+    it changes, and they do not. `turned` swaps what the items for SWAPS have."""
+    one, two = (4, 3) if turned else (3, 4)
+    ahead, astern = ("starry", "lunar") if turned else ("lunar", "starry")
+    own = "" if turned else "x"
     make = f"make{picked}()"
     hub = "#[derive(Clone, Debug, PartialEq)]\npub struct Wrap<T> {\n    pub inner: T\n}\n\n"
     hub += f"pub const SIZE: usize = {size}\n\npub const LIMIT: i64 = {size} * 3\n\n"
@@ -515,6 +622,117 @@ def source(types, size, picked, uses):
     # Only what the uses name: the compiler's keys go by names, and with an `Item` or a `next` here
     # every helper would be built anew at each edit, right or not.
     extras = {
+        r"Left": """pub struct Left {
+    pub n: i64
+}
+
+pub struct Right {
+    pub n: i64
+}
+
+""",
+        # One item each, alike but for the value: the two swap all that they have.
+        r"WORTH": f"""impl Left {{
+    pub const WORTH: i64 = {one}
+}}
+
+impl Right {{
+    pub const WORTH: i64 = {two}
+}}
+
+""",
+        r"worth": f"""impl Left {{
+    pub fn worth(&self) -> i64 {{
+        {one}
+    }}
+}}
+
+impl Right {{
+    pub fn worth(&self) -> i64 {{
+        {two}
+    }}
+}}
+
+""",
+        r"first": f"""pub trait Ranked {{
+    fn first(&self) -> i64
+    fn second(&self) -> i64
+}}
+
+impl Ranked for Left {{
+    fn first(&self) -> i64 {{
+        {one}
+    }}
+    fn second(&self) -> i64 {{
+        {two}
+    }}
+}}
+
+""",
+        r"both": f"""pub trait Worthy {{
+    const GOOD: i64
+    const BAD: i64
+}}
+
+impl Worthy for Left {{
+    const GOOD: i64 = {one}
+    const BAD: i64 = {two}
+}}
+
+impl Worthy for Right {{
+    const GOOD: i64 = {two}
+    const BAD: i64 = {one}
+}}
+
+""",
+        r"PORT": f"""pub static PORT: i64 = {one}
+
+pub static STARBOARD: i64 = {two}
+
+""",
+        r"Long": f"""pub struct Long {{
+    pub cells: [u8; {one}]
+}}
+
+pub struct Short {{
+    pub cells: [u8; {two}]
+}}
+
+""",
+        r"ebb|Ebb": f"""pub use {ahead}::mark as ebb
+pub use {astern}::mark as flow
+pub use {ahead}::Mark as Ebb
+pub use {astern}::Mark as Flow
+
+""",
+        r"Core|Case": f"""#[derive(Debug)]
+pub struct Core {{
+    pub n: i64
+}}
+
+impl Core {{
+    pub fn clone{own}(&self) -> Core {{
+        Core {{ n: 99 }}
+    }}
+
+    pub fn to_json{own}(&self) -> std::json::Value {{
+        std::json::Value::Null
+    }}
+}}
+
+impl Clone for Core {{
+    fn clone(&self) -> Core {{
+        Core {{ n: self.n }}
+    }}
+}}
+
+impl std::json::Serialize for Core {{
+    fn to_json(&self) -> std::json::Value {{
+        std::json::Value::from(self.n)
+    }}
+}}
+
+""",
         r"give": f"""pub fn give(_: i64) -> T{picked} {{
     {make}
 }}
@@ -701,9 +919,23 @@ def series(args, seed):
     files = program(uses, args.dependency)
     # Most edits go to the types these name, or to the one that `types` has more names for.
     used = {int(at) for at in re.findall(r"\b(?:T|make)([0-5])\b", str(uses))}
-    if any(kind in OPAQUE for kind in uses):
+    if any(kind in OPAQUE + SWAPS for kind in uses):
         hidden = "".join(text for name, text in files.items() if name in HELPERS)
-        used |= {int(at) for at in re.findall(r"\bmake([0-5])\b", hidden)}
+        used |= {int(at) for at in re.findall(r"\b(?:make|T)([0-5])\b", hidden)}
+    turns = any(kind in SWAPS for kind in uses)
+    turned = False
+    if any(f"size_of::<{name}>" in str(uses) or f"{name}()" in str(uses) for name in ("Ebb", "ebb")):
+        # What the types' module gives other names, beside it.
+        marks = {"lunar": ("i64", 1), "starry": ("u8", 2)}
+        beside = "".join(f"mod {name}\n" for name in marks)
+        for name, (kind, mark) in marks.items():
+            text = f"pub struct Mark {{\n    pub one: {kind}\n}}\n\npub fn mark() -> i64 {{\n    {mark}\n}}\n"
+            put(os.path.join(os.path.dirname(place), f"{name}.shiba"), text)
+        if not args.dependency:
+            files["main"] = beside + files["main"]
+            beside = ""
+    else:
+        beside = ""
     for name, text in files.items():
         put(os.path.join(package, "src", f"{name}.shiba"), text)
     target = os.path.join(package, "target")
@@ -724,7 +956,9 @@ def series(args, seed):
                 picked, edit = rng.randrange(args.types), "picked"
             else:
                 edit = types[rng.choice(sorted(used) or [picked]) if rng.random() < 0.7 else rng.randrange(args.types)].edit(rng)
-        put(place, source(types, size, picked, str(uses)))
+            if turns and rng.random() < 0.6:
+                turned, edit = not turned, f"{edit}, turned"
+        put(place, beside + source(types, size, picked, str(uses), turned))
         built = run(shibac, package, args.release, verify=step % 2 == 1)
         partial += "mono partial" in built[2]
         # In the same place, as an object may name its folder.
