@@ -1,0 +1,7 @@
+//! rust: E0308
+trait Tr { type Out; }
+impl Tr for &str { type Out = Box<dyn Fn(Self)>; }
+struct S { f: <&'static str as Tr>::Out }
+trait M { fn m(self) -> Box<dyn Fn(&str)>; }
+impl M for S { fn m(self) -> <&'static str as Tr>::Out { self.f } }
+fn main() {}

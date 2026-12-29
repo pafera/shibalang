@@ -533,6 +533,7 @@ fn check_method(
                 ))
             })
             .collect(),
+        keeps_self: false,
     };
     let mut erase = Erase;
     let mut pairs: Vec<(String, Ty, Ty)> = Vec::new();
@@ -561,6 +562,11 @@ fn check_method(
     let mut mark = Mark::default();
     let count = want.inputs.len();
     let mut broken = None;
+    let projects = (pairs.iter()).any(|&(_, w, h)| {
+        let projects = |ty: Ty| tcx.flags(ty).intersects(TyFlags::PROJECTION);
+        projects(w) || projects(h)
+    });
+    let written = if projects { pairs.clone() } else { Vec::new() };
     let receiver = want.has_self
         && matches!(
             want.inputs.first().map(|&ty| tcx.kind(ty)),
@@ -596,6 +602,31 @@ fn check_method(
             pkg.def(reference.trait_).name,
             w.display(tcx)
         ));
+    }
+    // A body sees `fn(&str)` for the `fn(Self)` of an `impl Tr for &str`, whatever lifetime
+    // `Self` has. The types with that lifetime have to fit as well.
+    if broken.is_none() && projects {
+        folder.keeps_self = true;
+        let solver = solver.keep_self(true);
+        let mut regions = Regions::new(ctxt, wanted, method);
+        let mut mark = Mark::default();
+        let put = |ty: Ty| Named::put(ctxt, &solver, &param_env, ty);
+        for (index, (what, w, h)) in written.into_iter().enumerate() {
+            let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
+            if marked.has_error(tcx) || h.has_error(tcx) {
+                continue;
+            }
+            if index < count {
+                regions.param(marked, h, &put);
+            } else {
+                regions.result((method, wanted), w, (marked, h), receiver, &put);
+            }
+            if !regions.hold() {
+                broken = Some((what, h, index < count));
+                break;
+            }
+        }
+        folder.keeps_self = false;
     }
     let sound = broken.is_none();
     if let Some((what, h, param)) = broken {
@@ -758,6 +789,8 @@ struct ToImpl<'a, 'pkg> {
     want_own: Vec<(u32, Symbol)>,
     /// The impl method's own parameters, in order.
     own: Vec<Ty>,
+    /// See [`Solver::keep_self`].
+    keeps_self: bool,
 }
 
 impl ToImpl<'_, '_> {
@@ -769,7 +802,9 @@ impl ToImpl<'_, '_> {
         solved();
         let infcx = InferCtxt::new(self.ctxt.tcx());
         let closures = FxHashMap::default();
-        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
+        let solver = Solver::new(self.ctxt, &infcx, &closures)
+            .with_bindings(&self.impl_bindings)
+            .keep_self(self.keeps_self);
         Named::put(self.ctxt, &solver, self.impl_env, ty)
     }
 
@@ -788,7 +823,9 @@ impl ToImpl<'_, '_> {
         solved();
         let infcx = InferCtxt::new(self.ctxt.tcx());
         let closures = FxHashMap::default();
-        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
+        let solver = Solver::new(self.ctxt, &infcx, &closures)
+            .with_bindings(&self.impl_bindings)
+            .keep_self(self.keeps_self);
         let elaborated = crate::check::elaborate(self.ctxt, vec![self.reference.clone()]);
         // `elaborate` lists a bound's supertraits before the bound itself, so
         // the whole list is worth a look: `Self::Item` is declared on

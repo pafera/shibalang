@@ -126,6 +126,9 @@ pub struct Solver<'a, 'pkg> {
     bindings: &'a [Binding],
     /// The item whose `Param`s these are, for their `?Sized`.
     owner: Option<DefId>,
+    /// Whether [`Self::assoc_type_in`] keeps the lifetimes of a `Self` whose impl's header
+    /// leaves them out.
+    keeps_self: bool,
     /// Method lookup passes over the inherent methods `owner` may not name.
     visible_only: Cell<bool>,
     /// The `#[not_prelude]` traits in scope at the call being looked up.
@@ -195,6 +198,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             sigs: None,
             bindings: &[],
             owner: None,
+            keeps_self: false,
             visible_only: Cell::new(false),
             scope: &[],
             any_scope: false,
@@ -257,6 +261,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     #[must_use]
     pub fn with_owner(mut self, owner: DefId) -> Solver<'a, 'pkg> {
         self.owner = Some(owner);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn keep_self(mut self, keeps_self: bool) -> Solver<'a, 'pkg> {
+        self.keeps_self = keeps_self;
         self
     }
 
@@ -2089,7 +2099,28 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
-        self.ctxt.impl_assoc_value(id, name, &substs, own)
+        let value = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
+        // `impl Tr for &str { type Out = fn(Self); }` names no lifetime that `regions`
+        // could give, and one without a name in a `fn` type is any.
+        let header = substs.subst(self.tcx(), header.self_ty);
+        if self.keeps_self
+            && self.tcx().flags(header).intersects(TyFlags::ERASED)
+            && self.says_self(id, name)
+        {
+            let mut put = Replace(header, reference.self_ty);
+            return Some(put.fold_ty(self.tcx(), value));
+        }
+        Some(value)
+    }
+
+    /// Whether the associated type `name` of the impl `id` is written with `Self`.
+    fn says_self(&self, id: DefId, name: Symbol) -> bool {
+        let pkg = self.ctxt.pkg();
+        pkg.children(id).iter().any(|&item| {
+            pkg.def(item).name == name
+                && matches!(pkg.item(item), Some(ItemKind::TypeAlias(alias))
+                    if alias.ty.as_ref().is_some_and(crate::method_regions::has_self))
+        })
     }
 
     /// The arguments of the impl `id` where it gives `reference`, with `regions` for its
@@ -4487,6 +4518,18 @@ pub(crate) fn endless_bound(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> String {
         bound.self_ty.display(ctxt.tcx()),
         bound.display(ctxt.tcx())
     )
+}
+
+/// Puts the second type in the place of the first.
+struct Replace(Ty, Ty);
+
+impl Folder for Replace {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if ty == self.0 {
+            return self.1;
+        }
+        shiba_types::fold_ty(self, tcx, ty)
+    }
 }
 
 /// What `reference`'s type has for an associated type that a supertrait binds

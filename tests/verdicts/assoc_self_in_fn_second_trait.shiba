@@ -1,0 +1,9 @@
+//! rust: E0308
+trait Tr { type Out; }
+impl Tr for &str { type Out = fn(Self); }
+trait Via { type To; }
+impl<T: Tr> Via for T { type To = T::Out; }
+struct S { f: <&'static str as Via>::To }
+trait M { fn m(self) -> fn(&str); }
+impl M for S { fn m(self) -> <&'static str as Via>::To { self.f } }
+fn main() {}
