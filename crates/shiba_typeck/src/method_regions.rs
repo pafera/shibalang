@@ -430,10 +430,14 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             .collect()
     }
 
-    /// A caller has shown what the trait's `want` implies.
-    fn well_formed(&mut self, want: Ty) {
+    /// A caller has shown what the trait's `want` implies. The impl's body takes what its
+    /// own `have` implies as given: `&'a &'b str` says `'b: 'a`, which the caller must have
+    /// shown too.
+    fn well_formed(&mut self, want: Ty, have: Ty) {
         let given = self.implied(vec![want], true);
         self.given.extend(given);
+        let needs = self.implied(vec![have], false);
+        self.needs.extend(needs);
     }
 
     /// The trait's parameter type `want` (marked, with the impl's types put
@@ -447,7 +451,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         let (have, ours) = Bind::fold(&mut self.next, true, None, tcx, have);
         self.met[0].push(theirs);
         self.met[1].push(ours);
-        self.well_formed(want);
+        self.well_formed(want, have);
         self.coarse = true;
         self.relate(want, have, false);
         self.coarse = false;
@@ -541,7 +545,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         let elide = |next: &mut u32, ty| Bind::fold(next, true, Some(ours_elided), tcx, ty).0;
         let have = put(elide(&mut self.next, have));
         let have = elide(&mut self.next, have);
-        self.well_formed(want);
+        self.well_formed(want, have);
         let result = self.node(ours_elided, false);
         for source in sources(&ours) {
             let source = self.node(source, false);

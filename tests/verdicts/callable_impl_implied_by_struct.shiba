@@ -1,0 +1,6 @@
+//! rust: error
+struct K;
+struct H<'c, T> { x: &'c T }
+trait M { fn m<'a, 'b, 'x>(&self, r: Option<H<'a, &'b str>>, x: &'x str) -> &'a str; }
+impl M for K { fn m<'a, 'b, 'x>(&self, r: Option<H<'a, &'x str>>, x: &'x str) -> &'a str { x } }
+fn main() {}
