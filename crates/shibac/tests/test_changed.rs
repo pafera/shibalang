@@ -480,43 +480,254 @@ fn library(value: i32) -> (&'static str, Vec<u8>) {
     (name, fs::read(made).expect("the library"))
 }
 
+const LINKS_ONE: &str = "fn main() {\n    println(\"shiba:rerun-if-changed=build.shiba\")\n    println(\"shiba:link-search=first\")\n    println(\"shiba:link-search=vendor\")\n    println(\"shiba:link-lib=one\")\n}\n";
+
+/// `package` whose test `a` passes only with the library `one` that returns 1.
+/// The function comes from `vendor`, linked by the script of `dep`, or with
+/// `by_manifest` as a static library of the manifest.
+struct Linked {
+    dir: tempfile::TempDir,
+    name: &'static str,
+    /// The library that returns 1, and one of the same size that returns 2.
+    libraries: [Vec<u8>; 2],
+}
+
+impl Linked {
+    fn new(by_manifest: bool) -> Linked {
+        let dir = package_with_script("fn main() {}\n");
+        let ((name, first), (_, second)) = (library(1), library(2));
+        assert_eq!(first.len(), second.len());
+        let linked = Linked {
+            dir,
+            name,
+            libraries: [first, second],
+        };
+        let root = linked.dir.path();
+        let dep = root.join("dep");
+        for dir in ["vendor", "first"] {
+            fs::create_dir_all(dep.join(dir)).expect("mkdir");
+        }
+        fs::write(linked.path(), &linked.libraries[0]).expect("vendor");
+        if by_manifest {
+            fs::remove_file(dep.join("build.shiba")).expect("script");
+            fs::write(root.join("one.h"), "int one(void);\n").expect("header");
+            linked.manifest(&format!(
+                "one = {{ header = \"one.h\", static = [\"dep/vendor/{name}\"] }}"
+            ));
+        } else {
+            fs::write(dep.join("build.shiba"), LINKS_ONE).expect("script");
+        }
+        fs::write(
+            dep.join("src/lib.shiba"),
+            "extern \"c\" {\n    fn one() -> i32\n}\n\npub fn linked() -> i32 {\n    return unsafe { one() }\n}\n",
+        )
+        .expect("dep");
+        edit(
+            root,
+            "assert_eq(leaf_a(1), 4)",
+            "assert_eq(leaf_a(dep::linked()), 4)",
+        );
+        linked
+    }
+
+    /// Add `entry` to `[dependencies.c]`.
+    fn manifest(&self, entry: &str) {
+        let path = self.dir.path().join("shiba.toml");
+        let text = fs::read_to_string(&path).expect("manifest");
+        fs::write(&path, format!("{text}\n[dependencies.c]\n{entry}\n")).expect("manifest");
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("dep/vendor").join(self.name)
+    }
+
+    /// Put a library in the place of the other one.
+    fn vendor(&self, library: usize) {
+        fs::write(self.path(), &self.libraries[library]).expect("vendor");
+    }
+
+    /// [`Linked::vendor`] with the size and the time of the one before.
+    fn vendor_alike(&self, library: usize) {
+        let meta = fs::metadata(self.path()).expect("metadata");
+        self.vendor(library);
+        let file = fs::File::options().write(true).open(self.path());
+        let time = meta.modified().expect("a time");
+        (file.and_then(|file| file.set_modified(time))).expect("set the time");
+    }
+
+    /// An edit outside every body.
+    fn comment(&self) {
+        edit(self.dir.path(), "fn main() {", "// An edit.\nfn main() {");
+    }
+
+    #[track_caller]
+    fn runs_everything(&self, code: i32) {
+        let (found, ran, skipped) = changed_with_script(self.dir.path());
+        assert_eq!((found, ran.len(), skipped), (code, 4, 0));
+    }
+
+    #[track_caller]
+    fn runs_nothing(&self) {
+        assert_eq!(changed_with_script(self.dir.path()), (0, vec![], 4));
+    }
+}
+
 /// A script links a library it does not name: another one in its place is
 /// linked, and every test runs with it.
 #[test]
 fn a_library_a_build_script_links_is_an_input_of_every_test() {
-    let script = format!(
-        "fn main() {{\n    {NAMES_ITSELF}\n    println(\"shiba:link-search=vendor\")\n    println(\"shiba:link-lib=one\")\n}}\n"
-    );
-    let dir = package_with_script("fn main() {}\n");
-    let dep = dir.path().join("dep");
-    let ((name, first), (_, second)) = (library(1), library(2));
-    let vendor = |bytes: &[u8]| fs::write(dep.join("vendor").join(name), bytes).expect("vendor");
-    fs::create_dir_all(dep.join("vendor")).expect("vendor");
-    vendor(&first);
-    fs::write(dep.join("build.shiba"), script).expect("script");
-    fs::write(
-        dep.join("src/lib.shiba"),
-        "extern \"c\" {\n    fn one() -> i32\n}\n\npub fn linked() -> i32 {\n    return unsafe { one() }\n}\n",
-    )
-    .expect("dep");
-    edit(
-        dir.path(),
-        "assert_eq(leaf_a(1), 4)",
-        "assert_eq(leaf_a(dep::linked()), 4)",
-    );
-    let every = |failed: i32| {
-        let (code, ran, skipped) = changed_with_script(dir.path());
-        assert_eq!((code, ran.len(), skipped), (failed, 4, 0));
-    };
-    every(0);
-    assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    let app = Linked::new(false);
+    app.runs_everything(0);
+    app.runs_nothing();
     // With an edit that only `c` reaches, one that no test does, and none.
-    vendor(&second);
-    edit(dir.path(), "return 7", "return 3 + 4");
-    every(1);
-    vendor(&first);
-    edit(dir.path(), "fn main() {", "// An edit.\nfn main() {");
-    every(0);
-    vendor(&second);
-    every(1);
+    app.vendor(1);
+    edit(app.dir.path(), "return 7", "return 3 + 4");
+    app.runs_everything(1);
+    app.vendor(0);
+    app.comment();
+    app.runs_everything(0);
+    app.vendor(1);
+    app.runs_everything(1);
+}
+
+#[test]
+fn a_library_of_the_same_size_and_time_is_linked() {
+    for by_manifest in [false, true] {
+        let app = Linked::new(by_manifest);
+        app.runs_everything(0);
+        app.runs_nothing();
+        app.vendor_alike(1);
+        app.comment();
+        app.runs_everything(1);
+        app.vendor_alike(0);
+        app.runs_everything(0);
+        app.runs_nothing();
+    }
+}
+
+/// A thin archive, a linker script and a shared library name other files. The
+/// linker takes the archive in the directory before.
+#[test]
+fn a_library_that_names_other_files_leaves_no_test_skipped() {
+    let app = Linked::new(false);
+    let first = app.dir.path().join("dep/first").join(app.name);
+    fs::write(first, &app.libraries[0]).expect("first");
+    app.runs_everything(0);
+    app.runs_nothing();
+    let starts: [&[u8]; 4] = [
+        b"!<thin>\n",
+        b"INPUT(other.a)\n",
+        b"\x7fELF\x02\x01\x01\0",
+        b"\xcf\xfa\xed\xfe\x0c\0\0\x01",
+    ];
+    for start in starts {
+        fs::write(app.path(), start).expect("vendor");
+        app.runs_everything(0);
+        app.runs_everything(0);
+    }
+}
+
+/// `ld` on macOS takes the exact name of an object.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_object_a_build_script_links_is_an_input_of_every_test() {
+    let app = Linked::new(false);
+    let dep = app.dir.path().join("dep");
+    fs::remove_file(app.path()).expect("remove");
+    fs::write(
+        dep.join("build.shiba"),
+        LINKS_ONE.replace("link-lib=one", "link-lib=one.o"),
+    )
+    .expect("script");
+    let object = |value: i32| {
+        let source = app.dir.path().join("one.c");
+        fs::write(&source, format!("int one(void) {{ return {value}; }}\n")).expect("source");
+        let made = Command::new("cc")
+            .arg("-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(dep.join("vendor/one.o"))
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+    };
+    object(1);
+    app.runs_everything(0);
+    object(2);
+    app.comment();
+    app.runs_everything(1);
+}
+
+/// The members of a thin archive of the manifest are in other files.
+#[test]
+#[cfg(target_os = "linux")] // Apple's `ar` makes none
+fn a_thin_archive_of_the_manifest_leaves_no_test_skipped() {
+    let app = Linked::new(true);
+    let vendor = app.dir.path().join("dep/vendor");
+    let build = |value: i32| {
+        fs::write(
+            vendor.join("one.c"),
+            format!("int one(void) {{ return {value}; }}\n"),
+        )
+        .expect("source");
+        let made = Command::new("cc")
+            .current_dir(&vendor)
+            .args(["-c", "one.c"])
+            .status();
+        assert!(made.is_ok_and(|status| status.success()));
+    };
+    build(1);
+    fs::remove_file(app.path()).expect("remove");
+    let made = Command::new("ar")
+        .current_dir(&vendor)
+        .args(["rcT", app.name, "one.o"])
+        .status();
+    assert!(made.is_ok_and(|status| status.success()));
+    app.runs_everything(0);
+    app.runs_everything(0);
+    build(2);
+    app.runs_everything(1);
+}
+
+/// The C compiler, which runs after the scripts and before the link, puts the
+/// library there: the build leaves no record that lacks it.
+#[test]
+#[cfg(unix)] // the compiler is a shell script
+fn a_library_made_after_the_scripts_ran_is_seen_when_it_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = Linked::new(false);
+    let root = app.dir.path();
+    let (late, cc) = (root.join("late"), root.join("cc.sh"));
+    let script = format!(
+        "#!/bin/sh\nif [ -f '{0}' ]; then mv '{0}' '{1}'; fi\nexec cc \"$@\"\n",
+        late.display(),
+        app.path().display()
+    );
+    fs::write(&cc, script).expect("cc");
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
+    fs::write(root.join("glue.h"), "int glue(void);\n").expect("header");
+    // A text of its own, which no cache of objects has.
+    let glue = |text: &str| {
+        let text = format!(
+            "/* {} */\nint glue(void) {{ return {text}; }}\n",
+            root.display()
+        );
+        fs::write(root.join("glue.c"), text).expect("source");
+    };
+    glue("0");
+    app.manifest("glue = { header = \"glue.h\", sources = [\"glue.c\"] }");
+    let run = |flags: &[&str]| {
+        let mut command = crate::shibac_cmd();
+        command.env("SHIBA_CC", &cc);
+        let (code, ran, _) = test_with(command, root, flags);
+        (code, ran.len())
+    };
+    assert_eq!(run(&[]), (0, 4));
+    fs::rename(app.path(), &late).expect("rename");
+    glue("1");
+    assert_eq!(run(&[]), (0, 4));
+    assert!(!late.exists());
+    app.vendor(1);
+    assert_eq!(run(&[]), (1, 4));
+    app.vendor(0);
+    assert_eq!(run(&["--changed"]), (0, 4));
 }

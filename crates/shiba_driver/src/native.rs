@@ -223,6 +223,9 @@ impl Session {
         self.scripts_run.clear();
         self.scripts_made.clear();
         self.script_libs.clear();
+        self.script_flags.clear();
+        self.elsewhere = (self.options.c_deps.iter().flat_map(|dep| &dep.static_libs))
+            .any(|path| magic(&self.options.root.join(path)) == Some(*b"!<thin>\n"));
         let own = self.options.config.features.clone();
         let mut roots = Vec::new();
         if self.options.root_script {
@@ -237,11 +240,19 @@ impl Session {
         }
         // A `link` of the manifest may name a library in a script's directory.
         let manifest = self.options.c_deps.iter().flat_map(|dep| &dep.link);
-        let libs: Vec<String> = manifest.chain(&self.build_libs).cloned().collect();
-        self.script_libs = shiba_link::library_files(&libs);
-        // What a script wrote changes only when it runs: `script_files` has it.
-        let made = self.options.out_dir.join("build");
-        self.script_libs.retain(|path| !path.starts_with(&made));
+        self.script_flags = manifest.chain(&self.build_libs).cloned().collect();
+        self.script_libs = shiba_link::library_files(&self.script_flags);
+        self.elsewhere |= (self.script_libs.iter()).any(|path| kind(path) == Library::Elsewhere);
+    }
+
+    /// Whether a build script links a library that may load another one.
+    pub(super) fn links_shared(&self) -> bool {
+        (self.script_libs.iter()).any(|path| kind(path) != Library::Whole)
+    }
+
+    /// Whether `path` is a build script's own: it changes only when the script runs.
+    pub(super) fn made_by_script(&self, path: &Path) -> bool {
+        path.starts_with(self.options.out_dir.join("build"))
     }
 
     /// The files the build scripts wrote; `None` when one of them leads to a
@@ -672,6 +683,44 @@ impl Session {
     pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
         self.run_tool_output(program, args, span).is_some()
     }
+}
+
+/// What a library's own bytes tell of a link with it.
+#[derive(PartialEq)]
+enum Library {
+    /// An archive, which holds all of it.
+    Whole,
+    /// A shared library, which may load others when the program runs.
+    Shared,
+    /// A thin archive, a linker script or something unknown: what the link
+    /// takes may be in other files.
+    Elsewhere,
+}
+
+fn kind(path: &Path) -> Library {
+    const SHARED: [&[u8]; 7] = [
+        b"\x7fELF",
+        b"\xcf\xfa\xed\xfe",
+        b"\xce\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+        b"MZ",
+        // A `.tbd` file.
+        b"--- ",
+    ];
+    match magic(path) {
+        Some(start) if start == *b"!<arch>\n" => Library::Whole,
+        Some(start) if SHARED.iter().any(|magic| start.starts_with(magic)) => Library::Shared,
+        _ => Library::Elsewhere,
+    }
+}
+
+/// The first bytes of `path`.
+fn magic(path: &Path) -> Option<[u8; 8]> {
+    use std::io::Read;
+    let mut start = [0; 8];
+    fs::File::open(path).ok()?.read_exact(&mut start).ok()?;
+    Some(start)
 }
 
 /// The dates of `build.shiba` and of the files it named, but for what it wrote itself.

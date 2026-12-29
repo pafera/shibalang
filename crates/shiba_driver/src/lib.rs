@@ -48,7 +48,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1082,8 +1082,18 @@ pub struct Session {
     scripts_run: Vec<incremental::BuildScript>,
     /// The directives each of them printed, and its `OUT_DIR`.
     scripts_made: Vec<(Vec<String>, PathBuf)>,
-    /// The libraries their directives link, but for those they wrote.
+    /// The libraries their directives link, and the flags that name them.
     script_libs: Vec<PathBuf>,
+    script_flags: Vec<String>,
+    /// The archives and libraries the last link read.
+    linked: Vec<PathBuf>,
+    /// A linked library names other files, which no key or record holds.
+    elsewhere: bool,
+    /// A linked library changed during the build.
+    unsettled: bool,
+    /// The content key of files this build hashed, and with a stamp, of those
+    /// the last build did.
+    hashes: Mutex<FxHashMap<PathBuf, (Option<resident::Stamp>, incremental::Key)>>,
     /// The `[dependencies.c]` objects, compiled from when the build
     /// began, while the front end and codegen run.
     c_ahead: Option<std::thread::JoinHandle<CBuilt>>,
@@ -1707,6 +1717,11 @@ impl Session {
             scripts_run: Vec::new(),
             scripts_made: Vec::new(),
             script_libs: Vec::new(),
+            script_flags: Vec::new(),
+            linked: Vec::new(),
+            elsewhere: false,
+            unsettled: false,
+            hashes: Mutex::default(),
             c_ahead: None,
             graph_ahead: None,
             manifest: None,
@@ -2297,7 +2312,9 @@ impl Session {
             || !options.zig_deps.is_empty()
             || !options.rust_deps.is_empty()
             || (options.has_build_script() && self.scripts_run.is_empty())
-            || self.unnamed_script();
+            || self.unnamed_script()
+            || self.elsewhere
+            || self.links_shared();
         if self.reach_roots.is_empty() || unlisted {
             return;
         }
@@ -2309,10 +2326,12 @@ impl Session {
         read.extend(made);
         read.sort();
         read.dedup();
-        let mut world: Vec<incremental::Key> = parallel_map(self.threads, &read, |path| {
-            let bytes = fs::read(path).unwrap_or_default();
-            incremental::content_key(&[path.as_os_str().as_encoded_bytes(), &bytes].concat())
-        });
+        let mut world: Vec<incremental::Key> = (read.iter().zip(self.content_keys(&read)))
+            .map(|(path, key)| {
+                let key = key.unwrap_or_default().0;
+                incremental::content_key(&[path.as_os_str().as_encoded_bytes(), &key].concat())
+            })
+            .collect();
         world.extend(
             (self.scripts_made.iter())
                 .map(|(directives, _)| incremental::content_key(directives.join("\n").as_bytes())),
@@ -2339,17 +2358,39 @@ impl Session {
     }
 
     /// Keep no reach keys when a file of theirs changed since the build began:
-    /// they may hold what the program was not made from. Asked after the link.
-    fn settle_reach(&mut self) {
-        if self.reach.is_none() {
-            return;
-        }
-        let made = self.options.out_dir.join("build");
-        let changed = (self.world_files().iter())
-            .filter(|path| !path.starts_with(&made) && path.is_file())
-            .any(|path| resident::changed_since(path, self.build_started));
-        if changed || self.unnamed_script() {
+    /// they may hold what the program was not made from. When it is a linked
+    /// library, keep no link stamp and no record either. Asked after the link.
+    fn settle(&mut self) {
+        let changed = |path: &PathBuf| {
+            !self.made_by_script(path) && resident::changed_since(path, self.build_started)
+        };
+        // A directory tells of a library that was there for the link alone.
+        let dirs = shiba_link::library_dirs(&self.script_flags);
+        let unsettled = self.linked.iter().any(changed)
+            || dirs.iter().any(|dir| dir.is_dir() && changed(dir))
+            || shiba_link::library_files(&self.script_flags) != self.script_libs;
+        let lost = unsettled
+            || self.reach.is_some()
+                && (self.unnamed_script()
+                    || (self.world_files().iter()).any(|path| path.is_file() && changed(path)));
+        self.unsettled = unsettled;
+        if lost {
             self.reach = None;
+        }
+        if let Some(next) = self.next.as_mut().filter(|_| unsettled) {
+            next.link = None;
+        }
+    }
+
+    /// What tells `path` from another file in its place: on Windows, where no
+    /// stamp does, its content.
+    fn identity(&self, path: &PathBuf) -> String {
+        match resident::Stamp::of(path).and_then(resident::Stamp::exact) {
+            Some(stamp) => format!("{path:?} {stamp:?}"),
+            None => format!(
+                "{path:?} {:?}",
+                self.content_keys(std::slice::from_ref(path))
+            ),
         }
     }
 
@@ -2553,6 +2594,8 @@ impl Session {
         self.read_ahead.clear();
         self.read_keys.clear();
         self.read_stamps.clear();
+        self.linked.clear();
+        self.hashes = Mutex::default();
         if let Some(resident) = &mut self.resident {
             resident.reads.take();
             resident.started = Some(self.build_started);
@@ -2580,6 +2623,7 @@ impl Session {
         let selected = self.select_std(pkg);
         self.std_layout = self.measure_std(pkg);
         let result = self.build_package(selected.as_ref().unwrap_or(pkg));
+        self.settle();
         mark("build_package");
         // A file the package no longer has leaves the resident.
         if let Some(resident) = &mut self.resident {
@@ -2667,7 +2711,6 @@ impl Session {
             });
         }
         mark("manifest, gc, graph write");
-        self.settle_reach();
         self.record_replay(pkg, &result);
         mark("replay record");
         self.count_reads();
@@ -3661,18 +3704,26 @@ impl Session {
         // A split build whose link inputs and output are unchanged keeps
         // the output; so does a whole one whose objects are all keyed.
         let stamped = if split { Some(&units) } else { named.as_ref() };
-        let stamp = if let Some(stamped) = stamped {
+        // The compiler's own objects are in its directory.
+        let (own, mut archives): (Vec<PathBuf>, Vec<PathBuf>) =
+            (c_objects.iter().cloned()).partition(|path| path.starts_with(&self.options.out_dir));
+        archives.extend(self.script_libs.iter().cloned());
+        self.linked = archives;
+        let stamp = if let Some(stamped) = stamped.filter(|_| !self.elsewhere) {
             let emit = self.options.emit;
             // A rerun `build.shiba` may have rewritten a library it links.
-            let mut read = c_objects.clone();
-            read.extend(self.script_libs.iter().cloned());
+            let mut read = own;
             read.push(self.options.out_dir.join("build").join("stamp"));
             for (script, _) in &self.options.build_scripts {
                 read.push(self.build_dir_for(script).join("stamp"));
             }
+            let archives: Vec<String> = (self.linked.iter())
+                .map(|path| self.identity(path))
+                .collect();
             incremental::link_stamp(
                 stamped,
                 &read,
+                &archives,
                 &c_libs,
                 kind,
                 emit,

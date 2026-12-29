@@ -977,17 +977,29 @@ fn lib_flags(lib: &str) -> Vec<String> {
     }
 }
 
+/// The directories `libs` tells the linker to look in.
+#[must_use]
+pub fn library_dirs(libs: &[String]) -> Vec<PathBuf> {
+    (libs.iter().flat_map(|lib| lib_flags(lib)))
+        .filter_map(|flag| flag.strip_prefix("-L").map(PathBuf::from))
+        .collect()
+}
+
 /// Every file in the directories `libs` names that one of its `-l` names could
-/// mean. The linker's own directories are not looked in.
+/// mean, the exact name included: `ld` on macOS takes `-lone.o` so, and `clang`
+/// on Windows `-lone.lib`. The linker's own directories are not looked in.
 #[must_use]
 pub fn library_files(libs: &[String]) -> Vec<PathBuf> {
     let flags: Vec<String> = libs.iter().flat_map(|lib| lib_flags(lib)).collect();
     let mut files = Vec::new();
-    for dir in flags.iter().filter_map(|flag| flag.strip_prefix("-L")) {
+    for dir in library_dirs(libs) {
         for name in flags.iter().filter_map(|flag| flag.strip_prefix("-l")) {
+            // GNU `ld` takes `-l:<file>` as it is.
+            let name = name.strip_prefix(':').unwrap_or(name);
             let unix = ["a", "so", "dylib", "tbd", "dll.a"].map(|end| format!("lib{name}.{end}"));
             let windows = ["lib", "dll"].map(|end| format!("{name}.{end}"));
-            let paths = (unix.iter().chain(&windows)).map(|file| Path::new(dir).join(file));
+            let names = (unix.iter().chain(&windows)).map(String::as_str);
+            let paths = names.chain([name]).map(|file| dir.join(file));
             files.extend(paths.filter(|path| path.is_file()));
         }
     }
@@ -1400,6 +1412,25 @@ mod tests {
                 found.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
+    }
+
+    #[test]
+    fn a_library_is_found_by_its_names_and_by_the_exact_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["libone.a", "one.lib", "one.o", "libtwo.a"] {
+            std::fs::write(dir.path().join(name), "").expect("write");
+        }
+        let found = |lib: &str| -> Vec<String> {
+            let search = format!("{SEARCH_DIR}{}", dir.path().display());
+            (library_files(&[search, lib.to_string()]).iter())
+                .map(|path| path.file_name().expect("a name").display().to_string())
+                .collect()
+        };
+        assert_eq!(found("one"), ["libone.a", "one.lib"]);
+        assert_eq!(found("-lone.o"), ["one.o"]);
+        assert_eq!(found("one.lib"), ["one.lib"]);
+        assert_eq!(found("-l:libtwo.a"), ["libtwo.a"]);
+        assert_eq!(found("-framework one"), [""; 0]);
     }
 
     #[test]

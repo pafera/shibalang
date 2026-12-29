@@ -2848,7 +2848,7 @@ fn file_stamp(hasher: &mut KeyHash, path: &Path) {
 
 /// What a link reads (docs/architecture.md, Incremental builds): the unit objects in link order
 /// (content-keyed, so the path names the bytes), the other objects by path,
-/// size and mtime, the libraries, kind, emit, target, output path, the
+/// size and mtime, the archives by what the caller says of them, the libraries, kind, emit, target, output path, the
 /// runtime archive and the linker's environment. `None` when the archive
 /// cannot be found, so the link runs and reports it.
 #[must_use]
@@ -2856,6 +2856,7 @@ fn file_stamp(hasher: &mut KeyHash, path: &Path) {
 pub fn link_stamp(
     units: &[PathBuf],
     others: &[PathBuf],
+    archives: &[String],
     libs: &[String],
     kind: shiba_link::OutputKind,
     emit: crate::Emit,
@@ -2877,6 +2878,10 @@ pub fn link_stamp(
     field(&mut hasher, &(others.len() as u64).to_le_bytes());
     for other in others {
         file_stamp(&mut hasher, other);
+    }
+    field(&mut hasher, &(archives.len() as u64).to_le_bytes());
+    for archive in archives {
+        field(&mut hasher, archive.as_bytes());
     }
     field(&mut hasher, &(libs.len() as u64).to_le_bytes());
     for lib in libs {

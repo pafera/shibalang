@@ -80,6 +80,11 @@ impl Stamp {
         (old(self.mtime) && old(ctime)).then_some(self)
     }
 
+    /// The stamp, where a write always moves it.
+    pub(crate) fn exact(self) -> Option<Stamp> {
+        self.identity.map(|_| self)
+    }
+
     /// The file's length, as the stamp saw it.
     pub(crate) fn len(self) -> u64 {
         self.len

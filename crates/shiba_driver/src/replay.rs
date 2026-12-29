@@ -121,6 +121,17 @@ impl Session {
         let dir = incremental::Manifest::dir(&self.options.out_dir);
         let replay = incremental::Replay::load(&dir, &emit)?;
         mark("replay: loaded");
+        if self.resident.is_none()
+            && replay.stamps.len() == replay.files.len() + replay.inputs.len()
+        {
+            let stamps = &replay.stamps[replay.files.len()..];
+            let held = (replay.inputs.iter().zip(stamps))
+                .filter_map(|((path, key), stamp)| Some((path.clone(), (Some((*stamp)?), *key))));
+            self.hashes
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(held);
+        }
         if replay.global != self.replay_global(pkg) || replay.emit != emit {
             return None;
         }
@@ -376,6 +387,32 @@ impl Session {
         Some(artifacts)
     }
 
+    /// The content key of each of `paths`, `None` for one that cannot be read. A
+    /// file is read once in a build, or not at all when the last record vouches
+    /// for it, so the build asks at its end whether one changed since it began.
+    pub(super) fn content_keys(&self, paths: &[PathBuf]) -> Vec<Option<incremental::Key>> {
+        let (hashes, resident) = (&self.hashes, self.resident.as_ref());
+        let held = || {
+            hashes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        parallel_map(self.threads, paths, |path| {
+            let known = held().get(path).copied();
+            if let Some((stamp, key)) = known {
+                if stamp.is_none() || stamp == resident::Stamp::of(path) {
+                    return Some(key);
+                }
+            }
+            let key = match resident {
+                Some(resident) => incremental::Key(resident.hash_of(path)?),
+                None => incremental::content_key(&fs::read(path).ok()?),
+            };
+            held().insert(path.clone(), (None, key));
+            Some(key)
+        })
+    }
+
     /// The files clang and the C compiler read for this build, and the sources,
     /// static libraries and build scripts' libraries it links.
     fn c_reads(&self) -> Vec<PathBuf> {
@@ -384,7 +421,9 @@ impl Session {
         if !self.links() {
             return read;
         }
-        read.extend(self.script_libs.iter().cloned());
+        // What a script wrote, `script_files` has.
+        let named = self.script_libs.iter();
+        read.extend(named.filter(|path| !self.made_by_script(path)).cloned());
         for dep in &options.c_deps {
             read.extend(dep.static_libs.iter().map(|path| options.root.join(path)));
             for source in &dep.sources {
@@ -445,7 +484,9 @@ impl Session {
             || !options.go_deps.is_empty()
             || !options.zig_deps.is_empty()
             || !options.rust_deps.is_empty()
-            || unnamed;
+            || unnamed
+            || self.elsewhere
+            || self.unsettled;
         let artifacts = match result {
             Ok(artifacts) if !self.has_errors() && !unlisted => artifacts,
             _ => {
@@ -469,20 +510,10 @@ impl Session {
         // resolver's SHA-256. The replay check recomputes these with
         // `content_key`, so a record holding the resolver's hash was rejected
         // on every build that read an `include_str`/`include_bytes`.
-        let mut inputs: Vec<Option<(PathBuf, incremental::Key)>> =
-            read.iter().map(|_| None).collect();
-        let missing: Vec<usize> = (0..read.len()).filter(|&at| inputs[at].is_none()).collect();
-        let resident = self.resident.as_ref();
-        let hashed = parallel_map(self.threads, &missing, |&at| {
-            let key = match resident {
-                Some(resident) => incremental::Key(resident.hash_of(&read[at])?),
-                None => incremental::content_key(&fs::read(&read[at]).ok()?),
-            };
-            Some((read[at].clone(), key))
-        });
-        for (&at, found) in missing.iter().zip(hashed) {
-            inputs[at] = found;
-        }
+        let inputs: Vec<Option<(PathBuf, incremental::Key)>> = (read.iter())
+            .zip(self.content_keys(&read))
+            .map(|(path, key)| Some((path.clone(), key?)))
+            .collect();
         // One that this build read and is gone now went since. The others need not
         // be there: a manifest, a lockfile, a header found elsewhere.
         let gone = (read.iter().zip(&inputs))
