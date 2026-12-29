@@ -221,12 +221,7 @@ impl Session {
         // build records its scripts again (the reuse check is one stat).
         self.build_scripts.clear();
         self.scripts_run.clear();
-        let own = self.options.config.features.clone();
-        let mut roots = Vec::new();
-        if self.options.root_script {
-            roots.push((self.options.root.clone(), own));
-        }
-        roots.extend(self.options.build_scripts.iter().cloned());
+        let roots = self.script_roots();
         self.script_prints.clear();
         self.script_marks = None;
         let marks = || -> Vec<_> {
@@ -242,6 +237,55 @@ impl Session {
         }
     }
 
+    /// The packages whose `build.shiba` runs, if there, with their features.
+    fn script_roots(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let options = &self.options;
+        let own =
+            (options.root_script).then(|| (options.root.clone(), options.config.features.clone()));
+        (own.into_iter())
+            .chain(options.build_scripts.iter().cloned())
+            .collect()
+    }
+
+    /// Whether a build would run one of the scripts again.
+    pub(super) fn stale_script(&self) -> bool {
+        (self.script_roots().iter()).any(|(root, features)| {
+            let dir = self.build_dir_for(root);
+            let (stamp, record) = (dir.join("stamp"), dir.join("directives.txt"));
+            let given = format!("features={}", features.join(","));
+            root.join(BUILD_SCRIPT).is_file()
+                && (self.reuse_build_script(root, &given, &stamp, &record)).is_none()
+        })
+    }
+
+    /// Whether `path` is in the root package or in one with a script.
+    pub(super) fn in_package(&self, path: &Path) -> bool {
+        let scripts = self.script_prints.iter().map(|(root, _)| root);
+        (scripts.chain([&self.options.root])).any(|root| path.starts_with(root))
+    }
+
+    /// Whether the linker may find one of the `libs` elsewhere than in the
+    /// system's directories.
+    fn found_outside(&self, libs: &[&str]) -> bool {
+        let Ok(here) = std::env::current_dir() else {
+            return true;
+        };
+        let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        // `link.exe` looks in its working directory, then in `LIB`.
+        let ours = |dir: &Path| dir.is_relative() || dir.starts_with(&here) || self.in_package(dir);
+        let named = |lib: &&str| {
+            let name = lib.strip_prefix("-l").unwrap_or(lib);
+            here.join(format!("{}.lib", name.trim_end_matches(".lib")))
+                .exists()
+        };
+        !libs.is_empty()
+            && (set("LIBRARY_PATH").is_some()
+                || libs.iter().any(named)
+                || cfg!(windows)
+                    && set("LIB")
+                        .is_some_and(|dirs| std::env::split_paths(&dirs).any(|dir| ours(&dir))))
+    }
+
     /// Every file the build scripts depend on or wrote, each with what tells it
     /// from another one in its place. `None` when that may not be all that the
     /// program takes from them: a key made of it could miss a change.
@@ -255,14 +299,17 @@ impl Session {
             return None;
         }
         let mut files = Vec::new();
+        let links = self.options.c_deps.iter().flat_map(|dep| &dep.link);
+        let mut libs: Vec<&str> = links.map(String::as_str).collect();
         for (root, directives) in &self.script_prints {
             let out = self.build_dir_for(root).join("out");
             let mut inputs = vec![BUILD_SCRIPT];
             for line in directives {
                 if let Some(path) = line.strip_prefix("shiba:rerun-if-changed=") {
                     inputs.push(path);
-                } else if !(line.strip_prefix("shiba:link-lib=")).is_some_and(is_link_lib) {
-                    return None;
+                } else {
+                    let lib = line.strip_prefix("shiba:link-lib=")?;
+                    libs.push(Some(lib).filter(|lib| is_link_lib(lib))?);
                 }
             }
             for input in inputs {
@@ -309,6 +356,9 @@ impl Session {
                     }
                 }
             }
+        }
+        if self.found_outside(&libs) {
+            return None;
         }
         files.sort();
         files.dedup();
