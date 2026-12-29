@@ -1,0 +1,10 @@
+//! rust: E0309, E0582
+use std::fmt::Display;
+use std::marker::PhantomData;
+struct Q<T> { t: T }
+trait Lend { type Item<'x>; type A; fn next<'x>(&'x mut self) -> Option<Self::Item<'x>>; fn none<'x>(u: &'x u8) -> Option<Self::Item<'x>> { None } }
+impl<T> Lend for Q<T> { type Item<'x> = &'x T; type A = T; fn next<'x>(&'x mut self) -> Option<&'x T> { Some(&self.t) } }
+fn show<'x, T: Display>(o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> { Box::new(t) }
+fn go<X: Lend, F: Fn(Option<X::Item<'_>>, X::A) -> Box<dyn Display + '_>>(t: X::A, f: F) -> Box<dyn Display> { f(None, t) }
+fn dies() -> Box<dyn Display> { let s = "owned text".to_string(); go::<Q<&str>, _>(s.as_str(), show) }
+fn main() { println!("{}", dies()); }

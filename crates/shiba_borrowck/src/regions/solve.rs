@@ -10,7 +10,7 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use super::closure::{closure_build, local_ty};
 use super::ty::{capture, erase, map, vars_of, Site, Summaries};
-use super::{infer, opaque_regions, var};
+use super::{any_part, infer, opaque_regions, var};
 use super::{Build, Solved, STATIC};
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -499,11 +499,14 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
     build.placeholders.clear();
     build.universals = build.next;
     // A body may assume its own signature is well-formed.
-    for &ty in &ins {
-        build.implied(ty);
+    let lent = lent_types(ctxt, owner);
+    for (index, &ty) in ins.iter().enumerate() {
+        if !lent.contains(&index) {
+            build.implied(ty);
+        }
     }
     // Nobody who reads a constant proves its type for it.
-    if !is_value(ctxt, owner) {
+    if !is_value(ctxt, owner) && !lent.contains(&ins.len()) {
         build.implied(out);
     }
     assume_header(build, owner);
@@ -525,6 +528,33 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         let ty = local_ty(build, Local(index as u32));
         build.locals.push(ty);
     }
+}
+
+/// Which types of the signature of `method` (the result comes last) are, in the trait that its
+/// impl is for, ones that name an associated type with its own lifetime. `Self::Item<'x>` may be
+/// a `&'x T` here, and a caller that knows only the trait does not show `T: 'x`.
+fn lent_types(ctxt: &GlobalCtxt<'_>, method: DefId) -> Vec<usize> {
+    let (pkg, tcx) = (ctxt.pkg(), ctxt.tcx());
+    let data = pkg.def(method);
+    let header = data.parent.and_then(|id| ctxt.impl_trait_ref(id));
+    let wanted = header.and_then(|header| {
+        (pkg.children(header.trait_).iter()).find(|&&item| {
+            let other = pkg.def(item);
+            other.kind == DefKind::AssocFn && other.name == data.name
+        })
+    });
+    let Some(sig) = wanted.and_then(|&item| ctxt.fn_sig(item)) else {
+        return Vec::new();
+    };
+    let lent = |ty: Ty| {
+        any_part(tcx, ty, |part| match tcx.kind_ref(part) {
+            TyKind::Projection { trait_, name, .. } => ctxt.item_lifetimes(*trait_, *name) > 0,
+            _ => false,
+        })
+    };
+    (sig.inputs.iter().chain([&sig.output]).enumerate())
+        .filter_map(|(index, &ty)| lent(ty).then_some(index))
+        .collect()
 }
 
 /// The regions of a `const` or `static` body, whose value is `'static`.
