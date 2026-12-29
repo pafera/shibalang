@@ -1,0 +1,8 @@
+//! rust: E0275
+trait Give { type Out; }
+struct W<T>(T);
+impl<T> Give for W<T> { type Out = Option<<W<Vec<T>> as Give>::Out>; }
+trait M { fn m<'a, T>(&self, a: &'a T) -> <W<&'a T> as Give>::Out; }
+struct K;
+impl M for K { fn m<'a, T>(&self, _a: &'a T) -> <W<&'a T> as Give>::Out { loop {} } }
+fn main() {}

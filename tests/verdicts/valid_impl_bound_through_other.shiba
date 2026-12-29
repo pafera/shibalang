@@ -1,0 +1,9 @@
+//! rust: ok
+trait Tk<'a> {}
+trait Us<'a> {}
+impl<'a, T: Us<'a>> Tk<'a> for T {}
+impl<'a> Us<'a> for u8 {}
+trait M { fn m<'a, T: Us<'a>>(&self, t: T, x: &'a u8); }
+struct K;
+impl M for K { fn m<'a, T: Tk<'a>>(&self, _t: T, _x: &'a u8) {} }
+fn main() { K.m(1u8, &2) }

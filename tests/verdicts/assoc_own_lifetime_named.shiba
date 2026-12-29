@@ -1,0 +1,5 @@
+//! rust: E0477
+trait Ga { type G<'x>: 'x; }
+struct Fk<'g>(&'g str);
+impl<'a> Ga for Fk<'a> { type G<'x> = Vec<&'a str>; }
+fn main() {}

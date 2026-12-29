@@ -1,0 +1,5 @@
+//! rust: E0276
+trait Keep { fn keep<T: std::fmt::Debug>(&self, item: T); }
+struct K;
+impl Keep for K { fn keep<T: std::fmt::Debug + 'static>(&self, _item: T) {} }
+fn main() {}

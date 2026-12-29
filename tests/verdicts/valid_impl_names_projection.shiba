@@ -1,0 +1,7 @@
+//! rust: ok
+trait Of<'t> { type Out; }
+impl<'t> Of<'t> for u8 { type Out = &'t str; }
+trait M<'a, 'b> { fn m(&self, x: <u8 as Of<'a>>::Out, y: &'b str) -> &'a str; }
+struct K;
+impl<'p, 'q> M<'p, 'q> for K { fn m(&self, x: &'p str, _y: <u8 as Of<'q>>::Out) -> <u8 as Of<'p>>::Out { x } }
+fn main() { println!("{}", K.m("a", "b")); }

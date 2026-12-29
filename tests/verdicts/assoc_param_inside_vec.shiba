@@ -1,0 +1,7 @@
+//! rust: error
+trait Of<'t> { type Out; }
+impl<'t> Of<'t> for u8 { type Out = &'t str; }
+trait M { fn m<'a, 'b>(&self, x: &'a str, y: Vec<<u8 as Of<'b>>::Out>) -> &'a str; }
+struct K;
+impl M for K { fn m<'a, 'b>(&self, _x: &'a str, y: Vec<<u8 as Of<'a>>::Out>) -> &'a str { y[0] } }
+fn main() {}

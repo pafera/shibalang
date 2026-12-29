@@ -1,0 +1,9 @@
+//! rust: ok
+trait Pl<'t> { type O: 't; }
+struct H<'h>(&'h str);
+trait As { type O; }
+struct Bx<T>(T);
+impl<T> As for Bx<T> { type O = u8; }
+impl As for H<'_> { type O = Self; }
+impl<'z> Pl<'static> for (H<'z>, u8) { type O = (<Bx<&'z str> as As>::O, <H<'static> as As>::O); }
+fn main() {}

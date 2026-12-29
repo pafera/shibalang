@@ -1,0 +1,5 @@
+//! rust: E0309
+trait Ga { type G<'x>: 'x; }
+struct Bx<T>(T);
+impl<T> Ga for Bx<T> { type G<'x> = Option<T>; }
+fn main() {}

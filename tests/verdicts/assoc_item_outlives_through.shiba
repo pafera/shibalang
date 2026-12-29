@@ -1,0 +1,7 @@
+//! rust: E0477
+trait Pl<'t> { type O: 't; }
+struct H<'h>(&'h str);
+trait As { type O; }
+impl<'h> As for H<'h> { type O = &'h str; }
+impl<'t, 'h> Pl<'t> for H<'h> { type O = <H<'h> as As>::O; }
+fn main() {}

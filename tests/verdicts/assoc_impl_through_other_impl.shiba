@@ -1,0 +1,8 @@
+//! rust: E0308
+trait Tk<'a> {}
+trait Us<'a> {}
+impl<'a, T: Us<'a>> Tk<'a> for T {}
+trait M { fn m<'a, 'b, T: Us<'a>>(&self, t: T, x: &'a u8, y: &'b u8); }
+struct K;
+impl M for K { fn m<'a, 'b, T: Tk<'b>>(&self, _t: T, _x: &'a u8, _y: &'b u8) {} }
+fn main() {}

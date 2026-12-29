@@ -1,0 +1,8 @@
+//! rust: E0119
+trait Q { type R<'a>; }
+impl Q for u8 { type R<'a> = &'a str; }
+trait Get { fn get(&self) -> i32; }
+struct W<X>(X);
+impl<'a> Get for W<&'a str> { fn get(&self) -> i32 { 1 } }
+impl<'a> Get for W<<u8 as Q>::R<'a>> { fn get(&self) -> i32 { 2 } }
+fn main() {}

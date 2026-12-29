@@ -1,0 +1,7 @@
+//! rust: ok
+trait Tk<'a> { fn tk(&self) -> &'a str; }
+impl<'a> Tk<'a> for &'a str { fn tk(&self) -> &'a str { self } }
+trait M { fn m<'a, T: Tk<'a>>(&self, t: T) -> &'a str; }
+struct K;
+impl M for K { fn m<'z, T: Tk<'z>>(&self, t: T) -> &'z str { t.tk() } }
+fn main() { println!("{}", K.m("a")); }

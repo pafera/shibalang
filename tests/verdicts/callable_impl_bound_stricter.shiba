@@ -1,0 +1,5 @@
+//! rust: E0195
+trait M { fn m<'a, F: Fn(&'a str)>(&self, f: F, x: &'a str); }
+struct K;
+impl M for K { fn m<'a, F: Fn(&str)>(&self, f: F, x: &'a str) { f(x) } }
+fn main() {}

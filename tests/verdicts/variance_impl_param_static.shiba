@@ -1,0 +1,5 @@
+//! rust: E0308
+trait M { fn m(&self, x: &str); }
+struct K;
+impl M for K { fn m(&self, _x: &'static str) {} }
+fn main() {}

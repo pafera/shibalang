@@ -1,0 +1,6 @@
+//! rust: ok
+trait Oth<'x> { type Y; }
+impl<'x> Oth<'x> for String { type Y = &'x str; }
+trait M { type Out<'q>; fn m<'a, 'b>(&self, x: &'a String, y: &'b String) -> Self::Out<'a>; }
+impl M for String { type Out<'q> = <Self as Oth<'q>>::Y; fn m<'a, 'b>(&self, x: &'a String, _y: &'b String) -> &'a str { x } }
+fn main() {}

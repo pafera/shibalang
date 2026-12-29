@@ -1,0 +1,6 @@
+//! rust: E0308
+struct F<'a> { f: fn(&'a str) -> usize }
+trait M { fn m<'a>(&self, y: &'a str) -> F<'a>; }
+struct K;
+impl M for K { fn m<'a>(&self, _y: &'a str) -> F<'static> { loop {} } }
+fn main() {}

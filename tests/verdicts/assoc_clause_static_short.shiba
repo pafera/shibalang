@@ -1,0 +1,8 @@
+//! rust: E0276
+//! known: accepted: a where-clause with an associated type is not compared yet
+use std::fmt::Debug;
+trait Ga { type G<'x>: Debug; fn up(self) -> Self::G<'static>; }
+trait Boxes { fn boxed<T: Ga>(&self, t: T) -> Box<dyn Debug>; }
+struct K;
+impl Boxes for K { fn boxed<T: Ga>(&self, t: T) -> Box<dyn Debug> where T::G<'static>: 'static { Box::new(t.up()) } }
+fn main() {}

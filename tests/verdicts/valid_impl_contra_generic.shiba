@@ -1,0 +1,6 @@
+//! rust: ok
+struct Con<T> { f: fn(T) }
+trait M { fn m<'a>(&self, s: &'a str) -> Con<&'static str>; }
+struct K;
+impl M for K { fn m<'a>(&self, _s: &'a str) -> Con<&'a str> { Con { f: |_| {} } } }
+fn main() { let c = K.m("a"); (c.f)("b"); }

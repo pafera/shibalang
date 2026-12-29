@@ -1,0 +1,5 @@
+//! rust: ok
+trait M { fn m<F: Fn(&str) -> usize>(&self, f: F) -> usize; }
+struct K;
+impl M for K { fn m<F: Fn(&'static str) -> usize>(&self, f: F) -> usize { f("ab") } }
+fn main() { println!("{}", K.m(|s| s.len())); }

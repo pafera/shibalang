@@ -1,0 +1,4 @@
+//! rust: ok
+trait Pl<'t> { type O: 't; }
+impl<'t, T> Pl<'t> for &'t T { type O = Vec<T>; }
+fn main() {}

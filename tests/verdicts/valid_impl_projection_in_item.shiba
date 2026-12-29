@@ -1,0 +1,6 @@
+//! rust: ok
+trait Plain { type Out; }
+impl Plain for String { type Out = usize; }
+trait L2 { type R; fn l2(&self) -> Self::R; }
+impl L2 for String { type R = <String as Plain>::Out; fn l2(&self) -> usize { 3 } }
+fn main() { println!("{}", String::new().l2()); }
