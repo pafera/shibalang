@@ -185,3 +185,19 @@ std_path_elsewhere E0405 use std::collections::btree_map::Entry
 # The bound that only the impl's method has is compared with the trait's now, before the
 # body: E0756 (rustc's E0276) on the same line.
 impl_bounds_of_its_own E0805 fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {
+
+# `<T as Trait>::Name<'x>` is E0010 again, in qualified_type_lifetime. The errors that these
+# lines had are kept for `T::Name<'x>`: in the same fixture, or in associated_type_lifetime_args,
+# _borrow and _count.
+associated_type_lifetime_count E0702 one: <T as Two>::P<'a>
+associated_type_signature E0805 fn elided<'b>(&self, y: &'b str) -> <String as Lend>::Ref<'b> {
+associated_type_signature E0805 fn give<'x>(&'x self) -> <String as Lend>::Ref<'x> {
+associated_type_signature E0805 fn inside<'a, 'b>(&self, x: &'a str, y: Vec<<String as Lend>::Ref<'a>>) -> &'a str {
+associated_type_signature E0805 fn param<'a, 'b>(&self, x: &'a str, y: <String as Lend>::Ref<'a>) -> &'a str {
+associated_type_signature E0805 fn result<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> <T as Lend>::Ref<'b> where T: Lend {
+associated_type_signature E0805 fn result<'a, 'b>(&self, x: &'a str, y: &'b str) -> <String as Lend>::Ref<'b> {
+qualified_type_lifetime E0702 fn kind<'a, T>(x: &'a T) -> <T as Lend>::Ref<i32> where T: Lend {
+qualified_type_lifetime E0702 fn many<'a, T>(x: &'a T) -> <T as Lend>::Ref<'a, 'a> where T: Lend {
+qualified_type_lifetime E0706 fn two<'a>(x: &'a String, y: <String as Lend>::Ref<'a>) -> &str {
+qualified_type_lifetime_borrow E0805 get(&s)
+qualified_type_lifetime_borrow E0805 y.lend()
