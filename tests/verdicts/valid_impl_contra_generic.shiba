@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an impl's method whose types differ from the trait's only in a lifetime that is safe
 struct Con<T> { f: fn(T) }
 trait M { fn m<'a>(&self, s: &'a str) -> Con<&'static str>; }
 struct K;

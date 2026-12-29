@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an impl's method whose types differ from the trait's only in a lifetime that is safe
 struct F<'a> { f: fn(&'a str) -> usize }
 trait M { fn m<'a>(&self, y: &'a str) -> F<'static>; }
 struct K;

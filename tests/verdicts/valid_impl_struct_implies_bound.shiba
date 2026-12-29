@@ -1,0 +1,6 @@
+//! rust: ok
+struct K;
+struct H<'c, T> { x: &'c T }
+trait M { fn m<'b, 'c>(&self, r: H<'c, &'b str>) -> &'c str; }
+impl M for K { fn m<'b, 'c>(&self, r: H<'c, &'b str>) -> &'b str { r.x } }
+fn main() { println!("{}", K.m(H { x: &"a" })); }

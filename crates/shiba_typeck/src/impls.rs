@@ -569,11 +569,11 @@ fn check_method(
     for (index, (what, w, h)) in pairs.into_iter().enumerate() {
         let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
         if broken.is_none() && !marked.has_error(tcx) && !h.has_error(tcx) {
-            let have = Named::put(ctxt, &solver, &param_env, h);
+            let put = |ty: Ty| Named::put(ctxt, &solver, &param_env, ty);
             if index < count {
-                regions.param(marked, have);
+                regions.param(marked, h, &put);
             } else {
-                regions.result(method, w, (marked, have), receiver);
+                regions.result((method, wanted), w, (marked, h), receiver, &put);
             }
             if !regions.hold() {
                 broken = Some((what.clone(), h, index < count));

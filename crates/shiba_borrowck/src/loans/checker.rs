@@ -4,16 +4,17 @@ use super::{
     active_blocks, aggregate_fields, behind_elided, box_pointer, codes, erase_regions,
     holds_opaque, lifetime_span, may_borrow, names_region, names_static, needs_static,
     operand_loans, outlived, overlaps, path_loans, referent_loans, repoints, shallow_overlaps,
-    static_dyn, static_only, transfer, AggKind, BitSet, ConstKind, DefId, DefKind, Diagnostic, Fix,
-    FxHashMap, GenericArg, Loan, LoanChecker, Local, Location, Mutability, Operand, Place, Proj,
-    Region, Rvalue, State, Stmt, Substs, Terminator, TraitRef, Ty, TyKind,
+    static_dyn, static_only, tied_inputs, transfer, AggKind, BitSet, ConstKind, DefId, DefKind,
+    Diagnostic, Fix, FxHashMap, GenericArg, Loan, LoanChecker, Local, Location, Mutability,
+    Operand, Place, Proj, Region, Rvalue, State, Stmt, Substs, Terminator, TraitRef, Ty, TyKind,
 };
 
 impl LoanChecker<'_, '_> {
-    /// The lifetime bounds of an impl's method against its trait's. The types of the two
-    /// are compared in `check_method` of typeck.
+    /// A trait method's caller ties the result to the arguments the
+    /// trait's signature names; the impl's may not tie it to another.
     pub(super) fn impl_signature(&mut self) {
         let ctxt = self.ctxt;
+        let tcx = ctxt.tcx();
         let pkg = ctxt.pkg();
         let Some(def) = self.owner else {
             return;
@@ -34,6 +35,9 @@ impl LoanChecker<'_, '_> {
             .iter()
             .find(|&&item| pkg.def(item).name == name)
         else {
+            return;
+        };
+        let (Some(own), Some(trait_sig)) = (ctxt.fn_sig(def), ctxt.fn_sig(method)) else {
             return;
         };
         // An impl method declares no lifetime bound its trait method
@@ -60,7 +64,39 @@ impl LoanChecker<'_, '_> {
                 diag = diag.with_span(sig.output.span, "the trait method declares no such bound");
             }
             self.sink.emit(diag);
+            return;
         }
+        if own.inputs.len() != trait_sig.inputs.len() {
+            return;
+        }
+        // What the impl chooses is compared with the types.
+        if shiba_typeck::chosen_result(ctxt, method) {
+            return;
+        }
+        let allowed = tied_inputs(
+            tcx,
+            &trait_sig.inputs,
+            trait_sig.output,
+            &ctxt.declared_outlives(method),
+        );
+        let Some(&extra) = tied_inputs(tcx, &own.inputs, own.output, &ctxt.declared_outlives(def))
+            .iter()
+            .find(|index| !allowed.contains(index))
+        else {
+            return;
+        };
+        let message = format!(
+            "`impl` method signature doesn't match `trait` method signature: its result may borrow {}, which the trait's does not",
+            self.name(Local(extra as u32 + 1))
+        );
+        let mut diag = Diagnostic::error(codes::E0805, pkg.def(def).span, message);
+        if let Some(sig) = pkg.fn_sig(def) {
+            diag = diag.with_span(sig.output.span, "found this result type");
+        }
+        if let Some(sig) = pkg.fn_sig(method) {
+            diag = diag.with_span(sig.output.span, "expected the trait's lifetimes");
+        }
+        self.sink.emit(diag);
     }
 
     pub(super) fn run(&mut self) {

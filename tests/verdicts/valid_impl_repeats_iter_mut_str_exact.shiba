@@ -1,0 +1,5 @@
+//! rust: ok
+struct K<'k> { v: Vec<&'k str> }
+trait M { fn m(&mut self) -> std::slice::IterMut<'_, &str>; }
+impl M for K<'_> { fn m(&mut self) -> std::slice::IterMut<'_, &str> { todo!() } }
+fn main() { let mut k = K { v: vec!["a"] }; if k.v.is_empty() { k.m(); } }

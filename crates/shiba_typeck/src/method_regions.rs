@@ -8,6 +8,7 @@ use shiba_hir::{DefId, HirType, Res, TypeKind};
 use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::global::GlobalCtxt;
+use crate::impl_outlives::Facts;
 use crate::variances::{variances, Var};
 
 /// A callable's parameters and result, and whether the first is a receiver
@@ -105,6 +106,8 @@ pub(crate) struct Regions<'a, 'pkg> {
     /// Which side's elided object lifetime is chosen to fit, and what one stands for in
     /// a callable's result.
     objects: ([bool; 2], Option<[Region; 2]>),
+    /// A type that is `invariant` is so in all its arguments, whatever `variances` says.
+    coarse: bool,
 }
 
 /// What the lifetimes without a name are in a result.
@@ -162,7 +165,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                 }
             }
         }
-        Regions {
+        let mut regions = Regions {
             ctxt,
             own_from,
             next: 0,
@@ -174,7 +177,20 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             within: None,
             inferred: false,
             objects: ([false, true], None),
+            coarse: false,
+        };
+        // What the impl's header implies holds wherever the impl is used.
+        if let Some(reference) =
+            (ctxt.pkg().def(method).parent).and_then(|id| ctxt.impl_trait_ref(id))
+        {
+            let mut header = vec![reference.self_ty];
+            header.extend(reference.substs.tys());
+            let named = |node: &Node| matches!(node, Node::Impl(_) | Node::Static);
+            let implied = regions.implied(header, true);
+            (regions.given)
+                .extend((implied.into_iter()).filter(|(long, short)| named(long) && named(short)));
         }
+        regions
     }
 
     fn mark(&mut self, chosen: bool) -> Region {
@@ -279,6 +295,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             }
             (TyKind::Adt(id, xs), TyKind::Adt(other, ys)) if id == other => {
                 let known = variances(self.ctxt, id);
+                let both = self.coarse && invariant(self.ctxt, id);
                 let (mut lifetimes, mut types) = (known.0.iter(), known.1.iter());
                 let outside = self.within.take();
                 for (x, y) in xs.0.iter().zip(&ys.0) {
@@ -286,13 +303,13 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                         (GenericArg::Region(x), GenericArg::Region(y)) => {
                             let var = lifetimes.next().copied().unwrap_or(Var::Inv);
                             let flip = flip != (var == Var::Contra);
-                            self.region(*x, *y, flip, var == Var::Inv);
+                            self.region(*x, *y, flip, both || var == Var::Inv);
                         }
                         (GenericArg::Ty(x), GenericArg::Ty(y)) => {
                             let var = types.next().copied().unwrap_or(Var::Inv);
                             let flip = flip != (var == Var::Contra);
                             self.relate(*x, *y, flip);
-                            if var == Var::Inv {
+                            if both || var == Var::Inv {
                                 self.relate(*x, *y, !flip);
                             }
                         }
@@ -399,44 +416,41 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         }
     }
 
-    /// The bounds a well-formed `ty` of the trait's side gives.
-    fn implied(&mut self, ty: Ty, outer: &mut Vec<Node>) {
+    /// The bounds that the well-formed `types` of one side imply.
+    fn implied(&mut self, types: Vec<Ty>, of_trait: bool) -> Vec<(Node, Node)> {
         let tcx = self.ctxt.tcx();
-        let depth = outer.len();
-        match tcx.kind(ty) {
-            TyKind::Ref(region, _, _) => {
-                let node = self.node(region, true);
-                self.given.extend(outer.iter().map(|&short| (node, short)));
-                outer.push(node);
-            }
-            TyKind::Adt(_, substs) => {
-                for arg in &substs.0 {
-                    if let GenericArg::Region(region) = arg {
-                        let node = self.node(*region, true);
-                        self.given.extend(outer.iter().map(|&short| (node, short)));
-                    }
-                }
-            }
-            TyKind::FnPtr(..) | TyKind::Dyn(..) => return,
-            _ => {}
+        let any = TyFlags::REGION | TyFlags::RE_PARAM;
+        if !types.iter().any(|&ty| tcx.flags(ty).intersects(any)) {
+            return Vec::new();
         }
-        for part in ty.walk(tcx) {
-            self.implied(part, outer);
-        }
-        outer.truncate(depth);
+        let mut facts = Facts::default();
+        facts.implied(self.ctxt, types);
+        (facts.regions.into_iter())
+            .map(|(long, short)| (self.node(long, of_trait), self.node(short, of_trait)))
+            .collect()
+    }
+
+    /// A caller has shown what the trait's `want` implies.
+    fn well_formed(&mut self, want: Ty) {
+        let given = self.implied(vec![want], true);
+        self.given.extend(given);
     }
 
     /// The trait's parameter type `want` (marked, with the impl's types put
-    /// in) and the impl's, `have`.
-    pub(crate) fn param(&mut self, want: Ty, have: Ty) {
+    /// in) and the impl's, `have`; `put` puts in what its associated types are.
+    pub(crate) fn param(&mut self, want: Ty, have: Ty, put: &dyn Fn(Ty) -> Ty) {
         let tcx = self.ctxt.tcx();
+        // Before `put`: the `'_` of `Tr<'_>::Out` is not one that a `fn` type binds.
+        let have = put(Bind::fold(&mut self.next, true, None, tcx, have).0);
         // The marks stay as they are; only the header's `'_` gets one here.
         let (want, theirs) = Bind::fold(&mut self.next, false, None, tcx, want);
         let (have, ours) = Bind::fold(&mut self.next, true, None, tcx, have);
         self.met[0].push(theirs);
         self.met[1].push(ours);
-        self.implied(want, &mut Vec::new());
+        self.well_formed(want);
+        self.coarse = true;
         self.relate(want, have, false);
+        self.coarse = false;
     }
 
     /// Whether the impl's header has a lifetime without a name.
@@ -467,15 +481,17 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
     /// writes for `want`.
     pub(crate) fn result(
         &mut self,
-        method: DefId,
+        (method, wanted): (DefId, DefId),
         declared: Ty,
         (want, have): (Ty, Ty),
         receiver: bool,
+        put: &dyn Fn(Ty) -> Ty,
     ) {
         let named = !says_self(self.ctxt, method);
+        // The borrow checker compares what the others borrow.
+        let coarse = chosen_result(self.ctxt, wanted);
         let projects = (self.ctxt.tcx().flags(declared)).intersects(TyFlags::PROJECTION);
         let tcx = self.ctxt.tcx();
-        self.implied(want, &mut Vec::new());
         // What an elided lifetime of the result stands for (SPEC §4.2).
         let sources = |met: &[Vec<Region>]| match met {
             [first, rest @ ..] if receiver && rest.iter().any(|one| !one.is_empty()) => {
@@ -508,6 +524,11 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         elided.retain(|region| {
             matches!(region, Region::Infer(RegionVar(mark)) if mark % 2 == 1 && *mark < OWN_MARKS)
         });
+        // They are all one lifetime.
+        for &region in &elided {
+            let (one, all) = (self.node(region, true), self.node(theirs_elided, true));
+            self.given.extend([(one, all), (all, one)]);
+        }
         elided.push(theirs_elided);
         for source in sources(&theirs) {
             let source = self.node(source, true);
@@ -517,7 +538,10 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             }
         }
         let ours_elided = self.mark(true);
-        let have = Bind::fold(&mut self.next, true, Some(ours_elided), tcx, have).0;
+        let elide = |next: &mut u32, ty| Bind::fold(next, true, Some(ours_elided), tcx, ty).0;
+        let have = put(elide(&mut self.next, have));
+        let have = elide(&mut self.next, have);
+        self.well_formed(want);
         let result = self.node(ours_elided, false);
         for source in sources(&ours) {
             let source = self.node(source, false);
@@ -528,7 +552,9 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             elided: [theirs_elided, ours_elided],
             header,
         });
+        self.coarse = coarse;
         self.relate(want, have, true);
+        self.coarse = false;
         self.result = None;
     }
 
@@ -798,6 +824,36 @@ pub(crate) fn has_self(ty: &HirType) -> bool {
     find.0
 }
 
+/// Whether the trait's `method` gives a result that the impl chooses a part of: `Self`, a
+/// parameter, an associated type or a lifetime of the trait's. Or one with a `'static`
+/// part: `Option<&(dyn Error + 'static)>` borrows what `Option<&dyn Error>` does.
+pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
+    let tcx = ctxt.tcx();
+    let Some(sig) = ctxt.fn_sig(method) else {
+        return false;
+    };
+    let above = ctxt.lifetimes_above(ctxt.pkg().scope_parent(method));
+    let is_traits = |region| match region {
+        Region::Param(index) => index < above,
+        other => other == Region::Static,
+    };
+    let mut stack = vec![sig.output];
+    while let Some(ty) = stack.pop() {
+        let chosen = match tcx.kind(ty) {
+            TyKind::Param(..) | TyKind::Projection { .. } | TyKind::Opaque(..) => true,
+            TyKind::Ref(region, _, _) | TyKind::Dyn(_, _, region) => is_traits(region),
+            TyKind::Adt(_, substs) => (substs.0.iter())
+                .any(|arg| matches!(arg, GenericArg::Region(region) if is_traits(*region))),
+            _ => false,
+        };
+        if chosen {
+            return true;
+        }
+        stack.extend(ty.walk(tcx));
+    }
+    false
+}
+
 impl Folder for Bind<'_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         match tcx.kind(ty) {
@@ -946,6 +1002,7 @@ fn fits(
         within: None,
         inferred: closure,
         objects: ([false, true], None),
+        coarse: false,
     };
     regions.callable(have, want, false);
     regions.hold()

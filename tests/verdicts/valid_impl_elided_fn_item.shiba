@@ -1,0 +1,8 @@
+//! rust: ok
+struct K;
+trait Tl<'t> { type Out; }
+impl<'t> Tl<'t> for u32 { type Out = fn(&'t str) -> usize; }
+trait M { fn m(&self, f: <u32 as Tl<'_>>::Out); }
+impl M for K { fn m(&self, f: <u32 as Tl<'_>>::Out) { let _ = f; } }
+fn len(s: &str) -> usize { s.len() }
+fn main() { K.m(len); }

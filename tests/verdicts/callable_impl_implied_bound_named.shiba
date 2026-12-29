@@ -1,0 +1,11 @@
+//! rust: error
+struct K;
+trait M { fn m<'a, 'b, 'x>(&self, r: &'a &'b str, x: &'x str) -> &'a str; }
+impl M for K { fn m<'a, 'b, 'x>(&self, r: &'a &'x str, x: &'x str) -> &'a str { x } }
+fn go<T: M>(t: &T) {
+    let r = "";
+    let kept;
+    { let s = String::from("a string that is freed"); kept = t.m(&r, &s); }
+    println!("{}", kept);
+}
+fn main() { go(&K); }
