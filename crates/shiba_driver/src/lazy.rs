@@ -1875,9 +1875,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let found = std::sync::Mutex::new(Vec::new());
         let (checked, whole) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        // The shards run side by side.
-        let cores = std::thread::available_parallelism().map_or(8, std::num::NonZero::get);
-        let workers = (cores / SHARDS).clamp(2, 8);
+        // As many as `.config/nextest.toml` counts for it.
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
         std::thread::scope(|scope| {
             for worker in 0..workers {
                 let own = fixtures.iter().skip(worker).step_by(workers);

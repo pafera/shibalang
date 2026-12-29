@@ -112,9 +112,10 @@ def compiler_hash(shibac):
 
 
 def cache_dir():
-    user = os.getuid() if hasattr(os, "getuid") else ""
-    path = Path(tempfile.gettempdir()) / f"shibac-verdicts-{user}"
-    path.mkdir(mode=0o700, exist_ok=True)
+    # Not in the shared temporary folder, where another user could plant verdicts.
+    root = os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA")
+    path = (Path(root) if root else Path.home() / ".cache") / "shibac-verdicts"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
@@ -126,9 +127,10 @@ def cached_check(shibac, key, program, env, cache):
         pass
     verdict = check(shibac, program, env)
     if verdict.startswith(("accepted", "refused")):
-        part = entry.with_suffix(f".{os.getpid()}")
-        part.write_text(verdict)
-        part.replace(entry)
+        fd, part = tempfile.mkstemp(dir=cache)
+        with os.fdopen(fd, "w") as out:
+            out.write(verdict)
+        os.replace(part, entry)
     return verdict, False
 
 
