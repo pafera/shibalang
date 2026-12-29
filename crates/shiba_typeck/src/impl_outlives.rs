@@ -10,6 +10,7 @@ use shiba_span::Span;
 use shiba_types::{fold_ty, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use crate::global::GlobalCtxt;
+use crate::method_regions::has_self;
 
 /// What the impl may assume: `'a: 'b`, and `T: 'a` by parameter index.
 #[derive(Default)]
@@ -280,11 +281,13 @@ struct OfImpl<'c, 'pkg> {
     fresh: Fresh<'c, 'pkg>,
     /// `Self` as it is written and as it is numbered.
     own: (Ty, Ty),
+    /// Whether the source says `Self`: the `&str` of `fn(&str)` is not that of `for &str`.
+    says_self: bool,
 }
 
 impl Folder for OfImpl<'_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        if ty == self.own.0 {
+        if ty == self.own.0 && (self.says_self || !self.fresh.bound) {
             return self.own.1;
         }
         let bound = self.fresh.bound;
@@ -315,19 +318,18 @@ fn numbered(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> TraitRef {
 }
 
 /// `E0744` unless the impl `id`'s `type Name` outlives each lifetime that the trait's,
-/// `wanted`, has as a bound (rustc E0477). `item` is the impl's own, and `values` is its type
-/// as it is written and with what other impls give put in: one that does will do.
+/// `wanted`, has as a bound (rustc E0477). `item` is the impl's own, and `value` its type.
 pub(crate) fn check_item(
     ctxt: &GlobalCtxt<'_>,
     (id, wanted, item): (DefId, DefId, DefId),
     reference: &TraitRef,
-    values: [Ty; 2],
+    value: Ty,
     span: Span,
     sink: &mut ErrorSink,
 ) {
     let tcx = ctxt.tcx();
     let asked = ctxt.item_outlives(wanted);
-    if asked.is_empty() || values.iter().any(|ty| ty.has_error(tcx)) {
+    if asked.is_empty() || value.has_error(tcx) {
         return;
     }
     let written = reference.self_ty;
@@ -339,8 +341,10 @@ pub(crate) fn check_item(
             bound: false,
         },
         own: (written, reference.self_ty),
+        says_self: matches!(ctxt.pkg().item(item), Some(ItemKind::TypeAlias(alias))
+            if alias.ty.as_ref().is_some_and(has_self)),
     };
-    let values = values.map(|ty| of_impl.fold_ty(tcx, ty));
+    let value = of_impl.fold_ty(tcx, value);
     let of_trait = ctxt.generics_of(reference.trait_).lifetimes.len() as u32;
     let above = ctxt.lifetimes_above(Some(id));
     let header = std::iter::once(reference.self_ty).chain(reference.substs.tys());
@@ -361,19 +365,10 @@ pub(crate) fn check_item(
         let Some(short) = short else {
             continue;
         };
-        if index >= of_trait {
-            // `where Self: 'x` and `where T: 'x` have no syntax there. Nobody counts on the
-            // bound of a `type Name<'x>`.
-            facts.add(tcx, reference.self_ty, short);
-            facts.implied(ctxt, vec![values[0]]);
-        }
-        let lacks = values.map(|ty| facts.lacks(tcx, ty, short));
-        let [Some(_), Some(lacks)] = lacks else {
-            continue;
-        };
-        let what = match lacks {
-            Lacks::Type(name) => name,
-            Lacks::Region(region) => show(ctxt, item, region),
+        let what = match facts.lacks(tcx, value, short) {
+            None => continue,
+            Some(Lacks::Type(name)) => name,
+            Some(Lacks::Region(region)) => show(ctxt, item, region),
         };
         let message = format!(
             "`type {}` has to outlive `{}`, as the trait `{}` says, which `{what}` may not",

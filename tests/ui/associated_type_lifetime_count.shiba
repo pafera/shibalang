@@ -7,10 +7,6 @@ struct Path<'a, T> where T: Two {
     one: T::P<'a>
 }
 
-struct Qualified<'a, T> where T: Two {
-    one: <T as Two>::P<'a>
-}
-
 struct Without<'a, T> where T: Two {
     first: &'a str
     one: T::P
@@ -20,5 +16,4 @@ fn all<T>(x: &T, both: T::P) where T: Two {}
 
 fn main() {}
 //~ E0702 7:10
-//~ E0702 11:10
-//~ E0702 16:10
+//~ E0702 12:10

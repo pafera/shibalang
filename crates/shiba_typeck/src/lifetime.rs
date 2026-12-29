@@ -581,12 +581,6 @@ fn unnamed_refs(ty: &HirType, out: &mut Vec<Elided>) {
                 unnamed_refs(item, out);
             }
         }
-        TypeKind::QPath(inner, reference, _, args) => {
-            unnamed_refs(inner, out);
-            for item in reference.args.iter().chain(args) {
-                unnamed_refs(item, out);
-            }
-        }
         // `fn(&A) -> &B` binds its own elided lifetimes, as Rust's
         // higher-ranked `for<'a> fn(&'a A) -> &'a B`.
         TypeKind::FnPtr(..) => {}
@@ -615,17 +609,6 @@ fn lifetime_positions(pkg: &Package, ty: &HirType) -> usize {
             let elided_path = elided_path_lifetimes(pkg, ty);
             let inner: usize = items.iter().map(|item| lifetime_positions(pkg, item)).sum();
             inner + elided_path.saturating_sub(written.count())
-        }
-        TypeKind::QPath(inner, reference, _, args) => {
-            let items = reference.args.iter().chain(args);
-            let written = args
-                .iter()
-                .filter(|item| matches!(item.kind, TypeKind::Lifetime(_)));
-            lifetime_positions(pkg, inner)
-                + items
-                    .map(|item| lifetime_positions(pkg, item))
-                    .sum::<usize>()
-                + elided_path_lifetimes(pkg, ty).saturating_sub(written.count())
         }
         TypeKind::FnPtr(..) => 0,
         _ => 0,
@@ -659,15 +642,6 @@ fn elided_path_spans(pkg: &Package, types: &[HirType]) -> Vec<Span> {
                     walk(pkg, item, out);
                 }
             }
-            TypeKind::QPath(inner, reference, _, args) => {
-                if args.is_empty() && elided_path_lifetimes(pkg, ty) > 0 {
-                    out.push(ty.span);
-                }
-                walk(pkg, inner, out);
-                for item in reference.args.iter().chain(args) {
-                    walk(pkg, item, out);
-                }
-            }
             _ => {}
         }
     }
@@ -681,7 +655,7 @@ fn elided_path_spans(pkg: &Package, types: &[HirType]) -> Vec<Span> {
 /// How many lifetime parameters the path `ty` declares, or 0 when it is not a
 /// path with one: `H` written without `<..>` elides its lifetime.
 fn elided_path_lifetimes(pkg: &Package, ty: &HirType) -> usize {
-    let (TypeKind::Res(Res::Def(id), _) | TypeKind::QPath(_, _, id, _)) = &ty.kind else {
+    let TypeKind::Res(Res::Def(id), _) = &ty.kind else {
         return 0;
     };
     match pkg.item(*id) {

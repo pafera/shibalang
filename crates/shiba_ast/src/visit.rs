@@ -281,13 +281,10 @@ pub trait Visitor<'ast> {
                 }
             }
             TypeKind::Const(value) => self.walk_expr(value),
-            TypeKind::QPath(inner, tr, name, args) => {
+            TypeKind::QPath(inner, tr, name) => {
                 self.walk_type(inner);
                 self.walk_trait_ref(tr);
                 self.walk_ident(name);
-                for arg in args {
-                    self.walk_type(arg);
-                }
             }
             TypeKind::QSelf(inner, tr) => {
                 self.walk_type(inner);
@@ -871,13 +868,10 @@ pub trait MutVisitor<'ast> {
                 }
             }
             TypeKind::Const(value) => self.walk_expr(value),
-            TypeKind::QPath(inner, tr, name, args) => {
+            TypeKind::QPath(inner, tr, name) => {
                 self.walk_type(inner);
                 self.walk_trait_ref(tr);
                 self.walk_ident(name);
-                for arg in args {
-                    self.walk_type(arg);
-                }
             }
             TypeKind::QSelf(inner, tr) => {
                 self.walk_type(inner);

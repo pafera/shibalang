@@ -1003,12 +1003,8 @@ impl<'a> Fmt<'a> {
                 _ => concat([text("{ "), self.expr(value, 0), text(" }")]),
             },
             TypeKind::Qualifier(types) => self.type_args(types),
-            TypeKind::QPath(inner, tr, name, args) => {
-                let mut parts = vec![self.qself(inner, tr), text("::"), name_doc(name.name)];
-                if !args.is_empty() {
-                    parts.push(self.type_args(args));
-                }
-                concat(parts)
+            TypeKind::QPath(inner, tr, name) => {
+                concat([self.qself(inner, tr), text("::"), name_doc(name.name)])
             }
             TypeKind::QSelf(inner, tr) => self.qself(inner, tr),
         }

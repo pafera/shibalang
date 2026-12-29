@@ -32,11 +32,11 @@ trait Plain {
 }
 
 impl Plain for i32 {
-    fn result<'a, 'b>(&self, x: &'a str, y: &'b str) -> <String as Lend>::Ref<'b> {
+    fn result<'a, 'b>(&self, x: &'a str, y: &'b str) -> String::Ref<'b> {
         y
     }
 
-    fn param<'a, 'b>(&self, x: &'a str, y: <String as Lend>::Ref<'a>) -> &'a str {
+    fn param<'a, 'b>(&self, x: &'a str, y: String::Ref<'a>) -> &'a str {
         y
     }
 
@@ -44,11 +44,11 @@ impl Plain for i32 {
         y
     }
 
-    fn inside<'a, 'b>(&self, x: &'a str, y: Vec<<String as Lend>::Ref<'a>>) -> &'a str {
+    fn inside<'a, 'b>(&self, x: &'a str, y: Vec<String::Ref<'a>>) -> &'a str {
         y[0]
     }
 
-    fn elided<'b>(&self, y: &'b str) -> <String as Lend>::Ref<'b> {
+    fn elided<'b>(&self, y: &'b str) -> String::Ref<'b> {
         y
     }
 }
@@ -63,7 +63,7 @@ impl Generic for i32 {
         y
     }
 
-    fn result<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> <T as Lend>::Ref<'b> where T: Lend {
+    fn result<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> T::Ref<'b> where T: Lend {
         y
     }
 }
@@ -74,8 +74,8 @@ trait Chain {
 }
 
 impl Chain for String {
-    type Ref2<'x> = <String as Lend>::Ref<'static>
-    fn give<'x>(&'x self) -> <String as Lend>::Ref<'x> {
+    type Ref2<'x> = String::Ref<'static>
+    fn give<'x>(&'x self) -> String::Ref<'x> {
         self
     }
 }

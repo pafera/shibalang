@@ -55,7 +55,7 @@ impl Lends for Plain {
     type Part<'x> = &'x str
 }
 
-// Rust wants `where Self: 'x` for this, which there is no syntax for.
+// Rust takes this with `where Self: 'x`, which there is no syntax for.
 impl<'t> Lends for Text<'t> {
     type Part<'x> = Vec<&'t str>
 }
@@ -101,6 +101,7 @@ trait Unknown {
     type Out: 'z
 }
 //~ E0701 101:15
+//~ E0744 60:5
 //~ E0744 69:5
 //~ E0744 73:5
 //~ E0744 77:5

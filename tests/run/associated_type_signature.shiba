@@ -14,24 +14,24 @@ impl Lend for String {
 }
 
 trait Pick {
-    fn both<'a, 'b>(&self, x: <String as Lend>::Ref<'a>, y: &'b str) -> &'a str
+    fn both<'a, 'b>(&self, x: String::Ref<'a>, y: &'b str) -> &'a str
     fn second<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> T::Ref<'b> where T: Lend
     fn longer<'a>(&self, x: &'a str) -> &'a str
 }
 
 impl Pick for i32 {
-    fn both<'p, 'q>(&self, x: &'p str, y: <String as Lend>::Ref<'q>) -> <String as Lend>::Ref<'p> {
+    fn both<'p, 'q>(&self, x: &'p str, y: String::Ref<'q>) -> String::Ref<'p> {
         print("{x}{y} ")
         x
     }
     fn second<'p, 'q, T>(
         &self,
-        x: <T as Lend>::Ref<'p>,
+        x: T::Ref<'p>,
         y: T::Ref<'q>,
-    ) -> <T as Lend>::Ref<'q> where T: Lend {
+    ) -> T::Ref<'q> where T: Lend {
         y
     }
-    fn longer<'a>(&self, x: &'a str) -> <String as Lend>::Ref<'static> {
+    fn longer<'a>(&self, x: &'a str) -> String::Ref<'static> {
         "q"
     }
 }
@@ -42,7 +42,7 @@ trait Chain {
 }
 
 impl Chain for String {
-    type Ref2<'x> = <String as Lend>::Ref<'x>
+    type Ref2<'x> = String::Ref<'x>
     fn give<'x>(&'x self) -> &'x str {
         self
     }

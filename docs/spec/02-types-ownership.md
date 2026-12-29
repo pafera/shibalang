@@ -113,7 +113,7 @@ impl Area for Shape {
 - Associated types, generic ones included, and constants are allowed.
   - A bound on one (`type Item: Display`) is checked at each impl (`E0744`), and holds for `T::Item` in a body bounded by `T: Trait`. A bound's bindings hold too (`Iterator<Item = u32>`).
   - A trait's const read through a type (`T::N`, `Self::N`, `A::N`) is the impl's value, or the trait's default when the impl leaves it out. Read through a type parameter or `Self`, it must be a number, `bool`, `char` or `&str` (else `E0710`).
-- Qualified paths name the trait, as in Rust. `<T as Trait>::Name` or `..::Name<'x>` is a type (in a signature, a body or a `where` clause's left side). `<T as Trait>::f(x)` and `<T as Trait>::N` are the trait's item with `Self = T`, `<T as Tr<A>>` gives its arguments, and `<Vec<i32>>::new()` is `Vec::<i32>::new()`.
+- Qualified paths name the trait, as in Rust. `<T as Trait>::Name` is a type (in a signature, a body or a `where` clause's left side). `<T as Trait>::f(x)` and `<T as Trait>::N` are the trait's item with `Self = T`, `<T as Tr<A>>` gives its arguments, and `<Vec<i32>>::new()` is `Vec::<i32>::new()`.
 - A trait method may return `impl Trait`, as in Rust, with or without type parameters or a default body. Each impl's return type must meet its bounds (`E0744`), and a generic caller sees only the bounds. No vtable holds the method: one without a body makes a `dyn` of the trait `E0743`, and one with a default body can be called on sized types only.
 - Coherence: Rust's orphan rule. An `impl` is in the package of the trait or of the type.
 - No trait specialization. No negative impls.

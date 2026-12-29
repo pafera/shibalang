@@ -358,7 +358,7 @@ impl<'hir> Visitor<'hir> for Refs {
     fn walk_type(&mut self, ty: &'hir HirType) {
         match &ty.kind {
             hir::TypeKind::Res(res, _) => self.res(*res),
-            hir::TypeKind::QPath(_, _, id, _) => self.0.push(*id),
+            hir::TypeKind::QPath(_, _, id) => self.0.push(*id),
             _ => {}
         }
         walk::ty(self, ty);
@@ -1339,7 +1339,7 @@ pub(crate) fn param_impls(decl: &ast::FnDecl) -> Vec<&ast::Type> {
                     walk(arg, out);
                 }
             }
-            ast::TypeKind::QPath(inner, ..) | ast::TypeKind::QSelf(inner, _) => walk(inner, out),
+            ast::TypeKind::QPath(inner, _, _) | ast::TypeKind::QSelf(inner, _) => walk(inner, out),
             ast::TypeKind::Never | ast::TypeKind::Infer | ast::TypeKind::Const(_) => {}
         }
     }

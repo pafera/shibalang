@@ -114,18 +114,6 @@ impl Resolver<'_> {
         })
     }
 
-    /// A type argument, or a lifetime, which keeps its name.
-    fn type_arg(&mut self, ctx: &Ctx, arg: &ast::Type) -> HirType {
-        match lifetime_arg(arg) {
-            Some(name) => HirType {
-                id: arg.id,
-                span: arg.span,
-                kind: hir::TypeKind::Lifetime(name),
-            },
-            None => self.ty(ctx, arg),
-        }
-    }
-
     pub(super) fn ty(&mut self, ctx: &Ctx, ty: &ast::Type) -> HirType {
         let kind = match &ty.kind {
             ast::TypeKind::Path(path, args) if args.is_empty() && self.names_const(ctx, path) => {
@@ -144,8 +132,17 @@ impl Resolver<'_> {
                 };
                 // A lifetime argument keeps its name: lowering makes it the
                 // region it names, which borrowck reads.
-                let mut args: Vec<HirType> =
-                    args.iter().map(|arg| self.type_arg(ctx, arg)).collect();
+                let mut args: Vec<HirType> = args
+                    .iter()
+                    .map(|arg| match lifetime_arg(arg) {
+                        Some(name) => hir::HirType {
+                            id: arg.id,
+                            span: arg.span,
+                            kind: hir::TypeKind::Lifetime(name),
+                        },
+                        None => self.ty(ctx, arg),
+                    })
+                    .collect();
                 if let Some((_, error)) = io_error {
                     args.push(hir::HirType {
                         id: ty.id,
@@ -242,7 +239,7 @@ impl Resolver<'_> {
             }
             // Only `Lowering::expr` meets one where it belongs.
             ast::TypeKind::Qualifier(_) | ast::TypeKind::QSelf(..) => hir::TypeKind::Infer,
-            ast::TypeKind::QPath(inner, reference, name, args) => {
+            ast::TypeKind::QPath(inner, reference, name) => {
                 let inner = self.ty(ctx, inner);
                 let Some(reference) = self.trait_ref(ctx, reference) else {
                     return HirType {
@@ -274,8 +271,7 @@ impl Resolver<'_> {
                         kind: hir::TypeKind::Res(Res::Err, Vec::new()),
                     };
                 };
-                let args = args.iter().map(|arg| self.type_arg(ctx, arg)).collect();
-                hir::TypeKind::QPath(Box::new(inner), Box::new(reference), assoc, args)
+                hir::TypeKind::QPath(Box::new(inner), Box::new(reference), assoc)
             }
         };
         HirType {
@@ -402,7 +398,14 @@ impl Resolver<'_> {
         let args = reference
             .args
             .iter()
-            .map(|arg| self.type_arg(ctx, arg))
+            .map(|arg| match lifetime_arg(arg) {
+                Some(name) => hir::HirType {
+                    id: arg.id,
+                    span: arg.span,
+                    kind: hir::TypeKind::Lifetime(name),
+                },
+                None => self.ty(ctx, arg),
+            })
             .collect();
         let mut bindings = Vec::new();
         for binding in &reference.bindings {

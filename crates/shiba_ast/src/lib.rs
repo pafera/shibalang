@@ -593,8 +593,8 @@ pub enum TypeKind {
     /// First in a value path's arguments only: those written after the type
     /// the path goes through (`Buf::<16>::new`).
     Qualifier(Vec<Type>),
-    /// `<T as Trait>::Name`, with the lifetimes of the associated type (`::Name<'a>`).
-    QPath(P<Type>, P<TraitRef>, Ident, Vec<Type>),
+    /// `<T as Trait>::Name`.
+    QPath(P<Type>, P<TraitRef>, Ident),
     /// First in a value path's arguments only: `<T as Trait>::f`, whose path
     /// is the trait's with `f` appended.
     QSelf(P<Type>, P<TraitRef>),
