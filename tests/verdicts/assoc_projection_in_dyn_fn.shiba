@@ -1,0 +1,18 @@
+//! rust: E0309
+use std::fmt::Display;
+use std::marker::PhantomData;
+struct Z<'a, I>(PhantomData<&'a i32>, PhantomData<I>);
+trait Tr { type O; type A; type B; fn m(&self, o: Option<Self::O>, t: Self::A) -> Self::B; }
+impl<'a, I: Iterator<Item = T>, T: Display> Tr for Z<'a, I> {
+    type O = Box<dyn Fn(&'a I::Item)>;
+    type A = T;
+    type B = Box<dyn Display + 'a>;
+    fn m(&self, o: Option<Box<dyn Fn(&'a I::Item)>>, t: T) -> Box<dyn Display + 'a> { Box::new(t) }
+}
+fn go<X: Tr>(x: &X, t: X::A) -> X::B { x.m(None, t) }
+fn dies() -> Box<dyn Display> {
+    let s = "owned text".to_string();
+    let z: Z<'static, std::vec::IntoIter<&str>> = Z(PhantomData, PhantomData);
+    go(&z, s.as_str())
+}
+fn main() { println!("{}", dies()); }

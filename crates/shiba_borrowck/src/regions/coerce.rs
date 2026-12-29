@@ -164,6 +164,8 @@ impl Build<'_, '_> {
                         self.outlives(long, short);
                     }
                 }
+                // Its impl takes what `have` asks as given.
+                self.well_formed(have, false);
                 self.satisfies(have, &refs, &bindings, false);
                 // `dyn Sub<Out = &'a str>` binds an associated type of a supertrait.
                 for &(assoc, value) in &bindings {

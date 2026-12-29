@@ -1,0 +1,7 @@
+//! rust: ok
+trait Mk { type F; }
+struct W<T>(T);
+struct G<T>(Option<T>) where W<T>: Mk, <W<T> as Mk>::F: Fn(G<W<T>>);
+impl<T> Mk for W<T> { type F = fn(G<W<T>>); }
+fn f(g: Option<G<i32>>) {}
+fn main() { f(None) }

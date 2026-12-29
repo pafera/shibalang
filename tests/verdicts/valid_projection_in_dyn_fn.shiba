@@ -1,0 +1,6 @@
+//! rust: ok
+trait Has { type Item; }
+trait Tr { type O; }
+struct Z<'a, I>(&'a i32, I);
+impl<'a, I: Has<Item = u8>> Tr for Z<'a, I> { type O = Box<dyn Fn(&'a I::Item)>; }
+fn main() {}

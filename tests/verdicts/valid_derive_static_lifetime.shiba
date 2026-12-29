@@ -1,0 +1,4 @@
+//! rust: ok
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Words<'a> where 'a: 'static { s: &'a str }
+fn main() { println!("{:?}", Words { s: "x" }); }

@@ -53,17 +53,9 @@ pub(crate) fn solve(
             for (to, span) in graph.reach(from, &|_| false) {
                 let asked = universal(to) || build.placeholders.contains(&to);
                 if asked && to != from && !build.known.contains(&(from, to)) {
-                    let text = build.declared_need(from, to, span).unwrap_or_else(|| {
-                        format!(
-                            "lifetime may not live long enough: {} must outlive {}",
-                            build.describe(from),
-                            if universal(to) {
-                                build.describe(to)
-                            } else {
-                                "any lifetime a call may pick".to_string()
-                            }
-                        )
-                    });
+                    let text = build
+                        .declared_need(from, to, span)
+                        .unwrap_or_else(|| build.too_short(from, to, span));
                     errors.push((span, text));
                     break;
                 }
@@ -821,13 +813,9 @@ pub(super) fn faults_of<'pkg>(
         (faults, missed)
     };
     for from in 1..build.universals {
-        for (to, _) in graph.reach(from, &|_| false) {
+        for (to, span) in graph.reach(from, &|_| false) {
             if to != from && to < build.universals && !build.known.contains(&(from, to)) {
-                return fault(format!(
-                    "lifetime may not live long enough: {} must outlive {}",
-                    build.describe(from),
-                    build.describe(to)
-                ));
+                return fault(build.too_short(from, to, span));
             }
         }
     }

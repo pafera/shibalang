@@ -1,0 +1,8 @@
+//! rust: E0597
+use std::fmt::Display;
+use std::marker::PhantomData;
+struct Y<T>(PhantomData<T>);
+trait Mk<T> { fn go(&self, t: T) -> Box<dyn Display>; }
+impl<T: Display> Mk<T> for Y<&'static T> { fn go(&self, t: T) -> Box<dyn Display> { Box::new(t) } }
+fn dies() -> Box<dyn Display> { let s = "owned text".to_string(); let y = Y(PhantomData); y.go(s.as_str()) }
+fn main() { println!("{}", dies()); }

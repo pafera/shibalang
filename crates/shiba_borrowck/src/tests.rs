@@ -1020,6 +1020,11 @@ fn a_bound_of_a_type_that_is_missing_is_named() {
         "`Gd` needs `T: 'a`: add `where T: 'a` to this function"
     );
     assert_eq!(
+        says("<T>", "&Gd<'_, T>"),
+        "`Gd` needs `T` to outlive a lifetime that has no name here: name it, as `'a`, and add \
+         `where T: 'a` to this function"
+    );
+    assert_eq!(
         says("", "Gd<'_, &str>"),
         "`Gd` needs one lifetime here to outlive another: give both a name, and add \
          `where 'long: 'short` with those names"

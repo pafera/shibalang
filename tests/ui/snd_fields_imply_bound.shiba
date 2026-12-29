@@ -1,0 +1,32 @@
+// The fields of `W<'x, T>` ask for `T: 'x`, so the associated type of an impl that names one,
+// or a type of std that holds a `&'x T`, does too: the methods take it as given.
+use std::marker::PhantomData
+use std::slice
+struct W<'a, T> { r: Option<&'a T> }
+struct Z<T, const N: usize>(PhantomData<T>)
+trait Tr { type O
+    type A
+    fn m(&self, o: Option<Self::O>, t: Self::A) }
+impl<T> Tr for Z<T, 0> { type O = W<'static, T> //~ E0805 10:26
+    type A = T
+    fn m(&self, o: Option<W<'static, T>>, t: T) {} }
+impl<T> Tr for Z<T, 1> { type O = slice::Iter<'static, T> //~ E0805 13:26
+    type A = T
+    fn m(&self, o: Option<slice::Iter<'static, T>>, t: T) {} }
+impl<T> Tr for Z<T, 2> { type O = fn(W<'static, T>) //~ E0805 16:26
+    type A = T
+    fn m(&self, o: Option<fn(W<'static, T>)>, t: T) {} }
+impl<T> Tr for Z<T, 3> { type O = Box<dyn Fn(W<'static, T>)> //~ E0805 19:26
+    type A = T
+    fn m(&self, o: Option<Box<dyn Fn(W<'static, T>)>>, t: T) {} }
+struct L<'a, T>(PhantomData<&'a i32>, PhantomData<T>)
+impl<'a, T> Tr for L<'a, T> { type O = Box<dyn Iterator<Item = slice::Iter<'a, T>> + 'a> //~ E0805 23:31
+    type A = T
+    fn m(&self, o: Option<Box<dyn Iterator<Item = slice::Iter<'a, T>> + 'a>>, t: T) {} }
+impl<T> Tr for Z<T, 4> { type O = Box<dyn Fn() -> Box<dyn Fn(Vec<W<'static, T>>)>> //~ E0805 26:26
+    type A = T
+    fn m(&self, o: Option<Box<dyn Fn() -> Box<dyn Fn(Vec<W<'static, T>>)>>>, t: T) {} }
+impl<T> Tr for Z<T, 5> where T: 'static { type O = W<'static, T>
+    type A = T
+    fn m(&self, o: Option<W<'static, T>>, t: T) {} }
+fn main() {}
