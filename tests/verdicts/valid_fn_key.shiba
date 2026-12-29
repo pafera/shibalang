@@ -1,0 +1,12 @@
+//! rust: ok
+struct Row<'r> { name: &'r str }
+type Get<T> = fn(&T) -> &str;
+fn by<'r>(rows: &mut Vec<Row<'r>>, key: Get<Row<'r>>) { rows.sort_by(|a, b| key(a).cmp(key(b))); }
+fn best<'v, 'r>(rows: &'v [Row<'r>], key: Get<Row<'r>>) -> &'v str { key(&rows[0]) }
+fn name<'a>(r: &'a Row<'_>) -> &'a str { r.name }
+fn main() {
+    let own = "b a".to_string();
+    let mut rows: Vec<Row<'_>> = own.split(' ').map(|name| Row { name }).collect();
+    by(&mut rows, name);
+    println!("{}", best(&rows, name));
+}

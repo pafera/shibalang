@@ -1,0 +1,16 @@
+//! rust: ok
+struct Req<'r> { path: &'r str }
+struct Route<T, U> { path: &'static str, run: fn(&T, U) -> Option<&str> }
+fn show<'a, 'r>(q: &'a Req<'r>, _: &'r str) -> Option<&'a str> { Some(q.path) }
+fn none<'a, 'r>(_: &'a Req<'r>, _: &'r str) -> Option<&'a str> { None }
+fn serve<'r>(routes: &[Route<Req<'r>, &'r str>], q: &Req<'r>, body: &'r str) -> usize {
+    for route in routes {
+        let run = route.run;
+        if route.path == q.path { return run(q, body).map_or(0, |s| s.len()); }
+    }
+    0
+}
+fn main() {
+    let routes = vec![Route { path: "/b", run: none }, Route { path: "/a", run: show }];
+    println!("{}", serve(&routes, &Req { path: "/a" }, "x"));
+}

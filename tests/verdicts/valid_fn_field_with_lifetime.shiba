@@ -1,0 +1,23 @@
+//! rust: ok
+use std::collections::HashMap;
+struct Row<'r> { name: &'r str }
+type Get<T> = fn(&T) -> &str;
+struct Col<T> { get: fn(&T) -> &str }
+struct Cols<T> { first: Option<fn(&T) -> &str>, all: Vec<fn(&T) -> &str> }
+fn name<'a>(r: &'a Row<'_>) -> &'a str { r.name }
+fn field<'r>(c: &Col<Row<'r>>, r: &Row<'r>) -> usize { (c.get)(r).len() }
+fn argument<'r>(f: Get<Row<'r>>, r: &Row<'r>) -> usize { f(r).len() }
+fn option<'r>(f: Option<Get<Row<'r>>>, r: &Row<'r>) -> usize { match f { Some(f) => f(r).len(), None => 0 } }
+fn list<'r>(all: &[Get<Row<'r>>], r: &Row<'r>) -> usize {
+    let mut n = 0;
+    for f in all { n += f(r).len(); }
+    n
+}
+fn table<'r>(all: &HashMap<String, Get<Row<'r>>>, r: &Row<'r>) -> usize { match all.get("a") { Some(f) => f(r).len(), None => 0 } }
+fn nested<'r>(c: &Cols<Row<'r>>, r: &Row<'r>) -> usize { option(c.first, r) + (c.all[0])(r).len() }
+fn result<'r>(c: &Col<Row<'r>>) -> Get<Row<'r>> { c.get }
+fn main() {
+    let own = "own".to_string();
+    let r = Row { name: own.as_str() };
+    println!("{}", field(&Col { get: name }, &r) + argument(name, &r));
+}

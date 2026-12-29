@@ -101,6 +101,9 @@ pub(super) struct Build<'a, 'pkg> {
     /// Where each placeholder was instantiated.
     origins: FxHashMap<u32, Span>,
     known: FxHashSet<(u32, u32)>,
+    /// `(long, short, other, any)`: what a call asks, `long: short`, holds as well when
+    /// `long: other`, `other: any` and `any: short` do. See `Build::swap`.
+    swaps: Vec<(u32, u32, u32, u32)>,
     edges: Vec<(u32, u32)>,
     spans: Vec<Span>,
     span: Span,

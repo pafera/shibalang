@@ -1,0 +1,7 @@
+//! rust: E0106
+use std::sync::{Arc, Mutex};
+fn keep(f: fn() -> Arc<Mutex<&str>>) {
+    let s = "owned text".to_string();
+    *f().lock().unwrap() = s.as_str();
+}
+fn main() { let _ = keep; }

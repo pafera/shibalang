@@ -1,0 +1,6 @@
+//! rust: error
+//! known: accepted: the callable for any lifetime is a subtype, with 'static for its own
+struct N;
+struct Cx<T> { f: fn(T) }
+fn turn<'a>(c: Cx<Box<dyn Fn(&'static N) -> &'a N>>) -> Cx<Box<dyn Fn(&N) -> &N>> { c }
+fn main() {}

@@ -1,0 +1,38 @@
+//! stdout:
+//! 3 3 3
+//! b
+//! 3
+//! exit: 0
+// A `fn(&T) -> &U` whose `T` has a lifetime is read from a field and becomes another callable.
+struct Row<'r> { name: &'r str }
+struct Col<T> { get: fn(&T) -> &str }
+struct Lens<T, U> { get: fn(&T) -> &U, at: fn(&mut T) -> &mut U }
+
+fn name<'a>(r: &'a Row<'_>) -> &'a str { r.name }
+fn get<'a, 'r>(r: &'a Row<'r>) -> &'a &'r str { &r.name }
+fn at<'a, 'r>(r: &'a mut Row<'r>) -> &'a mut &'r str { &mut r.name }
+
+fn field<'r>(c: &Col<Row<'r>>, r: &Row<'r>) -> usize { (c.get)(r).len() }
+fn list<'r>(all: &[fn(&Row<'r>) -> &str], r: &Row<'r>) -> usize { all[0](r).len() }
+fn passed<'r>(c: &Col<Row<'r>>, r: &Row<'r>) -> usize { len(c.get, r) }
+fn len<T>(f: impl Fn(&T) -> &str, r: &T) -> usize { f(r).len() }
+fn change<'r>(l: &Lens<Row<'r>, &'r str>, r: &mut Row<'r>, s: &'r str) -> &'r str {
+    *(l.at)(r) = s
+    let f = l.get
+    *f(r)
+}
+fn need<'a, T>(f: Option<fn(Option<&'a T>, T) -> usize>, t: T) -> usize {
+    f.map_or(0, fn(f) { f(None, t) })
+}
+fn size(_: Option<&&str>, s: &str) -> usize { s.len() }
+
+fn main() {
+    let own = "own".to_string()
+    let r = Row { name: own.as_str() }
+    let c = Col { get: name }
+    println("{} {} {}", field(&c, &r), list(&[name], &r), passed(&c, &r))
+    let mut r: Row<'static> = Row { name: "a" }
+    let l: Lens<Row<'static>, &'static str> = Lens { get, at }
+    println("{}", change(&l, &mut r, "b"))
+    println("{}", need(Some(size), own.as_str()))
+}

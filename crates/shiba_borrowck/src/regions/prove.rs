@@ -714,7 +714,7 @@ impl Build<'_, '_> {
             }
             let out = substs.subst(tcx, out);
             let out = self.normalize(out);
-            self.call(self_ty, &wants, out, true);
+            self.call_with(self_ty, &wants, out, true, false);
             return;
         }
         let self_ty = self.put(bound.self_ty, substs);

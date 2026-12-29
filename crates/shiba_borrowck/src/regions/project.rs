@@ -344,7 +344,13 @@ impl Build<'_, '_> {
     }
 
     /// Call `callee` on values of `args`; the result is used as `out`.
-    pub(super) fn call(&mut self, callee: Ty, args: &[Ty], out: Ty, exact: bool) {
+    pub(super) fn call(&mut self, callee: Ty, args: &[Ty], out: Ty) {
+        self.call_with(callee, args, out, false, true);
+    }
+
+    /// `call`, with a result that is `out` when `exact`. Not `now`: `callee` becomes another
+    /// callable, which is called with `args` later.
+    pub(super) fn call_with(&mut self, callee: Ty, args: &[Ty], out: Ty, exact: bool, now: bool) {
         crate::tally(1);
         let tcx = self.tcx();
         let (inputs, output) = match tcx.kind(callee) {
@@ -375,12 +381,12 @@ impl Build<'_, '_> {
                 };
                 self.instantiate(&found.0, found.1, false, false, &[])
             }
-            TyKind::Ref(_, _, inner) => return self.call(inner, args, out, exact),
+            TyKind::Ref(_, _, inner) => return self.call_with(inner, args, out, exact, now),
             TyKind::Adt(id, substs)
                 if matches!(tcx.def_name(id).as_str(), "Box" | "Arc" | "Rc") =>
             {
                 match substs.ty(0) {
-                    Some(inner) => self.call(inner, args, out, exact),
+                    Some(inner) => self.call_with(inner, args, out, exact, now),
                     None => self.gap(),
                 }
                 return;
@@ -432,12 +438,16 @@ impl Build<'_, '_> {
         for (&have, want) in args.iter().zip(inputs) {
             let want = self.normalize(want);
             if asks {
+                let asked = self.edges.len();
                 self.well_formed(want, false);
+                self.note_swaps(asked, have, want);
             }
             self.sub(have, want);
         }
         let output = self.normalize(output);
-        if asks {
+        // Only the body of a function takes the bounds of its result as given, and `item` asks
+        // them where a callable is made of it.
+        if asks && now {
             self.well_formed(output, false);
         }
         if exact {

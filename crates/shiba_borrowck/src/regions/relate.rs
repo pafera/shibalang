@@ -334,7 +334,7 @@ impl Build<'_, '_> {
             return;
         }
         let (wants, want) = self.instantiate(inputs, output, false, true, &[]);
-        self.call(callee, &wants, want, false);
+        self.call_with(callee, &wants, want, false, false);
     }
 
     /// A signature with its elided regions fresh variables (or, `any`,

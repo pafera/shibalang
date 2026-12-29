@@ -1,0 +1,7 @@
+//! rust: ok
+//! known: refused: rustc misses it, and the program can read freed memory
+use std::fmt::Display;
+type Make<T, U> = fn(Option<&T>, U) -> Box<dyn Display + '_>;
+fn put<'x, 'a>(_: Option<&'x &'a str>, s: &'a str) -> Box<dyn Display + 'x> { Box::new(s) }
+fn turn<'a, 'b: 'a>(f: Make<&'a str, &'a str>) -> Make<&'b str, &'a str> { f }
+fn main() { let d = { let s = "owned text".to_string(); let g: Make<&'static str, &str> = turn(put); g(None, s.as_str()) }; println!("{}", d); }
