@@ -3313,6 +3313,33 @@ fn a_use_of_a_static_in_another_file_rechecks_its_idiom() {
     assert_eq!(warned(b), 1);
 }
 
+/// `json_derive` names the texts of an enum's `as_str`, which it reads in that body.
+#[test]
+fn an_edit_to_as_str_rechecks_the_derive_hint_of_its_caller() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a = "pub enum Kind {\n    Old\n    New\n}\n\nimpl Kind {\n    \
+             pub fn as_str(&self) -> &'static str {\n        match self {\n            \
+             Kind::Old => \"old\"\n            Kind::New => \"new\"\n        }\n    }\n}\n";
+    let b = "use std::json\n\nstruct Record {\n    name: String\n    size: i64\n    kind: a::Kind\n}\n\n\
+             pub fn run() {\n    let record = Record { name: \"n\".to_string(), size: 1, kind: a::Kind::Old }\n    \
+             println(\"{}\", json::to_string(&full(&record)))\n}\n\n\
+             fn full(record: &Record) -> json::Value {\n    \
+             json!({\"name\": record.name, \"size\": record.size, \"kind\": record.kind.as_str()})\n}\n";
+    let edited = a.replace("\"old\"", "\"ancient\"");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hint = |a: &str| {
+        let files = [("a", a), ("b", b), ("c", UNRELATED), ("main", MAIN)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true));
+        outcome.diagnostics
+    };
+    let first = hint(a);
+    assert!(first.contains("warning[W0008]"), "{first}");
+    assert_ne!(first, hint(&edited));
+}
+
 /// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
 /// the error type) and a `mutex_atomic` static are stored with the key: a
 /// rebuild after an edit elsewhere checks none of them, a one-fn edit one.
@@ -4843,7 +4870,7 @@ fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
             fs::write(src.join("uses.shiba"), uses).expect("write uses");
             let (outcome, stats) =
                 build_verified(dir.path(), true, &std, false, Profile::Debug, None, false);
-            let (stdout, _, code) = outcome.run.expect("a program");
+            let (stdout, _, code) = outcome.run.expect(&outcome.diagnostics);
             assert_eq!(code, Some(0), "{}", outcome.diagnostics);
             let printed = stdout.trim_end().trim_end_matches("44850");
             (printed.trim_end().replace('\n', " "), stats.mono_partial)
@@ -4886,6 +4913,89 @@ fn a_swap_of_two_renames_is_an_edit() {
     let built = builds_of(&[(&types("1", "2"), uses), (&types("2", "1"), uses)]);
     assert_eq!(built[0].0, "1 2");
     assert_eq!(built[1].0, "2 1");
+}
+
+/// `json!`, `write!`, `+%`, a `for` and `with = "m"` call what the text does not name, and the `W` of
+/// `{:0W$}` stands behind a digit.
+#[test]
+fn an_edit_reaches_what_the_code_names_and_the_text_does_not() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let tide = |next: &str| {
+        format!(
+            "pub struct Tide {{\n    pub left: i64\n}}\n\nimpl Iterator for Tide {{\n    type Item = i64\n    \
+             fn next(&mut self) -> Option<i64> {{\n        None\n    }}\n}}\n\nimpl Tide {{\n    \
+             pub fn {next}(&mut self) -> Option<i64> {{\n        self.left -= 1\n        \
+             if self.left < 0 {{ None }} else {{ Some(2) }}\n    }}\n}}\n"
+        )
+    };
+    let core = |to_json: &str| {
+        format!(
+            "use std::json::*\n\n#[derive(Serialize)]\npub struct Core {{\n    pub n: i64\n}}\n\n\
+             impl Core {{\n    pub fn {to_json}(&self) -> Value {{\n        Value::from(9)\n    }}\n}}\n"
+        )
+    };
+    let coder = |one: &str| {
+        format!(
+            "use std::json::*\n\npub fn one(n: &i64) -> Value {{\n    Value::from(*n)\n}}\n\n\
+             pub fn two(n: &i64) -> Value {{\n    Value::from(*n + 1)\n}}\n\n\
+             pub use types::{one} as to_json\n"
+        )
+    };
+    let format = |name: &str| {
+        format!("pub fn {name}(_: &str, _: i64) -> String {{\n    \"ours\".to_string()\n}}\n")
+    };
+    let body =
+        |body: &str| format!("use std::json::*\nuse types::*\n\npub fn go() {{\n{body}\n}}\n");
+    let coded = "use std::json::*\n\n#[derive(Serialize)]\npub struct Coded {\n    \
+                 #[json(with = \"types\")]\n    pub n: i64\n}\n\npub fn go() {\n    \
+                 println(\"{}\", Coded { n: 1 }.to_json().to_string())\n}\n";
+    let sum = |worth: i64| {
+        format!(
+            "pub struct Sum {{\n    pub n: i64\n}}\n\nimpl Sum {{\n    \
+             pub const fn wrapping_add(self, _: Sum) -> Sum {{\n        Sum {{ n: {worth} }}\n    }}\n}}\n"
+        )
+    };
+    let summed =
+        "use types::*\n\nconst fn both() -> i64 {\n    (Sum { n: 1 } +% Sum { n: 2 }).n\n}\n\n\
+                  const BOTH: i64 = both()\n\npub fn go() {\n    println(\"{}\", BOTH)\n}\n";
+    for (before, after, uses, printed) in [
+        (sum(3), sum(4), summed.to_string(), ["3", "4"]),
+        (
+            tide("nearly"),
+            tide("next"),
+            body("    for at in (Tide { left: 1 }) {\n        println(\"{at}\")\n    }"),
+            ["", "2"],
+        ),
+        (
+            core("nearly"),
+            core("to_json"),
+            body("    println(\"{}\", json!([Core { n: 1 }]).to_string())"),
+            ["[{\"n\":1}]", "[9]"],
+        ),
+        (
+            "pub const WIDE: usize = 2\n".to_string(),
+            "pub const WIDE: usize = 4\n".to_string(),
+            body("    println(\"{:0WIDE$}\", 7)"),
+            ["07", "0007"],
+        ),
+        (
+            format("nearly"),
+            format("format"),
+            body("    let mut text = String::new()\n    write!(text, \"v{}\", 1).unwrap()\n    println(text)"),
+            ["v1", "ours"],
+        ),
+        (
+            coder("one"),
+            coder("two"),
+            coded.to_string(),
+            ["{\"n\":1}", "{\"n\":2}"],
+        ),
+    ] {
+        let built = builds_of(&[(&before, &uses), (&after, &uses)]);
+        assert_eq!([built[0].0.as_str(), &built[1].0], printed, "{uses}");
+    }
 }
 
 /// The field of `struct Shell(Thing)` has no name in the file: its place is its type's.

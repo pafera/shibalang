@@ -494,6 +494,16 @@ SWAPS = [
     """    println("{:?}", Case { core: Core { n: 1 } }.clone())""",
     """    println("{}", std::json::to_string(&Case { core: Core { n: 1 } }))""",
     """    println("{}", again(&Core { n: 1 }))""",
+    # What the compiler calls and the text does not name.
+    ("""use std::json::*
+""", """    println("{}", json!({"core": Core { n: 1 }}).to_string())"""),
+    """    println("[{:0SPAN$}]", 7)""",
+    """    for at in (Tide { left: 2 }) {
+        println("{at}")
+    }""",
+    """    let mut text = String::new()
+    write!(text, "{} {}", Formed { n: 1 }.n, 2).unwrap()
+    println("{text}")""",
 ]
 
 
@@ -730,6 +740,38 @@ impl std::json::Serialize for Core {{
     fn to_json(&self) -> std::json::Value {{
         std::json::Value::from(self.n)
     }}
+}}
+
+""",
+        r"0SPAN": f"""pub const SPAN: usize = {one}
+
+""",
+        r"Tide": f"""pub struct Tide {{
+    pub left: i64
+}}
+
+impl Iterator for Tide {{
+    type Item = i64
+    fn next(&mut self) -> Option<i64> {{
+        self.left -= 1
+        if self.left < 0 {{ None }} else {{ Some(1) }}
+    }}
+}}
+
+impl Tide {{
+    pub fn next{own}(&mut self) -> Option<i64> {{
+        self.left -= 1
+        if self.left < 0 {{ None }} else {{ Some(2) }}
+    }}
+}}
+
+""",
+        r"Formed": f"""pub struct Formed {{
+    pub n: i64
+}}
+
+pub fn format{own}(_: &str, _: i64, _: i64) -> String {{
+    "ours".to_string()
 }}
 
 """,
