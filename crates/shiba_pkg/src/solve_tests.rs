@@ -15,10 +15,10 @@ use crate::semver::{Version, VersionReq};
 const MOST: usize = 10_000;
 
 /// Numbers that only depend on the seed.
-struct Dice(u64);
+pub(crate) struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub fn roll(&mut self, sides: usize) -> usize {
         // splitmix64
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
@@ -27,7 +27,7 @@ impl Dice {
         usize::try_from((mixed ^ (mixed >> 31)) % sides as u64).expect("small")
     }
 
-    fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
+    pub fn one<'a>(&mut self, of: &[&'a str]) -> &'a str {
         of[self.roll(of.len())]
     }
 }
@@ -211,7 +211,7 @@ impl Packages for Memory<'_> {
         Ok(Target::Registry(key, version.clone()))
     }
 
-    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>> {
+    fn versions(&mut self, key: &Key, _: &VersionReq) -> Result<Rc<[Version]>, Rc<Broken>> {
         let versions = self.graph.registry.get(&key.1);
         let versions = versions.into_iter().flat_map(|versions| versions.keys());
         Ok(versions.rev().cloned().collect())

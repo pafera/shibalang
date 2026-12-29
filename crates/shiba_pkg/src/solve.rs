@@ -56,8 +56,9 @@ pub(crate) struct Broken {
 pub(crate) trait Packages {
     fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<Broken>>;
     fn target(&mut self, from: &Place, dependency: &Dependency) -> Result<Target, Rc<Broken>>;
-    /// The versions that may be used and those that `shiba.lock` pins, highest first.
-    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>>;
+    /// The versions that may be used and those that `shiba.lock` pins, highest first,
+    /// for `req`, which may be fulfilled by none.
+    fn versions(&mut self, key: &Key, req: &VersionReq) -> Result<Rc<[Version]>, Rc<Broken>>;
     /// The versions `shiba.lock` pins, highest first.
     fn pins(&self, key: &Key) -> Vec<Version>;
 }
@@ -216,6 +217,8 @@ fn cycle(edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
 
 /// How a walk chooses a version.
 enum Rule<'a> {
+    /// None: only what is on this machine or in a repository is followed.
+    Local,
     /// The highest that `shiba.lock` pins.
     Pinned,
     /// The highest of these that the requirement allows.
@@ -266,6 +269,11 @@ impl Walk {
     }
 }
 
+/// Ask for all that is reached without a registry.
+pub(crate) fn walk_local(packages: &mut dyn Packages, root: &Place) {
+    walk(packages, root, &Rule::Local);
+}
+
 /// Walk the graph under `root`, past versions that are in conflict.
 fn walk(packages: &mut dyn Packages, root: &Place, rule: &Rule<'_>) -> Walk {
     let mut out = Walk::default();
@@ -310,6 +318,7 @@ fn walk_into(
             let dependency = &manifest.dependencies[ask.at];
             let place = match packages.target(&place, dependency)? {
                 Target::Place(place) => Some(place),
+                Target::Registry(..) if matches!(rule, Rule::Local) => None,
                 Target::Registry(key, req) => pick(packages, out, rule, &mut allowed, &key, &req)?
                     .map(|version| Place::Release(key, version)),
             };
@@ -368,21 +377,20 @@ fn pick(
         seen.push(req.clone());
     }
     let pins = packages.pins(key);
+    let known = packages.versions(key, req)?;
     let is_fit = matches!(rule, Rule::Fit(_));
     let versions = match allowed.entry(key.clone()) {
         hash_map::Entry::Occupied(held) => held.into_mut(),
-        hash_map::Entry::Vacant(place) => {
-            let versions = packages.versions(key)?;
-            place.insert(match rule {
-                Rule::Pinned => pins.clone(),
-                Rule::Held(held) => held.get(key).cloned().unwrap_or_default(),
-                Rule::Fit(wanted) => {
-                    let others = wanted.get(key).map_or(&[][..], Vec::as_slice);
-                    out.work += versions.len() * others.len() / A_LOOK;
-                    fitting(&versions, others).into_iter().cloned().collect()
-                }
-            })
-        }
+        hash_map::Entry::Vacant(place) => place.insert(match rule {
+            Rule::Local => Vec::new(),
+            Rule::Pinned => pins.clone(),
+            Rule::Held(held) => held.get(key).cloned().unwrap_or_default(),
+            Rule::Fit(wanted) => {
+                let others = wanted.get(key).map_or(&[][..], Vec::as_slice);
+                out.work += known.len() * others.len() / A_LOOK;
+                fitting(&known, others).into_iter().cloned().collect()
+            }
+        }),
     };
     out.work += versions.len() / A_LOOK;
     let version = (versions.iter())
@@ -917,7 +925,7 @@ fn step(
             return state.take(packages, &open, place, own);
         }
     };
-    let versions = packages.versions(&key)?;
+    let versions = packages.versions(&key, &req)?;
     let wanted = own.get(&key).map_or(&[][..], Vec::as_slice);
     state.work += versions.len() * wanted.len() / A_LOOK;
     let versions = fitting(&versions, wanted);
@@ -951,4 +959,4 @@ fn step(
 
 #[cfg(test)]
 #[path = "solve_tests.rs"]
-mod tests;
+pub(crate) mod tests;

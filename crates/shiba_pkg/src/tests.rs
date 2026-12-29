@@ -1835,7 +1835,7 @@ fn a_profile_says_what_to_strip() {
 }
 
 /// A git repository at `dir` holding `files`, committed.
-fn git_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+pub(crate) fn git_repo(dir: &Path, files: &[(&str, &str)]) -> String {
     for (path, text) in files {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");

@@ -33,6 +33,8 @@ pub use resolve::{
 pub use semver::{Version, VersionReq};
 
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod tests;
 
 /// `path` made physical, as a process's working directory is: symlinks

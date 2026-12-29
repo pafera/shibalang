@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_span::{FileId, SourceMap, Span};
 
@@ -13,7 +13,7 @@ use crate::git;
 use crate::manifest::{DepSpec, Manifest, PackageMeta, MANIFEST};
 use crate::registry;
 use crate::semver::{Comparator, Op, Version, VersionReq};
-use crate::solve::{self, Broken, Key, Place, Target, Unsolved, Wanted};
+use crate::solve::{self, Broken, Key, Packages, Place, Target, Unsolved, Wanted};
 
 /// One package of the graph.
 #[derive(Debug, Clone)]
@@ -59,6 +59,8 @@ pub struct Pinned {
     pub version: Option<String>,
     /// The tarball's `sha256:<hex>`, as the registry indexed it.
     pub checksum: Option<String>,
+    /// The URL of that registry.
+    pub registry: Option<String>,
 }
 
 /// What a lockfile pins: each package's name, version and place.
@@ -102,19 +104,30 @@ impl Locked {
                     pinned.commit = Some(commit.to_string());
                 }
             }
-            if package.source.starts_with("registry+") {
+            if let Some(url) = package.source.strip_prefix("registry+") {
                 pinned.checksum = Some(package.checksum.clone());
+                pinned.registry = Some(url.to_string());
             }
             entries.push((package.name.clone(), version, pinned));
         }
         Locked { entries }
     }
 
-    /// The registry versions the lock names for `name`, highest first, with
-    /// their checksums.
-    fn versions(&self, name: &str) -> Vec<(Version, &str)> {
+    /// Whether the lock has a version of the package `key` from its registry.
+    fn is_from(&self, (url, name): &Key) -> bool {
+        (self.entries.iter())
+            .any(|(held, _, pinned)| held == name && pinned.registry.as_ref() == Some(url))
+    }
+
+    /// The versions the lock names for the package `key`, highest first, with
+    /// their checksums: those of its registry, or else those of any other, so
+    /// that a new URL does not change a version silently.
+    fn versions(&self, key: &Key) -> Vec<(Version, &str)> {
+        let (url, name) = key;
+        let is_from = self.is_from(key);
         let mut found: Vec<(Version, &str)> = (self.entries.iter())
             .filter(|(held, ..)| held == name)
+            .filter(|(.., pinned)| !is_from || pinned.registry.as_ref() == Some(url))
             .filter_map(|(_, version, pinned)| Some((version.clone(), pinned.checksum.as_deref()?)))
             .collect();
         found.sort_by(|left, right| right.0.cmp(&left.0));
@@ -199,14 +212,8 @@ pub(crate) fn resolve_within(
 ) -> Option<Vec<Package>> {
     let mut world = World::new(options);
     let place = Place::Path(normalize(root));
-    let (walk, solved) = loop {
-        world.has_new_local = false;
-        let found = solve::solve(&mut world, &place, most);
-        // What a package that is replaced now asked for does not count.
-        if !world.has_new_local {
-            break found;
-        }
-    };
+    world.find_local(&place);
+    let (walk, solved) = solve::solve(&mut world, &place, most);
     let turned = (walk.turned())
         .filter_map(|(place, on)| Some((world.root(place)?, on)))
         .collect();
@@ -428,7 +435,7 @@ type Read = Result<(PathBuf, Rc<Manifest>), Rc<Broken>>;
 /// The packages on this machine and in the registries, each read once.
 struct World<'a> {
     options: &'a ResolveOptions,
-    /// The `path` packages found so far: they stand in for the registry's.
+    /// The `path` packages, which stand in for the registry's.
     local: Local,
     has_new_local: bool,
     cache: registry::Cache,
@@ -449,6 +456,37 @@ impl<'a> World<'a> {
             manifests: FxHashMap::default(),
             versions: FxHashMap::default(),
             checkouts: FxHashMap::default(),
+        }
+    }
+
+    /// Find every `path` package under `root` before a registry is asked for
+    /// anything, so that what stands in does not depend on the versions.
+    fn find_local(&mut self, root: &Place) {
+        // What is on comes first, which counts when two have one name.
+        loop {
+            self.has_new_local = false;
+            solve::walk_local(self, root);
+            if !self.has_new_local {
+                break;
+            }
+        }
+        // A registry package may turn on the rest.
+        let mut open = vec![root.clone()];
+        let mut seen = FxHashSet::default();
+        while let Some(place) = open.pop() {
+            let Ok(manifest) = self.manifest(&place) else {
+                continue;
+            };
+            if !seen.insert(place.clone()) {
+                continue;
+            }
+            for dependency in &manifest.dependencies {
+                if matches!(dependency.spec, DepSpec::Path { .. }) {
+                    if let Ok(Target::Place(near)) = self.target(&place, dependency) {
+                        open.push(near);
+                    }
+                }
+            }
         }
     }
 
@@ -519,13 +557,21 @@ impl<'a> World<'a> {
         let index = registry::index_of(registry, name, offline, &mut self.cache)?;
         let is_there =
             |one: &registry::Release| Version::parse(&one.version).as_ref() == Some(version);
-        if !index.versions.iter().any(is_there) {
+        let pins = self.options.locked.versions(key);
+        let release = index.versions.iter().find(|one| is_there(one));
+        let Some(release) = release else {
             // Only the lock names it.
             let why = if offline && !url.starts_with("file://") {
                 format!("`{name} {version}`, which `shiba.lock` pins, is not in the cache, and `--offline` forbids fetching it")
             } else {
                 format!("`{name} {version}`, which `shiba.lock` pins, is not in `{url}`; `shibac update {name}` takes another version")
             };
+            return Err(why.into());
+        };
+        let other = (pins.iter())
+            .find(|(pinned, checksum)| pinned == version && *checksum != release.checksum);
+        if let Some((_, pinned)) = other.filter(|_| !self.options.locked.is_from(key)) {
+            let why = format!("`{name} {version}` is {} in `{url}`, but `shiba.lock` pins {pinned} from another registry; `shibac update {name}` takes the new one", release.checksum);
             return Err(why.into());
         }
         let exact = Comparator {
@@ -539,7 +585,7 @@ impl<'a> World<'a> {
                 comparators: vec![exact],
             },
             others: &[],
-            pins: &self.options.locked.versions(name),
+            pins: &pins,
             offline,
         };
         registry::install(registry, &request, &mut self.cache)
@@ -614,7 +660,7 @@ fn not_local(name: &str, by: &PackageMeta) -> String {
     format!("`{name}` is a `path` dependency of `{by}`, which is not a path package; only a local package may use `path`")
 }
 
-impl solve::Packages for World<'_> {
+impl Packages for World<'_> {
     fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<Broken>> {
         let known = self.manifests.get(place).cloned();
         let found = known.unwrap_or_else(|| {
@@ -678,7 +724,25 @@ impl solve::Packages for World<'_> {
         }
     }
 
-    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>> {
+    fn versions(&mut self, key: &Key, req: &VersionReq) -> Result<Rc<[Version]>, Rc<Broken>> {
+        let found = self.all_versions(key)?;
+        // The registry may have one, and an older dependent may not stand in for it.
+        let is_cache = self.options.offline && !key.0.starts_with("file://");
+        if is_cache && !found.iter().any(|version| req.matches(version)) {
+            let name = &key.1;
+            return Err(broken(name, format!("no version of `{name}` that satisfies `{req}` is in the cache, and `--offline` forbids fetching one")));
+        }
+        Ok(found)
+    }
+
+    fn pins(&self, key: &Key) -> Vec<Version> {
+        let pins = self.options.locked.versions(key).into_iter();
+        pins.map(|(version, _)| version).collect()
+    }
+}
+
+impl World<'_> {
+    fn all_versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>> {
         if let Some(known) = self.versions.get(key).cloned() {
             return known;
         }
@@ -700,11 +764,6 @@ impl solve::Packages for World<'_> {
         let found = found.map_err(|refused| broken(&key.1, refused.why));
         self.versions.insert(key.clone(), found.clone());
         found
-    }
-
-    fn pins(&self, key: &Key) -> Vec<Version> {
-        let pins = self.options.locked.versions(&key.1).into_iter();
-        pins.map(|(version, _)| version).collect()
     }
 }
 
@@ -996,7 +1055,7 @@ impl Resolver<'_, '_> {
                     self.world.release(&key, picked)
                 } else {
                     let options = self.world.options;
-                    let pins = options.locked.versions(dependency.package_name());
+                    let pins = options.locked.versions(&key);
                     let request = registry::Request {
                         name: dependency.package_name(),
                         req: version,
