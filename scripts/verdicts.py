@@ -84,18 +84,18 @@ def check(shibac, program, env):
 
 
 def rustc(program, work):
-    """rustc's verdict, as written after `rust:`."""
+    """rustc's verdict, as written after `rust:`, and why it gave none."""
     with tempfile.TemporaryDirectory(dir=work) as out:
         code, output, why = limited(
             ["rustc", "--edition", "2024", "--emit=metadata", "--crate-name", "p",
              "--error-format=json", "--out-dir", out, str(program)], os.environ, 60)
     if code == 0:
-        return "ok"
+        return "ok", ""
     errors = [d for d in diagnostics(output) if d.get("level") == "error"]
     if why or code != 1 or not errors:
-        sys.exit(f"rustc failed on {program}: {why or output[:500]}")
+        return None, why or f"exit {code}"
     codes = sorted({d["code"]["code"] for d in errors if d.get("code")})
-    return ", ".join(codes) or "error"
+    return ", ".join(codes) or "error", ""
 
 
 def compiler_hash(shibac):
@@ -172,15 +172,17 @@ def main():
     with tempfile.TemporaryDirectory() as work, \
             concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:
         env = dict(os.environ, SHIBA_DAEMON="0", SHIBA_HOME=work, SHIBA_SHARED_CACHE="")
-        times, wrong, rust = {}, [], {}
+        times, wrong, silent, rust = {}, [], [], {}
         for p in programs:
             found = RUST.search(p.read_text())
             rust[p] = found[1] if found else None
 
         if args.rustc:
             start = time.monotonic()
-            for p, verdict in zip(programs, pool.map(lambda p: rustc(p, work), programs)):
-                if rust[p] != verdict:
+            for p, (verdict, why) in zip(programs, pool.map(lambda p: rustc(p, work), programs)):
+                if verdict is None:
+                    silent.append(f"{names[p]}: {why}")
+                elif rust[p] != verdict:
                     wrong.append(f"{names[p]}: header {rust[p]}, rustc {verdict}")
                     rust[p] = verdict
                     if args.write:
@@ -215,6 +217,7 @@ def main():
                           if got[p].startswith("refused") and rust[p] == "ok" and not known[p]]
 
     section("wrong headers" + (", corrected" if args.write else ""), wrong)
+    section("no verdict of rustc, header kept", silent)
     section("newly accepted", [row(p) for p in accepted])
     section("newly refused", [row(p) for p in refused])
     section("error codes changed", [row(p) for p in changed])
