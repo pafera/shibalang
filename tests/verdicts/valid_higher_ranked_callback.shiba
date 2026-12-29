@@ -1,0 +1,4 @@
+//! rust: ok
+//! known: refused: shibac does not parse `for<'a>` in a bound
+fn with_text<R>(f: impl for<'a> FnOnce(&'a str) -> R) -> R { let s = String::from("text"); f(&s) }
+fn main() { println!("{}", with_text(|s| s.len())); }

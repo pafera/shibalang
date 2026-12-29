@@ -1,0 +1,10 @@
+//! rust: ok
+type Same = fn(&str) -> &str;
+fn id(s: &str) -> &str { s }
+const ID: Same = id;
+struct Holds { f: Same }
+const H: Holds = Holds { f: ID };
+fn main() {
+    let s = "a".to_string();
+    println!("{}", (H.f)(&s));
+}

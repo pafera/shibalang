@@ -1,0 +1,6 @@
+//! rust: ok
+//! known: refused: shibac does not parse `for<'a>` in a bound
+trait Decode<'de>: Sized { fn decode(s: &'de str) -> Self; }
+impl<'de> Decode<'de> for usize { fn decode(s: &'de str) -> usize { s.len() } }
+fn owned<D: for<'de> Decode<'de>>() -> D { let s = String::from("abc"); D::decode(&s) }
+fn main() { println!("{}", owned::<usize>()); }

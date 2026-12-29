@@ -74,6 +74,8 @@ To see what the compiler made of a program, use `shibac build --emit sir`. Secti
 
 `tests/probes/` holds large sets of small programs with `rustc`'s verdict on each. `sh scripts/ci.sh probes` runs them after a change to type or borrow checking.
 
+`python3 scripts/verdicts.py BASE_SHIBAC NEW_SHIBAC` runs the programs in [tests/verdicts](tests/verdicts/README.md) with two compilers and lists each changed verdict.
+
 ## Make a change
 
 - Write a test that fails first, then the fix. Beside a program that must be rejected, add the closest one that must be accepted.

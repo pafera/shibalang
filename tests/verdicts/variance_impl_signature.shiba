@@ -1,0 +1,5 @@
+//! rust: error
+trait Pick { fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str; }
+struct P;
+impl Pick for P { fn pick<'a, 'b>(&self, _a: &'a str, b: &'b str) -> &'b str { b } }
+fn main() {}

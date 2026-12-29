@@ -1,0 +1,6 @@
+//! rust: E0478
+struct Whole<'a> where 'a: 'static { n: Option<&'a i64> }
+struct Num<'a>(&'a i64);
+trait Give { type Hint; }
+impl<'a> Give for Num<'a> { type Hint = Whole<'a>; }
+fn main() {}

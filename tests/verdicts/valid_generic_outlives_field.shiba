@@ -1,0 +1,7 @@
+//! rust: ok
+struct Held<'a, T: 'a> { r: &'a T }
+fn show<'a, T: std::fmt::Display>(h: &Held<'a, T>) -> String { h.r.to_string() }
+fn main() {
+    let s = String::from("s");
+    println!("{}", show(&Held { r: &s }));
+}

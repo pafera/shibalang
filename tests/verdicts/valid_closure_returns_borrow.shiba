@@ -1,0 +1,9 @@
+//! rust: ok
+fn pick<'a>(v: &'a [String]) -> Option<&'a String> {
+    let longer = |a: &&String| a.len() > 1;
+    v.iter().find(longer)
+}
+fn main() {
+    let v = vec!["a".to_string(), "bb".to_string()];
+    println!("{:?}", pick(&v));
+}

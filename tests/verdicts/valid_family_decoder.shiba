@@ -1,0 +1,12 @@
+//! rust: ok
+trait Fam { type Of<'x>; fn make<'x>(s: &'x str) -> Self::Of<'x>; }
+struct Word;
+impl Fam for Word {
+    type Of<'x> = &'x str;
+    fn make<'x>(s: &'x str) -> &'x str { s.split(' ').next().unwrap_or("") }
+}
+fn go<F: Fam>(s: &str) -> F::Of<'_> { F::make(s) }
+fn main() {
+    let text = "a b".to_string();
+    println!("{}", go::<Word>(&text));
+}

@@ -1,0 +1,8 @@
+//! rust: E0597
+struct Loud<'a> { name: Option<&'a String> }
+impl<'a> Drop for Loud<'a> { fn drop(&mut self) { println!("{:?}", self.name) } }
+fn main() {
+    let mut l = Loud { name: None };
+    let s = "local".to_string();
+    l.name = Some(&s);
+}

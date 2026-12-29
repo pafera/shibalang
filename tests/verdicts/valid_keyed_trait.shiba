@@ -1,0 +1,11 @@
+//! rust: ok
+use std::collections::HashMap;
+use std::hash::Hash;
+trait Keyed { type Key: Hash + Eq + Clone; fn key(&self) -> &Self::Key; }
+struct User { name: String }
+impl Keyed for User { type Key = String; fn key(&self) -> &String { &self.name } }
+fn index<T: Keyed>(items: &[T]) -> HashMap<T::Key, &T> { items.iter().map(|i| (i.key().clone(), i)).collect() }
+fn main() {
+    let users = vec![User { name: "a".to_string() }];
+    println!("{}", index(&users).len());
+}

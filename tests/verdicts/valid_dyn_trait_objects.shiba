@@ -1,0 +1,9 @@
+//! rust: ok
+trait Shape { fn area(&self) -> u32; }
+struct Sq<'a>(&'a u32);
+impl Shape for Sq<'_> { fn area(&self) -> u32 { self.0 * self.0 } }
+fn total(v: &[Box<dyn Shape + '_>]) -> u32 { v.iter().map(|s| s.area()).sum() }
+fn main() {
+    let side = 3;
+    println!("{}", total(&[Box::new(Sq(&side))]));
+}

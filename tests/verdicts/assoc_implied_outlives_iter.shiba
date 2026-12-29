@@ -1,0 +1,13 @@
+//! rust: E0310
+use std::fmt::Display;
+use std::marker::PhantomData;
+trait Tr { type O; type A; fn m(&self, o: Option<Self::O>, t: Self::A) -> Box<dyn Display>; }
+struct Y<T>(PhantomData<T>);
+impl<T: Display> Tr for Y<T> {
+    type O = std::slice::Iter<'static, T>;
+    type A = T;
+    fn m(&self, _o: Option<Self::O>, t: T) -> Box<dyn Display> { Box::new(t) }
+}
+fn run<X: Tr>(x: X, t: X::A) -> Box<dyn Display> { x.m(None, t) }
+fn dies() -> Box<dyn Display> { let s = "owned text".to_string(); run(Y(PhantomData), s.as_str()) }
+fn main() { println!("{}", dies()); }

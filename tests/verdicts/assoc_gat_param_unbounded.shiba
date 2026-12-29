@@ -1,0 +1,9 @@
+//! rust: E0309
+use std::marker::PhantomData;
+trait Fam { type Of<'x>; fn show<'x>(o: Self::Of<'x>) -> String; }
+struct R<T>(PhantomData<T>);
+impl<T: std::fmt::Display> Fam for R<T> {
+    type Of<'x> = &'x T;
+    fn show<'x>(o: &'x T) -> String { o.to_string() }
+}
+fn main() {}

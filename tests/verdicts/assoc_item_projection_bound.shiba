@@ -1,0 +1,4 @@
+//! rust: ok
+struct Holder<'a, I: Iterator> { r: Option<&'a I::Item> }
+fn take<I: Iterator>(h: Holder<'static, I>) {}
+fn main() {}

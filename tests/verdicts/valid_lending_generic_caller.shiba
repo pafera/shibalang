@@ -1,0 +1,10 @@
+//! rust: ok
+//! known: refused: shibac does not parse a where clause on an associated type
+trait Lend { type Item<'a> where Self: 'a; fn lend<'a>(&'a self) -> Self::Item<'a>; }
+struct Name(String);
+impl Lend for Name {
+    type Item<'a> = &'a str;
+    fn lend<'a>(&'a self) -> &'a str { &self.0 }
+}
+fn len<L>(l: &L) -> usize where L: for<'a> Lend<Item<'a> = &'a str> { l.lend().len() }
+fn main() { println!("{}", len(&Name("ab".to_string()))); }

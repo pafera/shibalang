@@ -1,0 +1,11 @@
+//! rust: ok
+struct Guard<'a> { log: &'a mut Vec<&'static str> }
+impl Drop for Guard<'_> { fn drop(&mut self) { self.log.push("end") } }
+fn main() {
+    let mut log = Vec::new();
+    {
+        let g = Guard { log: &mut log };
+        g.log.push("in");
+    }
+    println!("{log:?}");
+}

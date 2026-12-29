@@ -1,0 +1,7 @@
+//! rust: ok
+fn apply(f: fn(&str) -> &str, s: &str) -> &str { f(s) }
+fn first(s: &str) -> &str { s.get(..1).unwrap_or(s) }
+fn main() {
+    let s = "ab".to_string();
+    println!("{}", apply(first, &s));
+}

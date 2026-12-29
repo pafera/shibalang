@@ -1,0 +1,11 @@
+//! rust: ok
+trait Decode { type Out<'de>; fn decode<'de>(b: &'de [u8]) -> Self::Out<'de>; }
+struct Raw;
+struct Count;
+impl Decode for Raw { type Out<'de> = &'de [u8]; fn decode<'de>(b: &'de [u8]) -> &'de [u8] { b } }
+impl Decode for Count { type Out<'de> = usize; fn decode<'de>(b: &'de [u8]) -> usize { b.len() } }
+fn run<D: Decode>(b: &[u8]) -> D::Out<'_> { D::decode(b) }
+fn main() {
+    let v = vec![1u8, 2];
+    println!("{:?} {}", run::<Raw>(&v), run::<Count>(&v));
+}

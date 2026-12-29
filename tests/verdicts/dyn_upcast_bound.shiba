@@ -1,0 +1,7 @@
+//! rust: E0308
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+trait Source { type F; fn get(&self) -> Self::F; }
+fn up(t: &dyn Source<F = fn(&'static N)>) -> &dyn Source<F = fn(&N)> { t }
+fn main() {}

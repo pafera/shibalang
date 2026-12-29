@@ -1,0 +1,4 @@
+//! rust: error
+struct Wrap<'a> { r: &'a str }
+fn get(w: &Wrap) -> &'static str { w.r }
+fn main() {}

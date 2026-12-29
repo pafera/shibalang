@@ -1,0 +1,15 @@
+//! rust: ok
+use std::collections::BTreeMap;
+trait Record { type Id: Ord + Copy; fn id(&self) -> Self::Id; }
+struct Store<R: Record> { all: BTreeMap<R::Id, R> }
+impl<R: Record> Store<R> {
+    fn add(&mut self, r: R) { self.all.insert(r.id(), r); }
+    fn get(&self, id: R::Id) -> Option<&R> { self.all.get(&id) }
+}
+struct Item(u32);
+impl Record for Item { type Id = u32; fn id(&self) -> u32 { self.0 } }
+fn main() {
+    let mut s = Store { all: BTreeMap::new() };
+    s.add(Item(3));
+    println!("{}", s.get(3).is_some());
+}

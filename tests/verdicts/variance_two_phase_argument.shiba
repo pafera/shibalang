@@ -1,0 +1,7 @@
+//! rust: E0502
+struct S { v: Vec<usize> }
+impl S { fn add(&mut self, x: &usize) { self.v.push(*x) } }
+fn main() {
+    let mut s = S { v: vec![1] };
+    s.add(&s.v[0]);
+}

@@ -1,0 +1,13 @@
+//! rust: ok
+struct Bus { hooks: Vec<Box<dyn Fn(&str) -> usize>> }
+impl Bus {
+    fn on(&mut self, f: impl Fn(&str) -> usize + 'static) { self.hooks.push(Box::new(f)) }
+    fn emit(&self, s: &str) -> usize { self.hooks.iter().map(|h| h(s)).sum() }
+}
+fn main() {
+    let mut b = Bus { hooks: Vec::new() };
+    let extra = 1;
+    b.on(move |s| s.len() + extra);
+    b.on(str::len);
+    println!("{}", b.emit("ab"));
+}
