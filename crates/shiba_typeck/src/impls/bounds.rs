@@ -123,7 +123,7 @@ pub(super) fn check<'pkg>(
     env.extend(ctxt.predicates_of(id).iter().cloned());
     // With what traits say of their associated types.
     let mut env = crate::check::deep_env(ctxt, crate::check::complete_env(ctxt, env));
-    let known = crate::check::bindings_under(ctxt, &env, known);
+    let known = crate::check::bindings_of_env(ctxt, &env, known, true);
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
     let own_env = crate::check::param_env(ctxt, method);
@@ -458,18 +458,27 @@ impl Bounds<'_, '_, '_, '_> {
         if values.is_empty() {
             let name = tcx.def_name(binding.assoc);
             let found = self.solver.assoc_type_in(bound, name, &[], &self.env);
-            values.extend(found.map(|value| (bound.clone(), value)));
+            // What nobody says is only itself.
+            let itself = || {
+                let mut args = vec![GenericArg::Ty(bound.self_ty)];
+                args.extend(bound.substs.0.iter().copied());
+                self.ctxt.projection(bound.trait_, args, name)
+            };
+            values.push((bound.clone(), found.unwrap_or_else(itself)));
         }
-        let value = Erase.fold_ty(tcx, binding.value);
-        let open = |ty: Ty| ty.has_error(tcx) || tcx.flags(ty).intersects(TyFlags::PROJECTION);
+        // Two names may be of one type.
+        let named = |ty: Ty| {
+            let plain = Erase.fold_ty(tcx, ty);
+            Erase.fold_ty(tcx, self.solver.normalize(plain, &self.erased))
+        };
+        let value = named(binding.value);
         let mut found = Binds::No;
         for (of, ty) in values {
-            let plain = Erase.fold_ty(tcx, ty);
+            let plain = named(ty);
+            if plain.has_error(tcx) || value.has_error(tcx) {
+                return Binds::Yes;
+            }
             if plain != value {
-                // Two names may be of one type.
-                if open(plain) || open(value) {
-                    return Binds::Yes;
-                }
                 continue;
             }
             found = Binds::OtherLifetimes;
@@ -481,10 +490,6 @@ impl Bounds<'_, '_, '_, '_> {
             if holds {
                 return Binds::Yes;
             }
-        }
-        // Not seen here: said of a type that is not known.
-        if matches!(found, Binds::No) && (open(same.self_ty) || same.substs.tys().any(open)) {
-            return Binds::Yes;
         }
         found
     }

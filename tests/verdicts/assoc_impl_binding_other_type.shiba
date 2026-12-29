@@ -1,0 +1,14 @@
+//! rust: E0271
+trait As { type O; fn o(self) -> Self::O; }
+struct A; struct B;
+impl As for A { type O = std::vec::IntoIter<u64>; fn o(self) -> Self::O { vec![0x4141414141414141u64].into_iter() } }
+trait M { fn m<T>(&self, t: T) -> usize where T: As, T::O: Iterator; }
+impl M for B { fn m<T>(&self, t: T) -> usize where T: As, T::O: Iterator<Item = String> {
+ let mut n = 0
+ for s in t.o() {
+ n += s.len()
+ }
+ n
+} }
+fn go<X: M, T>(x: X, t: T) -> usize where T: As, T::O: Iterator { x.m(t) }
+fn main() { println!("{}", go(B, A)); }
