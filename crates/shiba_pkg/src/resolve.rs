@@ -611,7 +611,7 @@ impl<'a> World<'a> {
         };
         let locked = &self.options.locked;
         if let Some(pinned) = locked.other_bytes(key, version, &release.checksum) {
-            let why = format!("`{name} {version}` is {} in `{url}`, but `shiba.lock` pins {pinned} from another registry; `shibac update {name}` takes the new one", release.checksum);
+            let why = format!("`{name} {version}` is {} in `{url}`, but `shiba.lock` pins {pinned} from another registry; `shibac update {name}` takes the new one, or `shibac update` when another package is pinned that asks for the old one", release.checksum);
             return Err(why.into());
         }
         let exact = Comparator {
