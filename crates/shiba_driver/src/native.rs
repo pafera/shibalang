@@ -272,7 +272,7 @@ impl Session {
         };
         let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
         // `link.exe` looks in its working directory, then in `LIB`.
-        let ours = |dir: &Path| dir.is_relative() || dir.starts_with(&here) || self.in_package(dir);
+        let ours = |dir: &Path| dir.starts_with(&here) || self.in_package(dir);
         let named = |lib: &&str| {
             let name = lib.strip_prefix("-l").unwrap_or(lib);
             here.join(format!("{}.lib", name.trim_end_matches(".lib")))
@@ -281,9 +281,7 @@ impl Session {
         !libs.is_empty()
             && (set("LIBRARY_PATH").is_some()
                 || libs.iter().any(named)
-                || cfg!(windows)
-                    && set("LIB")
-                        .is_some_and(|dirs| std::env::split_paths(&dirs).any(|dir| ours(&dir))))
+                || cfg!(windows) && set("LIB").is_some_and(|dirs| names_one_of_ours(&dirs, &ours)))
     }
 
     /// Every file the build scripts depend on or wrote, each with what tells it
@@ -295,7 +293,17 @@ impl Session {
                 && dep.static_libs.is_empty()
                 && dep.link.iter().all(|flag| is_link_lib(flag))
         };
-        if self.unnamed_script() || !self.options.c_deps.iter().all(plain) {
+        // Its arguments may name anything.
+        let compiler = |name: &str| {
+            let text = std::env::var_os(name).unwrap_or_default();
+            text.to_string_lossy().split_whitespace().count() > 1
+        };
+        let own = shiba_link::target_cc_env(&self.options.target);
+        if self.unnamed_script()
+            || !self.options.c_deps.iter().all(plain)
+            || compiler("SHIBA_CC")
+            || compiler(&own)
+        {
             return None;
         }
         let mut files = Vec::new();
@@ -773,6 +781,13 @@ impl Session {
     pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
         self.run_tool_output(program, args, span).is_some()
     }
+}
+
+/// Whether `dirs`, a list as `LIB` has it, names a relative folder or one of `ours`.
+pub(crate) fn names_one_of_ours(dirs: &std::ffi::OsStr, ours: &dyn Fn(&Path) -> bool) -> bool {
+    (std::env::split_paths(dirs))
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .any(|dir| dir.is_relative() || ours(&dir))
 }
 
 /// What tells the file at `path` from another one: its stamp, and its content
