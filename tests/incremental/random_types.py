@@ -1005,7 +1005,7 @@ def series(args, seed):
         partial += "mono partial" in built[2]
         # In the same place, as an object may name its folder.
         os.rename(target, kept)
-        whole = run(shibac, package, args.release)
+        whole = run(shibac, package, args.release, verify=step % 2 == 0)
         wrong, same = compare(kept, target)
         shutil.rmtree(target)
         os.rename(kept, target)

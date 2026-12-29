@@ -1665,6 +1665,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The bounds of the opaque type `index` of those `def` returns, at `substs`.
     pub fn opaque_bounds(&self, def: DefId, index: u32, substs: &Substs) -> OpaqueBounds {
+        self.read(def);
         let Some(bounds) = (self.opaques.get(&def)).and_then(|list| list.get(index as usize))
         else {
             return OpaqueBounds::default();
@@ -1711,6 +1712,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// `hidden_ty`, also of a type that may turn out to be made of itself.
     pub(crate) fn written_ty(&self, def: DefId, index: u32) -> Option<Ty> {
+        self.read(def);
         let recorded = || {
             self.written
                 .lock()
