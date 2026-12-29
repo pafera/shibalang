@@ -216,11 +216,12 @@ An `#[ignore]`d test is reported `ignored` and not run (`ignored, <why>` for `#[
 
 - the body of any function it can reach, through calls, closures, drop glue and vtables;
 - a file that such a body reads with `include_str`/`include_bytes`;
-- any item's signature in the program, the manifest, the lockfile, or a `[dependencies.c]` header or source. Each of these selects every test.
+- any item's signature in the program, the manifest, the lockfile, or a `[dependencies.c]` header, source or static library. Each of these selects every test;
+- a `build.shiba` of the package or of a dependency, a file it names with `rerun-if-changed`, the directives it prints, the files it writes to `$OUT_DIR`, or a library that `link-lib` finds in a `link-search` directory. Each of these selects every test too.
 
 A line or a comment added outside a body selects nothing. Every run, with or without the flag, records each test it ran in `target/shiba/<profile>/tests/selection.json`; a filtered run leaves the other tests' records alone. `--json` adds `selected` and `skipped` counts to the result object, and the summary ends with `; N skipped (unchanged)`.
 
-`--changed` cannot see what a test uses outside the program: a file it opens at run time, the network, the environment, the clock, a system library. Such a test is skipped while the code it reaches is unchanged, so run `shibac test` without the flag before you rely on the result. `--changed` runs everything when it does not know what each test reaches: in a release build, with `SHIBA_INCREMENTAL=0`, or in a package with a build script or a Go, Zig, Rust, C++ or Python dependency.
+`--changed` cannot see what a test uses outside the program: a file it opens at run time, the network, the environment, the clock, a system library. Such a test is skipped while the code it reaches is unchanged, so run `shibac test` without the flag before you rely on the result. Nor can it see an input that a build script reads without naming it (a file, a variable), as long as the script does not run again. `--changed` runs everything when it does not know what each test reaches: in a release build, with `SHIBA_INCREMENTAL=0`, with a Go, Zig, Rust, C++ or Python dependency, with a build script that names no file or one that is not there, or when one of the files that select every test was saved while the program was built.
 
 `shibac bench [filter]` builds in release and prints one record per benchmark:
 

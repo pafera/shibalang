@@ -221,6 +221,8 @@ impl Session {
         // build records its scripts again (the reuse check is one stat).
         self.build_scripts.clear();
         self.scripts_run.clear();
+        self.scripts_made.clear();
+        self.script_libs.clear();
         let own = self.options.config.features.clone();
         let mut roots = Vec::new();
         if self.options.root_script {
@@ -230,6 +232,39 @@ impl Session {
         for (root, features) in roots {
             self.run_build_script(&root, &features);
         }
+        if self.build_libs.is_empty() {
+            return;
+        }
+        // A `link` of the manifest may name a library in a script's directory.
+        let manifest = self.options.c_deps.iter().flat_map(|dep| &dep.link);
+        let libs: Vec<String> = manifest.chain(&self.build_libs).cloned().collect();
+        self.script_libs = shiba_link::library_files(&libs);
+        // What a script wrote changes only when it runs: `script_files` has it.
+        let made = self.options.out_dir.join("build");
+        self.script_libs.retain(|path| !path.starts_with(&made));
+    }
+
+    /// The files the build scripts wrote; `None` when one of them leads to a
+    /// directory elsewhere, or cannot be told.
+    pub(super) fn script_files(&self) -> Option<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        let mut dirs: Vec<PathBuf> = (self.scripts_made.iter())
+            .map(|(_, out)| out.clone())
+            .collect();
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).ok()? {
+                let entry = entry.ok()?;
+                let path = entry.path();
+                if entry.file_type().ok()?.is_dir() {
+                    dirs.push(path);
+                } else if path.is_file() {
+                    files.push(path);
+                } else {
+                    return None;
+                }
+            }
+        }
+        Some(files)
     }
 
     /// Every `build.shiba` this build runs, in run order (each script
@@ -280,6 +315,8 @@ impl Session {
             profile: profile_name(self.options.profile).to_string(),
             named,
         });
+        let out = self.build_dir_for(package_root).join("out");
+        self.scripts_made.push((directives.to_vec(), out));
     }
 
     /// Where one package's build script runs and records its directives:

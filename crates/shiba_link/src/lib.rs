@@ -968,6 +968,34 @@ fn lib_words(lib: &str) -> Vec<String> {
     words
 }
 
+/// The flags of one `libs` entry, a bare name included.
+fn lib_flags(lib: &str) -> Vec<String> {
+    if lib.starts_with('-') || lib.contains(char::is_whitespace) {
+        lib_words(lib)
+    } else {
+        vec![format!("-l{lib}")]
+    }
+}
+
+/// Every file in the directories `libs` names that one of its `-l` names could
+/// mean. The linker's own directories are not looked in.
+#[must_use]
+pub fn library_files(libs: &[String]) -> Vec<PathBuf> {
+    let flags: Vec<String> = libs.iter().flat_map(|lib| lib_flags(lib)).collect();
+    let mut files = Vec::new();
+    for dir in flags.iter().filter_map(|flag| flag.strip_prefix("-L")) {
+        for name in flags.iter().filter_map(|flag| flag.strip_prefix("-l")) {
+            let unix = ["a", "so", "dylib", "tbd", "dll.a"].map(|end| format!("lib{name}.{end}"));
+            let windows = ["lib", "dll"].map(|end| format!("{name}.{end}"));
+            let paths = (unix.iter().chain(&windows)).map(|file| Path::new(dir).join(file));
+            files.extend(paths.filter(|path| path.is_file()));
+        }
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// Whether a word after `flag` is still its path: `-L` and `-I` take a path,
 /// which may hold spaces; other flags (`-framework Foo`) take a separate word.
 fn word_continues(flag: &str) -> bool {
@@ -1259,13 +1287,7 @@ pub fn link_args(
             args.push("-lpthread".to_string());
         }
     }
-    args.extend(libs.iter().flat_map(|lib| {
-        if lib.starts_with('-') || lib.contains(char::is_whitespace) {
-            lib_words(lib)
-        } else {
-            vec![format!("-l{lib}")]
-        }
-    }));
+    args.extend(libs.iter().flat_map(|lib| lib_flags(lib)));
     args.push("-o".to_string());
     args.push(out.display().to_string());
     args

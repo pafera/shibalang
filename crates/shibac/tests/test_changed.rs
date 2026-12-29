@@ -353,3 +353,170 @@ fn a_build_script_that_names_no_file_selects_everything() {
         assert_eq!((code, ran.len(), skipped), (0, 4, 0), "{script}");
     }
 }
+
+const NAMES_ITSELF: &str = "println(\"shiba:rerun-if-changed=build.shiba\")";
+
+/// Every test runs again, though the edit is one that `c` alone reaches.
+#[track_caller]
+fn selects_everything(dir: &Path) {
+    edit(dir, "return 7", "return 3 + 4");
+    let (code, ran, skipped) = changed_with_script(dir);
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+    edit(dir, "return 3 + 4", "return 7");
+    let (code, ran, skipped) = changed_with_script(dir);
+    assert_eq!((code, ran, skipped), (0, vec!["app::c".to_string()], 3));
+}
+
+#[test]
+fn a_build_script_of_the_root_package_is_an_input_of_every_test() {
+    let dir = package();
+    let script = format!(
+        "fn main() {{\n    {NAMES_ITSELF}\n    println(\"shiba:rerun-if-changed=named.txt\")\n}}\n"
+    );
+    fs::write(dir.path().join("named.txt"), "one\n").expect("named");
+    for path in ["build.shiba", "named.txt"] {
+        let text = if path == "named.txt" {
+            "two\n"
+        } else {
+            &script
+        };
+        fs::write(dir.path().join(path), text).expect(path);
+        selects_everything(dir.path());
+        assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    }
+}
+
+/// The script waits until the file is edited, so the edit is always one made
+/// after the script read it and before the program is linked.
+#[test]
+fn a_file_edited_during_the_build_leaves_no_test_skipped() {
+    let script = format!(
+        r#"use std::{{env, fs, thread, time}}
+
+fn main() {{
+    {NAMES_ITSELF}
+    println("shiba:rerun-if-changed=named.txt")
+    let _ = fs::read_to_string("named.txt").unwrap()
+    fs::write(format("{{}}/ready", env::var("OUT_DIR").unwrap()), "").unwrap()
+    for _ in 0..12000 {{
+        if fs::metadata("go.txt").is_ok() {{
+            return
+        }}
+        thread::sleep(time::Duration::from_millis(10))
+    }}
+    panic("no edit was made")
+}}
+"#
+    );
+    for edited in ["named.txt", "build.shiba"] {
+        let dir = package();
+        let root = dir.path();
+        fs::write(root.join("named.txt"), "one\n").expect("named");
+        fs::write(root.join("build.shiba"), &script).expect("script");
+        let ready = root.join("target/shiba/debug/tests/build/out/ready");
+        let (code, ran, _) = std::thread::scope(|scope| {
+            let build = scope.spawn(|| test(root, crate::build_script_flag()));
+            while !ready.is_file() && !build.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let text = fs::read_to_string(root.join(edited)).expect("read");
+            fs::write(root.join(edited), text + "// An edit.\n").expect("edit");
+            fs::write(root.join("go.txt"), "").expect("go");
+            build.join().expect("the build")
+        });
+        assert_eq!((code, ran.len()), (0, 4), "{edited}");
+        let (code, ran, skipped) = changed_with_script(root);
+        assert_eq!((code, ran.len(), skipped), (0, 4, 0), "{edited}");
+        assert_eq!(changed_with_script(root), (0, vec![], 4), "{edited}");
+    }
+}
+
+/// What a script prints or writes may come from an input it does not name.
+#[test]
+fn a_build_script_that_runs_again_with_other_output_selects_everything() {
+    let print = "println(\"shiba:link-search={}\", mode)";
+    let write = "std::fs::write(format(\"{}/made.txt\", std::env::var(\"OUT_DIR\").unwrap()), mode).unwrap()";
+    for output in [print, write] {
+        let script = format!(
+            "fn main() {{\n    {NAMES_ITSELF}\n    let mode = std::fs::read_to_string(\"mode.txt\").unwrap_or(String::from(\"one\"))\n    {output}\n}}\n"
+        );
+        let dir = package_with_script(&script);
+        let again = || fs::write(dir.path().join("dep/build.shiba"), &script).expect("script");
+        // The same output again.
+        again();
+        edit(dir.path(), "return 7", "return 3 + 4");
+        let (code, ran, skipped) = changed_with_script(dir.path());
+        assert_eq!((code, ran, skipped), (0, vec!["app::c".to_string()], 3));
+        edit(dir.path(), "return 3 + 4", "return 7");
+        changed_with_script(dir.path());
+        again();
+        fs::write(dir.path().join("dep/mode.txt"), "two").expect("mode");
+        selects_everything(dir.path());
+    }
+}
+
+/// The name and bytes of a static library `one` whose function `one` returns `value`.
+fn library(value: i32) -> (&'static str, Vec<u8>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::write(
+        dir.path().join("shiba.toml"),
+        "[package]\nname = \"one\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        dir.path().join("src/lib.shiba"),
+        format!("#[export(name = \"one\")]\npub extern \"c\" fn one() -> i32 {{\n    return {value}\n}}\n"),
+    )
+    .expect("source");
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["build", "--lib-type", "staticlib", "--no-daemon"])
+        .output()
+        .expect("run shibac");
+    assert!(output.status.success(), "{output:?}");
+    let name = if cfg!(windows) { "one.lib" } else { "libone.a" };
+    let made = dir.path().join("target/shiba/debug").join(name);
+    (name, fs::read(made).expect("the library"))
+}
+
+/// A script links a library it does not name: another one in its place is
+/// linked, and every test runs with it.
+#[test]
+fn a_library_a_build_script_links_is_an_input_of_every_test() {
+    let script = format!(
+        "fn main() {{\n    {NAMES_ITSELF}\n    println(\"shiba:link-search=vendor\")\n    println(\"shiba:link-lib=one\")\n}}\n"
+    );
+    let dir = package_with_script("fn main() {}\n");
+    let dep = dir.path().join("dep");
+    let ((name, first), (_, second)) = (library(1), library(2));
+    let vendor = |bytes: &[u8]| fs::write(dep.join("vendor").join(name), bytes).expect("vendor");
+    fs::create_dir_all(dep.join("vendor")).expect("vendor");
+    vendor(&first);
+    fs::write(dep.join("build.shiba"), script).expect("script");
+    fs::write(
+        dep.join("src/lib.shiba"),
+        "extern \"c\" {\n    fn one() -> i32\n}\n\npub fn linked() -> i32 {\n    return unsafe { one() }\n}\n",
+    )
+    .expect("dep");
+    edit(
+        dir.path(),
+        "assert_eq(leaf_a(1), 4)",
+        "assert_eq(leaf_a(dep::linked()), 4)",
+    );
+    let every = |failed: i32| {
+        let (code, ran, skipped) = changed_with_script(dir.path());
+        assert_eq!((code, ran.len(), skipped), (failed, 4, 0));
+    };
+    every(0);
+    assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    // With an edit that only `c` reaches, one that no test does, and none.
+    vendor(&second);
+    edit(dir.path(), "return 7", "return 3 + 4");
+    every(1);
+    vendor(&first);
+    edit(dir.path(), "fn main() {", "// An edit.\nfn main() {");
+    every(0);
+    vendor(&second);
+    every(1);
+}

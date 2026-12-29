@@ -1080,6 +1080,10 @@ pub struct Session {
     /// Each script this build ran, with the files it named and the
     /// directives it printed, for the replay record.
     scripts_run: Vec<incremental::BuildScript>,
+    /// The directives each of them printed, and its `OUT_DIR`.
+    scripts_made: Vec<(Vec<String>, PathBuf)>,
+    /// The libraries their directives link, but for those they wrote.
+    script_libs: Vec<PathBuf>,
     /// The `[dependencies.c]` objects, compiled from when the build
     /// began, while the front end and codegen run.
     c_ahead: Option<std::thread::JoinHandle<CBuilt>>,
@@ -1701,6 +1705,8 @@ impl Session {
             build_libs: Vec::new(),
             build_scripts: Vec::new(),
             scripts_run: Vec::new(),
+            scripts_made: Vec::new(),
+            script_libs: Vec::new(),
             c_ahead: None,
             graph_ahead: None,
             manifest: None,
@@ -2295,22 +2301,22 @@ impl Session {
         if self.reach_roots.is_empty() || unlisted {
             return;
         }
-        // The C side is one key for every root: no edge says who calls what.
-        // So are the build scripts and the files they name.
-        let mut read = self.c_inputs();
-        for script in &self.scripts_run {
-            read.push(script.script.clone());
-            read.extend(script.named.iter().cloned());
-        }
+        let Some(made) = self.script_files() else {
+            return;
+        };
+        // One key for every root, as no edge says who calls what.
+        let mut read = self.world_files();
+        read.extend(made);
         read.sort();
         read.dedup();
-        let world: Vec<incremental::Key> = read
-            .iter()
-            .map(|path| {
-                let bytes = fs::read(path).unwrap_or_default();
-                incremental::content_key(&[path.as_os_str().as_encoded_bytes(), &bytes].concat())
-            })
-            .collect();
+        let mut world: Vec<incremental::Key> = parallel_map(self.threads, &read, |path| {
+            let bytes = fs::read(path).unwrap_or_default();
+            incremental::content_key(&[path.as_os_str().as_encoded_bytes(), &bytes].concat())
+        });
+        world.extend(
+            (self.scripts_made.iter())
+                .map(|(directives, _)| incremental::content_key(directives.join("\n").as_bytes())),
+        );
         let world = incremental::set_key(&world, std::iter::empty());
         if let (Some(graph), Some(keys)) = (&self.next_graph, &self.keys) {
             let roots = &self.reach_roots;
@@ -2318,6 +2324,32 @@ impl Session {
             self.reach = Some(partial::reach_keys(
                 graph, keys, package, roots, world, threads,
             ));
+        }
+    }
+
+    /// What every test may depend on: the C side, the libraries, the build
+    /// scripts and the files they name.
+    fn world_files(&self) -> Vec<PathBuf> {
+        let mut read = self.c_inputs();
+        for script in &self.scripts_run {
+            read.push(script.script.clone());
+            read.extend(script.named.iter().cloned());
+        }
+        read
+    }
+
+    /// Keep no reach keys when a file of theirs changed since the build began:
+    /// they may hold what the program was not made from. Asked after the link.
+    fn settle_reach(&mut self) {
+        if self.reach.is_none() {
+            return;
+        }
+        let made = self.options.out_dir.join("build");
+        let changed = (self.world_files().iter())
+            .filter(|path| !path.starts_with(&made) && path.is_file())
+            .any(|path| resident::changed_since(path, self.build_started));
+        if changed || self.unnamed_script() {
+            self.reach = None;
         }
     }
 
@@ -2635,6 +2667,7 @@ impl Session {
             });
         }
         mark("manifest, gc, graph write");
+        self.settle_reach();
         self.record_replay(pkg, &result);
         mark("replay record");
         self.count_reads();
@@ -3632,6 +3665,7 @@ impl Session {
             let emit = self.options.emit;
             // A rerun `build.shiba` may have rewritten a library it links.
             let mut read = c_objects.clone();
+            read.extend(self.script_libs.iter().cloned());
             read.push(self.options.out_dir.join("build").join("stamp"));
             for (script, _) in &self.options.build_scripts {
                 read.push(self.build_dir_for(script).join("stamp"));
