@@ -33,7 +33,11 @@ fn text(output: &Output) -> String {
 }
 
 fn shibac(dir: &Path, args: &[&str]) -> (i32, String) {
-    let output = (crate::shibac_cmd().current_dir(dir).args(args).output()).expect("run shibac");
+    let output = (crate::shibac_build_cmd()
+        .current_dir(dir)
+        .args(args)
+        .output())
+    .expect("run shibac");
     (output.status.code().unwrap_or(-1), text(&output))
 }
 
@@ -220,12 +224,12 @@ fn a_dependency_that_is_off_is_not_built() {
     ok(&dir, &["check"]);
     let first = lock(&dir);
     for _ in 0..2 {
-        let on = ["run", "--features", "b", "--allow-unsandboxed-build"];
+        let on = ["run", "--features", "b"];
         assert!(ok(&dir, &on).starts_with("n=3\n"));
         assert!(ok(&dir, &["run"]).starts_with("n=0\n"));
         // Only the manifest changes, to and fro.
         app(&dir, &format!("{entry}[features]\ndefault = [\"b\"]\n"));
-        assert!(ok(&dir, &["run", "--allow-unsandboxed-build"]).starts_with("n=3\n"));
+        assert!(ok(&dir, &["run"]).starts_with("n=3\n"));
         assert!(ok(&dir, &["run", "--no-default-features"]).starts_with("n=0\n"));
         app(&dir, entry);
         assert!(ok(&dir, &["run"]).starts_with("n=0\n"));
@@ -309,7 +313,7 @@ fn a_dev_dependency_of_the_same_name_is_always_on() {
         "fn main() {}\n\n#[test]\nfn there() {\n    assert_eq(b::b(), 3)\n    \
          assert(!cfg!(feature = \"b\"))\n}\n",
     );
-    let said = ok(&dir, &["test", "--allow-unsandboxed-build"]);
+    let said = ok(&dir, &["test"]);
     assert!(said.contains("1 passed"), "{said}");
 }
 
@@ -395,7 +399,9 @@ fn registry_and_git_dependencies_can_be_optional() {
             .expect("run git");
         assert!(git.success());
     }
-    let url = format!("file://{}", dir.path().join("gitted").display());
+    // `file:///C:/x` on Windows.
+    let path = crate::toml_path(&dir.path().join("gitted"));
+    let url = format!("file:///{}", path.trim_start_matches('/'));
     app(
         &dir,
         &format!(
