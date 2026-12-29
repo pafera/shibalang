@@ -27,7 +27,7 @@ use shiba_hir::{DefId, DefKind};
 use shiba_sir::Body;
 use shiba_span::Span;
 use shiba_typeck::{GlobalCtxt, ImplSource, InferCtxt};
-use shiba_types::{Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -82,8 +82,10 @@ pub(super) struct Build<'a, 'pkg> {
     in_dyns: bool,
     /// Those of one statement that it has looked at.
     formed: FxHashSet<Ty>,
-    /// The struct or enum that asks for each range of `edges`.
-    asked: Vec<(std::ops::Range<usize>, DefId)>,
+    /// Each region that a struct or enum asks another to outlive, where, and which it is.
+    asked: Vec<(Span, u32, DefId)>,
+    /// The associated type for which a parameter's variable was asked, and where.
+    owed: FxHashMap<(Span, u32), Ty>,
     /// Whether what no impl gives may be left to a bound.
     lenient: bool,
     locals: Vec<Ty>,
@@ -265,7 +267,27 @@ impl Build<'_, '_> {
         let before = std::mem::replace(&mut self.in_dyns, true);
         let ty = self.normalize(ty);
         self.in_dyns = before;
+        if self.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+            self.note_owed(ty);
+        }
         self.owed_by(ty)
+    }
+
+    /// Keeps which associated types in `ty` owe their components, for an error to name.
+    fn note_owed(&mut self, ty: Ty) {
+        let tcx = self.tcx();
+        let mut stack = vec![ty];
+        while let Some(part) = stack.pop() {
+            if matches!(tcx.kind_ref(part), TyKind::Projection { .. }) {
+                if !self.proj_vars.contains_key(&ty::erase(tcx, part)) {
+                    for v in self.owed_by(part) {
+                        self.owed.entry((self.span, v)).or_insert(part);
+                    }
+                }
+                continue;
+            }
+            stack.extend(free_parts(tcx, part));
+        }
     }
 
     fn params_in(&self, ty: Ty, demand: bool) -> Vec<u32> {
@@ -409,33 +431,101 @@ impl Build<'_, '_> {
     /// The error at `span` that `long` does not outlive `short`, if a struct or an enum
     /// declares that it does: which one, and what to write.
     fn declared_need(&self, long: u32, short: u32, span: Span) -> Option<String> {
-        let (_, def) = self.asked.iter().find(|(range, _)| {
-            (range.clone()).any(|at| self.edges[at].1 == short && self.spans[at] == span)
-        })?;
-        let what = self.tcx().def_name(*def);
-        let (Some((long, ours)), Some((short, too))) =
-            (self.bound_name(long), self.bound_name(short))
-        else {
-            return Some(if short == STATIC {
+        if self.placeholders.contains(&short) {
+            return None;
+        }
+        let same = |&&(at, to, _): &&(Span, u32, DefId)| at == span && to == short;
+        let what = self.tcx().def_name(self.asked.iter().find(same)?.2);
+        if let Some((bound, place)) = self.bound(long, short, span) {
+            return Some(format!(
+                "`{what}` needs `{bound}`: add `where {bound}` to this {place}"
+            ));
+        }
+        Some(match self.bound_name(long) {
+            _ if short == STATIC => {
                 format!("`{what}` needs a lifetime here to be `'static`: write `'static` for it")
-            } else {
+            }
+            Some((name, _)) if long != STATIC => {
+                let long = self.owed_name(long, span).unwrap_or(name);
+                let new = self.unused_name();
                 format!(
-                    "`{what}` needs one lifetime here to outlive another: give both a name, and \
-                     add `where 'long: 'short` with those names"
+                    "`{what}` needs `{long}` to outlive a lifetime that has no name here: name it, \
+                     as `{new}`, and add `where {long}: {new}` to this function"
                 )
-            });
+            }
+            _ => format!(
+                "`{what}` needs one lifetime here to outlive another: give both a name, and \
+                 add `where 'long: 'short` with those names"
+            ),
+        })
+    }
+
+    /// The bound that `long` outlives `short`, asked at `span`, if it can be written, and
+    /// what to write it on.
+    fn bound(&self, long: u32, short: u32, span: Span) -> Option<(String, &'static str)> {
+        let ((long_name, ours), (short, too)) = (self.bound_name(long)?, self.bound_name(short)?);
+        let long = self.owed_name(long, span).unwrap_or(long_name);
+        let pkg = self.ctxt.pkg();
+        let kind = |id: DefId| pkg.def(id).kind;
+        let place = match kind(self.owner?) {
+            DefKind::Struct => "struct",
+            DefKind::Enum => "enum",
+            DefKind::Impl => "impl",
+            _ if !(ours || too)
+                && (pkg.def(self.owner?).parent).is_some_and(|id| kind(id) == DefKind::Impl) =>
+            {
+                "impl"
+            }
+            _ => "function",
         };
-        let place = if !(ours || too)
-            && (self.owner.and_then(|own| self.ctxt.pkg().def(own).parent))
-                .is_some_and(|id| self.ctxt.pkg().def(id).kind == DefKind::Impl)
-        {
-            "impl"
+        Some((format!("{long}: {short}"), place))
+    }
+
+    /// The associated type that asks `v`, the variable of a parameter, at `span`.
+    fn owed_name(&self, v: u32, span: Span) -> Option<String> {
+        let ty = *self.owed.get(&(span, v))?;
+        let tcx = self.tcx();
+        match tcx.kind(ty) {
+            TyKind::Projection { substs, name, .. } => match tcx.kind(substs.ty(0)?) {
+                TyKind::Param(_, of) => Some(format!("{of}::{name}")),
+                _ => Some(ty.display(tcx).to_string()),
+            },
+            _ => None,
+        }
+    }
+
+    /// A name for a lifetime that none here has.
+    fn unused_name(&self) -> String {
+        let taken = |name: &String| {
+            (0..self.named).any(|at| {
+                (self.owner.and_then(|own| self.ctxt.lifetime_name(own, at)))
+                    .is_some_and(|other| format!("'{other}") == *name)
+            })
+        };
+        (('a'..='z')
+            .map(|c| format!("'{c}"))
+            .find(|name| !taken(name)))
+        .unwrap_or_else(|| "'long".to_string())
+    }
+
+    /// That `from` does not outlive `to`, as asked at `span`, and the bound that is missing.
+    fn too_short(&self, from: u32, to: u32, span: Span) -> String {
+        let long = match self.owed_name(from, span) {
+            Some(name) => format!("the type `{name}`"),
+            None => self.describe(from),
+        };
+        let short = if to < self.universals {
+            self.describe(to)
         } else {
-            "function"
+            "any lifetime a call may pick".to_string()
         };
-        Some(format!(
-            "`{what}` needs `{long}: {short}`: add `where {long}: {short}` to this {place}"
-        ))
+        // A lifetime of a function is seldom meant to be longer.
+        let advice = (self.bound(from, to, span))
+            .filter(|&(_, place)| place != "function" || self.param_names.contains_key(&from))
+            .map_or_else(String::new, |(bound, place)| {
+                format!("; add `where {bound}` to this {place}")
+            });
+        format!("lifetime may not live long enough: {long} must outlive {short}{advice}")
     }
 
     /// `SHIBA_DUMP_REGIONS=1`: the body's locals, placeholders and edges, on stderr.

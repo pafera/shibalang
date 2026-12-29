@@ -114,15 +114,20 @@ impl Build<'_, '_> {
         }
         self.stores(def, &ins);
         self.require(def, &substs, 0);
+        // An impl for `Y<&'static T>` takes `T: 'static` as given, also where only a bound
+        // names the type.
         for ty in substs.tys() {
+            self.well_formed(ty, false);
             self.formed(ty);
         }
         let parent = ctxt.pkg().def(def).parent;
         if let Some(imp) = parent.filter(|&id| ctxt.pkg().def(id).kind == DefKind::Impl) {
             let of = (ctxt.impl_trait_ref(imp).into_iter()).flat_map(|header| header.substs.tys());
             for ty in ctxt.type_of(imp).into_iter().chain(of) {
-                if self.bounded(ty) || hides_fn(tcx, ty) {
+                let deep = tcx.flags(ty).intersects(TyFlags::REGION | TyFlags::ERASED);
+                if deep || self.bounded(ty) || hides_fn(tcx, ty) {
                     let ty = self.put(ty, &substs);
+                    self.well_formed(ty, false);
                     self.formed(ty);
                 }
             }
@@ -218,7 +223,9 @@ impl Build<'_, '_> {
                 TyKind::Adt(def, substs) if declares(self.ctxt, def) => {
                     let asked = self.edges.len();
                     self.require(def, &substs, 0);
-                    self.asked.push((asked..self.edges.len(), def));
+                    let own = self.edges[asked..].iter().zip(&self.spans[asked..]);
+                    self.asked
+                        .extend(own.map(|(&(_, short), &at)| (at, short, def)));
                 }
                 _ => {}
             }

@@ -1,0 +1,87 @@
+// A type argument is well formed where it is given, also when only a bound names it: the impl
+// for `Y<&'static T>` takes `T: 'static` as given.
+use std::fmt::Display
+use std::marker::PhantomData
+struct Y<T>(PhantomData<T>)
+struct W<'a, T> { r: Option<&'a T> }
+trait Mk<T> { fn go(t: T) -> Box<dyn Display>
+    fn me(&self, t: T) -> Box<dyn Display> }
+impl<T> Mk<T> for Y<&'static T> where T: Display { fn go(t: T) -> Box<dyn Display> { Box::new(t) }
+    fn me(&self, t: T) -> Box<dyn Display> { Box::new(t) } }
+impl<T> Mk<T> for W<'static, T> where T: Display { fn go(t: T) -> Box<dyn Display> { Box::new(t) }
+    fn me(&self, t: T) -> Box<dyn Display> { Box::new(t) } }
+fn run<X, T>(t: T) -> Box<dyn Display> where X: Mk<T> { X::go(t) }
+fn arg<X, T>(_x: X, t: T) -> Box<dyn Display> where X: Mk<T> { X::go(t) }
+fn d1() -> Box<dyn Display> {
+    let s = "own".to_string()
+    run::<Y<&'static &str>, &str>(s.as_str()) //~ E0805 17:35
+}
+fn d2() -> Box<dyn Display> {
+    let s = "own".to_string()
+    run::<W<'static, &str>, &str>(s.as_str()) //~ E0805 21:35
+}
+fn d3() -> Box<dyn Display> {
+    let s = "own".to_string()
+    arg(Y::<&'static &str>(PhantomData), s.as_str()) //~ E0805 25:42
+}
+fn d4() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let w = W { r: None }
+    arg(w, s.as_str()) //~ E0805 30:12
+}
+fn d6() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let w = W { r: None }
+    w.me(s.as_str()) //~ E0805 35:10
+}
+fn d9() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let y = Y(PhantomData)
+    let d: &dyn Mk2<&str> = &y
+    d.me2(s.as_str()) //~ E0805 41:11
+}
+fn e1() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let f = run::<Y<&'static &str>, &str>
+    f(s.as_str()) //~ E0805 46:7
+}
+fn e2() -> Box<dyn Display> {
+    let s = "own".to_string()
+    <Y<&'static &str> as Mk<&str>>::go(s.as_str()) //~ E0805 50:40
+}
+fn e3<T>(t: T) -> Box<dyn Display> where T: Display { run::<Y<&'static T>, T>(t) } //~ E0805 52:55
+fn e4() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let y = Y(PhantomData)
+    let d: Box<dyn Mk2<&str>> = Box::new(y)
+    d.me2(s.as_str()) //~ E0805 57:11
+}
+trait Mk2<T> { fn me2(&self, t: T) -> Box<dyn Display> }
+impl<T> Mk2<T> for Y<&'static T> where T: Display { fn me2(&self, t: T) -> Box<dyn Display> { Box::new(t) } }
+trait As { type A }
+struct Pick<X>(X)
+impl<X> As for Pick<X> where X: Tag { type A = X::K }
+trait Tag { type K
+    fn put(t: Self::K) -> Box<dyn Display> }
+impl<T> Tag for Y<&'static T> where T: Display { type K = T
+    fn put(t: T) -> Box<dyn Display> { Box::new(t) } }
+fn e5() -> Box<dyn Display> {
+    let s = "own".to_string()
+    via::<Pick<Y<&'static &str>>, Y<&'static &str>>(s.as_str()) //~ E0805 70:53
+}
+fn via<P, X>(t: P::A) -> Box<dyn Display> where X: Tag, P: As<A = X::K> { X::put(t) }
+struct Ho<X>(X)
+impl<X, T> Mk<T> for Ho<PhantomData<X>> where X: Mk<T> { fn go(t: T) -> Box<dyn Display> { X::go(t) }
+    fn me(&self, t: T) -> Box<dyn Display> { X::go(t) } }
+fn e6() -> Box<dyn Display> {
+    let s = "own".to_string()
+    let h = Ho(PhantomData::<Y<&'static &str>>)
+    let d: &dyn Mk3<&str> = &h
+    d.me3(s.as_str()) //~ E0805 80:11
+}
+trait Mk3<T> { fn me3(&self, t: T) -> Box<dyn Display> }
+impl<X, T> Mk3<T> for Ho<PhantomData<X>> where X: Mk<T> { fn me3(&self, t: T) -> Box<dyn Display> { X::go(t) } }
+// These are.
+fn ok1<T>(t: T) -> Box<dyn Display> where T: Display + 'static { run::<Y<&'static T>, T>(t) }
+fn ok2() -> Box<dyn Display> { run::<Y<&'static &str>, &str>("a") }
+fn main() {}

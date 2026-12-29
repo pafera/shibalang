@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_sir::{AggKind, Body, CastKind, Local, Operand, Place, Proj, Rvalue, Stmt, Terminator};
+use shiba_sir::{AggKind, Body, CastKind, Operand, Place, Proj, Rvalue, Stmt, Terminator};
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
 use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
@@ -232,9 +232,10 @@ impl Build<'_, '_> {
             }
         }
         // Whatever is dropped, here or by a callee, has been in a local.
+        let mut spans = None;
         for index in 0..self.locals.len() {
             if self.bounded(body.locals[index].ty) {
-                self.span = first_set(body, Local(index as u32));
+                self.span = spans.get_or_insert_with(|| first_sets(body))[index];
                 self.formed(self.locals[index]);
             }
         }
@@ -340,18 +341,28 @@ pub(super) struct Graph {
     epoch: u32,
 }
 
-/// Where `local` gets a value first, or where it is declared.
-fn first_set(body: &Body, local: Local) -> Span {
-    let whole = Place::new(local);
-    let sets = body.reverse_postorder().into_iter().find_map(|block| {
+/// Where each local first gets its value as a whole, or is declared.
+fn first_sets(body: &Body) -> Vec<Span> {
+    let mut spans: Vec<Span> = body.locals.iter().map(|local| local.span).collect();
+    let mut seen = vec![false; spans.len()];
+    let mut set = |place: &Place, at: Location| {
+        let index = place.local.0 as usize;
+        if place.proj.is_empty() && !std::mem::replace(&mut seen[index], true) {
+            spans[index] = at.span(body);
+        }
+    };
+    for block in body.reverse_postorder() {
         let data = body.block(block);
-        let stmt = (data.stmts.iter())
-            .position(|stmt| matches!(stmt, Stmt::Assign(dest, _) if dest == &whole));
-        let call = matches!(&data.term, Terminator::Call { dest, .. } if dest == &whole);
-        let stmt = stmt.or(call.then_some(data.stmts.len()))?;
-        Some(Location { block, stmt }.span(body))
-    });
-    sets.unwrap_or(body.local(local).span)
+        for (stmt, statement) in data.stmts.iter().enumerate() {
+            if let Stmt::Assign(dest, _) = statement {
+                set(dest, Location { block, stmt });
+            }
+        }
+        if let Terminator::Call { dest, .. } = &data.term {
+            set(dest, Location::terminator(body, block));
+        }
+    }
+    spans
 }
 
 impl Graph {

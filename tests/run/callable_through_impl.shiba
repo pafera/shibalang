@@ -9,6 +9,8 @@
 //! drop a
 //! drop a
 //! drop a
+use std::sync::LazyLock
+
 // Callables that take what an impl's, a struct's or a constant's type says they are called with.
 struct N { s: String }
 
@@ -27,6 +29,7 @@ fn opaque<F>(f: F) -> impl Run where F: Fn(&N) { f }
 struct Held<'q> { f: fn(&'q N) }
 impl<'q> Held<'q> { fn call(&self, n: &'q N) { (self.f)(n) } }
 
+static OWN: LazyLock<N> = LazyLock::new(fn() { N { s: "s".to_string() } })
 const ONE: fn(&'static N) = fn(n) { println("static {}", n.s) }
 const PAIR: (fn(&'static N), i32) = (keep, 1)
 const ANY: fn(&N) = fn(n) { println("any {}", n.s) }
@@ -40,7 +43,7 @@ fn main() {
     boxed(show).run(&make())
     opaque(show).run(&make())
     go(ANY)
-    let own: &'static N = Box::leak(Box::new(N { s: "s".to_string() }))
+    let own: &'static N = &OWN
     vec![own].into_iter().for_each(ONE)
     vec![own].into_iter().for_each(fn(n) { PAIR.0(n) })
     let v = vec![make()]

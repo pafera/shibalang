@@ -4,12 +4,12 @@
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{opaque_assoc_method, DefId, DefKind, ItemKind};
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::prove::bounded;
 use super::solve::faults_of;
 use super::ty::erase;
-use super::{any_part, Build};
+use super::Build;
 
 pub(super) fn check(ctxt: &GlobalCtxt<'_>, id: DefId, self_ty: Ty, sink: &mut ErrorSink) {
     let TyKind::Adt(def, args) = ctxt.tcx().kind(self_ty) else {
@@ -133,10 +133,9 @@ pub fn check_types(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
         let Some(ty) = ctxt.impl_assoc_ty(id, data.name) else {
             continue;
         };
-        let refs = any_part(tcx, ty, |part| {
-            matches!(tcx.kind_ref(part), TyKind::Ref(..))
-        });
-        if !refs && !bounded(ctxt, ty) {
+        // With no lifetime in it, and no bound of a struct, there is nothing to ask.
+        let lifetimes = TyFlags::REGION | TyFlags::ERASED | TyFlags::RE_PARAM;
+        if !tcx.flags(ty).intersects(lifetimes) && !bounded(ctxt, ty) {
             continue;
         }
         let same = |&&item: &&DefId| pkg.def(item).name == data.name;

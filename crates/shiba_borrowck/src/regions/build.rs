@@ -91,6 +91,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             forming: false,
             in_dyns: false,
             asked: Vec::new(),
+            owed: FxHashMap::default(),
             formed: FxHashSet::default(),
             lenient: false,
             locals: Vec::new(),

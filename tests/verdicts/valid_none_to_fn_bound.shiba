@@ -1,0 +1,5 @@
+//! rust: ok
+use std::fmt::Display;
+fn show<'x, T: Display>(o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> { Box::new(t) }
+fn call<T>(t: T, f: impl Fn(Option<&T>, T) -> Box<dyn Display + '_>) -> String { f(None, t).to_string() }
+fn main() { let s = "owned text".to_string(); println!("{}", call(s.as_str(), show)); }

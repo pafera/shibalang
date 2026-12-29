@@ -1,0 +1,14 @@
+//! rust: E0310
+use std::fmt::Display;
+use std::marker::PhantomData;
+struct W<'a, T> { r: Option<&'a T> }
+struct Z<T>(PhantomData<T>);
+trait Tr { type O; type A; fn m(&self, o: Option<Self::O>, t: Self::A) -> Box<dyn Display>; }
+impl<T: Display> Tr for Z<T> {
+    type O = Box<dyn Fn(W<'static, T>)>;
+    type A = T;
+    fn m(&self, o: Option<Box<dyn Fn(W<'static, T>)>>, t: T) -> Box<dyn Display> { Box::new(t) }
+}
+fn run<X: Tr>(x: X, t: X::A) -> Box<dyn Display> { x.m(None, t) }
+fn dies() -> Box<dyn Display> { let s = "owned text".to_string(); run(Z(PhantomData), s.as_str()) }
+fn main() { println!("{}", dies()); }
