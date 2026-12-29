@@ -95,7 +95,7 @@ impl Build<'_, '_> {
                 if let Some((inputs, output)) = split(tcx, reference) {
                     let names = if own { &names[..] } else { &[] };
                     let (wants, out) = self.instantiate(&inputs, output, false, true, names);
-                    self.call(have, &wants, out, false);
+                    self.call_with(have, &wants, out, false, false);
                 }
                 continue;
             }

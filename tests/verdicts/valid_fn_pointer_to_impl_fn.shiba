@@ -1,0 +1,10 @@
+//! rust: ok
+struct Row<'r> { name: &'r str }
+struct Col<T> { get: fn(&T) -> &str }
+fn name<'a>(r: &'a Row<'_>) -> &'a str { r.name }
+fn len<T>(f: impl Fn(&T) -> &str, r: &T) -> usize { f(r).len() }
+fn field<'r>(c: &Col<Row<'r>>, r: &Row<'r>) -> usize { len(c.get, r) }
+fn main() {
+    let r = Row { name: "a" };
+    println!("{}", field(&Col { get: name }, &r));
+}

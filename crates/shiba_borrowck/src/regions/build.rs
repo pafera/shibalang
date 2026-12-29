@@ -102,6 +102,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             early: FxHashSet::default(),
             origins: FxHashMap::default(),
             known: FxHashSet::default(),
+            swaps: Vec::new(),
             edges: Vec::new(),
             spans: Vec::new(),
             span: body.span,

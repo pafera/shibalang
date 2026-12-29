@@ -1,0 +1,7 @@
+//! rust: ok
+fn need<'a, T>(f: Option<fn(Option<&'a T>, T) -> usize>, t: T) -> usize { match f { Some(f) => f(None, t), None => 0 } }
+fn len(_: Option<&&str>, s: &str) -> usize { s.len() }
+fn main() {
+    let own = "abc".to_string();
+    println!("{}", need(Some(len), own.as_str()));
+}

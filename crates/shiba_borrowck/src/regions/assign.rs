@@ -9,7 +9,7 @@ use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
 use shiba_types::{GenericArg, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
-use super::ty::Var;
+use super::ty::{vars_of, Var};
 use super::{infer, var, Build, STATIC};
 use crate::dataflow::Location;
 
@@ -228,7 +228,7 @@ impl Build<'_, '_> {
                 }
                 let args: Vec<Ty> = args.iter().map(|arg| self.operand_ty(arg)).collect();
                 let out = self.place_ty(dest);
-                self.call(callee, &args, out, false);
+                self.call(callee, &args, out);
             }
         }
         // Whatever is dropped, here or by a callee, has been in a local.
@@ -249,7 +249,68 @@ impl Build<'_, '_> {
         Some(self.own(user))
     }
 
-    pub(super) fn solve(&self) -> Graph {
+    /// A callable of `want` is used as one of `have`: the bounds from `asked` on are those of
+    /// `want`. Who calls it shows the same ones of `have` only.
+    pub(super) fn note_swaps(&mut self, asked: usize, have: Ty, want: Ty) {
+        if self.placeholders.is_empty() || self.edges.len() == asked {
+            return;
+        }
+        let (haves, wants) = (vars_of(self.tcx(), have), vars_of(self.tcx(), want));
+        if haves.len() != wants.len() {
+            return;
+        }
+        let at = |v: u32| (wants.iter().zip(&haves)).filter(move |pair| *pair.0 == v);
+        for &(long, short) in &self.edges[asked..] {
+            for (_, &any) in at(short) {
+                let others = at(long).map(|(_, &other)| (long, short, other, any));
+                self.swaps.extend(others);
+            }
+        }
+    }
+
+    /// `fn(&Row<'a>) -> &str` as a `fn(&Row<'b>) -> &str`, whose caller shows `'b: 'x` for the
+    /// `'x` it picks: `'a: 'x` does not follow (`'b: 'a` does not give it), and is not left
+    /// out, as the body of the first relies on it. Where `'x` gets out, `'a: 'b` is asked
+    /// instead, which gives it. A `'b` of the body may be that, and one that the second `fn`
+    /// type binds is, as `'a` is then the callee's choice.
+    fn swap(&mut self) {
+        let swaps = std::mem::take(&mut self.swaps);
+        if swaps.is_empty() {
+            return;
+        }
+        let edges: FxHashSet<(u32, u32)> = self.edges.iter().copied().collect();
+        let mut graph = self.graph();
+        let mut new: FxHashMap<(u32, u32), u32> = FxHashMap::default();
+        // What a new edge relies on stays.
+        let mut kept: FxHashSet<(u32, u32)> = FxHashSet::default();
+        for (long, short, other, any) in swaps {
+            let known = |long, short| long == short || self.known.contains(&(long, short));
+            let holds = (other == STATIC || known(other, any))
+                && (known(any, short) || edges.contains(&(any, short)));
+            let (own, by) = ((long, short), (any, short));
+            if !holds || new.contains_key(&own) || kept.contains(&own) || new.contains_key(&by) {
+                continue;
+            }
+            let out = |&(to, _): &(u32, Span)| self.placeholders.contains(&to) && !known(long, to);
+            if self.placeholders.contains(&other) || graph.reach(short, &|_| false).iter().any(out)
+            {
+                new.insert(own, other);
+                kept.insert(by);
+            }
+        }
+        for edge in &mut self.edges {
+            if let Some(&other) = new.get(edge) {
+                edge.1 = other;
+            }
+        }
+    }
+
+    pub(super) fn solve(&mut self) -> Graph {
+        self.swap();
+        self.graph()
+    }
+
+    fn graph(&self) -> Graph {
         let mut graph = Graph {
             starts: vec![0; self.next as usize + 1],
             targets: vec![0; self.edges.len()],

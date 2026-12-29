@@ -1,0 +1,6 @@
+//! rust: ok
+//! known: refused: a function repeats the `T: 'a` that a type declares
+use std::marker::PhantomData;
+struct S<'a, T> where T: 'a { o: Option<T>, p: PhantomData<&'a u8> }
+fn u<'a, T>(x: S<'a, T>) {}
+fn main() { u(S { o: Some(1), p: PhantomData }); }

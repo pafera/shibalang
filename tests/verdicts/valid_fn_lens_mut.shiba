@@ -1,0 +1,15 @@
+//! rust: ok
+struct Row<'r> { name: &'r str }
+struct Lens<T, U> { get: fn(&T) -> &U, at: fn(&mut T) -> &mut U }
+fn get<'a, 'r>(r: &'a Row<'r>) -> &'a &'r str { &r.name }
+fn at<'a, 'r>(r: &'a mut Row<'r>) -> &'a mut &'r str { &mut r.name }
+fn change<'r>(l: &Lens<Row<'r>, &'r str>, r: &mut Row<'r>, s: &'r str) -> &'r str {
+    *(l.at)(r) = s;
+    let f = l.get;
+    *f(r)
+}
+fn main() {
+    let mut r: Row<'static> = Row { name: "a" };
+    let l: Lens<Row<'static>, &'static str> = Lens { get, at };
+    println!("{}", change(&l, &mut r, "b"));
+}

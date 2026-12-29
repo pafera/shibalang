@@ -1,0 +1,30 @@
+// The body behind `fn(&Row<'a>, &'a str) -> &'x str` relies on `'a: 'x`. Who calls it as a
+// `fn(&Row<'static>, ..)` does not show that, so the lifetimes must be the same.
+use std::fmt::Display
+
+struct Row<'r> { name: &'r str }
+
+fn returned<'a>(f: fn(&Row<'a>, &'a str) -> &str) -> fn(&Row<'static>, &'a str) -> &str {
+    f //~ E0805 8:5
+}
+fn local<'a>(f: fn(Option<&&'a str>, &'a str) -> Box<dyn Display + '_>, s: &'a str) -> Box<dyn Display> {
+    let g: fn(Option<&&'static str>, &'a str) -> Box<dyn Display + '_> = f //~ E0805 11:74
+    g(None, s)
+}
+fn pushed<'a>(f: fn(&Row<'a>, &'a str) -> &str, all: &mut Vec<fn(&Row<'static>, &'a str) -> &str>) {
+    all.push(f) //~ E0805 15:5
+}
+fn passed<'a>(f: fn(&Row<'a>, &'a str) -> &str) {
+    takes(f) //~ E0805 18:5
+}
+fn takes<'a>(f: impl Fn(&Row<'static>, &'a str) -> &str) {}
+fn boxed<'a>(f: fn(&Row<'a>, &'a str) -> &str) {
+    let g: Box<dyn Fn(&Row<'static>, &'a str) -> &str> = Box::new(f) //~ E0805 22:58
+}
+// What the function gives back is `'static`, the `&str` in it too: no short borrow goes in.
+fn cell(f: fn() -> &mut &str) {
+    let s = "own".to_string()
+    *f() = s.as_str() //~ E0805 27:12
+}
+
+fn main() {}
