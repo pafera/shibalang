@@ -1,0 +1,11 @@
+//! A field of an unknown type is one error, however many traits are derived.
+#[derive(Debug, Clone, Hash, Serialize)]
+struct A {
+    x: Missing
+//~ E0409 4:8
+    y: i64
+}
+
+fn main() {
+    println("1")
+}

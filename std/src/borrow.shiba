@@ -7,6 +7,8 @@ use std::default::Default
 use std::fmt::Debug
 use std::fmt::Display
 use std::fmt::Formatter
+use std::hash::Hash
+use std::hash::Hasher
 use std::ops::Deref
 use std::panic::panic
 use std::rc::Rc
@@ -177,6 +179,12 @@ impl<'a, B> Display for Cow<'a, B> where B: ?Sized + ToOwned + Display {
 impl<'a, B> Debug for Cow<'a, B> where B: ?Sized + ToOwned + Debug {
     fn fmt(&self, formatter: &mut Formatter) {
         self.deref().fmt(formatter)
+    }
+}
+
+impl<'a, B> Hash for Cow<'a, B> where B: ?Sized + ToOwned + Hash {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        (**self).hash(state)
     }
 }
 

@@ -1862,16 +1862,15 @@ fn write_view(out: &mut Out, target: &Target, view: &View) {
 /// One member `name` from `place`, honouring `flatten`, `with`, `skip_if_none` and `skip_if`.
 fn write_member(out: &mut Out, field: &FieldRef, place: &str, name: &str) {
     if field.json.flatten {
-        out.line(&format!(
-            "match std::json::Serialize::to_json(&{place}).as_object() {{"
-        ));
+        out.line(&format!("match {}.as_object() {{", to_json(field, place)));
         out.line("std::option::Option::Some(inner) => {");
         out.line("fields.merge(inner)");
         out.line("}");
         out.line("std::option::Option::None => {");
         // A unit variant is its name with `null` here.
         out.line(&format!(
-            "if let std::json::Value::String(name) = std::json::Serialize::to_json(&{place}) {{"
+            "if let std::json::Value::String(name) = {} {{",
+            to_json(field, place)
         ));
         out.line("fields.insert(name, std::json::Value::Null)");
         out.line("}");
@@ -1896,11 +1895,18 @@ fn write_member(out: &mut Out, field: &FieldRef, place: &str, name: &str) {
     }
 }
 
+/// The call of `Serialize` for `place`; what a `&mut T` refers to, as that has no impl.
+fn to_json(field: &FieldRef, place: &str) -> String {
+    let behind = matches!(field.ty.kind, TypeKind::Ref(_, Mutability::Mut, _));
+    let star = if behind { "*" } else { "" };
+    format!("std::json::Serialize::to_json(&{star}{place})")
+}
+
 /// `place`'s JSON: `m::to_json(&place)` under `with = "m"`, else that of its `Serialize`.
 fn encoded(field: &FieldRef, place: &str) -> String {
     match &field.json.with {
         Some((module, _)) => format!("{module}::to_json(&{place})"),
-        None => format!("std::json::Serialize::to_json(&{place})"),
+        None => to_json(field, place),
     }
 }
 
