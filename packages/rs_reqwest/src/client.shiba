@@ -386,6 +386,10 @@ struct Hop {
 }
 
 impl Client {
+    #[cfg(test)]
+    pub(package) fn wait_for_bytes(&self) {
+        self.inner.pool.wait_for_bytes()
+    }
     pub fn new() -> Client {
         ClientBuilder::new().build().expect("Client::new()")
     }

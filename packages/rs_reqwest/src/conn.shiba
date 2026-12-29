@@ -597,6 +597,14 @@ impl Pool {
             list.push((conn, Instant::now()))
         }
     }
+    /// Until something has come in on each idle connection. What one side has sent is not
+    /// always there for the other at once.
+    #[cfg(test)]
+    pub(package) fn wait_for_bytes(&self) {
+        for (conn, _) in self.idle.lock().values().flatten() {
+            let _ = conn.stream.peek(&mut [0u8]).unwrap()
+        }
+    }
     fn is_fresh(&self, since: Instant) -> bool {
         self.timeout.is_none_or(fn(limit) { since.elapsed() < limit })
     }

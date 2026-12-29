@@ -549,6 +549,7 @@ fn bytes_that_come_later_are_not_the_next_answer() {
     assert_eq(client.get(&base).send().unwrap().text().unwrap(), "one")
     got.send(()).unwrap()
     was_sent.recv().unwrap()
+    client.wait_for_bytes()
     assert_eq(client.get(&base).send().unwrap().text().unwrap(), "two")
     server.join().unwrap()
 }
@@ -586,6 +587,7 @@ fn bytes_that_come_early_are_not_the_next_answer() {
     assert_eq(got, "one")
     // The body may be on its way before the server writes: nobody sees what is not sent yet.
     was_sent.recv().unwrap()
+    client.wait_for_bytes()
     assert_eq(client.get(&base).send().unwrap().text().unwrap(), "two")
     server.join().unwrap()
 }
