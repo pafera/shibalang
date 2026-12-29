@@ -37,7 +37,9 @@ use crate::Options;
 /// 13: it covers every type in the instance's code, with its layout.
 ///
 /// 14: no part of a key is a sum, so a swap of two items' contents changes it.
-pub const CACHE_FORMAT: u32 = 14;
+///
+/// 15: a body's key covers what its code names and its text does not.
+pub const CACHE_FORMAT: u32 = 15;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -430,7 +432,7 @@ fn is_word(byte: u8) -> bool {
 
 /// Calls `each(start, name)` for every identifier in `bytes[lo..hi]`, split
 /// as the lexer splits them (ASCII words not starting with a digit), in
-/// comments and strings too, with whether it is a path's tail (after a `::`).
+/// comments and strings too, and for the `W` of `{:0W$}`, with whether it is a path's tail (after a `::`).
 /// Returns whether any word may be one: the text has a `use`, or a comment
 /// after a `::`.
 fn words(bytes: &[u8], lo: usize, hi: usize, mut each: impl FnMut(usize, u64, bool)) -> bool {
@@ -453,12 +455,20 @@ fn words(bytes: &[u8], lo: usize, hi: usize, mut each: impl FnMut(usize, u64, bo
             at += 1;
             continue;
         }
-        let start = at;
+        let mut start = at;
         while at < hi && is_word(bytes[at]) {
             at += 1;
         }
         if bytes[start].is_ascii_digit() {
-            continue;
+            if at == hi || bytes[at] != b'$' {
+                continue;
+            }
+            while start < at && bytes[start].is_ascii_digit() {
+                start += 1;
+            }
+            if start == at {
+                continue;
+            }
         }
         let word = &bytes[start..at];
         wide |= word == b"use";
@@ -954,12 +964,41 @@ fn kept(lo: usize, hi: usize, cuts: &[(usize, usize)]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Collects the names the parser writes itself, `wrapping_add` for `+%` and `to_json` for `json!`,
+/// and those a `for` calls.
+struct Written<'a> {
+    bytes: &'a [u8],
+    names: Vec<(usize, u64)>,
+}
+
+impl<'ast> shiba_ast::visit::Visitor<'ast> for Written<'_> {
+    fn walk_ident(&mut self, ident: &'ast ast::Ident) {
+        let (lo, hi) = (ident.span.lo as usize, ident.span.hi as usize);
+        let name = ident.name.as_str().as_bytes();
+        if self.bytes.get(lo..hi) != Some(name) {
+            self.names.push((lo, name_hash(name)));
+        }
+    }
+
+    fn walk_expr(&mut self, expr: &'ast ast::Expr) {
+        if matches!(expr.kind, ast::ExprKind::For(..)) {
+            for name in ["into_iter", "next"] {
+                let at = expr.span.lo as usize;
+                self.names.push((at, name_hash(name.as_bytes())));
+            }
+        }
+        shiba_ast::visit::walk::expr(self, expr);
+    }
+}
+
 /// Builds one file's items.
 struct FileItems<'a> {
     bytes: &'a [u8],
     path: &'a [u8],
     uses: Uses,
     decls: FxHashSet<u32>,
+    /// Where the parser put a name the text does not have, and the name.
+    written: Vec<(usize, u64)>,
     /// How many items so far had each content (by `FxHash`), so equal
     /// ones differ.
     seen: FxHashMap<u64, u32>,
@@ -985,6 +1024,10 @@ impl FileItems<'_> {
                     mentions.push((name, tail));
                 }
             });
+            let first = self.written.partition_point(|&(at, _)| at < lo);
+            let written = self.written[first..].iter();
+            mentions
+                .extend((written.take_while(|&&(at, _)| at < hi)).map(|&(_, name)| (name, true)));
         }
         if wide {
             for mention in &mut mentions {
@@ -1112,7 +1155,14 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             }
         }
     }
+    let mut written = Written {
+        bytes,
+        names: Vec::new(),
+    };
+    shiba_ast::visit::Visitor::walk_file(&mut written, file);
+    written.names.sort_unstable();
     let mut builder = FileItems {
+        written: written.names,
         bytes,
         path: path.as_os_str().as_encoded_bytes(),
         uses,
@@ -1646,13 +1696,15 @@ impl Deps {
     /// file binding it; a std body names no user item, and the structure
     /// holds std.
     /// And what each word resolves to through the `use`s in reach of
-    /// `chain`'s module.
+    /// `chain`'s module, and what its code names, which is more: `json!` and
+    /// a derive write calls of their own.
     /// `seen` collects the names the words looked up.
     fn body(
         &self,
         span: Span,
         chain: &[u32],
         text: &[u8],
+        hidden: &Hidden,
         hasher: &mut KeyHash,
         seen: Option<&mut Vec<u64>>,
     ) {
@@ -1713,7 +1765,15 @@ impl Deps {
             }
         }
         self.around(span, |key| feed(5, key));
+        // What the code names and the text does not.
+        feed(6, &hidden.targets);
+        for name in &hidden.names {
+            if let Some(key) = self.names.get(name) {
+                feed(7, key);
+            }
+        }
         if let Some(seen) = seen {
+            seen.extend(&hidden.names);
             seen.extend(looked.iter().map(|&(name, _)| name));
             seen.extend(renamed);
         }
@@ -1853,6 +1913,8 @@ struct Owned {
     words: Arc<[u64]>,
     /// [`scoped_key`] of its body.
     scoped: u64,
+    /// [`Hidden`] of its bodies.
+    hidden: (Vec<u64>, Key),
     /// What its bodies name that the statics read.
     seen: Option<Arc<SeenKeys>>,
     /// Its closures' `own` keys, with what they read besides its text.
@@ -1875,6 +1937,109 @@ struct OwnedClosure {
     base: Option<Key>,
     around: Key,
     own: Key,
+}
+
+/// What the resolved code of an owner's bodies names. The text does not say all of it: the parser
+/// writes `x.to_json()` for `json!(x)`, a derive writes whole bodies, a `for` calls `next`.
+#[derive(Default)]
+struct Hidden {
+    /// Its methods and the names of its definitions, sorted.
+    names: Vec<u64>,
+    /// The key of the definitions' paths: a name may come to mean another one.
+    targets: Key,
+}
+
+impl Hidden {
+    fn of(package: &Package, bodies: &[DefId]) -> Hidden {
+        let mut walk = HiddenWalk {
+            package,
+            names: FxHashSet::default(),
+            targets: FxHashSet::default(),
+        };
+        for body in bodies {
+            shiba_hir::visit::Visitor::walk_body(&mut walk, &package.bodies[body]);
+        }
+        let paths = walk.targets.iter().map(|&target| {
+            let mut path = site_names(package, target);
+            field(&mut path, package.def(target).kind.describe().as_bytes());
+            finish(path)
+        });
+        let targets = sorted_key(paths.collect());
+        let mut names: Vec<u64> = walk.names.into_iter().collect();
+        names.sort_unstable();
+        Hidden { names, targets }
+    }
+}
+
+struct HiddenWalk<'a> {
+    package: &'a Package,
+    names: FxHashSet<u64>,
+    targets: FxHashSet<DefId>,
+}
+
+impl HiddenWalk<'_> {
+    fn name(&mut self, name: &str) {
+        self.names.insert(name_hash(name.as_bytes()));
+    }
+
+    fn target(&mut self, target: DefId) {
+        if self.targets.insert(target) {
+            self.name(self.package.def(target).name.as_str());
+        }
+    }
+
+    fn res(&mut self, res: &shiba_hir::Res) {
+        if let shiba_hir::Res::Def(target) = res {
+            self.target(*target);
+        }
+    }
+}
+
+impl<'hir> shiba_hir::visit::Visitor<'hir> for HiddenWalk<'_> {
+    fn walk_expr(&mut self, expr: &'hir shiba_hir::HirExpr) {
+        use shiba_hir::ExprKind;
+        match &expr.kind {
+            ExprKind::Res(res, _) | ExprKind::StructLit(res, ..) => self.res(res),
+            ExprKind::MethodCall(_, name, ..) => self.name(name.name.as_str()),
+            // Lowering looks these up, a method of the type's own first.
+            ExprKind::For(..) => {
+                self.name("into_iter");
+                self.name("next");
+            }
+            _ => {}
+        }
+        shiba_hir::visit::walk::expr(self, expr);
+    }
+
+    fn walk_type(&mut self, ty: &'hir shiba_hir::HirType) {
+        match &ty.kind {
+            shiba_hir::TypeKind::Res(res, _) => self.res(res),
+            shiba_hir::TypeKind::Candidates(_, traits) => {
+                for &trait_ in traits {
+                    self.target(trait_);
+                }
+            }
+            _ => {}
+        }
+        shiba_hir::visit::walk::ty(self, ty);
+    }
+
+    fn walk_trait_ref(&mut self, reference: &'hir shiba_hir::HirTraitRef) {
+        self.target(reference.trait_);
+        for arg in &reference.args {
+            self.walk_type(arg);
+        }
+    }
+
+    fn walk_pat(&mut self, pat: &'hir shiba_hir::HirPat) {
+        use shiba_hir::PatKind;
+        if let PatKind::Res(res) | PatKind::TupleStruct(res, _) | PatKind::Struct(res, ..) =
+            &pat.kind
+        {
+            self.res(res);
+        }
+        shiba_hir::visit::walk::pat(self, pat);
+    }
 }
 
 /// The hash of an owner's name and its ancestors'.
@@ -1912,6 +2077,7 @@ struct Made {
     words: Option<Arc<[u64]>>,
     site: u64,
     scoped: u64,
+    hidden: Hidden,
 }
 
 /// The `#[not_prelude]` traits a body's method calls see. A `use` of
@@ -1975,6 +2141,10 @@ fn body_keys_timed(
     let mut owners: Vec<DefId> = pairs.iter().map(|&(_, owner)| owner).collect();
     owners.sort_by_key(|def| def.index);
     owners.dedup();
+    let mut held: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+    for &(def, owner) in &pairs {
+        held.entry(owner).or_default().push(def);
+    }
     let text_of = |span: Span| {
         let file = sources.files().get(span.file.0 as usize);
         let text = file
@@ -2011,6 +2181,11 @@ fn body_keys_timed(
             (0, Key::default())
         };
         let scoped = scoped_key(package, owner);
+        let hidden = if deps.user(span.file) {
+            Hidden::of(package, &held[&owner])
+        } else {
+            Hidden::default()
+        };
         let found = olds
             .get(span.file.0 as usize)
             .copied()
@@ -2028,6 +2203,8 @@ fn body_keys_timed(
                                 == Some(text))
                             && owned.around == around
                             && owned.scoped == scoped
+                            && owned.hidden.1 == hidden.targets
+                            && owned.hidden.0 == hidden.names
                             && changed.is_none_or(|changed| {
                                 changed.is_empty()
                                     || !owned.words.iter().any(|w| changed.contains(w))
@@ -2051,6 +2228,7 @@ fn body_keys_timed(
                 words: None,
                 site,
                 scoped,
+                hidden,
             };
         }
         let mut hasher = KeyHash::new();
@@ -2071,7 +2249,14 @@ fn body_keys_timed(
         field(&mut hasher, &scoped.to_le_bytes());
         let mut words = caching.then(Vec::new);
         let chain = deps.scopes.chain(package, owner);
-        deps.body(span, chain, text.as_bytes(), &mut hasher, words.as_mut());
+        deps.body(
+            span,
+            chain,
+            text.as_bytes(),
+            &hidden,
+            &mut hasher,
+            words.as_mut(),
+        );
         let words = words.map(|mut words| {
             words.sort_unstable();
             words.dedup();
@@ -2086,6 +2271,7 @@ fn body_keys_timed(
             words,
             site,
             scoped,
+            hidden,
         }
     });
     let at = |def: DefId| {
@@ -2247,6 +2433,27 @@ fn body_keys_timed(
             key.verdict = finish(hasher);
         }
     }
+    // `W0008`'s `json_derive` reads the text of an enum's `as_str` and parse functions: a `match`
+    // with string literals, by whoever calls them.
+    let mut texts: FxHashMap<u64, Vec<Key>> = FxHashMap::default();
+    for (owner, made) in owners.iter().zip(&keys) {
+        let def = package.def(*owner);
+        if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && user(owner) {
+            let (_, text) = text_of(def.span);
+            if text.contains("match") && text.contains('"') {
+                let name = name_hash(def.name.as_str().as_bytes());
+                texts.entry(name).or_default().push(made.check);
+            }
+        }
+    }
+    for (owner, made) in owners.iter().zip(&keys) {
+        let read = made.hidden.names.iter().filter_map(|name| texts.get(name));
+        let read: Vec<Key> = read.flatten().copied().collect();
+        if !read.is_empty() {
+            let key = by_owner.get_mut(owner).expect("an owner");
+            key.verdict = chain_key([key.verdict, sorted_key(read)]);
+        }
+    }
     // A closure's text, file and place in its owner's line base (or
     // its line), unless an item in the owner may be what it names.
     let mut closures: Vec<Vec<OwnedClosure>> = vec![Vec::new(); owners.len()];
@@ -2301,7 +2508,14 @@ fn body_keys_timed(
                 field(&mut hasher, &line.to_le_bytes());
                 field(&mut hasher, &at_loc.col.to_le_bytes());
                 let chain = deps.scopes.chain(package, owner);
-                deps.body(span, chain, text.as_bytes(), &mut hasher, None);
+                deps.body(
+                    span,
+                    chain,
+                    text.as_bytes(),
+                    &made.hidden,
+                    &mut hasher,
+                    None,
+                );
                 entry.own = finish(hasher);
             }
             let own = entry.own;
@@ -2356,6 +2570,7 @@ fn body_keys_timed(
                         .or_else(|| old.map(|old| Arc::clone(&old.words)))
                         .unwrap_or_default(),
                     scoped: made.scoped,
+                    hidden: (made.hidden.names, made.hidden.targets),
                     seen,
                     closures,
                 }),
