@@ -3108,6 +3108,32 @@ fn an_older_version_that_is_broken_is_named() {
     assert_eq!(found.expect("a graph"), wanted);
 }
 
+/// Nor does one that is broken matter when the walk before it had a graph.
+#[test]
+fn a_broken_version_is_not_needed_where_a_graph_is_found_without_it() {
+    let versions = [
+        ("x", "1.1.0", ""),
+        ("x", "1.2.0", "[dependencies]\ny = \"<1.1\"\n"),
+        ("y", "1.0.0", ""),
+        ("y", "1.1.0", ""),
+        ("z", "1.0.0", "[dependencies]\nx = \"<1.2\"\n"),
+    ];
+    let deps = "[dependencies]\nx = \"1\"\ny = \"1\"\nz = \"1\"\n";
+    let tar = |registry: &Path| registry.join("packages/y/y-1.1.0.tar");
+    let missing = |registry: &Path| std::fs::remove_file(tar(registry)).expect("remove");
+    let corrupt = |registry: &Path| std::fs::write(tar(registry), "no tarball").expect("write");
+    let check = |change: &dyn Fn(&Path), y: &str| {
+        let found = chosen_after(&versions, deps, 10_000, change);
+        assert_eq!(
+            found.expect("a graph"),
+            ["app 0.1.0", "x 1.1.0", y, "z 1.0.0"]
+        );
+    };
+    check(&|_| (), "y 1.1.0");
+    check(&missing, "y 1.0.0");
+    check(&corrupt, "y 1.0.0");
+}
+
 /// A search that goes on and on ends with an error, not with a graph that is not finished.
 #[test]
 fn a_search_without_an_end_is_an_error() {
