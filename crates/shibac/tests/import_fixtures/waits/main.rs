@@ -182,10 +182,11 @@ async fn main() {
     wait_end(&mut end).await;
 
     let (send, recv) = mpsc::channel(4);
-    let work = tokio::spawn(pump(recv, Duration::from_millis(200)));
-    for n in 1..4 {
+    // Longer than `quiet` in all; a busy machine may stretch one of the sleeps a lot.
+    let work = tokio::spawn(pump(recv, Duration::from_millis(1000)));
+    for n in 1..13 {
         send.send(n).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     println!("{:?}", work.await.unwrap());
     drop(send);
