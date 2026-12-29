@@ -227,9 +227,94 @@ impl Session {
             roots.push((self.options.root.clone(), own));
         }
         roots.extend(self.options.build_scripts.iter().cloned());
-        for (root, features) in roots {
-            self.run_build_script(&root, &features);
+        self.script_prints.clear();
+        self.script_marks = None;
+        let marks = || -> Vec<_> {
+            let scripts = roots.iter().map(|(root, _)| root.join(BUILD_SCRIPT));
+            scripts.map(|path| mark_of(&path)).collect()
+        };
+        let before = (!self.reach_roots.is_empty()).then(marks);
+        for (root, features) in &roots {
+            self.run_build_script(root, features);
         }
+        if before.is_some_and(|before| before == marks()) {
+            self.script_marks = self.mark_scripts();
+        }
+    }
+
+    /// Every file the build scripts depend on or wrote, each with what tells it
+    /// from another one in its place. `None` when that may not be all that the
+    /// program takes from them: a key made of it could miss a change.
+    pub(super) fn mark_scripts(&self) -> Option<Vec<(PathBuf, String)>> {
+        let plain = |dep: &shiba_pkg::CDep| {
+            dep.pkg_config.is_none()
+                && dep.static_libs.is_empty()
+                && dep.link.iter().all(|flag| is_link_lib(flag))
+        };
+        if self.unnamed_script() || !self.options.c_deps.iter().all(plain) {
+            return None;
+        }
+        let mut files = Vec::new();
+        for (root, directives) in &self.script_prints {
+            let out = self.build_dir_for(root).join("out");
+            let mut inputs = vec![BUILD_SCRIPT];
+            for line in directives {
+                if let Some(path) = line.strip_prefix("shiba:rerun-if-changed=") {
+                    inputs.push(path);
+                } else if !(line.strip_prefix("shiba:link-lib=")).is_some_and(is_link_lib) {
+                    return None;
+                }
+            }
+            for input in inputs {
+                let path = root.join(input);
+                let inside = |dir: &Path| {
+                    let below = path.strip_prefix(dir).ok()?;
+                    let plain = |part| matches!(part, std::path::Component::Normal(_));
+                    below.components().all(plain).then_some(below)
+                };
+                if inside(&out).is_some() {
+                    continue;
+                }
+                // A folder put in the place of another is newer than the build,
+                // though the files in it are not. A link tells nothing.
+                let mut at = root.clone();
+                for part in inside(root)? {
+                    if crate::resident::changed_since(&at, self.build_started) {
+                        return None;
+                    }
+                    at.push(part);
+                    if fs::symlink_metadata(&at).ok()?.is_symlink() {
+                        return None;
+                    }
+                }
+                if crate::resident::changed_since(&path, self.build_started) {
+                    return None;
+                }
+                files.push(path);
+            }
+            if fs::symlink_metadata(&out).ok()?.is_symlink() {
+                return None;
+            }
+            let mut dirs = vec![out];
+            while let Some(dir) = dirs.pop() {
+                for entry in fs::read_dir(dir).ok()? {
+                    let entry = entry.ok()?;
+                    let kind = entry.file_type().ok()?;
+                    if kind.is_dir() {
+                        dirs.push(entry.path());
+                    } else if kind.is_file() {
+                        files.push(entry.path());
+                    } else {
+                        return None;
+                    }
+                }
+            }
+        }
+        files.sort();
+        files.dedup();
+        (files.into_iter())
+            .map(|path| mark_of(&path).map(|mark| (path, mark)))
+            .collect()
     }
 
     /// Every `build.shiba` this build runs, in run order (each script
@@ -280,6 +365,8 @@ impl Session {
             profile: profile_name(self.options.profile).to_string(),
             named,
         });
+        let printed = (package_root.to_path_buf(), directives.to_vec());
+        self.script_prints.push(printed);
     }
 
     /// Where one package's build script runs and records its directives:
@@ -636,6 +723,14 @@ impl Session {
     pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
         self.run_tool_output(program, args, span).is_some()
     }
+}
+
+/// What tells the file at `path` from another one: its stamp, and its content
+/// where a stamp is not enough. `None` when it cannot be read.
+fn mark_of(path: &Path) -> Option<String> {
+    fs::File::open(path).ok()?;
+    let hash = cfg!(not(unix)).then(|| crate::resident::content_hash(path));
+    Some(format!("{:?}", (crate::resident::Stamp::of(path)?, hash)))
 }
 
 /// The dates of `build.shiba` and of the files it named, but for what it wrote itself.
