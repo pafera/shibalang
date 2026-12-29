@@ -1,0 +1,4 @@
+//! rust: ok
+use std::vec::Drain;
+fn f<'b>(r: Drain<'static, &'static str>, _s: &'b str) -> Drain<'b, &'static str> { r }
+fn main() {}

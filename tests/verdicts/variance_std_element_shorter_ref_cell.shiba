@@ -1,0 +1,4 @@
+//! rust: error
+use std::cell::RefCell;
+fn f<'b>(r: RefCell<&'static str>, _s: &'b str) -> RefCell<&'b str> { r }
+fn main() {}

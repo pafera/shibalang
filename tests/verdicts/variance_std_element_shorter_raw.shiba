@@ -1,0 +1,4 @@
+//! rust: error
+struct Raw<T> { p: *mut T }
+fn f<'b>(r: Raw<&'static str>, _s: &'b str) -> Raw<&'b str> { r }
+fn main() {}

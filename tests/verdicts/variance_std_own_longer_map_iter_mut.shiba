@@ -1,0 +1,4 @@
+//! rust: error
+use std::collections::hash_map::IterMut as MapIterMut;
+fn f<'b>(r: MapIterMut<'b, u8, &'static str>) -> MapIterMut<'static, u8, &'static str> { r }
+fn main() {}

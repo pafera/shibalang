@@ -1,0 +1,4 @@
+//! rust: error
+use std::sync::RwLockWriteGuard;
+fn f<'c, 'b: 'c>(r: RwLockWriteGuard<'c, &'static str>, _s: &'b str) -> RwLockWriteGuard<'c, &'b str> { r }
+fn main() {}

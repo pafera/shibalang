@@ -1,0 +1,4 @@
+//! rust: ok
+use std::cell::RefMut;
+fn f<'b>(r: RefMut<'static, &'static str>, _s: &'b str) -> RefMut<'b, &'static str> { r }
+fn main() {}

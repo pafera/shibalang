@@ -1,0 +1,4 @@
+//! rust: error
+use std::sync::MutexGuard;
+fn f<'c, 'b: 'c>(r: MutexGuard<'c, &'static str>, _s: &'b str) -> MutexGuard<'c, &'b str> { r }
+fn main() {}

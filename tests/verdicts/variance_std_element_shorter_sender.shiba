@@ -1,0 +1,4 @@
+//! rust: error
+use std::sync::mpsc::Sender;
+fn f<'b>(r: Sender<&'static str>, _s: &'b str) -> Sender<&'b str> { r }
+fn main() {}

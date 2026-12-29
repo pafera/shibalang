@@ -1,0 +1,4 @@
+//! rust: error
+use std::slice::IterMut;
+fn f<'c, 'b: 'c>(r: IterMut<'c, &'static str>, _s: &'b str) -> IterMut<'c, &'b str> { r }
+fn main() {}

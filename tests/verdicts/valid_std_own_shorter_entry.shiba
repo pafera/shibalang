@@ -1,0 +1,4 @@
+//! rust: ok
+use std::collections::hash_map::Entry;
+fn f<'b>(r: Entry<'static, u8, &'static str>, _s: &'b str) -> Entry<'b, u8, &'static str> { r }
+fn main() {}

@@ -1,0 +1,4 @@
+//! rust: error
+use std::sync::Mutex;
+fn f<'b>(r: Mutex<&'static str>, _s: &'b str) -> Mutex<&'b str> { r }
+fn main() {}
