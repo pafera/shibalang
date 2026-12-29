@@ -2299,6 +2299,14 @@ impl Session {
         Some(keys.iter().map(|key| key.map(String::from)).collect())
     }
 
+    /// Whether a build script names no file, or one that is not there: it
+    /// could have read anything.
+    pub(crate) fn unnamed_script(&self) -> bool {
+        self.scripts_run.iter().any(|script| {
+            script.named.is_empty() || script.named.iter().any(|path| !path.is_file())
+        })
+    }
+
     /// Answer [`Session::want_reach`] from the graph this build keeps.
     fn note_reach(&mut self, package: &Package) {
         self.reach = None;
@@ -2309,12 +2317,18 @@ impl Session {
             || !options.go_deps.is_empty()
             || !options.zig_deps.is_empty()
             || !options.rust_deps.is_empty()
-            || options.has_build_script();
+            || (options.has_build_script() && self.scripts_run.is_empty())
+            || self.unnamed_script();
         if self.reach_roots.is_empty() || unlisted {
             return;
         }
         // The C side is one key for every root: no edge says who calls what.
+        // So are the build scripts and the files they name.
         let mut read = self.c_inputs();
+        for script in &self.scripts_run {
+            read.push(script.script.clone());
+            read.extend(script.named.iter().cloned());
+        }
         read.sort();
         read.dedup();
         let world: Vec<incremental::Key> = read
