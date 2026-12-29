@@ -59,9 +59,9 @@ checksum = "sha256:3bd2f1a7a65e1ca0669cc1435f9c88c247bd75ed5992a3d87c16b1b714866
 
 [[package]]
 name = "tls"
-version = "0.1.1"
+version = "0.1.2"
 source = "path+../tls"
-checksum = "sha256:7ff43cca57626c980490223b15ae2f3c5a0d9821ffbaa8aeeb90b03b53b2fdc7"
+checksum = "sha256:3b2b9e4be78425459d2439622bacd4daca782ce5786bb1689a576e550133804e"
 
 [[package]]
 name = "url"
