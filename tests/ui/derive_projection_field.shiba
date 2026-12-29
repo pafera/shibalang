@@ -1,7 +1,7 @@
 // A derive bounds a field's `I::Item` by the derived trait, as rustc.
 // rustc's derive bounds `I::Item`, not `<I as Iterator>::Item` (E0277 x2).
 #[derive(Clone, Debug)]
-//~ E0715 3:10
+//~ E0744 3:10
 //~ E0744 3:17
 struct Long<I> where I: Iterator {
     it: I
