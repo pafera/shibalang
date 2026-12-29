@@ -12,7 +12,7 @@ use shiba_diag::ErrorSink;
 use shiba_hir::{DefId, DefKind, Package, PkgId};
 use shiba_mono::{Instance, Use};
 use shiba_sir::Body;
-use shiba_typeck::GlobalCtxt;
+use shiba_typeck::{in_std, GlobalCtxt};
 use shiba_types::{FloatTy, GenericArg, IntTy, Region, Substs, TraitRef, Ty, TyKind, UintTy};
 
 use crate::graph::{Arg, Code, Graph, Node, Shape, Source, TraitCode, GRAPH_FORMAT};
@@ -31,6 +31,8 @@ pub(crate) enum Src {
     ClosureBody(DefId, Option<Key>),
     Item(DefId),
     Opaque(DefId),
+    /// The names and layouts of the types in an instance's code ([`types_key`]).
+    Types(Key),
 }
 
 /// An instance as a unit sees it.
@@ -133,47 +135,97 @@ pub(crate) fn decode_whole(blob: &[u8]) -> Option<Vec<shiba_codegen::ObjectFile>
     (at == blob.len()).then_some(objects)
 }
 
-/// What code built at `ty` depends on beyond its own body: what it uses of
-/// the closures it holds ([`closure_key`]; their captures are in the
-/// symbol), and the user structs, enums, traits and fns it names (layouts,
-/// impls, signatures). A closure's body is an instance of its own, which
-/// callers name by symbol and its own key covers (LLVM copies it into a
-/// partition by that key), so an edit inside it leaves the code that holds
-/// the closure alone. The types it takes and returns count too: no argument
-/// names them, but the code that calls it holds values of them.
-fn type_sources(ctxt: &GlobalCtxt<'_>, kept: &FxHashSet<DefId>, ty: Ty, out: &mut Vec<Src>) {
+/// Add to `out` what code that names `types` depends on beyond its own body: what it uses of
+/// the closures they hold ([`closure_key`]; their captures are in the
+/// symbol), the user structs, enums, traits and fns they name (layouts,
+/// impls, signatures), and the bodies behind each `impl Trait`. A closure's
+/// body is an instance of its own, which callers name by symbol and its own
+/// key covers (LLVM copies it into a partition by that key), so an edit
+/// inside it leaves the code that holds the closure alone. The types it takes
+/// and returns count too: no argument names them, but the code that calls it
+/// holds values of them.
+fn type_sources(
+    ctxt: &GlobalCtxt<'_>,
+    kept: &FxHashSet<DefId>,
+    types: Vec<Ty>,
+    out: &mut Vec<Src>,
+) {
     let tcx = ctxt.tcx();
-    match tcx.kind(ty) {
-        TyKind::Closure(def, _) => {
-            let held = |source: &Src| matches!(source, Src::Closure(of, _) if *of == def);
-            if !out.iter().any(held) {
-                out.push(Src::Closure(def, closure_key(ctxt, kept, def)));
-                signature_sources(ctxt, kept, def, out);
-            }
+    let mut seen: FxHashSet<Ty> = FxHashSet::default();
+    let mut named: FxHashSet<DefId> = FxHashSet::default();
+    let mut hidden: FxHashSet<DefId> = FxHashSet::default();
+    let mut stack = types;
+    stack.reverse();
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
         }
-        TyKind::Adt(def, _) | TyKind::FnDef(def, _) => out.push(Src::Item(def)),
-        TyKind::Projection { trait_, .. } => out.push(Src::Item(trait_)),
-        TyKind::Dyn(refs, ..) => out.extend(refs.iter().map(|r| Src::Item(r.trait_))),
-        _ => {}
-    }
-    for inner in ty.walk(tcx) {
-        type_sources(ctxt, kept, inner, out);
+        let mut opaque = None;
+        // Std has no key of its own: all of it is in every key.
+        let mut item = |def: DefId| {
+            if named.insert(def) && !in_std(ctxt, def) {
+                out.push(Src::Item(def));
+            }
+        };
+        match tcx.kind_ref(ty) {
+            TyKind::Closure(def, _) => {
+                if named.insert(*def) {
+                    out.push(Src::Closure(*def, closure_key(ctxt, kept, *def)));
+                    // Without them the key of its owner's body stands in, which holds all that
+                    // body names.
+                    if let Some((_, params, ret)) = ctxt.closure_info(*def) {
+                        stack.extend(params);
+                        stack.push(ret);
+                    }
+                }
+            }
+            TyKind::Adt(def, _) => item(*def),
+            TyKind::FnDef(def, _) => {
+                item(*def);
+                opaque = ctxt.returns_opaque(*def).then_some(*def);
+            }
+            TyKind::Opaque(def, ..) => opaque = Some(*def),
+            TyKind::Projection { trait_, .. } => item(*trait_),
+            TyKind::Dyn(refs, ..) => {
+                for reference in refs {
+                    item(reference.trait_);
+                }
+            }
+            _ => {}
+        }
+        if let Some(def) = opaque.filter(|&def| hidden.insert(def)) {
+            out.push(Src::Opaque(def));
+            stack.extend(ctxt.hidden_tys(def));
+        }
+        stack.extend(ty.walk(tcx));
     }
 }
 
-/// What the types closure `def` takes and returns depend on. Without them the key of its owner's
-/// body stands in, which holds all that body names.
-fn signature_sources(
-    ctxt: &GlobalCtxt<'_>,
-    kept: &FxHashSet<DefId>,
-    def: DefId,
-    out: &mut Vec<Src>,
-) {
-    if let Some((_, params, ret)) = ctxt.closure_info(def) {
-        for ty in params.into_iter().chain([ret]) {
-            type_sources(ctxt, kept, ty, out);
+/// One key of the names and layouts of `types`. The definitions they name have keys, but what a
+/// closure, an associated type or an `impl Trait` stands for may change to another type, also
+/// one that has no definition.
+fn types_key(ctxt: &GlobalCtxt<'_>, types: &[Ty]) -> Key {
+    struct Facts(Key);
+    let tcx = ctxt.tcx();
+    let mut keys = Vec::with_capacity(types.len());
+    let mut seen: FxHashSet<Ty> = FxHashSet::default();
+    let mut stack = types.to_vec();
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
         }
+        let facts = || {
+            let mut text = shiba_mono::type_key(ctxt, ty);
+            if !matches!(tcx.kind_ref(ty), TyKind::Const(_)) {
+                text.push_str(&format!("{:?}", shiba_mono::layout_of(ctxt, ty)));
+            }
+            Facts(incremental::content_key(text.as_bytes()))
+        };
+        keys.push(ctxt.memo(ty, facts).0);
+        stack.extend(ty.walk(tcx));
     }
+    keys.sort_unstable();
+    incremental::set_key(&keys, std::iter::empty())
 }
 
 /// What code naming a closure's type uses of it beyond its symbol
@@ -250,21 +302,16 @@ pub(crate) fn describe(
     let symbol = instance.symbol(ctxt, name);
     let mut sources = Vec::new();
     let unit = match instance {
-        Instance::Fn { def, substs, .. } => {
+        Instance::Fn { def, substs, body } => {
             let owner = incremental::owner(package, *def);
             if package.def(*def).kind == DefKind::Closure {
                 sources.push(Src::ClosureBody(*def, closure_body_key(ctxt, kept, *def)));
-                // Its text need not name the types of its parameters and captures.
-                signature_sources(ctxt, kept, *def, &mut sources);
-                if let Some(env) = ctxt.closure_env(*def) {
-                    type_sources(ctxt, kept, env, &mut sources);
-                }
             } else {
                 sources.push(Src::Body(owner));
             }
-            for ty in substs.tys() {
-                type_sources(ctxt, kept, ty, &mut sources);
-            }
+            let mut types = shiba_mono::body_types(ctxt, body);
+            sources.push(Src::Types(types_key(ctxt, &types)));
+            types.extend(substs.tys());
             // A `-> impl Trait` the body names is the type its function's
             // body returns.
             let mut opaques = ctxt.opaque_uses(*def);
@@ -273,20 +320,22 @@ pub(crate) fn describe(
             }
             for opaque in opaques {
                 sources.push(Src::Opaque(opaque));
-                for hidden in ctxt.hidden_tys(opaque) {
-                    type_sources(ctxt, kept, hidden, &mut sources);
-                }
+                types.extend(ctxt.hidden_tys(opaque));
             }
+            type_sources(ctxt, kept, types, &mut sources);
             unit_name(ctxt, package, *def)
         }
         Instance::DropGlue(ty) => {
-            type_sources(ctxt, kept, *ty, &mut sources);
+            let mut types = shiba_mono::field_types(ctxt, *ty);
+            types.push(*ty);
+            sources.push(Src::Types(types_key(ctxt, &types)));
+            type_sources(ctxt, kept, types, &mut sources);
             shiba_codegen::GLUE_UNIT.to_string()
         }
         Instance::Vtable(ty, reference) => {
-            for ty in std::iter::once(*ty).chain(reference.substs.tys()) {
-                type_sources(ctxt, kept, ty, &mut sources);
-            }
+            let types: Vec<Ty> = std::iter::once(*ty).chain(reference.substs.tys()).collect();
+            sources.push(Src::Types(types_key(ctxt, &types)));
+            type_sources(ctxt, kept, types, &mut sources);
             sources.push(Src::Item(reference.trait_));
             shiba_codegen::GLUE_UNIT.to_string()
         }
@@ -311,10 +360,22 @@ pub(crate) fn source_keys(keys: &Keys, package: &Package, sources: &[Src]) -> Ve
             ),
             Src::Closure(def, key) => found.push(closure_source(keys, package, *def, *key)),
             Src::ClosureBody(def, key) => found.push(body_source(keys, package, *def, *key)),
-            Src::Item(def) => found.extend(keys.deps.item(package.def(*def).span)),
+            Src::Item(def) => found.extend(item_key(keys, package, *def)),
+            Src::Types(key) => found.push(*key),
         }
     }
     found
+}
+
+/// The deep key of the item `def`. One written in a body has none: the body's own check key
+/// stands in, as what the item names may be beside it.
+fn item_key(keys: &Keys, package: &Package, def: DefId) -> Option<Key> {
+    let owner = incremental::owner(package, def);
+    if owner == def {
+        keys.deps.item(package.def(def).span)
+    } else {
+        keys.bodies.get(&owner).map(|key| key.check)
+    }
 }
 
 /// An instance's key for the LLVM backend: its symbol and its sources' keys.
@@ -815,6 +876,7 @@ fn node_of(
             ),
             Src::Item(def) => Source::Item(defs.intern(ctxt, def)),
             Src::Opaque(def) => Source::Opaque(defs.intern(ctxt, def)),
+            Src::Types(key) => Source::Types(key),
         })
         .collect();
     node.statics = shiba_codegen::statics(std::slice::from_ref(instance))
@@ -885,7 +947,7 @@ fn item_keys(
         .map(|at| {
             let (pkg, index, _) = &defs[at as usize];
             let def = DefId::new(PkgId(*pkg), *index);
-            (at, keys.deps.item(package.def(def).span))
+            (at, item_key(keys, package, def))
         })
         .collect()
 }
@@ -917,7 +979,7 @@ pub(crate) fn reach_keys(
     };
     let item = |at: u32| {
         def_of(at)
-            .and_then(|def| keys.deps.item(package.def(def).span))
+            .and_then(|def| item_key(keys, package, def))
             .unwrap_or_default()
     };
     let closure = |at: u32| {
@@ -933,6 +995,7 @@ pub(crate) fn reach_keys(
                 Source::Body(def) | Source::Opaque(def) => check(def),
                 Source::Closure(def, ..) | Source::ClosureBody(def, ..) => closure(def),
                 Source::Item(def) => item(def),
+                Source::Types(key) => key,
             });
         }
         parts.extend(node.statics.iter().map(|&def| item(def)));
@@ -1147,7 +1210,7 @@ impl Session {
         // What an instance uses comes from the types it names too: their fields, and whether they
         // have a `Drop`. A std body at a user's type never changes itself, and glue has no body.
         let retyped: FxHashSet<u32> = (graph.items.iter())
-            .filter(|(at, key)| keys.deps.item(package.def(defs[*at as usize]).span) != *key)
+            .filter(|(at, key)| item_key(keys, package, defs[*at as usize]) != *key)
             .map(|(at, _)| *at)
             .collect();
         // What a closure takes or returns is not in its name.
@@ -1478,6 +1541,7 @@ impl Session {
                         }
                         Source::Item(def) => Src::Item(defs[def as usize]),
                         Source::Opaque(def) => Src::Opaque(defs[def as usize]),
+                        Source::Types(key) => Src::Types(key),
                     })
                     .collect();
                 if fresh {

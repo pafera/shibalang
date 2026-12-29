@@ -4814,9 +4814,9 @@ fn a_whole_check_takes_no_result_of_a_partial_one() {
 }
 
 /// Builds each pair of texts in turn, as modules `types` and `uses` of one package. The program
-/// also has many functions no edit touches: with much to collect again the whole program is,
-/// which hides what a part would miss. Returns what each build printed and whether its mono was
-/// partial.
+/// also has a module `still` with a generic `last` and many functions no edit touches: with much
+/// to collect again the whole program is, which hides what a part would miss. Returns what each
+/// build printed and whether its mono was partial.
 fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
     use std::fmt::Write as _;
     let mut still = String::new();
@@ -4825,7 +4825,10 @@ fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
         let _ = write!(still, "fn still{at}() -> i64 {{\n    {at}\n}}\n\n");
         let _ = writeln!(sum, "    sum += still{at}()");
     }
-    let still = still + &sum + "    sum\n}\n";
+    let last =
+        "\npub fn last<I: Iterator>(items: I) -> Option<I::Item> {\n    let mut last = None\n    \
+                for item in items {\n        last = Some(item)\n    }\n    last\n}\n";
+    let still = still + &sum + "    sum\n}\n" + last;
     let main = "mod still\nmod types\nmod uses\n\nfn main() {\n    uses::go()\n    \
                 println(\"{}\", still::all())\n}\n";
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4997,4 +5000,47 @@ fn an_edit_to_a_type_reaches_what_a_closure_gives() {
     ]);
     let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
     assert_eq!(printed, ["0 0", "0 0"]);
+}
+
+/// `last` gets the type from a function written in a body, whose own item has no key, and from
+/// what an `impl Trait` hides: its type arguments name neither.
+#[test]
+fn an_edit_to_a_type_reaches_what_a_nested_fn_and_an_opaque_type_give() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |first: &str, value: &str| {
+        format!(
+            "use std::fmt::Debug\n\n#[derive(Debug)]\npub struct Thing {{\n    pub first: {first}\n    pub second: i64\n}}\n\n\
+             pub fn make(second: i64) -> Thing {{\n    Thing {{ first: {value}, second: second }}\n}}\n\n\
+             #[derive(Debug)]\nstruct Hidden {{\n    thing: Thing\n}}\n\n\
+             pub fn veil(n: i64) -> impl Debug {{\n    Hidden {{ thing: make(n) }}\n}}\n"
+        )
+    };
+    let nested = "use still::last\nuse types::{Thing, make}\n\npub fn go() {\n    fn step(n: i64) -> Thing {\n        make(n)\n    }\n    \
+                  println(\"{}\", last((1..4).map(step)).unwrap().second)\n}\n\n";
+    let hidden = |give: &str| {
+        format!("use still::last\nuse types::veil\n\npub fn go() {{\n    println(\"{{:?}}\", last((1..4).map({give})).unwrap())\n}}\n\n")
+    };
+    let row = "[7, 7, 7, 7, 7, 7, 7, 7, 7]";
+    for (uses, narrow, wide) in [
+        (nested.to_string(), "3".to_string(), "3".to_string()),
+        (
+            hidden("|n| veil(n)"),
+            "Hidden { thing: Thing { first: 7, second: 3 } }".to_string(),
+            format!("Hidden {{ thing: Thing {{ first: {row}, second: 3 }} }}"),
+        ),
+        (
+            hidden("veil"),
+            "Hidden { thing: Thing { first: 7, second: 3 } }".to_string(),
+            format!("Hidden {{ thing: Thing {{ first: {row}, second: 3 }} }}"),
+        ),
+    ] {
+        let built = builds_of(&[
+            (&types("i64", "7"), &uses),
+            (&types("[i64; 9]", "[7; 9]"), &uses),
+        ]);
+        let printed: Vec<&str> = built.iter().map(|(printed, _)| printed.as_str()).collect();
+        assert_eq!(printed, [narrow, wide], "{uses}");
+    }
 }

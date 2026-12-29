@@ -3306,6 +3306,121 @@ fn for_each_operand(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Operand)) {
     }
 }
 
+/// The types `body` names, each once: those of its locals and constants, of what it builds and
+/// converts to, of the functions it calls with their arguments, and of what it reads through a
+/// pointer. With their layouts they are all that its code depends on beyond itself.
+#[must_use]
+pub fn body_types(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<Ty> {
+    struct Found {
+        tys: Vec<Ty>,
+        seen: FxHashSet<Ty>,
+    }
+    impl Found {
+        fn add(&mut self, ty: Ty) {
+            if self.seen.insert(ty) {
+                self.tys.push(ty);
+            }
+        }
+
+        /// What a field is read out of behind a pointer is in no local's type if the pointer
+        /// is itself in a field.
+        fn place(&mut self, ctxt: &GlobalCtxt<'_>, body: &Body, place: &Place) {
+            let through = |pair: &[Proj]| pair[0] != Proj::Deref && pair[1] == Proj::Deref;
+            for (at, _) in (place.proj.windows(2).enumerate()).filter(|(_, pair)| through(pair)) {
+                let base = Place {
+                    local: place.local,
+                    proj: place.proj[..=at + 1].to_vec(),
+                };
+                self.add(base.ty(body, ctxt));
+            }
+        }
+
+        fn operand(&mut self, ctxt: &GlobalCtxt<'_>, body: &Body, operand: &Operand) {
+            match operand {
+                Operand::Copy(place) | Operand::Move(place) => self.place(ctxt, body, place),
+                Operand::Const(constant) => {
+                    self.add(constant.ty);
+                    if let ConstKind::FnItem(def, substs) = &constant.kind {
+                        self.add(ctxt.tcx().intern(TyKind::FnDef(*def, substs.clone())));
+                    }
+                }
+            }
+        }
+    }
+    let mut found = Found {
+        tys: Vec::new(),
+        seen: FxHashSet::default(),
+    };
+    for local in &body.locals {
+        found.add(local.ty);
+    }
+    for promoted in &body.promoted {
+        found.add(promoted.ty);
+    }
+    for block in &body.blocks {
+        for stmt in &block.stmts {
+            let Stmt::Assign(dest, rvalue) = stmt else {
+                continue;
+            };
+            found.place(ctxt, body, dest);
+            match rvalue {
+                Rvalue::Use(one) | Rvalue::UnOp(_, one) => found.operand(ctxt, body, one),
+                Rvalue::Cast(_, one, ty) | Rvalue::Repeat(one, ty) => {
+                    found.add(*ty);
+                    found.operand(ctxt, body, one);
+                }
+                Rvalue::BinOp(_, left, right) | Rvalue::CheckedBinOp(_, left, right) => {
+                    found.operand(ctxt, body, left);
+                    found.operand(ctxt, body, right);
+                }
+                Rvalue::Aggregate(kind, operands) => {
+                    match kind {
+                        AggKind::Adt(def, _, substs) => {
+                            found.add(ctxt.tcx().intern(TyKind::Adt(*def, substs.clone())));
+                        }
+                        AggKind::Closure(def, substs) => {
+                            found.add(ctxt.tcx().intern(TyKind::Closure(*def, substs.clone())));
+                        }
+                        AggKind::Tuple | AggKind::Array => {}
+                    }
+                    for one in operands {
+                        found.operand(ctxt, body, one);
+                    }
+                }
+                Rvalue::Ref(_, place)
+                | Rvalue::AddrOf(_, place)
+                | Rvalue::Len(place)
+                | Rvalue::Discriminant(place) => found.place(ctxt, body, place),
+            }
+        }
+        match &block.term {
+            Terminator::Call {
+                func, args, dest, ..
+            } => {
+                found.operand(ctxt, body, func);
+                for arg in args {
+                    found.operand(ctxt, body, arg);
+                }
+                found.place(ctxt, body, dest);
+            }
+            Terminator::SwitchInt(operand, ..) => found.operand(ctxt, body, operand),
+            Terminator::Drop { place, .. } => {
+                found.place(ctxt, body, place);
+                found.add(place.ty(body, ctxt));
+            }
+            Terminator::Assert { cond, index, .. } => {
+                found.operand(ctxt, body, cond);
+                if let Some((at, len)) = index {
+                    found.operand(ctxt, body, at);
+                    found.operand(ctxt, body, len);
+                }
+            }
+            Terminator::Goto(_) | Terminator::Return | Terminator::Unreachable => {}
+        }
+    }
+    found.tys
+}
+
 /// Whether `ty` is one of the types codegen turns into a fat pointer.
 pub fn is_fat_pointer(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     matches!(
