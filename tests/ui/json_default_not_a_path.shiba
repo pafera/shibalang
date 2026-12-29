@@ -1,0 +1,30 @@
+//! `#[json(default = "path")]` takes what can be called, also with type arguments.
+#[derive(Deserialize)]
+pub struct Bad {
+    #[json(default = "0port")] //~ E0507 4:12
+    port: i64
+    #[json(default = "fn")] //~ E0507 6:12
+    name: String
+    #[json(default = "")] //~ E0507 8:12
+    note: String
+}
+
+#[derive(Deserialize)]
+#[json(default = "a b")] //~ E0507 13:8
+pub struct Whole {
+    n: i64
+}
+
+#[derive(Deserialize)]
+pub struct Good {
+    #[json(default = "Vec::<i64>::new")]
+    list: Vec<i64>
+    #[json(default = "<Vec<i64>>::new")]
+    other: Vec<i64>
+    #[json(default = "pkg::seven")]
+    n: i64
+}
+
+fn seven() -> i64 {
+    7
+}

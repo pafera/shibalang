@@ -197,7 +197,8 @@ fn one(corpus: &[PathBuf], seed: u64) -> Option<String> {
     if bad.is_some() {
         save(&format!("mut_seed_{seed}.shiba"), &mutated);
     }
-    bad.map(|why| format!("{why}\n--- program ---\n{mutated}"))
+    // The parent prints the end of this.
+    bad.map(|why| format!("--- program ---\n{mutated}\n--- cause ---\n{why}"))
 }
 
 /// Each seed runs in a child process, so an abort (stack overflow) is a

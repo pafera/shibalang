@@ -171,7 +171,15 @@ fn json_of(attrs: &[Attr], place: Place, is_enum: bool, sink: &mut ErrorSink) ->
                         None => json.default = Some(None),
                         Some(_) => {
                             if let Some(text) = option_text(arg, sink) {
-                                json.default = Some(Some(text));
+                                if is_callee(&text, arg.span) {
+                                    json.default = Some(Some(text));
+                                } else {
+                                    sink.emit(Diagnostic::error(
+                                        codes::E0507,
+                                        arg.span,
+                                        format!("`default` takes a fn path, not `{text}`"),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -397,6 +405,15 @@ fn check_views(target: &Target, asked: &[&str], sink: &mut ErrorSink) -> bool {
         }
     }
     ok
+}
+
+/// Whether `text` parses as what is called: a path, also with type arguments.
+fn is_callee(text: &str, span: Span) -> bool {
+    let source = format!("fn f() {{ ({text})() }}");
+    let mut sink = ErrorSink::new();
+    let tokens = tokenize(span.file, &source, &mut sink);
+    parse_file(span.file, &source, &tokens, &mut sink);
+    !text.trim().is_empty() && !sink.has_errors()
 }
 
 /// Whether `text` is a path like `a::b`.
