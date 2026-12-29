@@ -1,0 +1,18 @@
+//! rust: ok
+//! known: refused: shibac does not parse a where clause on an associated type
+trait Lending { type Item<'a> where Self: 'a; fn next<'a>(&'a mut self) -> Option<Self::Item<'a>>; }
+struct Win { v: Vec<i32>, at: usize }
+impl Lending for Win {
+    type Item<'a> = &'a mut [i32];
+    fn next<'a>(&'a mut self) -> Option<&'a mut [i32]> {
+        let at = self.at;
+        self.at += 1;
+        if at + 2 > self.v.len() { return None; }
+        Some(&mut self.v[at..at + 2])
+    }
+}
+fn main() {
+    let mut w = Win { v: vec![1, 2, 3], at: 0 };
+    while let Some(s) = w.next() { s[1] += s[0]; }
+    println!("{:?}", w.v);
+}

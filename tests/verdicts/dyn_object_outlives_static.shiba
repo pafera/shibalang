@@ -1,0 +1,4 @@
+//! rust: error
+use std::fmt::Display;
+fn hold(s: &str) -> Box<dyn Display> { Box::new(s) }
+fn main() {}

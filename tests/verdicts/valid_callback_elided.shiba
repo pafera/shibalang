@@ -1,0 +1,3 @@
+//! rust: ok
+fn with_text<R>(f: impl FnOnce(&str) -> R) -> R { let s = String::from("text"); f(&s) }
+fn main() { println!("{}", with_text(|s| s.len())); }

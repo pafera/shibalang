@@ -1,0 +1,9 @@
+//! rust: ok
+trait Decode<'de>: Sized { fn decode(s: &'de str) -> Option<Self>; }
+struct Text<'a>(&'a str);
+impl<'de> Decode<'de> for Text<'de> { fn decode(s: &'de str) -> Option<Self> { Some(Text(s)) } }
+fn parse<'a, D: Decode<'a>>(s: &'a str) -> Option<D> { D::decode(s) }
+fn main() {
+    let s = "x".to_string();
+    if let Some(Text(t)) = parse::<Text>(&s) { println!("{t}"); }
+}

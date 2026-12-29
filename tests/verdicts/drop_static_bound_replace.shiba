@@ -1,0 +1,13 @@
+//! rust: ok
+//! known: refused: shibac asks a type's declared bound here, rustc does not
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Lit<'a> where 'a: 'static { n: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) {} }
+static ALL: N = N { s: String::new() };
+fn main() {
+    let n = make();
+    let mut d = Lit { n: &ALL };
+    let _old = std::mem::replace(&mut d.n, &n);
+}

@@ -1,0 +1,5 @@
+//! rust: E0367
+trait Put { fn put(&self); }
+struct Puts<T> { t: T }
+impl<T> Drop for Puts<T> where T: Put { fn drop(&mut self) { self.t.put() } }
+fn main() {}

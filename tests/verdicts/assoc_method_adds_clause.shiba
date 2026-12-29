@@ -1,0 +1,8 @@
+//! rust: E0276
+trait Ga { type G<'x>; }
+trait Run { fn run<T: Ga>(); }
+struct R;
+impl Run for R {
+    fn run<T: Ga>() where <T as Ga>::G<'static>: 'static {}
+}
+fn main() {}

@@ -1,0 +1,5 @@
+//! rust: E0521
+use std::sync::Mutex;
+static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+fn keep(s: &str) { NAMES.lock().unwrap().push(s) }
+fn main() {}

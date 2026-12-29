@@ -1,0 +1,8 @@
+//! rust: ok
+struct Visitor<'a> { f: &'a mut dyn FnMut(i32) }
+fn walk(v: &mut Visitor) { for i in 0..3 { (v.f)(i) } }
+fn main() {
+    let mut seen = Vec::new();
+    walk(&mut Visitor { f: &mut |i| seen.push(i) });
+    println!("{seen:?}");
+}

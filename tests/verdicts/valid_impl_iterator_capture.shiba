@@ -1,0 +1,7 @@
+//! rust: ok
+fn over<'a>(v: &'a [i32], min: &'a i32) -> impl Iterator<Item = &'a i32> { v.iter().filter(move |x| *x > min) }
+fn main() {
+    let v = vec![1, 5];
+    let min = 2;
+    println!("{:?}", over(&v, &min).collect::<Vec<_>>());
+}

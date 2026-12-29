@@ -1,0 +1,7 @@
+//! rust: E0308
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+fn keep(n: &'static N) { println!("{}", n.s) }
+fn call_made<T>(t: T) where T: Fn() -> fn(&N) { t()(&make()) }
+fn main() { call_made(|| keep as fn(&'static N)) }

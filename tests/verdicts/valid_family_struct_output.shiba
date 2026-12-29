@@ -1,0 +1,13 @@
+//! rust: ok
+trait Fam { type Of<'x>; fn make<'x>(s: &'x str) -> Self::Of<'x>; }
+struct Pair<'x> { key: &'x str, value: &'x str }
+struct Kv;
+impl Fam for Kv {
+    type Of<'x> = Option<Pair<'x>>;
+    fn make<'x>(s: &'x str) -> Option<Pair<'x>> { s.split_once('=').map(|(key, value)| Pair { key, value }) }
+}
+fn each<'a, F: Fam>(lines: &'a str) -> Vec<F::Of<'a>> { lines.lines().map(F::make).collect() }
+fn main() {
+    let text = "a=1\nb=2".to_string();
+    for p in each::<Kv>(&text).into_iter().flatten() { println!("{}:{}", p.key, p.value); }
+}

@@ -1,0 +1,4 @@
+//! rust: error
+type Keeps = fn(&str) -> &'static str;
+const CLOSURE: Keeps = |s| s;
+fn main() { let _ = CLOSURE; }

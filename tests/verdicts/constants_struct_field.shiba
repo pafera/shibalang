@@ -1,0 +1,6 @@
+//! rust: E0308
+type Keeps = fn(&str) -> &'static str;
+fn id(s: &str) -> &str { s }
+struct Holds { f: Keeps }
+const STRUCT: Holds = Holds { f: id };
+fn main() { let _ = STRUCT.f; }

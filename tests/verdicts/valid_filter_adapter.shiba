@@ -1,0 +1,16 @@
+//! rust: ok
+struct Keep<I, F> { inner: I, f: F }
+impl<I: Iterator, F: FnMut(&I::Item) -> bool> Iterator for Keep<I, F> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> {
+        while let Some(x) = self.inner.next() {
+            if (self.f)(&x) { return Some(x); }
+        }
+        None
+    }
+}
+fn main() {
+    let v = vec![1, 2, 3];
+    let odd: Vec<&i32> = Keep { inner: v.iter(), f: |x: &&i32| **x % 2 == 1 }.collect();
+    println!("{odd:?}");
+}

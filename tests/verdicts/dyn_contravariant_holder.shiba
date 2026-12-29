@@ -1,0 +1,5 @@
+//! rust: ok
+struct N;
+struct Cx<T> { f: fn(T) }
+fn turn<'a>(c: Cx<Box<dyn Fn(&'a N)>>) -> Cx<Box<dyn Fn(&N)>> { c }
+fn main() {}

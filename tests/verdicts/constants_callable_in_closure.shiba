@@ -1,0 +1,11 @@
+//! rust: E0597
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+use std::sync::Mutex;
+static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+const ONE: fn(&'static N) = |n| KEPT.lock().unwrap().push(&n.s);
+fn main() {
+    let v = vec![make()];
+    v.iter().for_each(ONE);
+}

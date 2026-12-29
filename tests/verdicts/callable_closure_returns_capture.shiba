@@ -1,0 +1,7 @@
+//! rust: error
+fn main() {
+    let mut count = 0;
+    let mut f = || -> &mut i32 { &mut count };
+    let a = f();
+    *a += 1;
+}

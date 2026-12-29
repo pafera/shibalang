@@ -1,0 +1,9 @@
+//! rust: ok
+trait Lend<'a> { type Item; fn lend(&'a self) -> Self::Item; }
+struct Name(String);
+impl<'a> Lend<'a> for Name {
+    type Item = &'a str;
+    fn lend(&'a self) -> &'a str { &self.0 }
+}
+fn len<'a, L: Lend<'a, Item = &'a str>>(l: &'a L) -> usize { l.lend().len() }
+fn main() { println!("{}", len(&Name("ab".to_string()))); }

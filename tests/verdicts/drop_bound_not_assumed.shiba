@@ -1,0 +1,9 @@
+//! rust: ok
+//! known: refused: shibac asks a type's declared bound here, rustc does not
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Lit<'a> where 'a: 'static { s: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) {} }
+fn boxed<'a>(_f: Option<Box<dyn Fn(Lit<'a>)>>, s: &'a N) { let _l = Lit { s }; }
+fn main() {}

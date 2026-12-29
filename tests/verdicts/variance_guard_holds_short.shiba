@@ -1,0 +1,10 @@
+//! rust: E0597
+use std::cell::RefCell;
+fn main() {
+    let c: RefCell<Vec<&String>> = RefCell::new(Vec::new());
+    {
+        let s = String::from("a");
+        c.borrow_mut().push(&s);
+    }
+    println!("{}", c.borrow().len());
+}

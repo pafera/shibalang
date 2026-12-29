@@ -1,0 +1,4 @@
+//! rust: ok
+fn double(x: i32) -> i32 { x * 2 }
+const OPS: [fn(i32) -> i32; 2] = [double, |x| x + 1];
+fn main() { println!("{}", OPS.iter().fold(3, |a, f| f(a))); }

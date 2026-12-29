@@ -1,0 +1,8 @@
+//! rust: E0308
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+type Late = Box<dyn Fn(&'static N)>;
+type Any = Box<dyn Fn(&N)>;
+fn forward(v: Late) -> Any { v }
+fn main() {}

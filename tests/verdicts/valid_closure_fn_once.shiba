@@ -1,0 +1,6 @@
+//! rust: ok
+fn once<F: FnOnce() -> String>(f: F) -> String { f() }
+fn main() {
+    let s = String::from("moved");
+    println!("{}", once(move || s));
+}

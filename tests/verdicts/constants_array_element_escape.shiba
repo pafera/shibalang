@@ -1,0 +1,7 @@
+//! rust: error
+struct Of<T>(T);
+impl<'x> Of<&'x str> {
+    const A: [fn(&'x str) -> &'x str; 1] = [|s| s];
+}
+fn f<'y>(s: &'y str) -> &'static str { (Of::<&'y str>::A[0])(s) }
+fn main() { println!("{}", f("a")); }
