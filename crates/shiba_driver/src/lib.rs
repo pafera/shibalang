@@ -2342,7 +2342,9 @@ impl Session {
             })
             .collect();
         for (_, printed) in &self.script_prints {
-            world.push(incremental::content_key(printed.join("\n").as_bytes()));
+            // No other key has what the manifest of a dependency says of C.
+            let text = format!("{printed:?}{:?}", options.c_deps);
+            world.push(incremental::content_key(text.as_bytes()));
         }
         let world = incremental::set_key(&world, std::iter::empty());
         if let (Some(graph), Some(keys)) = (&self.next_graph, &self.keys) {
@@ -2354,11 +2356,29 @@ impl Session {
         }
     }
 
-    /// Keep no reach keys when a build script's files changed under the build:
-    /// the keys may hold what the program was not made from. Asked after the link.
+    /// Keep no reach keys when what [`Session::note_reach`] read changed under
+    /// the build: the program may not be made from it. Asked after the link.
     fn settle_reach(&mut self) {
-        let scripts = self.reach.is_some() && self.options.has_build_script();
-        if scripts && self.mark_scripts() != self.script_marks {
+        if self.reach.is_none() {
+            return;
+        }
+        let changed = |path: &Path| resident::changed_since(path, self.build_started);
+        let mut read = self.c_inputs();
+        read.retain(|path| path.is_file());
+        // One that the C compiler read must still be there.
+        let mut lost = self.c_reads().iter().chain(&read).any(|path| changed(path));
+        if self.options.has_build_script() {
+            // A folder may have taken the place of another, its files with it.
+            let folders: FxHashSet<&Path> = (read.iter())
+                .flat_map(|path| path.ancestors().skip(1).enumerate())
+                .filter(|(up, dir)| *up == 0 || self.in_package(dir))
+                .map(|(_, dir)| dir)
+                .collect();
+            lost = lost
+                || folders.into_iter().any(changed)
+                || self.mark_scripts() != self.script_marks;
+        }
+        if lost {
             self.reach = None;
         }
     }

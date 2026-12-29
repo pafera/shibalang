@@ -146,6 +146,10 @@ impl Session {
         {
             return None;
         }
+        // A test build runs a script again after a `touch` too.
+        if !self.reach_roots.is_empty() && self.stale_script() {
+            return None;
+        }
         // A file's length is a necessary condition for its content, so a
         // build whose files' lengths differ rejects the record without
         // reading or hashing anything.
@@ -378,7 +382,7 @@ impl Session {
 
     /// The files clang and the C compiler read for this build, and the sources and
     /// static libraries it links.
-    fn c_reads(&self) -> Vec<PathBuf> {
+    pub(super) fn c_reads(&self) -> Vec<PathBuf> {
         let options = &self.options;
         let mut read = self.import_headers.clone();
         if !self.links() {

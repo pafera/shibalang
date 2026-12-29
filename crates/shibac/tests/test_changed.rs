@@ -393,54 +393,78 @@ fn a_build_script_of_the_root_package_is_an_input_of_every_test() {
     }
 }
 
-/// The script waits until the file is edited, so the edit is always one made
-/// after the script read it and before the program is linked.
-#[test]
-fn a_file_edited_during_the_build_leaves_no_test_skipped() {
+/// Build and pass the tests of `root` while its script, or that of its
+/// dependency in `package`, waits: it runs until `edit` is done. It would wait
+/// again without the directory this returns.
+fn edit_during_the_build(
+    root: &Path,
+    package: &str,
+    named: &str,
+    edit: impl Fn(),
+) -> tempfile::TempDir {
+    // Outside the package, whose folders tell of a new file.
+    let signals = tempfile::tempdir().expect("tempdir");
+    let go = signals.path().join("go");
+    let build = root.join("target/shiba/debug/tests/build");
     let script = format!(
         r#"use std::{{env, fs, thread, time}}
 
 fn main() {{
     {NAMES_ITSELF}
-    println("shiba:rerun-if-changed=data/named.txt")
-    let _ = fs::read_to_string("data/named.txt").unwrap()
+    println("shiba:rerun-if-changed={named}")
+    let _ = fs::read_to_string("{named}").unwrap()
     fs::write(format("{{}}/ready", env::var("OUT_DIR").unwrap()), "").unwrap()
     for _ in 0..12000 {{
-        if fs::metadata("go.txt").is_ok() {{
+        if fs::metadata("{}").is_ok() {{
             return
         }}
         thread::sleep(time::Duration::from_millis(10))
     }}
     panic("no edit was made")
 }}
-"#
+"#,
+        crate::toml_path(&go)
     );
-    // `data` is a folder that another one, made before the build, replaces.
-    for edited in ["data/named.txt", "build.shiba", "data"] {
+    fs::write(root.join(package).join("build.shiba"), script).expect("script");
+    let waits = || {
+        let below = fs::read_dir(&build).into_iter().flatten().flatten();
+        let mut dirs = below.map(|entry| entry.path()).chain([build.clone()]);
+        dirs.any(|dir| dir.join("out/ready").is_file())
+    };
+    let (code, ran, _) = std::thread::scope(|scope| {
+        let done = scope.spawn(|| test(root, crate::build_script_flag()));
+        while !waits() && !done.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        edit();
+        fs::write(&go, "").expect("go");
+        done.join().expect("the build")
+    });
+    assert_eq!((code, ran.len()), (0, 4));
+    signals
+}
+
+/// The edit is one made after the script read the file and before the program
+/// is linked.
+#[test]
+fn a_file_edited_during_the_build_leaves_no_test_skipped() {
+    // `data/in` is a folder that another one, made before the build, replaces.
+    for edited in ["data/in/named.txt", "build.shiba", "data/in"] {
         let dir = package();
         let root = dir.path();
-        for (dir, text) in [("data", "one\n"), ("other", "two\n")] {
-            fs::create_dir(root.join(dir)).expect("mkdir");
+        for (dir, text) in [("data/in", "one\n"), ("data/other", "two\n")] {
+            fs::create_dir_all(root.join(dir)).expect("mkdir");
             fs::write(root.join(dir).join("named.txt"), text).expect("named");
         }
-        fs::write(root.join("build.shiba"), &script).expect("script");
-        let ready = root.join("target/shiba/debug/tests/build/out/ready");
-        let (code, ran, _) = std::thread::scope(|scope| {
-            let build = scope.spawn(|| test(root, crate::build_script_flag()));
-            while !ready.is_file() && !build.is_finished() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            if edited == "data" {
-                fs::rename(root.join("data"), root.join("old")).expect("rename");
-                fs::rename(root.join("other"), root.join("data")).expect("rename");
+        let _signals = edit_during_the_build(root, "", "data/in/named.txt", || {
+            if edited == "data/in" {
+                fs::rename(root.join("data/in"), root.join("data/old")).expect("rename");
+                fs::rename(root.join("data/other"), root.join("data/in")).expect("rename");
             } else {
                 let text = fs::read_to_string(root.join(edited)).expect("read");
                 fs::write(root.join(edited), text + "// An edit.\n").expect("edit");
             }
-            fs::write(root.join("go.txt"), "").expect("go");
-            build.join().expect("the build")
         });
-        assert_eq!((code, ran.len()), (0, 4), "{edited}");
         let (code, ran, skipped) = changed_with_script(root);
         assert_eq!((code, ran.len(), skipped), (0, 4, 0), "{edited}");
         assert_eq!(changed_with_script(root), (0, vec![], 4), "{edited}");
@@ -716,4 +740,179 @@ fn a_change_after_the_scripts_ran_leaves_no_test_skipped() {
         assert!(!root.join("go").exists());
         assert_eq!(run(2), (0, 4), "{change}");
     }
+}
+
+/// Give the package `at` the C function `one`, which returns 1 with the header
+/// in `p` and 2 with that in `q`, and make test `a` pass only with 1.
+fn package_with_headers(at: &str) -> tempfile::TempDir {
+    let dir = package_with_script(&format!("fn main() {{\n    {NAMES_ITSELF}\n}}\n"));
+    let package = dir.path().join(at);
+    for (dir, value) in [("p", 1), ("q", 2)] {
+        fs::create_dir(package.join(dir)).expect("mkdir");
+        let text = format!("#define V {value}\n");
+        fs::write(package.join(dir).join("v.h"), text).expect("header");
+    }
+    fs::write(
+        package.join("one.c"),
+        "#include \"v.h\"\nint one(void) { return V; }\n",
+    )
+    .expect("source");
+    add_c_dependency(
+        &package,
+        ", sources = [\"one.c\"], include = [\"p\", \"q\"]",
+    );
+    let main = dir.path().join("src/main.shiba");
+    let text = fs::read_to_string(&main).expect("read");
+    fs::write(
+        &main,
+        format!("extern \"c\" {{\n    fn one() -> i32\n}}\n\n{text}"),
+    )
+    .expect("write");
+    edit(
+        dir.path(),
+        "assert_eq(leaf_a(1), 4)",
+        "assert_eq(leaf_a(unsafe { one() }), 4)",
+    );
+    dir
+}
+
+/// Let the header in `q` come first.
+fn swap_headers(package: &Path) {
+    let path = package.join("shiba.toml");
+    let text = fs::read_to_string(&path).expect("manifest");
+    let swapped = text.replace("[\"p\", \"q\"]", "[\"q\", \"p\"]");
+    assert_ne!(text, swapped);
+    fs::write(&path, swapped).expect("manifest");
+}
+
+#[test]
+fn a_manifest_edited_during_the_build_leaves_no_test_skipped() {
+    for swap in [true, false] {
+        let dir = package_with_headers("");
+        let root = dir.path();
+        let _signals = edit_during_the_build(root, "dep", "named.txt", || {
+            if swap {
+                return swap_headers(root);
+            }
+            let path = root.join("shiba.toml");
+            let text = fs::read_to_string(&path).expect("manifest");
+            fs::write(&path, text + "# An edit.\n").expect("manifest");
+        });
+        let (code, ran, skipped) = changed_with_script(root);
+        assert_eq!((code, ran.len(), skipped), (i32::from(swap), 4, 0));
+    }
+}
+
+#[test]
+fn the_manifest_of_a_dependency_with_a_script_is_an_input_of_every_test() {
+    let dir = package_with_headers("dep");
+    let (code, ran, _) = changed_with_script(dir.path());
+    assert_eq!((code, ran.len()), (0, 4));
+    assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    swap_headers(&dir.path().join("dep"));
+    let (code, ran, skipped) = changed_with_script(dir.path());
+    assert_eq!((code, ran.len(), skipped), (1, 4, 0));
+}
+
+/// The C compiler has read the file, and the program is not linked yet.
+#[test]
+#[cfg(unix)] // the compiler is a shell script
+fn a_c_input_changed_after_it_was_compiled_leaves_no_test_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let source = "echo 'int one(void) { return 2; }' > one.c";
+    let header = "echo '#define V 2' > p/v.h";
+    let (gone, folder) = ("rm p/v.h", "mv p old && mv q p");
+    for (change, script) in [
+        (source, true),
+        (header, true),
+        (gone, true),
+        (folder, true),
+        (source, false),
+        (header, false),
+    ] {
+        let dir = package_with_headers("");
+        let root = dir.path();
+        if !script {
+            fs::remove_file(root.join("dep/build.shiba")).expect("remove");
+        }
+        let signals = tempfile::tempdir().expect("tempdir");
+        let (cc, go) = (signals.path().join("cc.sh"), signals.path().join("go"));
+        let text = format!(
+            "#!/bin/sh\ncc \"$@\" || exit\ncase \"$*\" in *one.c*) ;; *) exit ;; esac\nif [ -f '{0}' ]; then rm '{0}'; cd '{1}' && {change}; fi\n",
+            go.display(),
+            root.display()
+        );
+        fs::write(&cc, text).expect("cc");
+        fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
+        // A text of its own, which no cache of objects has.
+        let one = format!(
+            "/* {} */\n#include \"v.h\"\nint one(void) {{ return V; }}\n",
+            root.display()
+        );
+        fs::write(root.join("one.c"), one).expect("source");
+        fs::write(&go, "").expect("go");
+        let run = || {
+            let mut command = crate::shibac_cmd();
+            command.env("SHIBA_CC", &cc);
+            let (code, ran, _) = test_with(command, root, &["--changed"]);
+            (code, ran.len())
+        };
+        assert_eq!(run(), (0, 4), "{change}");
+        assert!(!go.exists());
+        // An object is not compiled again for headers with their old dates.
+        let failed = i32::from(change != folder);
+        assert_eq!(run(), (failed, 4), "{change} {script}");
+    }
+}
+
+/// Where the linker looks beside the system's directories.
+#[test]
+#[cfg(unix)]
+fn a_library_from_the_environment_or_the_working_directory_selects_everything() {
+    let dir = package_with_body(&format!("println(\"shiba:link-lib={}\")", SYSTEM[0]));
+    let run = |path: Option<&Path>| {
+        let mut command = crate::shibac_cmd();
+        command.env_remove("LIBRARY_PATH");
+        command.envs(path.map(|path| ("LIBRARY_PATH", path)));
+        let (code, ran, _) = test_with(command, dir.path(), &["--changed"]);
+        (code, ran.len())
+    };
+    assert_eq!(run(None), (0, 0));
+    edit(dir.path(), "return 7", "return 3 + 4");
+    for _ in 0..2 {
+        assert_eq!(run(Some(dir.path())), (0, 4));
+    }
+    assert_eq!(run(None), (0, 4));
+    assert_eq!(run(None), (0, 0));
+    // `link.exe` takes it from there, and no other linker does.
+    fs::write(dir.path().join(format!("{}.lib", SYSTEM[0])), "").expect("library");
+    edit(dir.path(), "return 3 + 4", "return 7");
+    for _ in 0..2 {
+        assert_eq!(run(None), (0, 4));
+    }
+}
+
+/// As for `rerun-if-changed` in a build: the date counts, not the content.
+#[test]
+fn a_touched_file_runs_the_script_again_for_a_plain_test() {
+    let dir = package_with_body(
+        "println(\"shiba:rerun-if-changed=named.txt\")\n    let made = format(\"{}/runs\", std::env::var(\"OUT_DIR\").unwrap())\n    let runs = std::fs::read_to_string(made.as_str()).unwrap_or(String::new())\n    std::fs::write(made.as_str(), format(\"{}x\", runs)).unwrap()",
+    );
+    let runs = || {
+        let build = dir.path().join("target/shiba/debug/tests/build");
+        (fs::read_dir(build).expect("the build directory"))
+            .filter_map(|entry| fs::read(entry.expect("an entry").path().join("out/runs")).ok())
+            .map(|runs| runs.len())
+            .sum::<usize>()
+    };
+    let test = || test(dir.path(), crate::build_script_flag());
+    test();
+    let before = runs();
+    test();
+    assert_eq!(runs(), before);
+    let named = dir.path().join("dep/named.txt");
+    let text = fs::read(&named).expect("named");
+    fs::write(&named, text).expect("named");
+    test();
+    assert_eq!(runs(), before + 1);
 }
