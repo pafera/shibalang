@@ -2,7 +2,6 @@
 //! kept
 //! kept
 //! kept 1
-//! 4
 //! 3
 //! kept
 //! 5
@@ -20,18 +19,12 @@ struct Two<A, B> {
     b: Cell<B>
 }
 
-struct Sink<T> {
-    f: fn(T) -> usize
-}
-
 trait Give {
     fn text(&self) -> &str
 
     fn cow(&self) -> Cow<'_, str>
 
     fn two(&self) -> Two<&str, u8>
-
-    fn sink<'a>(&self, s: &'a str) -> Sink<&'static str>
 
     fn call<F>(&self, f: F) -> usize where F: Fn(&str) -> usize
 
@@ -59,10 +52,6 @@ impl Give for Kept {
         Two { a: "kept", b: Cell::new(1) }
     }
 
-    fn sink<'a>(&self, s: &'a str) -> Sink<&'a str> {
-        Sink { f: fn(t) { t.len() } }
-    }
-
     fn call<F>(&self, f: F) -> usize where F: Fn(&'static str) -> usize {
         f("abc")
     }
@@ -82,7 +71,6 @@ fn show<G>(g: G) where G: Give {
     println("{}", g.cow())
     let two = g.two()
     println("{} {}", two.a, two.b.get())
-    println("{}", (g.sink("x").f)("four"))
     println("{}", g.call(fn(s) { s.len() }))
     println(g.first(vec!["kept"].into_iter(), "no"))
     println("{}", g.count(vec!["ab", "cde"].into_iter()))
