@@ -134,6 +134,28 @@ impl Locked {
         found
     }
 
+    /// The checksum the lock has for `version` of the package `key`, if it has only
+    /// others than `checksum`, and those from other registries.
+    fn other_bytes(&self, key: &Key, version: &Version, checksum: &str) -> Option<&str> {
+        let (url, name) = key;
+        let mut pinned = (self.entries.iter())
+            .filter(|(held, own, _)| held == name && own == version)
+            .filter_map(|(.., pinned)| {
+                Some((pinned.registry.as_ref()?, pinned.checksum.as_deref()?))
+            })
+            .peekable();
+        let first = pinned.peek()?.1;
+        // One from this registry is compared when it is installed.
+        (pinned.all(|(from, held)| from != url && held != checksum)).then_some(first)
+    }
+
+    /// The `path` packages that the lock names.
+    fn local(&self) -> impl Iterator<Item = (String, u64)> + '_ {
+        (self.entries.iter())
+            .filter(|(.., pinned)| pinned.checksum.is_none() && pinned.commit.is_none())
+            .map(|(name, version, _)| (name.clone(), version.major))
+    }
+
     /// The commit the lock pins for `name`, of a version `0.x`.
     fn commit(&self, name: &str) -> Option<&str> {
         let mut entries = self.entries.iter().rev();
@@ -214,6 +236,15 @@ pub(crate) fn resolve_within(
     let place = Place::Path(normalize(root));
     world.find_local(&place);
     let (walk, solved) = solve::solve(&mut world, &place, most);
+    // The registry's package does not replace one that is damaged or gone.
+    let lost = match solved {
+        Ok(()) => world.lost_from_lock(),
+        Err(_) => world.missed.take(),
+    };
+    if let Some(near) = lost {
+        read_manifest(&near, sources, sink);
+        return None;
+    }
     let turned = (walk.turned())
         .filter_map(|(place, on)| Some((world.root(place)?, on)))
         .collect();
@@ -438,6 +469,10 @@ struct World<'a> {
     /// The `path` packages, which stand in for the registry's.
     local: Local,
     has_new_local: bool,
+    /// The directories of those that cannot be read, by the name asked for.
+    lost: FxHashMap<String, PathBuf>,
+    /// One of them that is needed.
+    missed: Option<PathBuf>,
     cache: registry::Cache,
     registries: FxHashMap<String, registry::Registry>,
     manifests: FxHashMap<Place, Read>,
@@ -451,6 +486,8 @@ impl<'a> World<'a> {
             options,
             local: Local::default(),
             has_new_local: false,
+            lost: FxHashMap::default(),
+            missed: None,
             cache: registry::Cache::default(),
             registries: FxHashMap::default(),
             manifests: FxHashMap::default(),
@@ -481,13 +518,26 @@ impl<'a> World<'a> {
                 continue;
             }
             for dependency in &manifest.dependencies {
-                if matches!(dependency.spec, DepSpec::Path { .. }) {
-                    if let Ok(Target::Place(near)) = self.target(&place, dependency) {
-                        open.push(near);
-                    }
+                let (Place::Path(root), DepSpec::Path { path, .. }) = (&place, &dependency.spec)
+                else {
+                    continue;
+                };
+                if let Ok(Target::Place(near)) = self.target(&place, dependency) {
+                    open.push(near);
+                } else {
+                    let name = dependency.package_name().to_string();
+                    self.lost.insert(name, normalize(&root.join(path)));
                 }
             }
         }
+    }
+
+    /// The directory of a `path` package that the lock has and that cannot be read.
+    fn lost_from_lock(&self) -> Option<PathBuf> {
+        let mut known = self.options.locked.local();
+        let lost =
+            known.find(|key| self.lost.contains_key(&key.0) && !self.local.contains_key(key));
+        lost.map(|(name, _)| self.lost[&name].clone())
     }
 
     /// The directory of a package that was read.
@@ -529,19 +579,10 @@ impl<'a> World<'a> {
     /// The `path` package that stands in for the registry's, for a requirement
     /// of the package in `root`.
     fn stand_in(&self, root: Option<&Path>, dependency: &crate::Dependency) -> Option<&PathBuf> {
-        let DepSpec::Registry {
-            version, registry, ..
-        } = &dependency.spec
-        else {
+        let DepSpec::Registry { version, .. } = &dependency.spec else {
             return None;
         };
-        // One that names its registry, or several majors, asks for the registry's.
-        let major = version.major().filter(|_| registry.is_none())?;
-        if version.matches(&Version::new(major + 1, 0, 0)) {
-            return None;
-        }
-        let name = dependency.package_name().to_string();
-        let (near, own) = self.local.get(&(name, major))?;
+        let (near, own) = self.local.get(&stand_in_key(dependency)?)?;
         (Some(near.as_path()) != root && version.matches(own)).then_some(near)
     }
 
@@ -568,9 +609,8 @@ impl<'a> World<'a> {
             };
             return Err(why.into());
         };
-        let other = (pins.iter())
-            .find(|(pinned, checksum)| pinned == version && *checksum != release.checksum);
-        if let Some((_, pinned)) = other.filter(|_| !self.options.locked.is_from(key)) {
+        let locked = &self.options.locked;
+        if let Some(pinned) = locked.other_bytes(key, version, &release.checksum) {
             let why = format!("`{name} {version}` is {} in `{url}`, but `shiba.lock` pins {pinned} from another registry; `shibac update {name}` takes the new one", release.checksum);
             return Err(why.into());
         }
@@ -654,6 +694,20 @@ fn other_name(dependency: &crate::Dependency, found: &str) -> Option<String> {
     Some(format!("{what} is not the package's name `{found}`"))
 }
 
+/// The name and major of a `path` package that can stand in for the registry's.
+fn stand_in_key(dependency: &crate::Dependency) -> Option<(String, u64)> {
+    let DepSpec::Registry {
+        version, registry, ..
+    } = &dependency.spec
+    else {
+        return None;
+    };
+    // One that names its registry, or several majors, asks for the registry's.
+    let major = version.major().filter(|_| registry.is_none())?;
+    let has_more = version.matches(&Version::new(major + 1, 0, 0));
+    (!has_more).then(|| (dependency.package_name().to_string(), major))
+}
+
 /// What is wrong with a `path` dependency `name` of a package `by` that is not local.
 fn not_local(name: &str, by: &PackageMeta) -> String {
     let by = format!("{} {}", by.name, by.version);
@@ -712,6 +766,12 @@ impl Packages for World<'_> {
                 if let Some(near) = self.stand_in(root.as_deref(), dependency) {
                     return Ok(Target::Place(Place::Path(near.clone())));
                 }
+                let key = stand_in_key(dependency).filter(|key| !self.local.contains_key(key));
+                if let Some(near) = key.and_then(|(name, _)| self.lost.get(&name)) {
+                    self.missed = Some(near.clone());
+                    let why = format!("`{}` cannot be read", near.display());
+                    return Err(broken(of, why));
+                }
                 let found = registry::find(registry.as_deref()).map_err(|why| broken(of, why))?;
                 let key = (found.index.clone(), dependency.package_name().to_string());
                 self.registries.entry(key.0.clone()).or_insert(found);
@@ -767,6 +827,30 @@ impl World<'_> {
     }
 }
 
+/// The manifest in `root`, or `None` once a diagnostic says why not.
+fn read_manifest(
+    root: &Path,
+    sources: &mut SourceMap,
+    sink: &mut ErrorSink,
+) -> Option<(FileId, Manifest)> {
+    let path = root.join(MANIFEST);
+    let text = match crate::lockfile::read_regular(&path) {
+        Ok(text) => text,
+        Err(why) => {
+            sink.emit(Diagnostic::error(
+                codes::E1001,
+                Span::dummy(),
+                format!("cannot read `{}`: {why}", path.display()),
+            ));
+            return None;
+        }
+    };
+    let id = sources.add_file(&path, text.clone());
+    let (manifest, mut found) = Manifest::parse(&text, id);
+    sink.extend(found.take());
+    Some((id, manifest?))
+}
+
 struct Resolver<'a, 'w> {
     sink: &'a mut ErrorSink,
     sources: &'a mut SourceMap,
@@ -811,23 +895,8 @@ impl Resolver<'_, '_> {
             ));
             return None;
         }
-        let path = root.join(MANIFEST);
-        let text = match crate::lockfile::read_regular(&path) {
-            Ok(text) => text,
-            Err(why) => {
-                self.sink.emit(Diagnostic::error(
-                    codes::E1001,
-                    Span::dummy(),
-                    format!("cannot read `{}`: {why}", path.display()),
-                ));
-                return None;
-            }
-        };
-        let id = self.sources.add_file(&path, text.clone());
+        let (id, mut manifest) = read_manifest(&root, self.sources, self.sink)?;
         self.ids.insert(root.clone(), id);
-        let (manifest, mut sink) = Manifest::parse(&text, id);
-        self.sink.extend(sink.take());
-        let mut manifest = manifest?;
         let name = manifest.package.name.clone();
         for bin in &mut manifest.bins {
             bin.infer_path(&root, &name);

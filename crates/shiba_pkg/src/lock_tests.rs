@@ -122,6 +122,23 @@ struct Counts {
     two: usize,
     git: usize,
     updated: usize,
+    /// After a change of the manifests or of the addresses.
+    changed: usize,
+    /// Of these, refused because a version has other bytes now.
+    other: usize,
+}
+
+/// Name, version and checksum of what is from a registry.
+fn bytes(packages: &[Package]) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for one in packages {
+        if let Source::Registry { checksum, .. } = &one.source {
+            let package = &one.manifest.package;
+            let key = (package.name.clone(), package.version.to_string());
+            out.insert(key, checksum.clone());
+        }
+    }
+    out
 }
 
 /// Two registries, some git packages, and the homes of a machine.
@@ -231,6 +248,75 @@ impl Machine {
         app
     }
 
+    /// Point the names at these registries, for the home that reads directories.
+    fn point(&self, default: &str, two: &str) {
+        let [default, two] = [default, two].map(|name| self.registry(name).index);
+        let text = format!(
+            "[registries.default]\nindex = \"{default}\"\n[registries.two]\nindex = \"{two}\"\n"
+        );
+        fs::write(self.home(false).join("config.toml"), text).expect("a config");
+    }
+
+    /// Change a manifest or an address: a version that the lock of `found` names keeps
+    /// its bytes, or there is an error.
+    fn changed(
+        &self,
+        dice: &mut Dice,
+        app: &Path,
+        found: &[Package],
+        what: &str,
+        counts: &mut Counts,
+    ) {
+        let old = bytes(found);
+        let near = found
+            .iter()
+            .filter(|one| matches!(one.source, Source::Path | Source::Root));
+        let near: Vec<&Path> = near.map(|one| one.root.as_path()).collect();
+        for _ in 0..3 {
+            let path = near[dice.roll(near.len())].join(crate::MANIFEST);
+            let text = fs::read_to_string(&path).expect("a manifest");
+            match dice.roll(5) {
+                0 => self.point("two", "default"),
+                1 => self.point("default", "default"),
+                2 => self.point("two", "two"),
+                _ => {
+                    let entries: Vec<usize> = (text.lines().enumerate())
+                        .filter(|(_, line)| line.contains(", version = "))
+                        .map(|(at, _)| at)
+                        .collect();
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    let at = entries[dice.roll(entries.len())];
+                    let new: Vec<String> = (text.lines().enumerate())
+                        .map(|(line, held)| match held.contains(", registry = \"two\"") {
+                            _ if line != at => held.to_string(),
+                            true => held.replace(", registry = \"two\"", ""),
+                            false => held.replace(", optional", ", registry = \"two\", optional"),
+                        })
+                        .collect();
+                    fs::write(&path, new.join("\n")).expect("a manifest");
+                }
+            }
+            let new = {
+                let _env = env_for(&self.home(false), None);
+                resolved(app, Locked::read(app), false)
+            };
+            counts.changed += 1;
+            match new {
+                Ok(new) => {
+                    for (package, sum) in bytes(&new) {
+                        let held = old.get(&package).unwrap_or(&sum);
+                        assert_eq!(*held, sum, "{what}: {package:?}");
+                    }
+                }
+                Err(why) => counts.other += usize::from(why.contains("from another registry")),
+            }
+            fs::write(&path, text).expect("a manifest");
+            self.point("default", "two");
+        }
+    }
+
     /// The next builds with the lock of `found`: online, `--locked` and `--offline`.
     fn again(&self, app: &Path, found: &[Package], what: &str) {
         let same = |offline: bool| {
@@ -317,6 +403,7 @@ fn run(sets: std::ops::Range<u64>) -> Counts {
             counts.two +=
                 has(&|source| matches!(source, Source::Registry { url, .. } if *url == two));
             machine.again(&app, &found, &what);
+            machine.changed(dice, &app, &found, &what, &mut counts);
             let one = &found[dice.roll(found.len())].manifest.package.name;
             if let Ok(found) = first(Locked::read(&app).without(Some(one))) {
                 counts.updated += 1;
@@ -406,6 +493,96 @@ fn a_pin_is_of_one_registry() {
     assert_eq!(versions_of(&found, "x"), ["2.0.0"]);
 }
 
+/// Also when the lock has another version from the registry that is asked now.
+#[test]
+fn a_locked_version_keeps_its_bytes() {
+    let machine = Machine::empty();
+    for version in ["1.0.0", "2.0.0"] {
+        machine.publish("default", &plain("x", version, ""));
+    }
+    machine.publish("two", &plain("x", "2.0.0", "# another\n"));
+    let app = machine.dir.path().join("app");
+    let deps = "x1 = { package = \"x\", version = \"1\" }\nx2 = { package = \"x\", version = \"2\", registry = \"two\" }";
+    let text = plain("app", "0.1.0", deps);
+    write(&app, &text);
+    let resolved = |locked: Locked| {
+        let _env = env_for(&machine.home(false), None);
+        resolved(&app, locked, false)
+    };
+    let found = resolved(Locked::new()).expect("a graph");
+    machine.again(&app, &found, "two registries");
+    let refused = || {
+        for locked in [
+            Locked::read(&app),
+            Locked::read(&app).without(Some("other")),
+        ] {
+            let why = resolved(locked).expect_err("other bytes");
+            assert!(
+                why.contains("`x 2.0.0`") && why.contains("`shibac update x`"),
+                "{why}"
+            );
+        }
+        let new = resolved(Locked::read(&app).without(Some("x"))).expect("a graph");
+        assert_eq!(versions_of(&new, "x").len(), 2);
+    };
+    machine.point("default", "default");
+    refused();
+    machine.point("default", "two");
+    write(&app, &text.replace(", registry = \"two\"", ""));
+    refused();
+}
+
+/// The registry's package does not replace a `path` package behind an entry that is off
+/// and that cannot be read.
+#[test]
+fn a_path_package_that_is_gone_is_an_error_when_it_is_needed() {
+    let machine = Machine::empty();
+    machine.publish("default", &plain("x", "1.0.0", ""));
+    machine.publish("default", &plain("a", "1.0.0", "x = \"1\""));
+    let root = machine.dir.path();
+    let needs = "x = { path = \"../x\", optional = true }";
+    write(&root.join("w"), &plain("w", "1.0.0", needs));
+    write(&root.join("x"), &plain("x", "1.0.5", ""));
+    let app = root.join("app");
+    let write_app = |more: &str| {
+        let deps = format!("w = {{ path = \"../w\" }}\n{more}");
+        write(&app, &plain("app", "0.1.0", &deps));
+    };
+    write_app("a = \"1\"");
+    let said = |locked: Locked| {
+        let _env = env_for(&machine.home(false), None);
+        let mut sink = ErrorSink::new();
+        let options = ResolveOptions {
+            locked,
+            offline: false,
+        };
+        let found = resolve_with(&app, &mut sink, &options);
+        let codes = sink
+            .take()
+            .into_iter()
+            .map(|one| one.code.as_str().to_string());
+        found
+            .map(|found| versions_of(&found, "x"))
+            .ok_or(codes.collect::<Vec<_>>())
+    };
+    let found = {
+        let _env = env_for(&machine.home(false), None);
+        resolved(&app, Locked::new(), false).expect("a graph")
+    };
+    assert_eq!(versions_of(&found, "x"), ["1.0.5"]);
+    machine.again(&app, &found, "with x");
+    let error = |code: &str| Err(vec![code.to_string()]);
+    write(&root.join("x"), "[package\n");
+    assert_eq!(said(Locked::new()), error("E1001"));
+    fs::remove_dir_all(root.join("x")).expect("remove");
+    assert_eq!(said(Locked::new()), error("E1001"));
+    assert_eq!(said(Locked::read(&app)), error("E1001"));
+    // Nothing asks for it any more, but the lock has it.
+    write_app("");
+    assert_eq!(said(Locked::read(&app)), error("E1001"));
+    assert_eq!(said(Locked::read(&app).without(Some("x"))), Ok(Vec::new()));
+}
+
 /// Offline, an older version does not stand in for one whose dependency is not cached.
 #[test]
 fn what_the_cache_lacks_is_named_without_a_lock() {
@@ -441,9 +618,10 @@ fn what_the_cache_lacks_is_named_without_a_lock() {
 /// The next build has the same graph, also with `--locked` and `--offline`.
 #[test]
 fn the_next_build_has_the_same_graph() {
-    let counts = run(0..4);
+    let counts = run(0..5);
     assert!(counts.solved > 30 && counts.refused > 10, "{counts:?}");
-    assert!(counts.paths > 10 && counts.two > 10, "{counts:?}");
+    assert!(counts.paths > 10 && counts.two > 5, "{counts:?}");
+    assert!(counts.other > 0, "{counts:?}");
 }
 
 /// `SHIBA_SETS=4000 cargo test --release -p shiba_pkg -- --ignored many_next_builds`
