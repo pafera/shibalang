@@ -3138,70 +3138,209 @@ fn the_newest_version_that_is_broken_is_named() {
     check(&corrupt);
 }
 
-/// A broken version counts as whole and in need of nothing: it is an error only
-/// in a graph that has it then, whatever the names are.
+/// Makes `file` of the registry unusable.
+fn without(file: &'static str) -> impl Fn(&Path) {
+    move |registry| std::fs::remove_file(registry.join(file)).expect("remove")
+}
+
+/// The first version that is asked for and broken ends all, also one that no
+/// graph can have. A requirement of the app rules it out before it is read.
 #[test]
-fn a_broken_version_that_no_graph_can_have_does_not_matter() {
-    let gone = |name: &'static str| {
-        move |registry: &Path| {
-            let at = registry.join(format!("packages/{name}"));
-            let version = if name == "x" { "1.2.0" } else { "1.0.0" };
-            std::fs::remove_file(at.join(format!("{name}-{version}.tar"))).expect("remove");
-        }
-    };
-    for name in ["a", "d", "z"] {
-        let (needs, free) = (format!("[dependencies]\n{name} = \"1\"\n"), "");
-        let both = format!("{needs}m = \"=1.0.0\"\n");
-        let cycle = [
-            ("m", "1.0.0", free),
-            ("m", "1.1.0", "[dependencies]\nb = \"1\"\n"),
-            ("b", "1.0.0", free),
-            ("b", "1.1.0", both.as_str()),
-            (name, "1.0.0", free),
-        ];
-        let app = "[dependencies]\nm = \"1\"\n";
-        // With `b 1.1.0` it is a cycle, and `b 1.0.0` would do.
-        let found = chosen_after(&cycle, app, 10_000, &gone(name));
-        assert_eq!(found, chosen(&cycle, app), "{name}");
-        let only = [&cycle[..2], &cycle[3..]].concat();
-        let found = chosen_after(&only, app, 10_000, &gone(name));
-        assert_eq!(found.expect("a graph"), ["app 0.1.0", "m 1.0.0"], "{name}");
-        // Here nothing but the broken package is against `m 1.1.0`.
-        let moved = [("m", "1.0.0", free), ("m", "1.1.0", &needs), cycle[4]];
-        let said = chosen_after(&moved, app, 10_000, &gone(name)).expect_err("no graph");
-        assert!(said.contains(&format!("`{name} 1.0.0`: ")), "{said}");
-        let app = "[dependencies]\nm = \"<1.1\"\n";
-        let found = chosen_after(&moved, app, 10_000, &gone(name));
-        assert_eq!(found.expect("a graph"), ["app 0.1.0", "m 1.0.0"], "{name}");
-        // No graph at all: the error is the broken package, with no others.
-        let wrong = format!("{needs}k = \"=1.1.0\"\n");
-        let none = [
-            ("m", "1.1.0", wrong.as_str()),
-            cycle[4],
-            ("k", "1.0.0", free),
-            ("k", "1.1.0", free),
-        ];
-        let app = "[dependencies]\nk = \"=1.0.0\"\nm = \"1\"\n";
-        let said = chosen_after(&none, app, 10_000, &gone(name)).expect_err("no graph");
-        assert!(said.contains(&format!("`{name} 1.0.0`: ")), "{said}");
-        assert!(
-            !said.contains("satisfies all of") && !said.contains("; `"),
-            "{said}"
-        );
-    }
-    let versions = [
+fn a_broken_version_is_never_passed_over() {
+    let (needs_d, needs_b) = ("[dependencies]\nd = \"1\"\n", "[dependencies]\nb = \"1\"\n");
+    let cycle = [
+        ("m", "1.0.0", ""),
+        ("m", "1.1.0", needs_b),
+        ("b", "1.1.0", "[dependencies]\nd = \"1\"\nm = \"=1.0.0\"\n"),
+        ("d", "1.0.0", ""),
+    ];
+    let moved = [
+        ("m", "1.0.0", ""),
+        ("m", "1.1.0", needs_d),
+        ("d", "1.0.0", ""),
+    ];
+    let away = [
         ("p", "1.0.0", ""),
-        ("p", "1.1.0", "[dependencies]\nq = \"=1.0.0\"\n"),
+        ("p", "1.1.0", "[dependencies]\nx = \"1\"\nq = \"=1.0.0\"\n"),
         ("q", "1.0.0", ""),
         ("q", "1.1.0", ""),
         ("x", "1.1.0", ""),
         ("x", "1.2.0", ""),
-        ("y", "1.0.0", "[dependencies]\nx = \"<1.2\"\n"),
     ];
-    let app = "[dependencies]\np = \"1\"\nq = \"1.1\"\nx = \"1\"\ny = \"1\"\n";
-    let found = chosen_after(&versions, app, 10_000, &gone("x"));
-    let wanted = ["app 0.1.0", "p 1.0.0", "q 1.1.0", "x 1.1.0", "y 1.0.0"];
-    assert_eq!(found.expect("a graph"), wanted);
+    let round = [
+        ("p1", "2.0.0", ""),
+        ("p1", "2.1.0", "[dependencies]\np4 = \"~1.0\"\n"),
+        ("p4", "1.0.0", ""),
+        ("p4", "1.2.0", "[dependencies]\np1 = \"=2.0.0\"\n"),
+    ];
+    for (versions, deps, broken, limit) in [
+        (&cycle[..], "m = \"1\"\n", "d 1.0.0", "m = \"<1.1\"\n"),
+        (&moved, "m = \"1\"\n", "d 1.0.0", "m = \"<1.1\"\n"),
+        (
+            &away,
+            "p = \"1\"\nq = \"1.1\"\n",
+            "x 1.2.0",
+            "x = \"<1.2\"\n",
+        ),
+        (
+            &round,
+            "p1 = \"2\"\np4 = \"1\"\n",
+            "p1 2.1.0",
+            "p1 = \"<2.1\"\n",
+        ),
+    ] {
+        let (name, version) = broken.split_once(' ').expect("a version");
+        let change = |registry: &Path| {
+            let tar = format!("packages/{name}/{name}-{version}.tar");
+            std::fs::remove_file(registry.join(tar)).expect("remove");
+        };
+        let app = |deps: &str| format!("[dependencies]\n{deps}");
+        assert!(chosen(versions, &app(deps)).is_ok(), "{broken}");
+        let said = chosen_after(versions, &app(deps), 10_000, &change).expect_err("broken");
+        assert!(said.contains(&format!("`{broken}`")), "{said}");
+        let kept = deps.lines().filter(|line| line[..2] != limit[..2]);
+        let deps = kept.map(|line| format!("{line}\n")).collect::<String>() + limit;
+        let found = chosen_after(versions, &app(&deps), 10_000, &change);
+        assert!(found.is_ok(), "{broken}: {found:?}");
+    }
+}
+
+/// A missing or damaged index, and one with something that is no version.
+#[test]
+fn an_index_that_cannot_be_read_is_an_error() {
+    let versions = [
+        ("m", "1.0.0", ""),
+        ("m", "1.1.0", "[dependencies]\nn = \"1\"\n"),
+        ("n", "1.0.0", ""),
+    ];
+    let deps = "[dependencies]\nm = \"1\"\n";
+    assert_eq!(chosen(&versions, deps).expect("a graph").len(), 3);
+    let index = "index/n.json";
+    let write = |text: &'static str| {
+        move |registry: &Path| std::fs::write(registry.join(index), text).expect("write")
+    };
+    let changes: [&dyn Fn(&Path); 5] = [
+        &without(index),
+        &write(""),
+        &write("{\"name\": \"n\", \"versions\": []}"),
+        &write("{\"name\": \"n\", \"versions\": [{"),
+        &write("{\"name\": \"n\", \"versions\": [{\"version\": \"1.x\", \"checksum\": \"\"}]}"),
+    ];
+    for change in changes {
+        let said = chosen_after(&versions, deps, 10_000, change).expect_err("no index");
+        assert!(said.contains("`n`"), "{said}");
+    }
+}
+
+/// What the registry has as `m 1.1.0` may not say that it is another package.
+#[test]
+fn a_registry_may_not_give_a_package_another_name() {
+    let versions = [("m", "1.0.0", ""), ("m", "1.1.0", ""), ("b", "1.0.0", "")];
+    let deps = "[dependencies]\nm = \"1\"\nb = \"1\"\n";
+    let change = |registry: &Path| {
+        rewrite(registry, "m", "1.1.0", "name = \"m\"", "name = \"b\"");
+    };
+    let said = chosen_after(&versions, deps, 10_000, &change).expect_err("another name");
+    assert!(
+        said.contains("`m 1.1.0`, whose own") && said.contains("`b 1.1.0`"),
+        "{said}"
+    );
+}
+
+/// Writes `after` for `before`, of the same length, in a tarball and its checksum in the index.
+fn rewrite(registry: &Path, name: &str, version: &str, before: &str, after: &str) {
+    assert_eq!(before.len(), after.len());
+    let tar = registry.join(format!("packages/{name}/{name}-{version}.tar"));
+    let old = std::fs::read(&tar).expect("the tarball");
+    let at = (old.windows(before.len())).position(|part| part == before.as_bytes());
+    let mut new = old.clone();
+    new[at.expect("the text")..][..after.len()].copy_from_slice(after.as_bytes());
+    std::fs::write(&tar, &new).expect("the tarball");
+    let index = registry.join(format!("index/{name}.json"));
+    let text = std::fs::read_to_string(&index).expect("the index");
+    let sum = crate::registry::checksum_of;
+    std::fs::write(index, text.replace(&sum(&old), &sum(&new))).expect("the index");
+}
+
+/// A version that the lock names and that is gone, or broken, is an error; `update` of another
+/// package does not pass over it either, and `update` of the package itself takes another.
+#[test]
+fn a_locked_version_that_is_gone_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("registry");
+    let app = app_wanting("1");
+    let resolved = |registry: Option<&Path>, home: &str, update: Option<&str>, offline: bool| {
+        let _env = env_for(&dir.path().join(home), registry);
+        if registry.is_none() {
+            std::env::set_var("SHIBA_REGISTRY", "https://registry.invalid");
+        }
+        let mut locked = crate::Locked::read(app.path());
+        if update.is_some() {
+            locked = locked.without(update);
+        }
+        let mut sink = ErrorSink::new();
+        let options = crate::ResolveOptions { locked, offline };
+        let Some(found) = crate::resolve_with(app.path(), &mut sink, &options) else {
+            assert_eq!(codes(&sink), ["E1002"], "{:?}", sink.diagnostics());
+            return (Vec::new(), sink.diagnostics()[0].message.clone());
+        };
+        let left = found.iter().find(|one| one.manifest.package.name == "left");
+        let version = left.expect("left").manifest.package.version.to_string();
+        (found, version)
+    };
+    for version in ["1.0.0", "1.1.0"] {
+        publish(&index, "left", version);
+    }
+    let (found, version) = resolved(Some(&index), "home", None, false);
+    assert_eq!(version, "1.1.0");
+    crate::sync_lockfile(app.path(), &found, false, None).expect("a lock");
+    // Offline, with only the older one in the cache of the remote registry.
+    let remote = crate::registry::Registry {
+        name: String::from("default"),
+        index: String::from("https://registry.invalid"),
+    };
+    let packages = |home: &str| {
+        let _env = env_for(&dir.path().join(home), None);
+        crate::registry::cache_dir(&remote).join("src")
+    };
+    let local = crate::registry::Registry {
+        name: String::from("default"),
+        index: format!("file://{}", index.display()),
+    };
+    let from = {
+        let _env = env_for(&dir.path().join("home"), None);
+        crate::registry::cache_dir(&local).join("src/left-1.1.0")
+    };
+    let to = packages("cold").join("left-1.0.0");
+    std::fs::create_dir_all(&to).expect("the cache");
+    std::fs::copy(from.join(".shiba-checksum"), to.join(".shiba-checksum")).expect("copy");
+    let (_, said) = resolved(None, "cold", None, true);
+    assert!(
+        said.contains("`left 1.1.0`") && said.contains("not in the cache"),
+        "{said}"
+    );
+    // The tarball is broken: with the lock, and for `update` of something else.
+    let tar = index.join("packages/left/left-1.1.0.tar");
+    let whole = std::fs::read(&tar).expect("the tarball");
+    std::fs::write(&tar, "no tarball").expect("write");
+    for update in [None, Some("other")] {
+        let (_, said) = resolved(Some(&index), "new", update, false);
+        assert!(said.contains("`left 1.1.0`"), "{said}");
+    }
+    std::fs::write(&tar, whole).expect("write");
+    // The index does not have it any more.
+    let list = index.join("index/left.json");
+    let text = std::fs::read_to_string(&list).expect("the index");
+    let at = text.rfind('{').expect("a version");
+    let text = format!("{}]}}", text[..at].trim_end().trim_end_matches(','));
+    std::fs::write(&list, text).expect("write");
+    let (_, said) = resolved(Some(&index), "home", None, false);
+    assert!(
+        said.contains("`left 1.1.0`") && said.contains("`shibac update left`"),
+        "{said}"
+    );
+    let (_, version) = resolved(Some(&index), "home", Some("left"), false);
+    assert_eq!(version, "1.0.0");
 }
 
 /// The error names the package and the version that has the `path` dependency.
@@ -3216,23 +3355,11 @@ fn a_path_dependency_of_an_older_registry_package_is_named() {
         ("q", "1.0.0", ""),
         ("q", "1.1.0", ""),
     ];
-    let change = |registry: &Path| {
-        let tar = registry.join("packages/p/p-1.1.0.tar");
-        let old = std::fs::read(&tar).expect("the tarball");
-        let at = (old.windows(before.len())).position(|part| part == before.as_bytes());
-        let mut new = old.clone();
-        new[at.expect("the entry")..][..after.len()].copy_from_slice(after.as_bytes());
-        std::fs::write(&tar, &new).expect("the tarball");
-        let index = registry.join("index/p.json");
-        let text = std::fs::read_to_string(&index).expect("the index");
-        let sum = crate::registry::checksum_of;
-        std::fs::write(index, text.replace(&sum(&old), &sum(&new))).expect("the index");
-    };
-    assert_eq!(before.len(), after.len());
+    let change = |registry: &Path| rewrite(registry, "p", "1.1.0", before, after);
     let deps = "[dependencies]\np = \"1\"\nq = \"1.1\"\n";
     let said = chosen_after(&versions, deps, 10_000, &change).expect_err("no graph");
     let wanted = "`near` is a `path` dependency of `p 1.1.0`";
-    assert!(said.starts_with(wanted), "{said}");
+    assert!(said.contains(wanted), "{said}");
 }
 
 /// A search that goes on and on ends with an error, not with a graph that is not finished.

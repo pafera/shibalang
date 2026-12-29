@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 use shiba_span::FileId;
 
-use super::{solve, Key, Packages, Place, Target, Unsolved, Walk};
+use super::{solve, Broken, Key, Packages, Place, Target, Unsolved, Walk};
 use crate::manifest::{DepSpec, Dependency, Manifest};
 use crate::semver::{Version, VersionReq};
 
@@ -181,14 +181,16 @@ struct Memory<'a> {
 }
 
 impl Packages for Memory<'_> {
-    fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<str>> {
+    fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<Broken>> {
         if let Some(known) = self.read.get(place) {
             return Ok(known.clone());
         }
         let text = match place {
             Place::Release((_, name), version) => {
                 if self.graph.broken.contains(&(name.clone(), version.clone())) {
-                    return Err(format!("{name} {version}").into());
+                    let of = format!("{name} {version}");
+                    let why = String::from("it is broken");
+                    return Err(Rc::new(Broken { of, why }));
                 }
                 self.graph.registry[name][version].text(name, &version.to_string())
             }
@@ -201,15 +203,15 @@ impl Packages for Memory<'_> {
         Ok(manifest)
     }
 
-    fn target(&mut self, _: &Place, dependency: &Dependency) -> Result<Target, Rc<str>> {
+    fn target(&mut self, _: &Place, dependency: &Dependency) -> Result<Target, Rc<Broken>> {
         let DepSpec::Registry { version, .. } = &dependency.spec else {
-            return Err("not of a registry".into());
+            panic!("not of a registry");
         };
         let key = (String::new(), dependency.name.clone());
         Ok(Target::Registry(key, version.clone()))
     }
 
-    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<str>> {
+    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>> {
         let versions = self.graph.registry.get(&key.1);
         let versions = versions.into_iter().flat_map(|versions| versions.keys());
         Ok(versions.rev().cloned().collect())
@@ -218,10 +220,6 @@ impl Packages for Memory<'_> {
     fn pins(&self, key: &Key) -> Vec<Version> {
         let pins = self.pins.iter().rev().filter(|(name, _)| *name == key.1);
         pins.map(|(_, version)| version.clone()).collect()
-    }
-
-    fn has_moved(&self) -> bool {
-        false
     }
 }
 
@@ -447,11 +445,10 @@ struct Counts {
     /// The same for graphs with the lock of another.
     kept: usize,
     ended: usize,
-    /// The same for graphs with broken versions: those with none in the graph,
-    /// those with one, and those without a graph.
+    /// The same for graphs with broken versions, and those that end at one.
     without: usize,
-    stopped: usize,
     neither: usize,
+    stopped: usize,
 }
 
 /// What `graph` gets with the lock of another one.
@@ -483,9 +480,9 @@ fn with_pins(graph: &Graph, pins: &Chosen, seed: u64, counts: &mut Counts) {
 fn outcome(graph: &Graph) -> Result<Chosen, &'static str> {
     match solved(graph, &Chosen::new(), MOST) {
         Ok((chosen, _)) => Ok(chosen),
-        Err(Unsolved::Unusable) => Err("broken"),
-        Err(Unsolved::Conflict | Unsolved::Neither(_)) => Err("none"),
-        Err(why) => panic!("{why:?}"),
+        Err(Unsolved::Unusable(_)) => Err("broken"),
+        Err(Unsolved::Conflict) => Err("none"),
+        Err(Unsolved::Steps) => panic!("a small graph"),
     }
 }
 
@@ -537,47 +534,26 @@ fn same_by_other_names(graph: &Graph, dice: &mut Dice, seed: u64) {
     assert_eq!(outcome(&other), wanted, "{seed}: {names:?}");
 }
 
-/// A graph is what it would be if the broken versions were whole and needed
-/// nothing, and it is an error if one of them is in it.
-fn with_broken(graph: &Graph, dice: &mut Dice, seed: u64, counts: &mut Counts) {
-    let mut graph = graph.clone();
-    let mut whole = graph.clone();
-    for (name, held) in &mut whole.registry {
-        for (version, entry) in held {
-            if dice.roll(100) < 8 {
-                graph.broken.insert((name.clone(), version.clone()));
-                entry.deps.clear();
-                let blank = ["f", "g", "default"].map(|name| (name.to_string(), Vec::new()));
-                entry.features = blank.into();
-            }
+/// `graph` with some versions that cannot be read. What is accepted then is what
+/// it would be if they could.
+fn with_broken(graph: &Graph, pins: &Chosen, dice: &mut Dice, seed: u64, counts: &mut Counts) {
+    let mut broken = graph.clone();
+    for (name, held) in &graph.registry {
+        for version in held.keys().filter(|_| dice.roll(100) < 8) {
+            broken.broken.insert((name.clone(), version.clone()));
         }
     }
-    same_by_other_names(&graph, dice, seed);
-    match outcome(&graph) {
-        Ok(chosen) => {
+    let whole = solved(graph, pins, MOST).map(|(chosen, _)| chosen);
+    match solved(&broken, pins, MOST) {
+        Ok((chosen, _)) => {
             counts.without += 1;
-            assert!(chosen.is_disjoint(&graph.broken), "{seed}");
-            assert_eq!(
-                check(&graph, &chosen),
-                Checked::Whole(chosen.clone()),
-                "{seed}"
-            );
-            assert!(
-                is_best(&whole, &Chosen::new(), &chosen),
-                "{seed}: {chosen:?}"
-            );
+            assert!(chosen.is_disjoint(&broken.broken), "{seed}");
+            assert_eq!(Ok(chosen), whole, "{seed}");
         }
-        Err("broken") => {
-            counts.stopped += 1;
-            let chosen = outcome(&whole).expect("a graph");
-            assert!(!chosen.is_disjoint(&graph.broken), "{seed}");
-        }
-        Err(_) => {
+        Err(Unsolved::Unusable(_)) => counts.stopped += 1,
+        Err(why) => {
             counts.neither += 1;
-            assert!(
-                !has_answer(&whole, &Chosen::new(), &mut BTreeSet::new()),
-                "{seed}"
-            );
+            assert_eq!(Err(why), whole, "{seed}");
         }
     }
 }
@@ -590,7 +566,7 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
         let found = solved(&graph, &none, MOST);
         let mut dice = Dice(!seed);
         same_by_other_names(&graph, &mut dice, seed);
-        with_broken(&graph, &mut dice, seed, &mut counts);
+        with_broken(&graph, &none, &mut dice, seed, &mut counts);
         match found {
             Ok((chosen, walk)) => {
                 counts.solved += 1;
@@ -611,7 +587,9 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
                     with_pins(&graph, &pins, seed, &mut counts);
                 }
                 for _ in 0..4 {
-                    with_pins(&changed(&graph, &mut dice), &chosen, seed, &mut counts);
+                    let changed = changed(&graph, &mut dice);
+                    with_pins(&changed, &chosen, seed, &mut counts);
+                    with_broken(&changed, &chosen, &mut dice, seed, &mut counts);
                 }
             }
             Err(why) => {

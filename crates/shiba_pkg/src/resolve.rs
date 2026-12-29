@@ -1,5 +1,6 @@
 //! Walking a manifest's dependencies: a directory, a repository or a registry.
 
+use std::collections::hash_map::Entry;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -9,10 +10,10 @@ use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_span::{FileId, SourceMap, Span};
 
 use crate::git;
-use crate::manifest::{DepSpec, Manifest, MANIFEST};
+use crate::manifest::{DepSpec, Manifest, PackageMeta, MANIFEST};
 use crate::registry;
 use crate::semver::{Comparator, Op, Version, VersionReq};
-use crate::solve::{self, Key, Place, Target, Unsolved, Wanted};
+use crate::solve::{self, Broken, Key, Place, Target, Unsolved, Wanted};
 
 /// One package of the graph.
 #[derive(Debug, Clone)]
@@ -214,11 +215,10 @@ pub(crate) fn resolve_within(
         Err((why, wanted)) => (Some(why), wanted),
     };
     let known = sink.diagnostics().len();
-    // Then the packages that the errors would be of are not those of a graph.
-    let walked = match why {
-        Some(Unsolved::Neither(_)) => &mut ErrorSink::new(),
-        _ => &mut *sink,
-    };
+    // Errors of what is not broken do not count when something is.
+    let mut aside = ErrorSink::new();
+    let broken = matches!(why, Some(Unsolved::Unusable(_)));
+    let walked = if broken { &mut aside } else { &mut *sink };
     let mut resolver = Resolver {
         sink: walked,
         sources,
@@ -242,11 +242,18 @@ pub(crate) fn resolve_within(
     }
     let shown = root.display();
     match why {
-        Some(Unsolved::Neither(why)) => sink.emit(Diagnostic::error(
-            codes::E1002,
-            Span::dummy(),
-            format!("a dependency of `{shown}` cannot be used: {why}; no versions without it satisfy every requirement"),
-        )),
+        Some(Unsolved::Unusable(broken)) => {
+            let Broken { of, why } = &*broken;
+            let found = aside.take();
+            if found.iter().any(|one| one.message.contains(why)) {
+                let others = [codes::E1006, codes::E1007];
+                let found = found.into_iter();
+                sink.extend(found.filter(|one| !others.contains(&one.code)));
+            } else {
+                let why = format!("a dependency of `{shown}` cannot be used: `{of}`: {why}");
+                sink.emit(Diagnostic::error(codes::E1002, Span::dummy(), why));
+            }
+        }
         Some(Unsolved::Steps) => sink.emit(Diagnostic::error(
             codes::E1007,
             Span::dummy(),
@@ -416,7 +423,7 @@ type Local = FxHashMap<(String, u64), (PathBuf, Version)>;
 type Asked = (String, String, u8, Option<String>, bool);
 
 /// The directory and the manifest of a package, or why it cannot be used.
-type Read = Result<(PathBuf, Rc<Manifest>), Rc<str>>;
+type Read = Result<(PathBuf, Rc<Manifest>), Rc<Broken>>;
 
 /// The packages on this machine and in the registries, each read once.
 struct World<'a> {
@@ -427,7 +434,7 @@ struct World<'a> {
     cache: registry::Cache,
     registries: FxHashMap<String, registry::Registry>,
     manifests: FxHashMap<Place, Read>,
-    versions: FxHashMap<Key, Result<Rc<[Version]>, Rc<str>>>,
+    versions: FxHashMap<Key, Result<Rc<[Version]>, Rc<Broken>>>,
     checkouts: FxHashMap<Asked, Result<git::Checkout, String>>,
 }
 
@@ -506,113 +513,151 @@ impl<'a> World<'a> {
         key: &Key,
         version: &Version,
     ) -> Result<registry::Installed, registry::Refused> {
-        let registry = (self.registries.get(&key.0)).ok_or_else(|| "no registry".to_string())?;
+        let (url, name) = key;
+        let registry = &self.registries[url];
+        let offline = self.options.offline;
+        let index = registry::index_of(registry, name, offline, &mut self.cache)?;
+        let is_there =
+            |one: &registry::Release| Version::parse(&one.version).as_ref() == Some(version);
+        if !index.versions.iter().any(is_there) {
+            // Only the lock names it.
+            let why = if offline && !url.starts_with("file://") {
+                format!("`{name} {version}`, which `shiba.lock` pins, is not in the cache, and `--offline` forbids fetching it")
+            } else {
+                format!("`{name} {version}`, which `shiba.lock` pins, is not in `{url}`; `shibac update {name}` takes another version")
+            };
+            return Err(why.into());
+        }
         let exact = Comparator {
             op: Op::Exact,
             version: version.clone(),
             given: 3,
         };
         let request = registry::Request {
-            name: &key.1,
+            name,
             req: &VersionReq {
                 comparators: vec![exact],
             },
             others: &[],
-            pins: &self.options.locked.versions(&key.1),
-            offline: self.options.offline,
+            pins: &self.options.locked.versions(name),
+            offline,
         };
         registry::install(registry, &request, &mut self.cache)
     }
 
     /// Read the manifest of the package at `place`, or why not.
-    fn read(&mut self, place: &Place) -> Result<(PathBuf, Rc<Manifest>), String> {
-        let (root, version) = match place {
+    fn read(&mut self, place: &Place) -> Read {
+        let (root, release) = match place {
             Place::Path(root) | Place::Git(root) => (root.clone(), None),
             Place::Release(key, version) => {
                 let installed = self.release(key, version);
-                let installed =
-                    installed.map_err(|refused| format!("`{}`: {}", key.1, refused.why))?;
-                (normalize(&installed.root), Some(version))
+                let of = format!("{} {version}", key.1);
+                let installed = installed.map_err(|refused| broken(&of, refused.why))?;
+                (normalize(&installed.root), Some((&*key.1, version, of)))
             }
         };
-        let by = match place {
-            Place::Release(key, version) => format!("`{} {version}`: ", key.1),
-            _ => String::new(),
-        };
         let path = root.join(MANIFEST);
+        let of = (release.as_ref()).map_or_else(|| path.display().to_string(), |one| one.2.clone());
         let text = crate::lockfile::read_regular(&path)
-            .map_err(|why| format!("{by}cannot read `{}`: {why}", path.display()))?;
+            .map_err(|why| broken(&of, format!("cannot read `{}`: {why}", path.display())))?;
         let (manifest, mut sink) = Manifest::parse(&text, FileId(0));
-        let has_errors = sink.has_errors();
-        let wrong = || match sink.take().into_iter().next() {
-            Some(first) => format!("{by}`{}`: {}", path.display(), first.message),
-            None => format!("{by}`{}` is not a manifest", path.display()),
+        let first = sink.take().into_iter().find(is_error);
+        let manifest = match (manifest, first) {
+            (Some(manifest), None) => manifest,
+            (_, Some(first)) => return Err(broken(&of, first.message)),
+            (None, None) => return Err(broken(&of, String::from("it is not a manifest"))),
         };
-        let manifest = manifest.filter(|_| !has_errors).ok_or_else(wrong)?;
-        if let Some(why) = version.and_then(|version| other_version(&manifest, version)) {
-            return Err(why);
+        let other = release.and_then(|(name, version, _)| other_package(&manifest, name, version));
+        match other {
+            Some(why) => Err(broken(&of, why)),
+            None => Ok((root, Rc::new(manifest))),
         }
-        Ok((root, Rc::new(manifest)))
     }
 }
 
-/// What is wrong when the registry has `manifest` under `version`: the lock is
-/// written from the manifest, and would not hold the version that was checked.
-fn other_version(manifest: &Manifest, version: &Version) -> Option<String> {
+fn is_error(one: &Diagnostic) -> bool {
+    one.severity == shiba_diag::Severity::Error
+}
+
+fn broken(of: &str, why: String) -> Rc<Broken> {
+    let of = of.to_string();
+    Rc::new(Broken { of, why })
+}
+
+/// What is wrong when the registry has `manifest` as `name` and `version`: the
+/// lock is written from the manifest, and would not hold what was checked.
+fn other_package(manifest: &Manifest, name: &str, version: &Version) -> Option<String> {
     let package = &manifest.package;
-    (package.version != *version).then(|| {
+    (package.name != name || package.version != *version).then(|| {
         format!(
-            "the registry has `{0} {version}`, whose own `{MANIFEST}` says that it is `{0} {1}`",
+            "the registry has `{name} {version}`, whose own `{MANIFEST}` says that it is `{} {}`",
             package.name, package.version
         )
     })
 }
 
+/// What is wrong when `dependency` finds a package called `found`.
+fn other_name(dependency: &crate::Dependency, found: &str) -> Option<String> {
+    if found == dependency.package_name() {
+        return None;
+    }
+    let what = match &dependency.package {
+        Some(package) => format!("`package = \"{package}\"`"),
+        None => format!("dependency key `{}`", dependency.name),
+    };
+    Some(format!("{what} is not the package's name `{found}`"))
+}
+
 /// What is wrong with a `path` dependency `name` of a package `by` that is not local.
-fn not_local(name: &str, by: &str) -> String {
+fn not_local(name: &str, by: &PackageMeta) -> String {
+    let by = format!("{} {}", by.name, by.version);
     format!("`{name}` is a `path` dependency of `{by}`, which is not a path package; only a local package may use `path`")
 }
 
 impl solve::Packages for World<'_> {
-    fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<str>> {
+    fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<Broken>> {
         let known = self.manifests.get(place).cloned();
         let found = known.unwrap_or_else(|| {
-            let found = self.read(place).map_err(Rc::from);
+            let found = self.read(place);
             self.manifests.insert(place.clone(), found.clone());
             found
         });
         found.map(|(_, manifest)| manifest)
     }
 
-    fn target(&mut self, from: &Place, dependency: &crate::Dependency) -> Result<Target, Rc<str>> {
+    fn target(
+        &mut self,
+        from: &Place,
+        dependency: &crate::Dependency,
+    ) -> Result<Target, Rc<Broken>> {
+        let of = &dependency.name;
         let local = matches!(from, Place::Path(_));
-        match &dependency.spec {
+        let place = match &dependency.spec {
             DepSpec::Path { path, .. } => {
-                let Place::Path(root) = from else {
-                    let by = match from {
-                        Place::Release(key, version) => format!("{} {version}", key.1),
-                        Place::Path(root) | Place::Git(root) => root.display().to_string(),
-                    };
-                    return Err(not_local(&dependency.name, &by).into());
-                };
-                let place = Place::Path(normalize(&root.join(path)));
-                if let Ok(manifest) = self.manifest(&place) {
-                    let package = &manifest.package;
-                    let key = (package.name.clone(), package.version.major);
-                    // The first place stays, so that this comes to an end.
-                    if let (Place::Path(root), false) = (&place, self.local.contains_key(&key)) {
-                        let own = (root.clone(), package.version.clone());
-                        self.local.insert(key, own);
-                        self.has_new_local = true;
+                let root = match from {
+                    Place::Path(root) => root,
+                    Place::Git(_) | Place::Release(..) => {
+                        let by = &self.manifest(from)?.package;
+                        let of_by = format!("{} {}", by.name, by.version);
+                        return Err(broken(&of_by, not_local(of, by)));
                     }
+                };
+                let root = normalize(&root.join(path));
+                let place = Place::Path(root.clone());
+                let package = &self.manifest(&place)?.package;
+                let key = (package.name.clone(), package.version.major);
+                // The first place stays, so that this comes to an end.
+                if let Entry::Vacant(near) = self.local.entry(key) {
+                    near.insert((root, package.version.clone()));
+                    self.has_new_local = true;
                 }
-                Ok(Target::Place(place))
+                // It is in the graph whatever the versions are, where its name is checked.
+                return Ok(Target::Place(place));
             }
             DepSpec::Git { .. } => {
                 let found = self.checkout(dependency, local);
-                let found = found.map_err(|why| format!("`{}`: {why}", dependency.name));
-                let root = normalize(&found?.root);
-                Ok(Target::Place(Place::Git(root)))
+                let found = found.map_err(|why| broken(of, why))?;
+                Place::Git(normalize(&found.root))
             }
             DepSpec::Registry {
                 version, registry, ..
@@ -621,34 +666,38 @@ impl solve::Packages for World<'_> {
                 if let Some(near) = self.stand_in(root.as_deref(), dependency) {
                     return Ok(Target::Place(Place::Path(near.clone())));
                 }
-                let found = registry::find(registry.as_deref())?;
+                let found = registry::find(registry.as_deref()).map_err(|why| broken(of, why))?;
                 let key = (found.index.clone(), dependency.package_name().to_string());
                 self.registries.entry(key.0.clone()).or_insert(found);
-                Ok(Target::Registry(key, version.clone()))
+                return Ok(Target::Registry(key, version.clone()));
             }
+        };
+        match other_name(dependency, &self.manifest(&place)?.package.name) {
+            Some(why) => Err(broken(of, why)),
+            None => Ok(Target::Place(place)),
         }
     }
 
-    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<str>> {
+    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<Broken>> {
         if let Some(known) = self.versions.get(key).cloned() {
             return known;
         }
         let pins = self.pins(key);
         let offline = self.options.offline;
-        let registry = (self.registries.get(&key.0)).ok_or("no registry")?;
+        let registry = &self.registries[&key.0];
         let index = registry::index_of(registry, &key.1, offline, &mut self.cache);
         let found = index.map(|index| {
             let mut found: Vec<Version> = (index.versions.iter())
-                .filter_map(|release| {
-                    let version = Version::parse(&release.version)?;
-                    // A lockfile keeps working after a version it pins is yanked.
-                    (!release.yanked || pins.contains(&version)).then_some(version)
-                })
+                .filter(|release| !release.yanked)
+                .filter_map(|release| Version::parse(&release.version))
+                // Also one that is yanked, or gone, which is an error if it is chosen.
+                .chain(pins)
                 .collect();
             found.sort_by(|left, right| right.cmp(left));
+            found.dedup();
             found.into()
         });
-        let found = found.map_err(|refused| format!("`{}`: {}", key.1, refused.why).into());
+        let found = found.map_err(|refused| broken(&key.1, refused.why));
         self.versions.insert(key.clone(), found.clone());
         found
     }
@@ -656,10 +705,6 @@ impl solve::Packages for World<'_> {
     fn pins(&self, key: &Key) -> Vec<Version> {
         let pins = self.options.locked.versions(&key.1).into_iter();
         pins.map(|(version, _)| version).collect()
-    }
-
-    fn has_moved(&self) -> bool {
-        self.has_new_local
     }
 }
 
@@ -734,7 +779,8 @@ impl Resolver<'_, '_> {
             .retain(|bin| !(bin.inferred && bin.path == Path::new("src/main.shiba")));
         if let Source::Registry { version, .. } = &source {
             let version = Version::parse(version);
-            if let Some(why) = version.and_then(|version| other_version(&manifest, &version)) {
+            if let Some(why) = version.and_then(|version| other_package(&manifest, &name, &version))
+            {
                 let at = Span::new(id, 0, 0);
                 self.sink.emit(Diagnostic::error(codes::E1002, at, why));
                 return None;
@@ -783,9 +829,7 @@ impl Resolver<'_, '_> {
         for dependency in &manifest.dependencies {
             // Only a local package may name a directory.
             if !local && matches!(dependency.spec, DepSpec::Path { .. }) {
-                let package = &manifest.package;
-                let by = format!("{} {}", package.name, package.version);
-                let why = not_local(&dependency.name, &by);
+                let why = not_local(&dependency.name, &manifest.package);
                 self.sink
                     .emit(Diagnostic::error(codes::E1002, dependency.span, why));
                 continue;
@@ -795,16 +839,9 @@ impl Resolver<'_, '_> {
             };
             if let Some(index) = self.visit(&dep_root, dep_source) {
                 let found = &self.packages[index].manifest.package.name;
-                if found != dependency.package_name() {
-                    let what = match &dependency.package {
-                        Some(package) => format!("`package = \"{package}\"`"),
-                        None => format!("dependency key `{}`", dependency.name),
-                    };
-                    self.sink.emit(Diagnostic::error(
-                        codes::E1011,
-                        dependency.span,
-                        format!("{what} is not the package's name `{found}`"),
-                    ));
+                if let Some(why) = other_name(dependency, found) {
+                    self.sink
+                        .emit(Diagnostic::error(codes::E1011, dependency.span, why));
                 }
                 deps.push(index);
             }

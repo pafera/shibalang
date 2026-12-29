@@ -7,7 +7,7 @@
 //! directory and a test needs no server; publishing to an `http` registry is
 //! refused rather than attempted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -868,7 +868,14 @@ pub(crate) fn index_of<'a>(
                 versions,
             }
         } else {
-            fetch_index(registry, name, false)?
+            let index = fetch_index(registry, name, false)?;
+            if index.versions.is_empty() {
+                return Err(Refused::from(format!(
+                    "`{name}` has no published version in `{}`",
+                    registry.index
+                )));
+            }
+            index
         };
         cache.indexes.insert(key.clone(), index);
     }
@@ -950,26 +957,38 @@ fn range_of(version: &Version) -> (u64, Option<u64>, Option<u64>) {
     }
 }
 
-/// The version `req` takes: the highest it allows that also satisfies every
-/// requirement in `others` that allows some version of the same range, but a
-/// pinned one before all others.
-pub(crate) fn fit<'a>(
+/// Those of `versions` that satisfy every requirement in `others` that allows
+/// some version of the same range. They are highest first if `versions` are.
+pub(crate) fn fitting<'a>(versions: &'a [Version], others: &[VersionReq]) -> Vec<&'a Version> {
+    let mut ranges: BTreeMap<_, Vec<(&Version, bool)>> = BTreeMap::new();
+    for version in versions {
+        let range = ranges.entry(range_of(version)).or_default();
+        range.push((version, true));
+    }
+    for other in others {
+        for range in ranges.values_mut() {
+            if range.iter().any(|(version, _)| other.matches(version)) {
+                for (version, fits) in range {
+                    *fits &= other.matches(version);
+                }
+            }
+        }
+    }
+    let all = ranges.into_values().rev().flatten();
+    all.filter_map(|(version, fits)| fits.then_some(version))
+        .collect()
+}
+
+/// The version `req` takes: the highest that is [`fitting`], but a pinned one
+/// before all others.
+fn fit<'a>(
     versions: &'a [Version],
     req: &VersionReq,
     others: &[VersionReq],
     pins: &[Version],
 ) -> Option<&'a Version> {
-    let fits = |version: &Version| {
-        let range = range_of(version);
-        others
-            .iter()
-            .filter(|other| {
-                (versions.iter()).any(|held| range_of(held) == range && other.matches(held))
-            })
-            .all(|other| other.matches(version))
-    };
-    (versions.iter())
-        .filter(|version| req.matches(version) && fits(version))
+    (fitting(versions, others).into_iter())
+        .filter(|version| req.matches(version))
         .max_by_key(|version| (pins.contains(version), *version))
 }
 
@@ -1064,7 +1083,11 @@ pub fn fetch_index(registry: &Registry, name: &str, offline: bool) -> Result<Ind
             registry.name
         ))
     } else {
-        index_at(registry, name)
+        // One that is damaged is an error, not a reason for older versions.
+        match read_index_at(registry, name) {
+            Ok(index) => Ok(index.map_err(|why| format!("the index of `{name}`: {why}"))?),
+            Err(why) => Err(why),
+        }
     };
     let shipped = fallback(registry)
         .and_then(|shipped| index_at(&shipped, name).ok())
@@ -1089,19 +1112,35 @@ fn add_missing(held: &mut Vec<Release>, more: Vec<Release>) {
 }
 
 fn index_at(registry: &Registry, name: &str) -> Result<Index, String> {
-    if let Some(dir) = registry.index.strip_prefix("file://") {
+    read_index_at(registry, name)?.map_err(|why| format!("the index of `{name}`: {why}"))
+}
+
+/// The index, or why it is damaged. The outer `Err` is that there is no answer.
+fn read_index_at(registry: &Registry, name: &str) -> Result<Result<Index, String>, String> {
+    let bytes = if let Some(dir) = registry.index.strip_prefix("file://") {
         let path = Path::new(dir).join("index").join(format!("{name}.json"));
-        let Ok(bytes) = fs::read(&path) else {
-            return Ok(Index {
-                name: name.to_string(),
-                ..Index::default()
-            });
-        };
-        return serde_json::from_slice(&bytes)
-            .map_err(|why| format!("`{}`: {why}", path.display()));
-    }
-    let bytes = fetch(registry, &format!("index/{name}.json"))?;
-    serde_json::from_slice(&bytes).map_err(|why| format!("`{name}`'s index: {why}"))
+        match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Ok(Index {
+                    name: name.to_string(),
+                    ..Index::default()
+                }))
+            }
+            Err(why) => return Ok(Err(format!("`{}`: {why}", path.display()))),
+        }
+    } else {
+        fetch(registry, &format!("index/{name}.json"))?
+    };
+    let index: Index = match serde_json::from_slice(&bytes) {
+        Ok(index) => index,
+        Err(why) => return Ok(Err(why.to_string())),
+    };
+    let is_wrong = |release: &&Release| Version::parse(&release.version).is_none();
+    Ok(match index.versions.iter().find(is_wrong) {
+        Some(release) => Err(format!("`{}` is not a version", release.version)),
+        None => Ok(index),
+    })
 }
 
 /// One version's tarball, as the registry holds it.
@@ -1674,6 +1713,17 @@ mod tests {
             fs::read_to_string(root.join(MARKER)).expect("marker"),
             "sha256:00\n"
         );
+    }
+
+    #[test]
+    fn fitting_versions_are_highest_first_in_all_ranges() {
+        let versions = ["2.1.0", "2.0.0", "1.2.0", "1.1.0", "0.2.0", "0.1.0"];
+        let versions = versions.map(|text| Version::parse(text).expect("a version"));
+        let others = ["<1.2", "1", "0.2"].map(|text| VersionReq::parse(text).expect("req"));
+        let found: Vec<String> = (fitting(&versions, &others).iter())
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found, ["2.1.0", "2.0.0", "1.1.0", "0.2.0", "0.1.0"]);
     }
 
     #[test]
