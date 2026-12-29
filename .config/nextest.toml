@@ -14,6 +14,38 @@ not (
 )
 '''
 
+# CI on a working branch: the Linux debug job runs everything, the others leave out what gives the same result
+# there. `main`, `mac/combined-*` and pull requests run everything on every system.
+[profile.working]
+
+[[profile.working.overrides]]
+platform = 'cfg(target_os = "macos")'
+default-filter = 'not test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain)::/)'
+
+# These packages, and all they depend on, use no files, processes, threads, network, clock or C.
+[[profile.working.overrides]]
+platform = 'cfg(windows)'
+default-filter = '''
+not (
+    test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain)::/)
+    | test(/^check_implies_build::/)
+    | test(/^packages::canonical_and_green::(csv|digest|natsort|rs_aho_corasick|rs_base64|rs_form_urlencoded|rs_getrandom|rs_hex|rs_http|rs_maud|rs_miniserde|rs_ndarray|rs_percent_encoding|rs_rand|rs_rust_decimal|rs_serde|rs_stripe_types|rs_toml|rs_zeroize|toml|url|uuid)$/)
+)
+'''
+
+# An optimized compiler, or one with LLVM: without the tests that only read source.
+[profile.working-release]
+default-filter = 'not test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain|check_implies_build|import|import_[a-z]+)::/)'
+
+# The package tests use Cranelift here too; `compare` runs them with LLVM.
+[profile.working-llvm]
+default-filter = '''
+not (
+    test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain|check_implies_build|import|import_[a-z]+)::/)
+    | test(/^packages::canonical_and_green::/)
+)
+'''
+
 # A wedged test is killed, not waited on. The slowest legit tests took
 # 239-268 s in a loaded run (`run::every_fixture_*::shard_2`,
 # `fz_mutation::mutated_fixtures_never_crash_the_compiler`); every other test
