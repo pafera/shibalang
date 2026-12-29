@@ -483,19 +483,20 @@ pub(crate) fn solve(
             return (found, Ok(()));
         }
     }
-    // The search must not take an older version for one that is broken.
-    let why = if last.is_broken {
-        Unsolved::Unusable
-    } else {
-        match search(packages, root, most) {
-            Ok(versions) => match held(packages, root, versions) {
-                Some(found) => return (found, Ok(())),
-                None => Unsolved::Conflict,
-            },
-            Err(why) => why,
-        }
+    // Nothing older stands in for a version that is broken.
+    if last.is_broken {
+        return (last, Err((Unsolved::Unusable, wanted)));
+    }
+    let why = match search(packages, root, most) {
+        Ok(versions) => match held(packages, root, versions) {
+            Some(found) => return (found, Ok(())),
+            None => Unsolved::Conflict,
+        },
+        Err(why) => why,
     };
-    let loose = settled.loose.map(|loose| loose.versions());
+    let is_open = matches!(why, Unsolved::Conflict | Unsolved::Steps);
+    let loose = settled.loose.filter(|_| is_open);
+    let loose = loose.map(|loose| loose.versions());
     if let Some(found) = loose.and_then(|versions| held(packages, root, versions)) {
         return (found, Ok(()));
     }
