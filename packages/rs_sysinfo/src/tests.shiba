@@ -56,7 +56,8 @@ fn a_child_is_found_then_gone() {
     let mut child = Command::new("cmd").args(&["/k", "rem", "", "a \"b\" c\\"]).env(
         "RS_SYSINFO",
         "yes ß",
-    ).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap()
+    ).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap()
+    until_it_runs(&mut child)
     let pid = Pid::from_u32(child.id())
     let mut system = System::new()
     let all = ProcessRefreshKind::everything()
@@ -81,11 +82,21 @@ fn a_child_is_found_then_gone() {
     assert(system.process(pid).is_none())
 }
 
+/// Until it writes its prompt. While Windows loads a program it moves the command line, which
+/// reads as zeros for a moment.
+#[cfg(target_os = "windows")]
+fn until_it_runs(child: &mut std::process::Child) {
+    use std::io::Read
+    child.stdout.as_mut().unwrap().read_exact(&mut [0u8]).unwrap()
+}
+
 #[cfg(target_os = "windows")]
 fn waiting() -> std::process::Child {
-    Command::new("cmd").arg("/k").stdin(std::process::Stdio::piped()).stdout(
-        std::process::Stdio::null(),
+    let mut child = Command::new("cmd").arg("/k").stdin(std::process::Stdio::piped()).stdout(
+        std::process::Stdio::piped(),
     ).spawn().unwrap()
+    until_it_runs(&mut child)
+    child
 }
 
 /// It is in the list, and has ended before it is asked.
