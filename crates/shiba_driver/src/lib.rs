@@ -1080,6 +1080,10 @@ pub struct Session {
     /// Each script this build ran, with the files it named and the
     /// directives it printed, for the replay record.
     scripts_run: Vec<incremental::BuildScript>,
+    /// The package of each, and the directives it printed.
+    script_prints: Vec<(PathBuf, Vec<String>)>,
+    /// [`Session::mark_scripts`] once they ran, for [`Session::want_reach`].
+    script_marks: Option<Vec<(PathBuf, String)>>,
     /// The `[dependencies.c]` objects, compiled from when the build
     /// began, while the front end and codegen run.
     c_ahead: Option<std::thread::JoinHandle<CBuilt>>,
@@ -1701,6 +1705,8 @@ impl Session {
             build_libs: Vec::new(),
             build_scripts: Vec::new(),
             scripts_run: Vec::new(),
+            script_prints: Vec::new(),
+            script_marks: None,
             c_ahead: None,
             graph_ahead: None,
             manifest: None,
@@ -2290,27 +2296,27 @@ impl Session {
             || !options.go_deps.is_empty()
             || !options.zig_deps.is_empty()
             || !options.rust_deps.is_empty()
-            || (options.has_build_script() && self.scripts_run.is_empty())
-            || self.unnamed_script();
+            || (options.has_build_script() && self.script_marks.is_none());
         if self.reach_roots.is_empty() || unlisted {
             return;
         }
         // The C side is one key for every root: no edge says who calls what.
-        // So are the build scripts and the files they name.
+        // So are the build scripts, what they depend on and what they made.
         let mut read = self.c_inputs();
-        for script in &self.scripts_run {
-            read.push(script.script.clone());
-            read.extend(script.named.iter().cloned());
-        }
+        let scripts = self.script_marks.iter().flatten();
+        read.extend(scripts.map(|(path, _)| path.clone()));
         read.sort();
         read.dedup();
-        let world: Vec<incremental::Key> = read
+        let mut world: Vec<incremental::Key> = read
             .iter()
             .map(|path| {
                 let bytes = fs::read(path).unwrap_or_default();
                 incremental::content_key(&[path.as_os_str().as_encoded_bytes(), &bytes].concat())
             })
             .collect();
+        for (_, printed) in &self.script_prints {
+            world.push(incremental::content_key(printed.join("\n").as_bytes()));
+        }
         let world = incremental::set_key(&world, std::iter::empty());
         if let (Some(graph), Some(keys)) = (&self.next_graph, &self.keys) {
             let roots = &self.reach_roots;
@@ -2318,6 +2324,15 @@ impl Session {
             self.reach = Some(partial::reach_keys(
                 graph, keys, package, roots, world, threads,
             ));
+        }
+    }
+
+    /// Keep no reach keys when a build script's files changed under the build:
+    /// the keys may hold what the program was not made from. Asked after the link.
+    fn settle_reach(&mut self) {
+        let scripts = self.reach.is_some() && self.options.has_build_script();
+        if scripts && self.mark_scripts() != self.script_marks {
+            self.reach = None;
         }
     }
 
@@ -2635,6 +2650,7 @@ impl Session {
             });
         }
         mark("manifest, gc, graph write");
+        self.settle_reach();
         self.record_replay(pkg, &result);
         mark("replay record");
         self.count_reads();

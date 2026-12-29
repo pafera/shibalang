@@ -216,11 +216,17 @@ An `#[ignore]`d test is reported `ignored` and not run (`ignored, <why>` for `#[
 
 - the body of any function it can reach, through calls, closures, drop glue and vtables;
 - a file that such a body reads with `include_str`/`include_bytes`;
-- any item's signature in the program, the manifest, the lockfile, or a `[dependencies.c]` header or source. Each of these selects every test.
+- any item's signature in the program, the manifest, the lockfile, or a `[dependencies.c]` header or source. Each of these selects every test;
+- a `build.shiba`, a file it names with `rerun-if-changed`, a directive it prints, or a file it writes to `$OUT_DIR`. Each of these selects every test too.
 
 A line or a comment added outside a body selects nothing. Every run, with or without the flag, records each test it ran in `target/shiba/<profile>/tests/selection.json`; a filtered run leaves the other tests' records alone. `--json` adds `selected` and `skipped` counts to the result object, and the summary ends with `; N skipped (unchanged)`.
 
-`--changed` cannot see what a test uses outside the program: a file it opens at run time, the network, the environment, the clock, a system library. Such a test is skipped while the code it reaches is unchanged, so run `shibac test` without the flag before you rely on the result. `--changed` runs everything when it does not know what each test reaches: in a release build, with `SHIBA_INCREMENTAL=0`, or in a package with a build script or a Go, Zig, Rust, C++ or Python dependency.
+`--changed` cannot see what a test uses outside the program: a file it opens at run time, the network, the environment, the clock, a system library. Such a test is skipped while the code it reaches is unchanged, so run `shibac test` without the flag before you rely on the result. Nor can it see an input that a build script reads without naming it, as long as the script does not run again. `--changed` runs everything when it does not know what each test reaches: in a release build, with `SHIBA_INCREMENTAL=0`, or in a package with a Go, Zig, Rust, C++ or Python dependency. So it does in a package with a build script, its own or a dependency's, unless all of this holds:
+
+- every script names a file with `rerun-if-changed`, and each file named is there, inside the script's package or `$OUT_DIR`, and not reached through a link;
+- the scripts print no other directive than `link-lib`, and leave no link in `$OUT_DIR`;
+- `[dependencies.c]` has no `static`, no `pkg-config`, and in `link` only library names, `-l<name>` and `-framework <name>`;
+- no script, file named or folder with one in it changed while the program was built.
 
 `shibac bench [filter]` builds in release and prints one record per benchmark:
 
