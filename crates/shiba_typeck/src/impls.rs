@@ -368,9 +368,10 @@ fn check_bounds(
     let known = crate::check::body_bindings(ctxt, env);
     let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
     // `-> impl PartialEq` is `PartialEq` of the type itself.
+    let own = own.map(|own| substs.subst(tcx, own));
     let put = |ty: Ty| match own {
-        Some(own) if crate::global::same_opaque(tcx, ty, own) => value,
-        _ => substs.subst(tcx, ty),
+        Some(own) => crate::global::put_for_opaque(tcx, substs.subst(tcx, ty), own, value),
+        None => substs.subst(tcx, ty),
     };
     for bound in bounds {
         let obligation = TraitRef {

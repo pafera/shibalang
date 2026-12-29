@@ -1,0 +1,9 @@
+//! rust: E0308
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct OnDrop<F> where F: Fn(&N) { f: F }
+impl<F> Drop for OnDrop<F> where F: Fn(&N) { fn drop(&mut self) { (self.f)(&make()) } }
+fn keep(n: &'static N) { println!("{}", n.s) }
+fn hidden() -> impl Fn(&'static N) { keep }
+fn main() { let _d = OnDrop { f: hidden() }; }

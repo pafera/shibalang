@@ -1,0 +1,989 @@
+//! The types of `std`.
+use std::borrow::ToOwned
+use std::json::Value
+use std::rc::Rc
+use std::sync::atomic
+
+use datatype::DataType
+use datatype::EnumRepr
+use datatype::EnumType
+use datatype::Fields
+use datatype::FunctionResultVariant
+use datatype::List
+use datatype::LiteralType
+use datatype::NamedDataType
+use datatype::StructType
+use internal::Named
+use internal::argument
+use internal::choice
+use internal::field
+use internal::link
+use internal::nth
+use internal::structure
+use internal::variant
+
+use pkg::Generics
+use pkg::NamedType
+use pkg::Type
+use pkg::TypeCollection
+
+impl Type for i8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i8")
+    }
+}
+
+impl Type for i16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i16")
+    }
+}
+
+impl Type for i32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i32")
+    }
+}
+
+impl Type for i64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i64")
+    }
+}
+
+impl Type for i128 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i128")
+    }
+}
+
+impl Type for isize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("isize")
+    }
+}
+
+impl Type for u8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u8")
+    }
+}
+
+impl Type for u16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u16")
+    }
+}
+
+impl Type for u32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u32")
+    }
+}
+
+impl Type for u64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u64")
+    }
+}
+
+impl Type for u128 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u128")
+    }
+}
+
+impl Type for usize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("usize")
+    }
+}
+
+impl Type for f32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("f32")
+    }
+}
+
+impl Type for f64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("f64")
+    }
+}
+
+impl Type for bool {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("bool")
+    }
+}
+
+impl Type for char {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("char")
+    }
+}
+
+impl Type for String {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for str {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::ffi::CString {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::ffi::CStr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::ffi::OsString {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::ffi::OsStr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::path::Path {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::path::PathBuf {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::net::IpAddr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::net::Ipv4Addr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::net::Ipv6Addr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for std::net::SocketAddr {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("String")
+    }
+}
+
+impl Type for atomic::AtomicBool {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("bool")
+    }
+}
+
+impl Type for atomic::AtomicI8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i8")
+    }
+}
+
+impl Type for atomic::AtomicI16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i16")
+    }
+}
+
+impl Type for atomic::AtomicI32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i32")
+    }
+}
+
+impl Type for atomic::AtomicI64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i64")
+    }
+}
+
+impl Type for atomic::AtomicIsize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("isize")
+    }
+}
+
+impl Type for atomic::AtomicU8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u8")
+    }
+}
+
+impl Type for atomic::AtomicU16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u16")
+    }
+}
+
+impl Type for atomic::AtomicU32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u32")
+    }
+}
+
+impl Type for atomic::AtomicU64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u64")
+    }
+}
+
+impl Type for atomic::AtomicUsize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("usize")
+    }
+}
+
+impl Type for std::num::NonZeroU8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u8")
+    }
+}
+
+impl Type for std::num::NonZeroU16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u16")
+    }
+}
+
+impl Type for std::num::NonZeroU32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u32")
+    }
+}
+
+impl Type for std::num::NonZeroU64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u64")
+    }
+}
+
+impl Type for std::num::NonZeroUsize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("usize")
+    }
+}
+
+impl Type for std::num::NonZeroI8 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i8")
+    }
+}
+
+impl Type for std::num::NonZeroI16 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i16")
+    }
+}
+
+impl Type for std::num::NonZeroI32 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i32")
+    }
+}
+
+impl Type for std::num::NonZeroI64 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i64")
+    }
+}
+
+impl Type for std::num::NonZeroIsize {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("isize")
+    }
+}
+
+impl Type for std::num::NonZeroU128 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("u128")
+    }
+}
+
+impl Type for std::num::NonZeroI128 {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Primitive("i128")
+    }
+}
+
+impl<T> Type for Box<T> where T: ?Sized + Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for Box<T> where T: ?Sized + NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for Rc<T> where T: ?Sized + Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for Rc<T> where T: ?Sized + NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for Arc<T> where T: ?Sized + Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for Arc<T> where T: ?Sized + NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for std::cell::Cell<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for std::cell::Cell<T> where T: NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for std::cell::RefCell<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for std::cell::RefCell<T> where T: NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for std::sync::Mutex<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for std::sync::Mutex<T> where T: NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for std::sync::RwLock<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+    }
+}
+
+impl<T> NamedType for std::sync::RwLock<T> where T: NamedType {
+    fn named() -> Named {
+        T::named()
+    }
+    fn definition_named_data_type(types: &mut TypeCollection) -> NamedDataType {
+        T::definition_named_data_type(types)
+    }
+}
+
+impl<T> Type for Vec<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for std::collections::VecDeque<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for std::collections::BinaryHeap<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for std::collections::LinkedList<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for std::collections::HashSet<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for std::collections::BTreeSet<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<T> Type for [T] where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, None)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        list(argument::<T>(generics, 0, types), None)
+    }
+}
+
+impl<K, V> Type for std::collections::HashMap<K, V> where K: Type, V: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let key = nth(generics, 0).unwrap_or_else(fn() { K::inline(types, generics) })
+        let value = nth(generics, 1).unwrap_or_else(fn() { V::inline(types, generics) })
+        DataType::Map(Box::new(key), Box::new(value))
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        let key = generics.get(0).cloned().unwrap_or_else(fn() { K::reference(types, generics) })
+        let value = generics.get(1).cloned().unwrap_or_else(fn() { V::reference(types, generics) })
+        DataType::Map(Box::new(key), Box::new(value))
+    }
+}
+
+impl<K, V> Type for std::collections::BTreeMap<K, V> where K: Type, V: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let key = nth(generics, 0).unwrap_or_else(fn() { K::inline(types, generics) })
+        let value = nth(generics, 1).unwrap_or_else(fn() { V::inline(types, generics) })
+        DataType::Map(Box::new(key), Box::new(value))
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        let key = generics.get(0).cloned().unwrap_or_else(fn() { K::reference(types, generics) })
+        let value = generics.get(1).cloned().unwrap_or_else(fn() { V::reference(types, generics) })
+        DataType::Map(Box::new(key), Box::new(value))
+    }
+}
+
+impl Type for () {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Tuple(Vec::new())
+    }
+}
+
+impl<T1> Type for (T1,) where T1: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(vec![element::<T1>(generics, 0, types)])
+    }
+}
+
+impl<T1, T2> Type for (T1, T2) where T1: Type, T2: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(vec![element::<T1>(generics, 0, types), element::<T2>(generics, 1, types)])
+    }
+}
+
+impl<T1, T2, T3> Type for (T1, T2, T3) where T1: Type, T2: Type, T3: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4> Type for (T1, T2, T3, T4) where T1: Type, T2: Type, T3: Type, T4: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5> Type for (T1, T2, T3, T4, T5) where T1: Type, T2: Type, T3: Type, T4: Type,
+    T5: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6> Type for (T1, T2, T3, T4, T5, T6) where T1: Type, T2: Type, T3: Type,
+    T4: Type, T5: Type, T6: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7> Type for (T1, T2, T3, T4, T5, T6, T7) where T1: Type, T2: Type,
+    T3: Type, T4: Type, T5: Type, T6: Type, T7: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8> Type for (T1, T2, T3, T4, T5, T6, T7, T8) where T1: Type,
+    T2: Type, T3: Type, T4: Type, T5: Type, T6: Type, T7: Type, T8: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+                element::<T8>(generics, 7, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9> Type for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+) where T1: Type, T2: Type, T3: Type, T4: Type, T5: Type, T6: Type, T7: Type, T8: Type, T9: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+                element::<T8>(generics, 7, types),
+                element::<T9>(generics, 8, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> Type for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+) where T1: Type, T2: Type, T3: Type, T4: Type, T5: Type, T6: Type, T7: Type, T8: Type, T9: Type,
+    T10: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+                element::<T8>(generics, 7, types),
+                element::<T9>(generics, 8, types),
+                element::<T10>(generics, 9, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Type for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+) where T1: Type, T2: Type, T3: Type, T4: Type, T5: Type, T6: Type, T7: Type, T8: Type, T9: Type,
+    T10: Type, T11: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+                element::<T8>(generics, 7, types),
+                element::<T9>(generics, 8, types),
+                element::<T10>(generics, 9, types),
+                element::<T11>(generics, 10, types),
+            ],
+        )
+    }
+}
+
+impl<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> Type for (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+) where T1: Type, T2: Type, T3: Type, T4: Type, T5: Type, T6: Type, T7: Type, T8: Type, T9: Type,
+    T10: Type, T11: Type, T12: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        DataType::Tuple(
+            vec![
+                element::<T1>(generics, 0, types),
+                element::<T2>(generics, 1, types),
+                element::<T3>(generics, 2, types),
+                element::<T4>(generics, 3, types),
+                element::<T5>(generics, 4, types),
+                element::<T6>(generics, 5, types),
+                element::<T7>(generics, 6, types),
+                element::<T8>(generics, 7, types),
+                element::<T9>(generics, 8, types),
+                element::<T10>(generics, 9, types),
+                element::<T11>(generics, 10, types),
+                element::<T12>(generics, 11, types),
+            ],
+        )
+    }
+}
+
+/// The `index`th member of a tuple: always as a name, even in one that is written out.
+fn element<T>(
+    generics: Generics<'_>,
+    index: usize,
+    types: &mut TypeCollection,
+) -> DataType where T: Type {
+    let given: &[DataType] = match generics {
+        Generics::Definition => &[]
+        Generics::Provided(given) => given
+    }
+    given.get(index).cloned().unwrap_or_else(fn() { T::reference(types, given) })
+}
+
+fn list(ty: DataType, length: Option<usize>) -> DataType {
+    DataType::List(List { ty: Box::new(ty), length })
+}
+
+impl<T, const N: usize> Type for [T; N] where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        list(ty, Some(N))
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        let ty = generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+        list(ty, Some(N))
+    }
+}
+
+impl<'a, T> Type for &'a T where T: ?Sized + Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        T::inline(types, generics)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        T::reference(types, generics)
+    }
+}
+
+impl<'a, T> Type for std::borrow::Cow<'a, T> where T: ?Sized + ToOwned + Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        T::inline(types, generics)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        T::reference(types, generics)
+    }
+}
+
+impl<T> Type for Option<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let ty = nth(generics, 0).unwrap_or_else(fn() { T::inline(types, generics) })
+        DataType::Nullable(Box::new(ty))
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        let ty = generics.get(0).cloned().unwrap_or_else(fn() { T::reference(types, generics) })
+        DataType::Nullable(Box::new(ty))
+    }
+}
+
+/// Only what a function gives. In Rust it is no type of a field.
+impl<T, E> Type for Result<T, E> where T: Type, E: Type {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        panic("specta has no `Result` other than as what a function gives")
+    }
+    fn result(types: &mut TypeCollection) -> FunctionResultVariant {
+        let value = T::reference(types, &[])
+        FunctionResultVariant::Result(value, E::reference(types, &[]))
+    }
+}
+
+impl<T> Type for std::marker::PhantomData<T> {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        DataType::Literal(LiteralType::None)
+    }
+}
+
+impl<T> Type for std::ops::Range<T> where T: Type {
+    fn inline(types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        let ty = T::inline(types, Generics::Definition)
+        let fields = vec![field("start", ty.clone()), field("end", ty)]
+        DataType::Struct(
+            StructType {
+                name: "Range",
+                sid: None,
+                generics: Vec::new(),
+                tag: None,
+                fields: Fields::Named(fields),
+            },
+        )
+    }
+}
+
+impl<T> Type for std::ops::RangeInclusive<T> where T: Type {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        std::ops::Range::<T>::inline(types, generics)
+    }
+}
+
+impl Type for std::time::SystemTime {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        let fields = vec![
+            field("duration_since_epoch", DataType::Primitive("i64")),
+            field("duration_since_unix_epoch", DataType::Primitive("u32")),
+        ]
+        structure::<std::time::SystemTime>(&[], None, Fields::Named(fields))
+    }
+    fn reference(types: &mut TypeCollection, _generics: &[DataType]) -> DataType {
+        link::<std::time::SystemTime>(Vec::new(), types)
+    }
+}
+
+impl NamedType for std::time::SystemTime {
+    fn named() -> Named {
+        Named::new("SystemTime", "::type::impls:305:10", "specta/src/type/impls.rs:302:10")
+    }
+}
+
+impl Type for std::time::Duration {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        let fields = vec![
+            field("secs", DataType::Primitive("u64")),
+            field("nanos", DataType::Primitive("u32")),
+        ]
+        structure::<std::time::Duration>(&[], None, Fields::Named(fields))
+    }
+    fn reference(types: &mut TypeCollection, _generics: &[DataType]) -> DataType {
+        link::<std::time::Duration>(Vec::new(), types)
+    }
+}
+
+impl NamedType for std::time::Duration {
+    fn named() -> Named {
+        Named::new("Duration", "::type::impls:401:10", "specta/src/type/impls.rs:401:10")
+    }
+}
+
+impl Type for std::json::Number {
+    fn inline(_types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        let one = fn(name: &'static str) {
+            let ty = DataType::Primitive(name)
+            variant(name, Fields::Unnamed(vec![field("", ty)]))
+        }
+        DataType::Enum(
+            EnumType {
+                name: "Number",
+                skip_bigint_checks: true,
+                repr: EnumRepr::Untagged,
+                generics: Vec::new(),
+                variants: vec![one("f64"), one("i64"), one("u64")],
+            },
+        )
+    }
+}
+
+/// `serde_json::Map<String, Value>`, whose arguments the importer still gives.
+impl Type for std::json::Object {
+    fn inline(types: &mut TypeCollection, generics: Generics<'_>) -> DataType {
+        let key = nth(generics, 0).unwrap_or(DataType::Primitive("String"))
+        let value = nth(generics, 1).unwrap_or_else(fn() { Value::inline(types, generics) })
+        DataType::Map(Box::new(key), Box::new(value))
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> DataType {
+        let key = generics.get(0).cloned().unwrap_or(DataType::Primitive("String"))
+        DataType::Map(Box::new(key), Box::new(argument::<Value>(generics, 1, types)))
+    }
+}
+
+impl Type for Value {
+    fn inline(types: &mut TypeCollection, _generics: Generics<'_>) -> DataType {
+        let one = fn(name: &'static str, ty: DataType) {
+            variant(name, Fields::Unnamed(vec![field("", ty)]))
+        }
+        let itself = Value::reference(types, &[])
+        let text = DataType::Primitive("String")
+        let variants = vec![
+            variant("Null", Fields::Unit),
+            one("Bool", DataType::Primitive("bool")),
+            one("Number", std::json::Number::reference(types, &[])),
+            one("String", text.clone()),
+            one("Array", list(itself.clone(), None)),
+            one("Object", DataType::Map(Box::new(text), Box::new(itself))),
+        ]
+        choice::<Value>(&[], EnumRepr::Untagged, false, variants)
+    }
+    fn reference(types: &mut TypeCollection, _generics: &[DataType]) -> DataType {
+        link::<Value>(Vec::new(), types)
+    }
+}
+
+impl NamedType for Value {
+    fn named() -> Named {
+        Named::new(
+            "JsonValue",
+            "::specta::type::legacy_impls:22:14",
+            "specta/src/type/legacy_impls.rs:22:14",
+        )
+    }
+}

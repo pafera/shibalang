@@ -42,7 +42,7 @@ Closed set:
 
 An unknown attribute is `E0501`.
 
-**`cfg`.** A `#[cfg(...)]` predicate is `test`, `debug_assertions`, `panic = "..."`, `target_os = "..."`, `target_arch = "..."`, `target_pointer_width = "64"` or `"32"`, `feature = "..."`, or a combination of them with `all(...)`, `any(...)` and `not(...)`. `unix`, `windows` and `target_family = "…"` (`unix`, `windows`, `wasm`) follow `target_os`. An unknown predicate is `E0506`.
+**`cfg`.** A `#[cfg(...)]` predicate is `test`, `debug_assertions`, `panic = "..."`, `target_os = "..."`, `target_arch = "..."`, `target_pointer_width = "64"` or `"32"`, `feature = "..."`, or a combination of them with `all(...)`, `any(...)` and `not(...)`. `unix`, `windows` and `target_family = "…"` (`unix`, `windows`, `wasm`) follow `target_os`. `target_env` is `"gnu"`, `"musl"`, `"msvc"`, `"p1"` (wasm32-wasip1) or `""` (macOS), as in Rust. An unknown predicate is `E0506`.
 
 - `feature = "x"` is true when the package has its feature `x` on (§12.2).
 - A false `#[cfg]` drops the item, impl member, field, enum variant, match arm or statement before name resolution, so the names it would define do not exist.
@@ -138,6 +138,8 @@ fn main() {
 
 A header is looked for in the package, in its `include` directories and beside the importing file. The system include directories are not searched, and some system headers do not import yet.
 
+A parameter written as an array or a function is a pointer, as in C: `int p[4]` is `*mut i32`, `int p[3][2]` is `*mut [i32; 2]` and `int f(int)` is `fn(i32) -> i32`. An array in a struct stays one.
+
 A C name takes shiba's casing: `zlibVersion` becomes `zlib_version`, `sqlite3_stmt` becomes `Sqlite3Stmt`, and an enum constant or a `#define` becomes `SCREAMING_SNAKE_CASE`. The C symbol is kept: `zlib_version` is declared as `#[export(name = "zlibVersion")] fn zlib_version(...)`. Two names that become the same are `E1016`.
 
 Mapping rules:
@@ -158,7 +160,7 @@ Mapping rules:
 | a function pointer | `fn(...) -> R` |
 | an object-like `#define` that holds an integer | `pub const Name: i64` |
 
-Only the declarations in the named header itself are bound, so `import c "counter.h"` does not bring in the `<stdio.h>` it includes. What the language cannot express is left out: a variadic function, a union, a bitfield, a struct passed or returned by value, and any type with no shiba form. `W0005` names them, and the generated module lists each with its reason.
+Only the declarations in the named header itself are bound, so `import c "counter.h"` does not bring in the `<stdio.h>` it includes. What the language cannot express is left out: a variadic function, a union, a bitfield, a struct passed or returned by value, and any type with no shiba form. A struct with such a field is bound without its fields, for use behind a pointer. `W0005` names them, and the generated module lists each with its reason.
 
 ### 8.2 Calling C++
 

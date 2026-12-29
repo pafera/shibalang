@@ -1,0 +1,16 @@
+//! rust: ok
+struct Parser<'s> { rest: &'s str }
+impl<'s> Parser<'s> {
+    fn word(&mut self) -> Option<&'s str> {
+        let (w, rest) = self.rest.split_once(' ')?;
+        self.rest = rest;
+        Some(w)
+    }
+}
+fn main() {
+    let text = "a b c".to_string();
+    let mut p = Parser { rest: &text };
+    let a = p.word();
+    let b = p.word();
+    println!("{a:?} {b:?}");
+}

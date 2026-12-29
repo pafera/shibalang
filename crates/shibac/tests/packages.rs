@@ -98,6 +98,75 @@ fn works_as_a_dependency(name: &str, package: &Path) {
     assert!(ok, "{name} has errors as a dependency:\n{text}");
 }
 
+/// Every package that has code of a system's own, or a C header, checks for `target`, which is
+/// for `os`. Their own tests cover this machine's.
+fn checks_for(target: &str, os: &str) {
+    if os == std::env::consts::OS {
+        return;
+    }
+    let own = |dir: &Path| {
+        let mut dirs = vec![dir.join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = std::fs::read(&path).expect("a file");
+                let text = String::from_utf8_lossy(&text);
+                let marks = ["target_os", "cfg(windows)", "cfg(unix)", "import c "];
+                if marks.iter().any(|mark| text.contains(mark)) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let packages: Vec<PathBuf> = packages().into_iter().filter(|dir| own(dir)).collect();
+    assert!(packages.len() > 30, "{packages:?}");
+    // On Windows a `build.shiba` has no sandbox.
+    let args = [
+        "check",
+        "--errors-only",
+        "--allow-unsandboxed-build",
+        "--target",
+        target,
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(dir) = packages.get(at) else { break };
+                let (ok, text) = shibac(dir, &args);
+                if !ok {
+                    let text = format!("{}:\n{text}", dir.display());
+                    failed.lock().expect("the list").push(text);
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().expect("the list");
+    assert!(failed.is_empty(), "{target}: {}", failed.join("\n"));
+}
+
+#[test]
+fn packages_check_for_windows() {
+    checks_for("x86_64-pc-windows-msvc", "windows");
+}
+
+#[test]
+fn packages_check_for_linux() {
+    checks_for("x86_64-unknown-linux-gnu", "linux");
+}
+
+#[test]
+fn packages_check_for_macos() {
+    checks_for("aarch64-apple-darwin", "macos");
+}
+
 /// The tests of `package` behind its features.
 fn green_with(package: &str, features: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -214,6 +283,8 @@ every_package!(
     rs_serde,
     rs_sha1,
     rs_sha2,
+    rs_specta,
+    rs_specta_typescript,
     rs_sqlparser,
     rs_sqlx,
     rs_stripe,

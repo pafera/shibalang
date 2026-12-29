@@ -141,6 +141,9 @@ capitals, with `_` for every other character. `target add` builds the runtime fo
 target into `~/.shiba/targets/<triple>/`. Keep the variable set for builds that compile
 C sources.
 
+`shibac check --target <triple>` needs none of this, and also takes
+`x86_64-pc-windows-msvc` on macOS and Linux. See [cross.md](cross.md#check-only).
+
 `--target wasm32-wasip1` builds `<package>.wasm`. It needs a `shibac` with LLVM, and
 wasi-sdk, which `sh scripts/fetch-wasi-sdk.sh` installs. `shibac run --target
 wasm32-wasip1` runs the module with `node`.

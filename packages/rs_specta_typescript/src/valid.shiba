@@ -1,0 +1,184 @@
+//! Types that serde cannot write as JSON, as the Rust crate `specta-serde` 0.0.9 finds them.
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+
+use rs_specta::SpectaID
+use rs_specta::TypeCollection
+use rs_specta::datatype::DataType
+use rs_specta::datatype::EnumRepr
+use rs_specta::datatype::EnumType
+use rs_specta::datatype::Fields
+use rs_specta::datatype::LiteralType
+use rs_specta::datatype::NamedDataType
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SerdeError {
+    InvalidMapKey
+    InvalidInternallyTaggedEnum
+    InvalidUsageOfSkip
+}
+
+impl Display for SerdeError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                SerdeError::InvalidMapKey => "A map key must be a 'string' or 'number' type"
+                SerdeError::InvalidInternallyTaggedEnum => "#[specta(tag = \"...\")] cannot be used with tuple variants"
+                SerdeError::InvalidUsageOfSkip => "the usage of #[specta(skip)] means the type can't be serialized"
+            },
+        )
+    }
+}
+
+impl Error for SerdeError {}
+
+/// Whether serde can write `ty` and all that it names.
+pub fn check(ty: &DataType, types: &TypeCollection) -> Result<(), SerdeError> {
+    within(ty, types, &mut Vec::new())
+}
+
+fn known(sid: SpectaID, types: &TypeCollection) -> &NamedDataType {
+    let Some(ty) = types.get(sid) else {
+        panic(&format("Type '{}' was never populated.", sid.type_name()))
+    }
+    ty
+}
+
+fn within(ty: &DataType, types: &TypeCollection, seen: &mut Vec<SpectaID>) -> Result<
+    (),
+    SerdeError,
+> {
+    match ty {
+        DataType::Nullable(inner) => within(inner, types, seen)?
+        DataType::Map(key, value) => {
+            check_key(key, types)?
+            within(value, types, seen)?
+        }
+        DataType::Struct(of) => each(&of.fields, types, seen)?
+        DataType::Enum(of) => {
+            check_enum(of, types)?
+            for variant in &of.variants {
+                each(&variant.fields, types, seen)?
+            }
+        }
+        DataType::Tuple(all) => {
+            for ty in all {
+                within(ty, types, seen)?
+            }
+        }
+        DataType::Reference(to) => {
+            for (_, ty) in &to.generics {
+                within(ty, types, seen)?
+            }
+            if !seen.contains(&to.sid) {
+                seen.push(to.sid)
+                within(&known(to.sid, types).inner, types, seen)?
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn each(fields: &Fields, types: &TypeCollection, seen: &mut Vec<SpectaID>) -> Result<
+    (),
+    SerdeError,
+> {
+    for (_, ty) in fields.kept() {
+        within(ty, types, seen)?
+    }
+    Ok(())
+}
+
+fn check_key(key: &DataType, types: &TypeCollection) -> Result<(), SerdeError> {
+    let fits = match key {
+        DataType::Any | DataType::Literal(LiteralType::String(_)) => true
+        DataType::Primitive(name) => *name != "bool"
+        DataType::Enum(of) => of.variants.iter().all(
+            fn(variant) {
+                match &variant.fields {
+                    Fields::Unit => true
+                    Fields::Unnamed(fields) => fields.len() <= 1 && of.repr == EnumRepr::Untagged
+                    Fields::Named(_) => false
+                }
+            },
+        )
+        DataType::Reference(to) => return check_key(
+            &resolved(&known(to.sid, types).inner, &to.generics),
+            types,
+        )
+        _ => false
+    }
+    if fits {
+        Ok(())
+    } else {
+        Err(SerdeError::InvalidMapKey)
+    }
+}
+
+/// `ty` with its type parameters as `given`, as far as a key needs it: only the type itself
+/// can be a parameter, or its name have arguments.
+fn resolved(ty: &DataType, given: &[(&'static str, DataType)]) -> DataType {
+    let one = fn(name: &'static str) {
+        match given.iter().find(
+            fn(item) {
+                let (known, _) = item
+                *known == name
+            },
+        ) {
+            Some((_, ty)) => ty.clone()
+            None => DataType::Literal(
+                LiteralType::String(format("Generic type `{name}` was referenced but not found")),
+            )
+        }
+    }
+    match ty {
+        DataType::Generic(name) => one(*name)
+        DataType::Reference(to) => {
+            let mut to = to.clone()
+            for (_, ty) in &mut to.generics {
+                if let DataType::Generic(name) = ty {
+                    *ty = one(*name)
+                }
+            }
+            DataType::Reference(to)
+        }
+        _ => ty.clone()
+    }
+}
+
+fn check_enum(of: &EnumType, types: &TypeCollection) -> Result<(), SerdeError> {
+    if !of.variants.is_empty() && of.variants.iter().all(fn(variant) { variant.skip }) {
+        return Err(SerdeError::InvalidUsageOfSkip)
+    }
+    match of.repr {
+        EnumRepr::Internal { .. } => check_tagged(of, types)
+        _ => Ok(())
+    }
+}
+
+/// The only member of a variant has to be an object, as the tag goes into it.
+fn check_tagged(of: &EnumType, types: &TypeCollection) -> Result<(), SerdeError> {
+    for variant in &of.variants {
+        if let Fields::Unnamed(_) = variant.fields {
+            match variant.fields.kept().as_slice() {
+                [] => {}
+                [(_, ty)] => check_object(ty, types)?
+                _ => return Err(SerdeError::InvalidInternallyTaggedEnum)
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_object(ty: &DataType, types: &TypeCollection) -> Result<(), SerdeError> {
+    match ty {
+        DataType::Map(..) | DataType::Struct(_) => Ok(())
+        DataType::Enum(of) if of.repr == EnumRepr::Untagged => check_tagged(of, types)
+        DataType::Enum(_) => Ok(())
+        DataType::Tuple(all) if all.is_empty() => Ok(())
+        DataType::Reference(to) => check_object(&known(to.sid, types).inner, types)
+        _ => Err(SerdeError::InvalidInternallyTaggedEnum)
+    }
+}

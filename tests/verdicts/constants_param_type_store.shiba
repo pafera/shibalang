@@ -1,0 +1,14 @@
+//! rust: E0597
+struct H<'b, T> { v: &'b T }
+fn keep<'b>(s: &'b str, v: &mut Vec<&'b str>) { v.push(s) }
+impl<'b, T> H<'b, T> {
+    const F: (Option<T>, fn(&'b str, &mut Vec<&'b str>)) = (None, keep);
+}
+fn main() {
+    let mut v = Vec::new();
+    {
+        let s = "local".to_string();
+        (H::<u8>::F.1)(&s, &mut v);
+    }
+    println!("{v:?}");
+}

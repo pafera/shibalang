@@ -1,0 +1,5 @@
+//! rust: E0309
+trait Fam { type O<'x, U>; }
+struct R;
+impl Fam for R { type O<'x, U> = &'x U; }
+fn main() {}

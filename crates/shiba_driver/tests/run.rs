@@ -468,6 +468,7 @@ fn run_with(fixture: &Path, lto: Option<&str>, wasm: bool, cache: Option<&Cache>
         options.target = "wasm32-wasip1".parse().expect("a triple");
         options.config.target_os = "wasi".to_string();
         options.config.target_arch = "wasm32".to_string();
+        options.config.target_env = "p1".to_string();
         options.config.target_pointer_width = "32".to_string();
     }
     // `cfg(panic)` follows the profile, as `shibac` sets it.

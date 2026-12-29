@@ -1,10 +1,16 @@
 [package]
 name = "rs_tauri_specta"
-version = "0.1.0"
-description = "the API of the Rust crate tauri-specta that a running program uses, for programs made by `shibac import`"
+version = "0.2.0"
+description = "the commands and events of a Tauri program and their TypeScript, as the Rust crate tauri-specta has them, for programs made by `shibac import`"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 
+[features]
+# The keys of a constant stay in order, as with that feature of `serde_json`.
+preserve_order = []
+
 [dependencies]
+rs_specta = { path = "../rs_specta" }
+rs_specta_typescript = { path = "../rs_specta_typescript" }
 rs_tauri = { path = "../rs_tauri" }
 
 [profile.dev]

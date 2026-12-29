@@ -1,0 +1,8 @@
+//! rust: error
+use std::sync::Mutex;
+static HOOKS: Mutex<Vec<Box<dyn Fn() -> usize + Send>>> = Mutex::new(Vec::new());
+fn keep(s: &str) {
+    let s = s;
+    HOOKS.lock().unwrap().push(Box::new(move || s.len()));
+}
+fn main() {}

@@ -1,0 +1,9 @@
+fn f(a: Vec< <u8 as Tr>::X>, b: Of< <Vec<T> as Tr>::X >) -> Option<(<[u8; 2] as Tr>::X)> {
+    g::<  <u8 as Tr>::X >()
+    g::< (<&u8 as Tr>::X) >(1 << 2)
+    let c = a.of::< <m::A as Tr>::X, u8 >()
+    let d = Vec::< <T as Tr>::X >::new()
+    let e = self::of::< < <T as A>::B as Tr >::X>()
+    let g = a as Of< <u8 as Tr>::X >
+    a << b
+}

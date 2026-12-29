@@ -18,7 +18,7 @@ use crate::scopes::Here;
 use crate::{
     absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, deps, elses, errors,
     foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects,
-    serdes, spells, sqlx, stds, tauri, threads, tracing, tree, turns, views,
+    serdes, specta, spells, sqlx, stds, tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -35,6 +35,8 @@ pub struct Rewritten {
     pub differ: Vec<(usize, String)>,
     /// Attributes and derives dropped with their crate: the crate, the name.
     pub dropped: BTreeMap<(String, String), usize>,
+    /// What it now needs of a crate: the Cargo package, the item.
+    pub needs: BTreeSet<(&'static str, &'static str)>,
 }
 
 pub fn range(node: &impl Spanned) -> Range<usize> {
@@ -67,7 +69,9 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 38] = [
+    let passes: [&Pass<'_>; 39] = [
+        // It reads what the derives of Rust read, and where they are.
+        &|text, file, edits, out| specta::rewrite(text, file, crates, here, module, edits, out),
         &|text, file, edits, out| spells::rewrite(text, file, crates, here, edits, out),
         // Before what writes or copies items.
         &wholes,
@@ -484,7 +488,7 @@ fn is_idle_condition(attribute: &syn::Attribute) -> bool {
 
 /// Whether shiba knows every predicate of `meta`, or a later rule rewrites it.
 fn is_known(meta: &syn::Meta) -> bool {
-    const KNOWN: [&str; 18] = [
+    const KNOWN: [&str; 19] = [
         "debug_assertions",
         "doc",
         "docsrs",
@@ -494,6 +498,7 @@ fn is_known(meta: &syn::Meta) -> bool {
         "panic",
         "target_arch",
         "target_endian",
+        "target_env",
         "target_family",
         "target_feature",
         "target_has_atomic",
@@ -512,10 +517,6 @@ fn is_known(meta: &syn::Meta) -> bool {
                 && list
                     .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
                     .is_ok_and(|metas| metas.iter().all(is_known))
-        }
-        syn::Meta::NameValue(pair) if pair.path.is_ident("target_env") => {
-            matches!(&pair.value, Expr::Lit(value)
-                if matches!(&value.lit, syn::Lit::Str(value) if value.value() == "msvc"))
         }
         _ => KNOWN.iter().any(|name| meta.path().is_ident(name)),
     }
@@ -2364,26 +2365,24 @@ mod tests {
                 "from {rust}"
             );
         }
-        // Only msvc is Windows here; a condition of the build's own stays unknown.
+        // A condition of the build's own stays unknown.
         let when = |when: &str| {
             format!("#![cfg_attr({when}, windows_subsystem = \"windows\")]\nfn main() {{}}\n")
         };
-        let new = rewrite(&when("all(target_env = \"msvc\", not(test))"));
-        let new = new.expect("Rust").expect("still Rust");
-        assert_eq!(new.text, when("all(target_os = \"windows\", not(test))"));
-        assert!(new.findings.is_empty());
-        let new = rewrite(&when("target_env = r#\"msvc\"#")).expect("Rust");
-        assert_eq!(
-            new.expect("still Rust").text,
-            when("target_os = \"windows\"")
-        );
-        for unknown in ["not(my_console)", "target_env = \"gnu\""] {
-            let new = rewrite(&when(unknown)).expect("Rust").expect("still Rust");
-            assert_eq!(
-                (new.text.as_str(), new.findings.len()),
-                ("fn main() {}\n", 1)
-            );
+        for env in [
+            "all(target_env = \"msvc\", not(test))",
+            "target_env = \"gnu\"",
+            "target_env = r#\"msvc\"#",
+        ] {
+            let new = rewrite(&when(env)).expect("Rust").expect("still Rust");
+            assert_eq!((new.text, new.findings.len()), (when(env), 0));
         }
+        let new = rewrite(&when("not(my_console)")).expect("Rust");
+        let new = new.expect("still Rust");
+        assert_eq!(
+            (new.text.as_str(), new.findings.len()),
+            ("fn main() {}\n", 1)
+        );
         // A module is no program, whatever it defines.
         let calls = crate::scopes::Calls::default();
         let crates = crate::names::Crate::default();
@@ -2443,11 +2442,7 @@ mod tests {
             ),
             (
                 "#[cfg(test)]\ndoc_comment::doctest!(\"a.md\");\n#[cfg(any(doc, target_env = \"sgx\"))]\nuse b::c;\n",
-                "#[cfg(any(any(), any()))]\nuse b::c;\n",
-            ),
-            (
-                "#[cfg(target_env = \"p1\")]\nfn a() {}\n",
-                "#[cfg(target_os = \"wasi\")]\nfn a() {}\n",
+                "#[cfg(any(any(), target_env = \"sgx\"))]\nuse b::c;\n",
             ),
         ];
         for (rust, wanted) in cases {

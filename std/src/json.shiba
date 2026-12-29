@@ -2427,6 +2427,11 @@ pub trait Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         None
     }
+    /// The variants of an enum with `tag` and `content`, which `__json_keys` gives
+    /// in this order; `None` for any other type.
+    fn __json_variants() -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// `value`'s members no name in `known` reads: what a derived `flatten` sees.
@@ -2468,7 +2473,15 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         // An `Option` is `None` where its members do not make one, as in serde.
         Err(error) => match T::__json_missing() {
             Some(none) => {
-                give_back(&own, &error, &mut other)
+                let stopped = match (T::__json_variants(), keys.first()) {
+                    (Some(variants), Some(tag)) => {
+                        Some(tag.as_str()).filter(fn(tag) { is_bad_tag(&own, tag, &variants) })
+                    }
+                    _ => failed_member(&error)
+                }
+                if let Some(name) = stopped {
+                    give_back(&own, name, &mut other)
+                }
                 Ok(none)
             }
             None => Err(JsonError::at(name, error))
@@ -2478,13 +2491,23 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
     read
 }
 
-/// As serde, the members after the one that stopped the read stay for the next field.
-fn give_back(own: &Value, error: &JsonError, other: &mut Object) {
-    let path = error.message.strip_prefix("field `").and_then(fn(rest) { rest.split_once('`') })
-    let (Some((path, _)), Some(members)) = (path, own.as_object()) else {
+/// The member of the read type that `error` is about.
+fn failed_member(error: &JsonError) -> Option<&str> {
+    let (path, _) = error.message.strip_prefix("field `")?.split_once('`')?
+    path.split(['.', '[']).next()
+}
+
+/// Whether the member `tag` is there and names none of `variants`.
+fn is_bad_tag(own: &Value, tag: &str, variants: &[String]) -> bool {
+    let names: Vec<&str> = variants.iter().map(fn(name) { name.as_str() }).collect()
+    own.get(tag).is_some_and(fn(found) { variant_tag(found, &names).is_err() })
+}
+
+/// As serde, the members after `name`, which stopped the read, stay for the next field.
+fn give_back(own: &Value, name: &str, other: &mut Object) {
+    let Some(members) = own.as_object() else {
         return
     }
-    let name = path.split(['.', '[']).next().unwrap_or(path)
     let mut stopped = false
     for (key, member) in members.iter() {
         if stopped {
@@ -2497,6 +2520,11 @@ fn give_back(own: &Value, error: &JsonError, other: &mut Object) {
 /// The `__json_keys` of a newtype's field, named by its constructor.
 pub fn keys_through<T, U>(make: fn(T) -> U) -> Option<(Vec<String>, bool)> where T: Deserialize {
     T::__json_keys()
+}
+
+/// The `__json_variants` of a newtype's field, named by its constructor.
+pub fn variants_through<T, U>(make: fn(T) -> U) -> Option<Vec<String>> where T: Deserialize {
+    T::__json_variants()
 }
 
 impl JsonError {
@@ -3250,6 +3278,9 @@ impl<T> Deserialize for Option<T> where T: Deserialize {
     }
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
+    }
+    fn __json_variants() -> Option<Vec<String>> {
+        T::__json_variants()
     }
 }
 
@@ -4573,6 +4604,9 @@ impl<T> Deserialize for Box<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
+    fn __json_variants() -> Option<Vec<String>> {
+        T::__json_variants()
+    }
 }
 
 impl<V> Serialize for Map<PathBuf, V> where V: Serialize {
@@ -4663,6 +4697,9 @@ impl<T> Deserialize for Arc<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
+    fn __json_variants() -> Option<Vec<String>> {
+        T::__json_variants()
+    }
 }
 
 impl<T> Serialize for Rc<T> where T: ?Sized + Serialize {
@@ -4684,6 +4721,9 @@ impl<T> Deserialize for Rc<T> where T: Deserialize {
     }
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
+    }
+    fn __json_variants() -> Option<Vec<String>> {
+        T::__json_variants()
     }
 }
 

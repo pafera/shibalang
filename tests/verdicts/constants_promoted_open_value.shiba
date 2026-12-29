@@ -1,0 +1,5 @@
+//! rust: ok
+//! known: refused: shibac does not promote a value that depends on a parameter
+trait Num { const K: usize = 1; }
+fn one<T: Num>() -> &'static usize { &T::K }
+fn main() {}

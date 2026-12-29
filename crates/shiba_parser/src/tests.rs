@@ -510,6 +510,38 @@ fn bitwise_operators_parse() {
     }
 }
 
+/// `<<` is two `<` where arguments begin, and a shift elsewhere.
+#[test]
+fn a_qualified_type_may_be_the_first_argument() {
+    for text in [
+        "f::<<u8 as Tr>::X>()",
+        "a.f::<<(u8, B) as Tr>::X>()",
+        "V::<<&T as Tr>::X>::f()",
+        "self::f::<<[u8; 2] as Tr>::X>()",
+        "f::<<<T as A>::B as Tr<C>>::X>()",
+        "f::<Vec<<m::A as Tr>::X>>()",
+        "a as Of<<m::A as Tr>::X>",
+        "<A as Tr<<B as Tr>::X>>::f()",
+    ] {
+        let (_, sink) = parse(&format!("fn f() {{\n    let v = {text}\n}}\n"));
+        assert!(!sink.has_errors(), "{text}: {:?}", sink.diagnostics());
+    }
+    for text in ["a << b", "(a as u64) << b", "f(a) << <A as Tr>::X"] {
+        let value = value_of(text);
+        assert!(
+            matches!(value.kind, ExprKind::Binary(BinOp::Shl, ..)),
+            "{text}"
+        );
+    }
+    for text in ["a as u64 << b", "a as u64 << B as u32", "a as Of << 3"] {
+        let (_, sink) = parse(&format!(
+            "fn f() {{\n    let v = {text}\n    let w = x > ::y\n}}\n"
+        ));
+        let mut all = sink.diagnostics().iter();
+        assert!(all.any(|one| one.message.contains("not a shift")), "{text}");
+    }
+}
+
 #[test]
 fn bitwise_compound_assignment_parses() {
     for (text, op) in [

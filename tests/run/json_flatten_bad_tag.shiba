@@ -1,0 +1,137 @@
+//! An `Option` of a flattened enum with `tag` and `content` is `None` where the tag
+//! names no variant. As in serde the content then stays for the next field, if it
+//! comes after the tag; where the content is what does not fit, it is taken.
+//! stdout:
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1), "z": Number(1)} }
+//! unknown field `z`
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1), "m": String("N")} }
+//! unknown field `m`
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1)} }
+//! true Deny { id: 1, a: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1)} }
+//! true Deny { id: 1, a: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1)} }
+//! true Deny { id: 1, a: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Next { a: None, b: None }
+//! true Rest { a: None, m: {"id": Number(1)} }
+//! true Deny { id: 1, a: None }
+//! true Next { a: Some(S { k: 2 }), b: None }
+//! true Next { a: Some(S { k: 2 }), b: None }
+//! true Next { a: Some(Wrapped(S { k: 2 })), b: None }
+//! true Rest { a: Some(S { k: 2 }), m: {"id": Number(1)} }
+//! true Deny { id: 1, a: Some(S { k: 2 }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Rest { a: None, m: {"c": Number(1), "id": Number(1)} }
+//! unknown field `c`
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Rest { a: None, m: {"c": Number(1), "id": Number(1)} }
+//! unknown field `c`
+//! true Next { a: Some(N(1)), b: None }
+//! true Next { a: Some(N(1)), b: None }
+//! true Next { a: Some(Wrapped(N(1))), b: None }
+//! true Rest { a: Some(N(1)), m: {"id": Number(1)} }
+//! true Deny { id: 1, a: Some(N(1)) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Next { a: None, b: Some(C { c: Number(1) }) }
+//! true Rest { a: None, m: {"c": Number(1), "id": Number(1)} }
+//! unknown field `c`
+use std::collections::BTreeMap
+use std::json::{from_str, from_value, Deserialize, Value}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "k", content = "c")]
+enum A {
+    N(i32)
+    S { k: i32 }
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "k", content = "c")]
+enum Never {}
+
+#[derive(Debug, Deserialize)]
+struct Wrapped(A)
+
+#[derive(Debug, Deserialize)]
+struct C { c: Value }
+
+#[derive(Debug, Deserialize)]
+struct Next<T> {
+    #[json(flatten)]
+    a: Option<T>
+    #[json(flatten)]
+    b: Option<C>
+}
+
+#[derive(Debug, Deserialize)]
+struct Rest {
+    #[json(flatten)]
+    a: Option<A>
+    #[json(flatten)]
+    m: BTreeMap<String, Value>
+}
+
+#[derive(Debug, Deserialize)]
+#[json(deny_unknown_fields)]
+struct Deny {
+    id: i32
+    #[json(flatten)]
+    a: Option<A>
+}
+
+fn read<T>(text: &str) where T: Deserialize + std::fmt::Debug {
+    let read: Result<T, _> = from_str(text)
+    let whole: Value = from_str(text).unwrap()
+    let again: Result<T, _> = from_value(&whole)
+    match (read, again) {
+        (Ok(one), Ok(two)) => print("{} {one:?}\n", format("{one:?}") == format("{two:?}"))
+        (Err(_), Err(why)) => print("{why}\n")
+        _ => print("the two differ\n")
+    }
+}
+
+fn each(text: &str) {
+    read::<Next<A>>(text)
+    read::<Next<Box<A>>>(text)
+    read::<Next<Wrapped>>(text)
+    read::<Rest>(text)
+    read::<Deny>(text)
+}
+
+fn main() {
+    read::<Next<Never>>(r#"{"id":1,"k":"N","c":1}"#)
+    each(r#"{"id":1,"k":"N","z":1}"#)
+    each(r#"{"id":1,"c":1,"m":"N"}"#)
+    each(r#"{"c":1,"id":1,"k":"Other"}"#)
+    each(r#"{"c":"x","id":1,"k":"N"}"#)
+    each(r#"{"id":1,"k":"N","c":"x"}"#)
+    each(r#"{"id":1,"k":"S","c":{"k":"x"}}"#)
+    each(r#"{"id":1,"k":"S","c":{"k":2}}"#)
+    each(r#"{"id":1,"k":"Other","c":1}"#)
+    each(r#"{"id":1,"k":7,"c":1}"#)
+    each(r#"{"id":1,"k":{"N":null},"c":1}"#)
+    each(r#"{"id":1,"k":{"Q":null},"c":1}"#)
+}

@@ -1,0 +1,9 @@
+//! rust: E0502
+use std::cell::RefCell;
+fn main() {
+    let mut v = vec![1];
+    let out: RefCell<Vec<&i32>> = RefCell::new(Vec::new());
+    v.iter().for_each(|x| out.borrow_mut().push(x));
+    v.clear();
+    println!("{}", out.borrow().len());
+}

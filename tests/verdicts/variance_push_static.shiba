@@ -1,0 +1,3 @@
+//! rust: E0521
+fn out<'a>(out: &mut Vec<&'static str>, s: &'a str) { out.push(s) }
+fn main() {}

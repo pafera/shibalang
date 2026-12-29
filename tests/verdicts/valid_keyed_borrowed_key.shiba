@@ -1,0 +1,12 @@
+//! rust: ok
+trait Keyed<'a> { type Key; fn key(&'a self) -> Self::Key; }
+struct User { name: String, id: u32 }
+impl<'a> Keyed<'a> for User {
+    type Key = (&'a str, u32);
+    fn key(&'a self) -> (&'a str, u32) { (&self.name, self.id) }
+}
+fn first<'a, T: Keyed<'a>>(v: &'a [T]) -> Option<T::Key> { v.first().map(|u| u.key()) }
+fn main() {
+    let users = vec![User { name: "a".to_string(), id: 1 }];
+    println!("{:?}", first(&users));
+}

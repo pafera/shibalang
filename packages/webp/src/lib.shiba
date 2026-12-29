@@ -43,7 +43,8 @@ pub fn encode_rgba(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result
         return Err(EncodeError::InvalidConfig)
     }
     let mut out: *mut u8 = ptr::null_mut()
-    let mut out_len: u64 = 0
+    // `size_t` has 32 bits on wasm32.
+    let mut out_len = 0
     let rc = unsafe {
         ffi::shiba_webp_encode_rgba(
             rgba.as_ptr(),
@@ -51,7 +52,7 @@ pub fn encode_rgba(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result
             height as i32,
             quality,
             &mut out as *mut *mut u8,
-            &mut out_len as *mut u64,
+            &mut out_len,
         )
     }
     if rc == -1 {

@@ -1,0 +1,5 @@
+//! rust: E0308
+type Keeps = fn(&str) -> &'static str;
+fn id(s: &str) -> &str { s }
+const DIRECT: Keeps = id;
+fn main() { let _ = DIRECT; }

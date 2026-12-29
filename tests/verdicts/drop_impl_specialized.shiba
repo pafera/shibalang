@@ -1,0 +1,4 @@
+//! rust: E0366
+struct Hold<'a> { n: &'a i32 }
+impl Drop for Hold<'static> { fn drop(&mut self) {} }
+fn main() {}

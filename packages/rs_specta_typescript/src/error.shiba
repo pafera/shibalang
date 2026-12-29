@@ -1,0 +1,81 @@
+//! Why there is no text.
+use std::error::Error
+use std::fmt
+use std::fmt::Display
+use std::io
+
+use valid::SerdeError
+
+/// What has the name that an error is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NamedLocation {
+    Type
+    Field
+    Variant
+}
+
+impl Display for NamedLocation {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(
+            match self {
+                NamedLocation::Type => "type"
+                NamedLocation::Field => "field"
+                NamedLocation::Variant => "variant"
+            },
+        )
+    }
+}
+
+/// The first text of a variant is the way to the place, such as `src/a.rs:3:10.id -> u64`.
+#[derive(Debug)]
+pub enum ExportError {
+    BigIntForbidden(String)
+    Serde(SerdeError)
+    ForbiddenName(NamedLocation, String, &'static str)
+    InvalidName(NamedLocation, String, String)
+    InvalidTaggedVariantContainingTupleStruct(String)
+    /// The name, and the places of two types that have it.
+    DuplicateTypeName(&'static str, &'static str, &'static str)
+    Io(io::Error)
+    Other(String, String)
+}
+
+impl Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        let text = match self {
+            ExportError::BigIntForbidden(path) => format(
+                "Attempted to export '{path}' but Specta configuration forbids exporting BigInt types (i64, u64, i128, u128) because we don't know if your se/deserializer supports it. You can change this behavior by editing your `ExportConfiguration`!",
+            )
+            ExportError::Serde(error) => format("Serde error: {error}")
+            ExportError::ForbiddenName(what, path, name) => format(
+                "Attempted to export '{path}' but was unable to due to {what} name '{name}' conflicting with a reserved keyword in Typescript. Try renaming it or using `#[specta(rename = \"new name\")]`",
+            )
+            ExportError::InvalidName(what, path, name) => format(
+                "Attempted to export '{path}' but was unable to due to {what} name '{name}' containing an invalid character",
+            )
+            ExportError::InvalidTaggedVariantContainingTupleStruct(path) => format(
+                "Attempted to export '{path}' with internal tagging but the variant is a tuple struct.",
+            )
+            ExportError::DuplicateTypeName(name, one, other) => format(
+                "Unable to export type named '{name}' from locations '{one:?}' '{other:?}'",
+            )
+            ExportError::Io(error) => format("IO error: {error}")
+            ExportError::Other(path, why) => format("Failed to export '{path}' due to error: {why}")
+        }
+        f.write_str(&text)
+    }
+}
+
+impl Error for ExportError {}
+
+impl From<io::Error> for ExportError {
+    fn from(error: io::Error) -> ExportError {
+        ExportError::Io(error)
+    }
+}
+
+impl From<SerdeError> for ExportError {
+    fn from(error: SerdeError) -> ExportError {
+        ExportError::Serde(error)
+    }
+}

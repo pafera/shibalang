@@ -1,0 +1,11 @@
+//! rust: ok
+//! known: refused: shibac asks one impl's bounds in the others
+struct D<'a, T>(&'a T);
+fn same<'b>(s: &'b str) -> &'b str { s }
+impl<'a, 'b> D<'a, &'b str> where 'b: 'a {
+    const F: Option<fn(&'b str) -> &'a str> = Some(same);
+}
+impl<'a, 'b> D<'a, &'b str> {
+    fn implied(x: &'b str) -> &'a str { (Self::F.unwrap())(x) }
+}
+fn main() {}

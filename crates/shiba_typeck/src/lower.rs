@@ -1115,14 +1115,19 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         trait_self(self.ctxt, trait_)
     }
 
-    /// Whether `trait_`, written with `args`, leaves out a lone `Rhs`.
+    /// Whether `trait_`, written with `args`, leaves out a lone `Rhs` that has no default.
     fn rhs_defaults(&self, trait_: DefId, args: &[HirType]) -> bool {
         let generics = self.ctxt.generics_of(trait_);
+        let has_default = || {
+            (crate::global::hir_generics(self.ctxt.pkg(), trait_))
+                .is_some_and(|all| all.params.iter().any(|param| param.default.is_some()))
+        };
         generics.params.len() == 1
             && generics.params[0].name.as_str() == "Rhs"
             && !args
                 .iter()
                 .any(|arg| !matches!(arg.kind, TypeKind::Lifetime(_)))
+            && !has_default()
     }
 
     /// The arguments of one application of `def`, with `E0702` on a mismatch.

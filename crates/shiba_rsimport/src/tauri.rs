@@ -42,7 +42,7 @@ pub fn rewrite(
         return;
     }
     for (package, name) in lists() {
-        for found in calls::of(text, file, crates, package) {
+        for found in calls::of_these(text, file, crates, package, &[name]) {
             let Some(group) = found.given.filter(|_| found.name == name) else {
                 continue;
             };

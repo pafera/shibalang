@@ -1132,6 +1132,8 @@ fn holds(meta: &Meta) -> Cfg {
                 (Some("target_arch"), arch @ ("x86_64" | "aarch64")) => {
                     Cfg::When(format!("target_arch = \"{arch}\""))
                 }
+                // shiba has no other Windows target.
+                (Some("target_env"), env) => Cfg::Is(env == "msvc"),
                 (Some("target_arch" | "target_pointer_width"), _) => Cfg::Is(false),
                 _ => Cfg::Unknown,
             }

@@ -1,0 +1,7 @@
+//! rust: ok
+trait Put { fn put(&self); }
+struct Puts<T: Put> { t: T }
+impl<T: Put> Drop for Puts<T> { fn drop(&mut self) { self.t.put() } }
+struct A;
+impl Put for A { fn put(&self) { println!("put") } }
+fn main() { let _p = Puts { t: A }; }

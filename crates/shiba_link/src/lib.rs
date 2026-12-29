@@ -236,6 +236,161 @@ pub fn target_cc(target: &Triple) -> Option<(String, Vec<String>)> {
     runs(&name).then(|| (name, Vec::new()))
 }
 
+/// What clang needs to read a header as `target` does: its triple, and the directories that
+/// `$SHIBA_CC_<TRIPLE>` or wasi-sdk names. Nothing for this machine. It runs no compiler.
+#[must_use]
+pub fn header_args(target: &Triple) -> Vec<String> {
+    if is_host(target) {
+        return Vec::new();
+    }
+    let words = match std::env::var(target_cc_env(target)) {
+        Ok(text) if !text.trim().is_empty() => (text.split_whitespace().skip(1))
+            .map(str::to_string)
+            .collect(),
+        _ if target.architecture == Architecture::Wasm32 => {
+            wasi_sdk().map_or_else(Vec::new, |sdk| wasi_cc(&sdk).1)
+        }
+        _ => Vec::new(),
+    };
+    header_args_from(target, &host_triple(), &words)
+}
+
+/// [`header_args`] on `host`, where the C compiler has the arguments `words`.
+fn header_args_from(target: &Triple, host: &Triple, words: &[String]) -> Vec<String> {
+    let mac = |triple: &Triple| {
+        matches!(
+            triple.operating_system,
+            OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
+        )
+    };
+    if mac(target) && mac(host) {
+        // The SDK is the same, and clang finds it for its own triple.
+        let arch = match target.architecture {
+            Architecture::Aarch64(_) => String::from("arm64"),
+            other => other.to_string(),
+        };
+        let mut args = vec![String::from("-arch"), arch];
+        args.extend(header_dirs(words));
+        return args;
+    }
+    // clang does not know Rust's name for it.
+    let triple = target.to_string().replace("riscv64gc-", "riscv64-");
+    let mut args = vec![format!("--target={triple}")];
+    let dirs = header_dirs(words);
+    let rooted = |arg: &String| arg.starts_with("--sysroot") || arg.starts_with("-isysroot");
+    if !dirs.iter().any(rooted) {
+        // Else `/usr/include` of this machine answers for another system or processor.
+        args.push(String::from("-nostdlibinc"));
+    }
+    args.extend(dirs);
+    args
+}
+
+/// [`header_args`] for a build, which runs the target's compiler anyway: that one says where
+/// its headers are, unless its arguments do.
+#[must_use]
+pub fn build_header_args(target: &Triple) -> Vec<String> {
+    let mut args = header_args(target);
+    let named = |arg: &String| {
+        ["--sysroot", "-isysroot", "-arch"]
+            .iter()
+            .any(|name| arg.starts_with(name))
+    };
+    if args.is_empty() || args.iter().any(named) {
+        return args;
+    }
+    let dirs = compiler_header_dirs(target);
+    for dir in dirs {
+        args.extend([String::from("-idirafter"), dir]);
+    }
+    args
+}
+
+/// Where the C compiler of `target` looks for system headers.
+fn compiler_header_dirs(target: &Triple) -> Vec<String> {
+    let Some((program, args)) = target_cc(target) else {
+        return Vec::new();
+    };
+    let output = std::process::Command::new(program)
+        .args(args)
+        .args(["-E", "-v", "-x", "c", "-"])
+        // Else gcc speaks the user's language.
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    let mut dirs = listed_header_dirs(&String::from_utf8_lossy(&output.stderr), target);
+    dirs.retain(|dir| !is_compilers_own(Path::new(dir)));
+    dirs
+}
+
+/// The system of `triple`, which compilers spell in more than one way.
+fn system(triple: &Triple) -> String {
+    match triple.operating_system {
+        OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_) => String::from("macos"),
+        OperatingSystem::Wasi | OperatingSystem::WasiP1 => String::from("wasi"),
+        // Without its version.
+        other => (other.to_string())
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .to_string(),
+    }
+}
+
+/// The directories that `cc -v` lists; none if it compiles for another system than `target`.
+fn listed_header_dirs(text: &str, target: &Triple) -> Vec<String> {
+    let its = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Target: ")?.trim().parse().ok());
+    let other = |its: Triple| system(&its) != system(target);
+    if its.is_some_and(other) {
+        return Vec::new();
+    }
+    (text.lines())
+        .skip_while(|line| !line.starts_with("#include <...>"))
+        .skip(1)
+        .take_while(|line| line.starts_with(' '))
+        .filter(|line| !line.ends_with("(framework directory)"))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+/// Whether `dir` has the headers of a compiler, not of a C library. clang has its own, and
+/// gcc's `<limits.h>` after them would hide the library's.
+fn is_compilers_own(dir: &Path) -> bool {
+    let has = |name: &str| dir.join(name).is_file();
+    (has("stddef.h") || has("limits.h")) && !has("stdio.h")
+}
+
+/// The arguments among a C compiler's that say where headers are.
+fn header_dirs(words: &[String]) -> Vec<String> {
+    const TWO: [&str; 10] = [
+        "--sysroot",
+        "-isysroot",
+        "-isystem",
+        "-isystem-after",
+        "-idirafter",
+        "-iframework",
+        "-iframeworkwithsysroot",
+        "-iquote",
+        "-I",
+        "-F",
+    ];
+    let mut dirs = Vec::new();
+    let mut words = words.iter().filter(|word| *word != "-Xclang");
+    while let Some(word) = words.next() {
+        if TWO.contains(&word.as_str()) {
+            if let Some(dir) = words.next() {
+                dirs.extend([word.clone(), dir.clone()]);
+            }
+        } else if TWO.iter().any(|name| word.starts_with(name)) {
+            dirs.push(word.clone());
+        }
+    }
+    dirs
+}
+
 /// The C++ compiler of this machine. On Windows a `c++` on `PATH` is MinGW's,
 /// whose objects need its own runtime, so `clang++` it is.
 #[must_use]
@@ -1601,6 +1756,95 @@ mod tests {
             read_cache(&cache, "k", owner, dev).is_none(),
             "open directory"
         );
+    }
+
+    /// Only what says where headers are is taken from the C compiler's arguments.
+    #[test]
+    fn a_header_is_read_with_the_targets_arguments() {
+        let args = |target: &str, host: &str, cc: &str| {
+            let words: Vec<String> = cc.split_whitespace().map(str::to_string).collect();
+            let triple = |text: &str| text.parse().expect("a triple");
+            header_args_from(&triple(target), &triple(host), &words).join(" ")
+        };
+        let (msvc, linux) = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu");
+        let (arm, mac) = ("aarch64-unknown-linux-gnu", "aarch64-apple-darwin");
+        for (target, host, cc, wanted) in [
+            (
+                msvc,
+                linux,
+                "",
+                "--target=x86_64-pc-windows-msvc -nostdlibinc",
+            ),
+            (
+                msvc,
+                mac,
+                "-isystem /a -O3 -I/b -o x -fuse-ld=lld -DX",
+                "--target=x86_64-pc-windows-msvc -nostdlibinc -isystem /a -I/b",
+            ),
+            (
+                linux,
+                mac,
+                "--sysroot=/s -lfoo",
+                "--target=x86_64-unknown-linux-gnu --sysroot=/s",
+            ),
+            (
+                mac,
+                linux,
+                "-isysroot /sdk",
+                "--target=aarch64-apple-darwin -isysroot /sdk",
+            ),
+            // A flag without its directory says nothing.
+            (
+                linux,
+                mac,
+                "-Xclang -isystem -Xclang /a -iquote /q -isystem",
+                "--target=x86_64-unknown-linux-gnu -nostdlibinc -isystem /a -iquote /q",
+            ),
+            // Another processor, the same system.
+            (
+                arm,
+                linux,
+                "",
+                "--target=aarch64-unknown-linux-gnu -nostdlibinc",
+            ),
+            (
+                "riscv64gc-unknown-linux-gnu",
+                linux,
+                "",
+                "--target=riscv64-unknown-linux-gnu -nostdlibinc",
+            ),
+            ("x86_64-apple-darwin", mac, "-arch x86_64", "-arch x86_64"),
+            (mac, "x86_64-apple-darwin", "", "-arch arm64"),
+        ] {
+            assert_eq!(args(target, host, cc), wanted, "{target} on {host}");
+        }
+        assert!(header_args(&Triple::host()).is_empty());
+        let said = "Target: x86_64-linux-gnu\nx\n#include \"...\" search starts here:\n#include <...> search starts here:\n \
+                    /a b/include\n /S/Frameworks (framework directory)\nEnd of search list.\n# 1\n";
+        let listed =
+            |text: &str, target: &str| listed_header_dirs(text, &target.parse().expect("a triple"));
+        assert_eq!(listed(said, linux), ["/a b/include"]);
+        assert_eq!(listed(said, arm), ["/a b/include"]);
+        // This machine's compiler, named without a `--target`.
+        assert!(listed(said, msvc).is_empty());
+        for (its, target) in [
+            ("wasm32-unknown-wasi", "wasm32-wasip1"),
+            ("arm64-apple-macosx11.0.0", mac),
+            ("arm64-apple-darwin25.0.0", mac),
+            ("arm64-apple-ios17.0", "aarch64-apple-ios"),
+        ] {
+            let said = said.replace("x86_64-linux-gnu", its);
+            assert_eq!(listed(&said, target), ["/a b/include"], "{its}");
+        }
+        // The end is in the user's language where `LC_ALL` does nothing.
+        let german = said.replace("End of search list", "Ende der Suchliste");
+        assert_eq!(listed(&german, linux), ["/a b/include"]);
+        assert!(listed("no such option", linux).is_empty());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("limits.h"), "").expect("limits.h");
+        assert!(is_compilers_own(dir.path()));
+        std::fs::write(dir.path().join("stdio.h"), "").expect("stdio.h");
+        assert!(!is_compilers_own(dir.path()));
     }
 
     #[test]

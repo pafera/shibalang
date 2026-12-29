@@ -7,6 +7,19 @@ source = "path+../rs_bytes"
 checksum = "sha256:408d5599ce18b25d374c12f56b494a28e75c33a19b4d1e9eafca7f047bce3fce"
 
 [[package]]
+name = "rs_specta"
+version = "0.1.0"
+source = "path+../rs_specta"
+checksum = "sha256:3885a5004c575de94898a74b643e7229e6854df5a4da6d093039b999f02ebec1"
+
+[[package]]
+name = "rs_specta_typescript"
+version = "0.1.0"
+source = "path+../rs_specta_typescript"
+checksum = "sha256:6ccb5909346828b5308d50be49aed7c68c07ceb5860f5973c1e353043f33ff12"
+dependencies = ["rs_specta"]
+
+[[package]]
 name = "rs_tauri"
 version = "0.1.0"
 source = "path+../rs_tauri"

@@ -1,0 +1,13 @@
+//! rust: E0308
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+trait Source { type F; fn get(&self) -> Self::F; }
+struct Pointer;
+fn keep(n: &'static N) { println!("{}", n.s) }
+impl Source for Pointer {
+    type F = fn(&'static N);
+    fn get(&self) -> fn(&'static N) { keep }
+}
+fn call<T>(t: T) where T: Source<F = fn(&N)> { t.get()(&make()) }
+fn main() { call(Pointer) }

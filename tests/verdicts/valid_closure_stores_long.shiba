@@ -1,0 +1,10 @@
+//! rust: ok
+fn main() {
+    let a = 1;
+    let b = 2;
+    let mut out: Vec<&i32> = Vec::new();
+    let mut f = |x| out.push(x);
+    f(&a);
+    f(&b);
+    println!("{out:?}");
+}

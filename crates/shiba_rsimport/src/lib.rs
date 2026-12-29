@@ -50,6 +50,7 @@ mod selects;
 mod serdes;
 mod shared;
 mod sources;
+mod specta;
 mod spells;
 mod sqlx;
 mod stds;

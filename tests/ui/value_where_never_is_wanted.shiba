@@ -1,0 +1,66 @@
+// Where nothing may come back, nothing that gives a value fits.
+fn five() -> i32 {
+    5
+}
+
+fn value() -> ! {
+    5
+//~ E0710 7:5
+}
+
+fn returned() -> ! {
+    5
+//~ E0710 12:5
+}
+
+fn ends() -> ! {
+    loop {
+//~ E0710 17:5
+        break
+    }
+}
+
+fn branch(a: bool) -> ! {
+    if a {
+        5
+//~ E0710 25:9
+    } else {
+        panic("no")
+    }
+}
+
+fn arm(a: bool) -> ! {
+    match a {
+        true => panic("no")
+        false => 5
+//~ E0710 35:18
+    }
+}
+
+fn call(f: fn() -> !) {
+    f()
+}
+
+fn bound<F>(f: F) where F: Fn() -> ! {
+    f()
+}
+
+fn main() {
+    let f: fn() -> ! = five
+//~ E0710 49:24
+    call(five)
+//~ E0710 51:10
+    call(fn() { 5 })
+//~ E0710 53:17
+    bound(five)
+//~ E0744 55:5
+    bound(fn() { 5 })
+//~ E0710 57:18
+    let boxed: Box<dyn Fn() -> !> = Box::new(five)
+//~ E0710 59:37
+    let none: Option<fn() -> !> = Some(five)
+//~ E0710 61:40
+    let c = fn() -> ! { 5 }
+//~ E0710 63:25
+    c()
+}

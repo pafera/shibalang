@@ -1,0 +1,47 @@
+//! stdout:
+//! 3 1 8 2 [4] 12
+//! exit: 0
+// The `<<` before a qualified path is two `<` wherever arguments begin.
+trait Tr {
+    type X
+}
+
+impl Tr for u8 {
+    type X = i32
+}
+
+impl<T> Tr for Vec<T> where T: Tr {
+    type X = Vec<T::X>
+}
+
+impl Tr for (u8, u8) {
+    type X = u64
+}
+
+struct Of<T> {
+    it: T
+}
+
+fn size<T>() -> usize {
+    std::mem::size_of::<T>()
+}
+
+impl Of<u8> {
+    fn size<T>(&self) -> usize {
+        size::<T>()
+    }
+}
+
+fn first(list: Of<<Vec<u8> as Tr>::X>) -> i32 {
+    list.it[0]
+}
+
+fn main() {
+    let small = size::<<u8 as Tr>::X>() - 1
+    let one = Of::<<u8 as Tr>::X> { it: 1 }
+    let pair = self::size::<<(u8, u8) as Tr>::X>()
+    let list = Vec::<<<Vec<u8> as Tr>::X as IntoIterator>::Item>::from([4])
+    let two = Of { it: 0u8 }.size::<<u8 as Tr>::X>() >> 1
+    let a = 3
+    println("{small} {} {pair} {two} {list:?} {}", first(Of { it: vec![one.it] }), a << 2)
+}

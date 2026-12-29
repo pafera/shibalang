@@ -1,0 +1,9 @@
+//! rust: E0502
+fn main() {
+    let mut data = vec![1, 2, 3];
+    let mut out: Vec<&i32> = Vec::new();
+    let mut f = || out.push(&data[0]);
+    f();
+    data.push(4);
+    println!("{out:?}");
+}

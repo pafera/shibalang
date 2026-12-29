@@ -1,0 +1,4 @@
+//! rust: ok
+//! known: refused: shibac does not promote a value that depends on a parameter
+fn size<const K: usize>() -> &'static usize { &K }
+fn main() { println!("{}", size::<3>()); }

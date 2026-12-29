@@ -2078,7 +2078,7 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
             .map(|(index, _)| format!("std::json::read_element({source}, {index})?"))
             .collect();
     }
-    if variant.fields.iter().any(|field| field.json.flatten) {
+    if flattens(variant) {
         // serde: a flattened field sees what no other field reads, the tag too.
         let mut known = members_read(target, variant);
         if target.is_enum && target.json.content.is_none() {
@@ -2094,7 +2094,19 @@ fn field_values(out: &mut Out, target: &Target, variant: &VariantRef, source: &s
         field_read(out, target, variant, index, source);
         values.push(format!("f{index}"));
     }
+    if target.json.deny_unknown_fields && flattens(variant) {
+        // serde: only a struct or an enum takes what it reads, a map does not.
+        out.line(&format!(
+            "std::json::check_unknown(&__json_rest, &[{}])?",
+            quoted(&target.json.allow)
+        ));
+    }
     values
+}
+
+/// Whether a field of `variant` reads what the others leave.
+fn flattens(variant: &VariantRef) -> bool {
+    variant.fields.iter().any(|field| field.json.flatten)
 }
 
 /// The member names and aliases the fields of `variant` read themselves.
@@ -2116,14 +2128,33 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// The `__json_keys` override: a newtype's are its field's, a plain struct's
-/// its members, an externally tagged enum's its variants. Others take none.
+/// its members, an externally tagged enum's its variants, one's with `tag` and `content`
+/// those two. Others take none.
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
-    let keys = if target.is_enum {
+    const VARIANTS: &str =
+        "fn __json_variants() -> std::option::Option<std::vec::Vec<std::string::String>> {";
+    let mut one = false;
+    let keys = if let (true, Some(tag), Some(content)) =
+        (target.is_enum, &target.json.tag, &target.json.content)
+    {
+        out.line(VARIANTS);
+        out.line("let mut names: std::vec::Vec<std::string::String> = std::vec::Vec::new()");
+        for variant in &target.variants {
+            let name = target.variant_name(variant);
+            out.line(&format!(
+                "names.push(std::string::String::from(\"{name}\"))"
+            ));
+        }
+        out.line(&format!("return {SOME}(names)"));
+        out.line("}");
+        vec![tag.clone(), content.clone()]
+    } else if target.is_enum {
         if target.json.tag.is_some() || target.json.untagged {
             return;
         }
+        one = true;
         target
             .variants
             .iter()
@@ -2131,7 +2162,7 @@ fn keys_method(out: &mut Out, target: &Target) {
             .collect()
     } else if target.variants[0].shape == Shape::Named {
         let first = &target.variants[0];
-        if first.fields.iter().any(|field| field.json.flatten) {
+        if flattens(first) {
             return;
         }
         members_read(target, first)
@@ -2139,6 +2170,12 @@ fn keys_method(out: &mut Out, target: &Target) {
         out.line(HEADER);
         out.line(&format!(
             "return std::json::keys_through::<_, {}>({})",
+            target.self_ty, target.name
+        ));
+        out.line("}");
+        out.line(VARIANTS);
+        out.line(&format!(
+            "return std::json::variants_through::<_, {}>({})",
             target.self_ty, target.name
         ));
         out.line("}");
@@ -2158,14 +2195,13 @@ fn keys_method(out: &mut Out, target: &Target) {
     for key in list {
         out.line(&format!("keys.push({key})"));
     }
-    out.line(&format!("return {SOME}((keys, {}))", target.is_enum));
+    out.line(&format!("return {SOME}((keys, {one}))"));
     out.line("}");
 }
 
 /// The `__json_read` override: from the text, with no `Value` of the whole. What needs
 /// one (`flatten`, a tagged or untagged enum, `lenient`) keeps the trait's.
 fn read_method(out: &mut Out, target: &Target, self_ty: &str) {
-    let flattens = |variant: &VariantRef| variant.fields.iter().any(|field| field.json.flatten);
     let first = &target.variants.first();
     let kept = if target.is_enum {
         target.json.tag.is_some() || target.json.untagged
@@ -2225,7 +2261,7 @@ fn read_external(out: &mut Out, target: &Target) {
         let name = target.variant_name(variant);
         let open = match variant.shape {
             Shape::Unit => continue,
-            Shape::Named if variant.fields.iter().any(|field| field.json.flatten) => {
+            Shape::Named if flattens(variant) => {
                 whole.push(name);
                 continue;
             }
@@ -2400,9 +2436,9 @@ fn default_binding(out: &mut Out, target: &Target) {
 }
 
 /// The `check_unknown` call `deny_unknown_fields` asks for, on the object `value`,
-/// whose members are `members`.
+/// whose members are `members`. With a flattened field, [`field_values`] makes it.
 fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
-    if !target.json.deny_unknown_fields {
+    if !target.json.deny_unknown_fields || flattens(variant) {
         return;
     }
     let mut known: Vec<String> = Vec::new();

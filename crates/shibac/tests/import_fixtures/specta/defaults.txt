@@ -1,0 +1,15 @@
+export type Hand = { three: Three<string, number, string[]>; page: { items: string[]; count: number; last: L | null }; two: Two<number, string>; some: (Three<boolean, number, boolean[]>)[]; both: Page<Two<number, string>, number, Two<number, string> | null> | null }
+Serde error: A map key must be a 'string' or 'number' type
+export type Use1 = { a: S1<string[], number | null>; b: { text: string; f0: string[]; f1: (number | null)[] }; c: (S1<string[], number | null>)[]; d: S1<boolean, string>; e: { text: string; f0: boolean; f1: string[] } }
+export type Use2 = { a: S2<boolean>; b: { text: string; f0: string | null }; c: S2<boolean>[]; d: S2<boolean>; e: { text: string; f0: boolean | null } }
+export type Use3 = { a: S3<number, string, string, number>; b: { F0: (number | null)[] } | { F1: (number | null)[] } | { F2: number[] } | { F3: number | null }; c: (S3<number | null, number | null, number | null, number>)[]; d: S3<string[], boolean, boolean, number>; e: { F0: T[][] } | { F1: boolean[] } | { F2: boolean[] } | { F3: number | null } }
+export type Use4 = { a: S4<number | null, boolean, string, boolean>; b: { F0: boolean | null } | { F1: string | null } | { F2: string[] } | { F3: number }; c: (S4<string, string, string | null, string>)[]; d: S4<boolean, string[], string[] | null, string[]>; e: { F0: boolean | null } | { F1: U[] | null } | { F2: (V | null)[] } | { F3: W[] } }
+export type Use5 = { a: S5<string[]>; b: { F0: string[] }; c: S5<string>[]; d: S5<string>; e: { F0: string } }
+export type Use6 = { a: S6<boolean>; b: { f0: boolean | null }; c: S6<number>[]; d: S6<boolean>; e: { f0: boolean | null } }
+export type Use7 = { a: S7<string[]>; b: { Text: string } | { F0: [number] } | { F1: U[] }; c: S7<string>[]; d: S7<string[]>; e: { Text: string } | { F0: [number, number] } | { F1: U[] } }
+export type Use8 = { a: S8<number | null, boolean, boolean[], [boolean, number]>; b: { f0: number; f1: string[]; f2: string; f3: (number | null)[] }; c: (S8<number, boolean, boolean[], [boolean, number]>)[]; d: S8<number, boolean, boolean[], [boolean, number]>; e: { f0: number; f1: boolean; f2: V[]; f3: ([W, number])[] } }
+export type Use9 = { a: S9<string[], boolean, string[]>; b: { f0: number | null; f1: number; f2: number | null }; c: (S9<boolean, string, string>)[]; d: S9<Own, string, string[]>; e: { f0: Own; f1: string; f2: V[] | null } }
+export type Use10 = { a: S10<string, boolean, number | null>; b: { f0: number[]; f1: number | null; f2: boolean }; c: (S10<boolean, number | null, number>)[]; d: S10<boolean, Own, string>; e: { f0: boolean[]; f1: Own; f2: string } }
+export type Use11 = { a: S11<number, number | null>; b: { f0: string[] | null; f1: string[] }; c: (S11<number, number | null>)[]; d: S11<number, number | null>; e: { f0: number | null; f1: (U | null)[] } }
+export type Use12 = { a: S12<boolean>; b: { text: string; f0: boolean }; c: S12<boolean>[]; d: S12<boolean>; e: { text: string; f0: boolean } }
+Serde error: A map key must be a 'string' or 'number' type

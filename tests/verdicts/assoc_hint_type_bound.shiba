@@ -1,0 +1,8 @@
+//! rust: E0309
+struct Lent<'a, T> { k: &'a i64, t: T }
+trait Give<'a> { type Hint; fn give(self, hint: Option<Self::Hint>) -> usize; }
+impl<'a, T> Give<'a> for Lent<'a, T> {
+    type Hint = &'a T;
+    fn give(self, _hint: Option<&'a T>) -> usize { 1 }
+}
+fn main() {}

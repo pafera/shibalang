@@ -1,0 +1,11 @@
+//! rust: ok
+trait Pairs: Iterator + Sized { fn pairs(self) -> PairsIter<Self> { PairsIter(self) } }
+impl<I: Iterator> Pairs for I {}
+struct PairsIter<I>(I);
+impl<I: Iterator> Iterator for PairsIter<I> {
+    type Item = (I::Item, I::Item);
+    fn next(&mut self) -> Option<Self::Item> { Some((self.0.next()?, self.0.next()?)) }
+}
+fn main() {
+    for (a, b) in (1..7).pairs() { println!("{}", a * b); }
+}

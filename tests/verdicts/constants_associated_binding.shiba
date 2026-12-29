@@ -1,0 +1,10 @@
+//! rust: error
+trait It { type I; }
+impl<'a> It for &'a str { type I = &'a str; }
+struct B<'b, T>(&'b str, T);
+fn same<'b>(s: &'b str) -> &'b str { s }
+impl<'b, T> B<'b, T> where T: It<I = &'b str> {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same);
+}
+fn go<'x, 'y>(x: &'x str, _y: &'y str) -> &'x str { (B::<'x, &'y str>::O.unwrap())(x) }
+fn main() { println!("{}", go("a", "b")); }

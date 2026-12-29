@@ -1,0 +1,10 @@
+//! rust: E0597
+struct N { s: String }
+fn make() -> N { N { s: "own".to_string() } }
+
+struct Lit<'a> where 'a: 'static { n: &'a N }
+impl<'a> Drop for Lit<'a> where 'a: 'static { fn drop(&mut self) {} }
+fn main() {
+    let n = make();
+    let _l = Lit { n: &n };
+}

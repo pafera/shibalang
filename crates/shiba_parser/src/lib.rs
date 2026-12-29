@@ -80,6 +80,8 @@ pub struct Parser<'a> {
     /// Set inside an `if`/`while`/`match`/`for` head, where `Path {` opens a
     /// block rather than a struct literal (SPEC §15's `struct_lit` ambiguity).
     no_struct_lit: bool,
+    /// Set while the type of a cast is parsed, up to its first arguments.
+    cast: bool,
     /// Inside an `if`/`while` head, where a stray `let` is `E0331`.
     let_head: bool,
     /// Inline bounds parsed in `<…>`, flushed once the item's `where`
@@ -183,6 +185,7 @@ impl<'a> Parser<'a> {
             last_error: None,
             ids: NodeIdGen::new(),
             no_struct_lit: false,
+            cast: false,
             let_head: false,
             pending_bounds: Vec::new(),
             where_outlives: Vec::new(),
@@ -347,34 +350,73 @@ impl<'a> Parser<'a> {
         matches!(self.peek(), TokenKind::Punct(Punct::Lt | Punct::Shl))
     }
 
-    /// Arguments after a type's name: `<`, or a `<<` before a type name, so
-    /// `x as u64 << 32` stays a shift.
+    /// Whether a type's name has arguments: `<`, or a `<<` (`Vec<<T as Tr>::X>`). After the
+    /// type of a cast it may be a shift.
     fn at_args_lt(&self) -> bool {
         match self.peek() {
             TokenKind::Punct(Punct::Lt) => true,
-            TokenKind::Punct(Punct::Shl) => match self.peek_n(1) {
-                TokenKind::TypeIdent | TokenKind::Kw(Keyword::SelfTy) => true,
-                // `<<RGB as Tr>::X>`; `x as u64 << SHIFT as u32` stays a shift.
-                TokenKind::ConstIdent => {
-                    self.peek_n(2) == TokenKind::Kw(Keyword::As)
-                        && matches!(self.peek_n(3), TokenKind::TypeIdent | TokenKind::ConstIdent)
-                }
-                // `<<u8 as Tr>::X>`; `x as u64 << n` stays a shift.
-                TokenKind::Ident => {
-                    let text = self
-                        .tokens
-                        .get(self.pos + 1)
-                        .map(|t| token_text(self.source, t));
-                    text.is_some_and(|t| PRIMITIVE_TYPES.contains(&t))
-                        && self.peek_n(2) == TokenKind::Kw(Keyword::As)
-                }
-                _ => false,
-            },
+            TokenKind::Punct(Punct::Shl) => !self.cast || self.at_qualified_arg(),
             _ => false,
         }
     }
 
+    /// `::<` of arguments in an expression, or `::<<T as Tr>::X>`.
+    fn at_turbofish(&self) -> bool {
+        self.at_punct(Punct::ColonColon) && self.args_follow()
+    }
+
+    fn args_follow(&self) -> bool {
+        matches!(self.peek_n(1), TokenKind::Punct(Punct::Lt | Punct::Shl))
+    }
+
+    /// Whether the second `<` of a `<<` opens a `<T as Tr>::`: no shift is written so.
+    fn at_qualified_arg(&self) -> bool {
+        let (mut angles, mut others, mut seen) = (1usize, 0usize, false);
+        for at in 1.. {
+            let closed = match self.peek_n(at) {
+                TokenKind::Eof | TokenKind::Punct(Punct::Semi) => return false,
+                TokenKind::Newline if angles == 1 && others == 0 => return false,
+                TokenKind::Kw(Keyword::As) if angles == 1 && others == 0 => {
+                    seen = true;
+                    0
+                }
+                TokenKind::Punct(Punct::LParen | Punct::LBracket | Punct::LBrace) => {
+                    others += 1;
+                    0
+                }
+                TokenKind::Punct(Punct::RParen | Punct::RBracket | Punct::RBrace) => {
+                    if others == 0 {
+                        return false;
+                    }
+                    others -= 1;
+                    0
+                }
+                TokenKind::Punct(Punct::Lt) if others == 0 => {
+                    angles += 1;
+                    0
+                }
+                TokenKind::Punct(Punct::Shl) if others == 0 => {
+                    angles += 2;
+                    0
+                }
+                TokenKind::Punct(Punct::Gt) if others == 0 => 1,
+                TokenKind::Punct(Punct::Shr) if others == 0 => 2,
+                _ => 0,
+            };
+            if closed > angles {
+                return false;
+            }
+            angles -= closed;
+            if angles == 0 {
+                return seen && self.peek_n(at + 1) == TokenKind::Punct(Punct::ColonColon);
+            }
+        }
+        false
+    }
+
     fn eat_lt(&mut self) -> bool {
+        // What is inside is no longer next to an operator.
+        self.cast = false;
         match self.peek() {
             TokenKind::Punct(Punct::Lt) => {
                 self.bump();
@@ -2750,7 +2792,7 @@ impl<'a> Parser<'a> {
                     break;
                 };
                 (path.segments[0].clone(), Some(proj))
-            } else if self.peek_n(1) == TokenKind::Punct(Punct::Lt) {
+            } else if self.args_follow() {
                 // `Wr<T>: Trait`, a bound on a type that is no parameter.
                 let Some(ty) = self.parse_type() else {
                     break;
@@ -3073,7 +3115,7 @@ impl<'a> Parser<'a> {
             self.expect_any_ident()?
         };
         let mut segments = vec![first];
-        while self.at_punct(Punct::ColonColon) && self.peek_n(1) != TokenKind::Punct(Punct::Lt) {
+        while self.at_punct(Punct::ColonColon) && !self.args_follow() {
             self.bump();
             segments.push(self.expect_any_ident()?);
         }
@@ -3344,7 +3386,7 @@ impl<'a> Parser<'a> {
                 let mut path = self.parse_path()?;
                 path.segments.insert(0, Ident::new("self", token.span));
                 path.span = self.span_from(lo);
-                let args = if self.at_punct(Punct::Lt) {
+                let args = if self.at_args_lt() {
                     self.parse_type_args()
                 } else {
                     Vec::new()
@@ -3771,12 +3813,6 @@ fn leads(kind: TokenKind) -> bool {
         TokenKind::Punct(Punct::Minus | Punct::Star | Punct::Amp | Punct::AndAnd)
     )
 }
-
-/// The primitive type names a qualified path may start with.
-const PRIMITIVE_TYPES: &[&str] = &[
-    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "bool",
-    "char", "f32", "f64", "str",
-];
 
 /// The types a const parameter may have.
 const CONST_PARAM_TYPES: &[&str] = &[

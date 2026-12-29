@@ -84,6 +84,27 @@ pub enum Ty {
     Unknown,
 }
 
+/// A parameter, and the default of a type.
+pub enum Param {
+    /// `'a`
+    Life(String),
+    Type(String, Option<Box<Type>>),
+    /// shiba has no default for one.
+    Const(String),
+}
+
+/// What the path of a type leads to.
+pub enum Names<'a> {
+    Outside(Vec<String>),
+    /// With its parameters.
+    Own(Key, &'a [Param]),
+    /// Its parameters and what it stands for, as written where it is.
+    Alias(Key, &'a [Param], &'a Type),
+    Unknown,
+    /// Nothing has the name, as with `u8` and `Vec`.
+    Missing,
+}
+
 /// What a path leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Full {
@@ -103,6 +124,8 @@ enum Full {
 enum Want {
     Value,
     Type,
+    /// A macro, a derive or an attribute: only `use` lines tell of one.
+    Macro,
 }
 
 #[derive(Default)]
@@ -112,6 +135,8 @@ struct Kept {
     alias: Option<Type>,
     /// The first type parameter.
     first: Option<String>,
+    /// All of them.
+    order: Vec<Param>,
 }
 
 struct Import {
@@ -185,6 +210,19 @@ pub struct Calls {
 fn params(generics: &syn::Generics) -> BTreeSet<String> {
     (generics.type_params())
         .map(|param| plain(&param.ident))
+        .collect()
+}
+
+fn ordered(generics: &syn::Generics) -> Vec<Param> {
+    (generics.params.iter())
+        .map(|param| match param {
+            syn::GenericParam::Type(param) => {
+                let default = param.default.as_ref().map(|(_, ty)| Box::new(ty.clone()));
+                Param::Type(plain(&param.ident), default)
+            }
+            syn::GenericParam::Const(param) => Param::Const(plain(&param.ident)),
+            syn::GenericParam::Lifetime(param) => Param::Life(param.lifetime.to_string()),
+        })
         .collect()
 }
 
@@ -507,6 +545,7 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
             }
             syn::Item::Struct(item) => {
                 kept.params = params(&item.generics);
+                kept.order = ordered(&item.generics);
                 for (at, field) in item.fields.iter().enumerate() {
                     let name = (field.ident.as_ref()).map_or_else(|| at.to_string(), plain);
                     put_field(&mut kept.fields, name, field.ty.clone());
@@ -517,9 +556,13 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
                 kept.alias = Some((*item.ty).clone());
                 kept.first = (item.generics.type_params().next()).map(|first| plain(&first.ident));
                 kept.params = params(&item.generics);
+                kept.order = ordered(&item.generics);
                 &item.ident
             }
-            syn::Item::Enum(item) => &item.ident,
+            syn::Item::Enum(item) => {
+                kept.order = ordered(&item.generics);
+                &item.ident
+            }
             syn::Item::Union(item) => &item.ident,
             syn::Item::Trait(item) => &item.ident,
             _ => continue,
@@ -534,6 +577,26 @@ pub fn gather<'a>(items: impl Iterator<Item = &'a syn::Item>, at: &Place, block:
 fn has_functions(path: &[String]) -> bool {
     path.last()
         .is_some_and(|last| last != "prelude" && !last.starts_with(char::is_uppercase))
+}
+
+/// Whether the glob of a prelude is known to bring in the type `name`.
+fn in_prelude(path: &[String], name: &str) -> bool {
+    let [head, last] = path else { return false };
+    let names: &[&str] = match head.as_str() {
+        "chrono" => &[
+            "Date",
+            "DateTime",
+            "FixedOffset",
+            "Local",
+            "NaiveDate",
+            "NaiveDateTime",
+            "NaiveTime",
+            "Utc",
+        ],
+        "rust_decimal" => &["Decimal"],
+        _ => return false,
+    };
+    last == "prelude" && names.contains(&name)
 }
 
 fn joined(mut path: Vec<String>, name: &str) -> Vec<String> {
@@ -787,6 +850,7 @@ impl Calls {
                     found.push(item());
                 }
             }
+            Want::Macro => {}
         }
         for Import { leaf, picked, .. } in uses(false) {
             if leaf.local() == name {
@@ -810,6 +874,9 @@ impl Calls {
         let mut outside = Vec::new();
         for Import { leaf, .. } in uses(true) {
             match self.full(at, &leaf.path, Want::Type, depth + 1) {
+                Full::Outside(path) if want == Want::Type && in_prelude(&path, name) => {
+                    found.push(Full::Outside(vec![path[0].clone(), name.to_string()]));
+                }
                 Full::Module(inner) if inner != *at => {
                     found.push(self.look(&inner, name, want, false, Some(at), depth + 1));
                 }
@@ -1180,6 +1247,8 @@ pub struct Here<'a> {
     pub apart: bool,
     /// The new file's path.
     pub file: String,
+    /// The Rust file's.
+    pub rust: String,
     /// The Rust file's line of each line of the text; none if they are the same.
     pub lines: Vec<usize>,
 }
@@ -1191,6 +1260,7 @@ impl<'a> Here<'a> {
             program: at.1.is_empty(),
             trial: false,
             file: "src/lib.shiba".to_string(),
+            rust: "src/lib.rs".to_string(),
             lines: Vec::new(),
             apart: false,
             at,
@@ -1298,6 +1368,7 @@ impl<'a> Here<'a> {
             let own = match first {
                 Want::Value => block.functions.contains_key(head) || block.others.contains(head),
                 Want::Type => block.types.contains_key(head) || block.others.contains(head),
+                Want::Macro => false,
             };
             if own {
                 return Full::Unknown;
@@ -1319,6 +1390,10 @@ impl<'a> Here<'a> {
             }
             let mut found = Vec::new();
             for Import { leaf, .. } in uses(true) {
+                if rest.is_empty() && want == Want::Type && in_prelude(&leaf.path, head) {
+                    found.push(Full::Outside(vec![leaf.path[0].clone(), head.clone()]));
+                    continue;
+                }
                 match self.used(leaf, &[], Want::Type) {
                     Full::Module(place) => {
                         found.push(
@@ -1344,6 +1419,59 @@ impl<'a> Here<'a> {
             _ if !maybe.is_empty() && want == Want::Value => Full::Unknown,
             found => found,
         }
+    }
+
+    /// What the path of a type leads to, written in the module `at` or else here.
+    pub fn names(&self, path: &[String], at: Option<&Place>) -> Names<'a> {
+        let calls = self.calls;
+        let found = match at {
+            Some(at) => {
+                calls.steps.set(0);
+                calls.full(at, path, Want::Type, 0)
+            }
+            None => self.full(path, Want::Type),
+        };
+        match found {
+            Full::Outside(path) => Names::Outside(path),
+            Full::Missing => Names::Missing,
+            Full::Item(key) => {
+                let kept = (calls.modules.get(&key.0)).and_then(|all| all.types.get(&key.1));
+                match kept {
+                    Some(Kept {
+                        alias: Some(ty),
+                        order,
+                        ..
+                    }) => Names::Alias(key, order, ty),
+                    Some(Kept { order, .. }) => Names::Own(key, order),
+                    None => Names::Unknown,
+                }
+            }
+            _ => Names::Unknown,
+        }
+    }
+
+    /// The item of another crate that the path of a macro, a derive or an attribute leads to.
+    pub fn outside(&self, path: &[String]) -> Option<Vec<String>> {
+        [Want::Macro, Want::Type]
+            .into_iter()
+            .find_map(|want| match self.full(path, want) {
+                Full::Outside(path) => Some(path),
+                _ => None,
+            })
+    }
+
+    /// The path of an item of the project from here.
+    pub fn way(&self, (place, name): &Key) -> Option<String> {
+        let head = if place.0 == self.at.0 && self.test.is_none() {
+            "crate"
+        } else {
+            let mut all = self.calls.externs.get(&self.at.0)?.iter();
+            all.find(|(_, root)| **root == place.0)?.0
+        };
+        Some(format!(
+            "{head}::{}",
+            joined(place.1.clone(), name).join("::")
+        ))
     }
 
     /// The type `ty` names here.

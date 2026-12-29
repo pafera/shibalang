@@ -1,0 +1,10 @@
+//! rust: ok
+struct Handler<E> { f: Box<dyn Fn(&E) -> bool> }
+impl<E> Handler<E> {
+    fn new(f: impl Fn(&E) -> bool + 'static) -> Self { Handler { f: Box::new(f) } }
+    fn run(&self, e: &E) -> bool { (self.f)(e) }
+}
+fn main() {
+    let h: Handler<i32> = Handler::new(|e| *e > 0);
+    println!("{}", h.run(&1));
+}

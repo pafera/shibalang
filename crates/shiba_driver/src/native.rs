@@ -515,6 +515,7 @@ impl Session {
         let host = shiba_resolve::cfg::Config::default();
         options.config.target_os = host.target_os;
         options.config.target_arch = host.target_arch;
+        options.config.target_env = host.target_env;
         options.config.target_pointer_width = host.target_pointer_width;
         options.config.features = features.to_vec();
         options.config.dep_features.clear();

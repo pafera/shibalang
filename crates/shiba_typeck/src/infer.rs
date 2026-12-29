@@ -217,6 +217,14 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
 
     // ---- unification ------------------------------------------------------
 
+    /// Whether a value of type `actual` goes where `expected` is wanted. An expression that never
+    /// gives a value is of any type, so its `!` goes everywhere; to where `!` is wanted goes
+    /// nothing else, and one inside another type (`fn() -> !`) is only itself.
+    pub fn accepts(&self, expected: Ty, actual: Ty) -> bool {
+        matches!(self.tcx.kind_ref(self.shallow(actual)), TyKind::Never)
+            || self.unify(expected, actual)
+    }
+
     /// Unify two types, returning `false` on a mismatch.
     pub fn unify(&self, a: Ty, b: Ty) -> bool {
         let a = self.shallow(a);
@@ -226,7 +234,6 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
         }
         match (self.tcx.kind(a), self.tcx.kind(b)) {
             (TyKind::Error, _) | (_, TyKind::Error) => true,
-            (TyKind::Never, _) | (_, TyKind::Never) => true,
             // A literal's variable keeps its kind: the general one points at it.
             (TyKind::Infer(literal), TyKind::Infer(general))
                 if self.var_kind(general) == Some(VarKind::General)

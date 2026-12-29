@@ -1,0 +1,11 @@
+//! rust: ok
+struct Set { v: Vec<String> }
+impl Set {
+    fn long<'a>(&'a self, n: usize) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        Box::new(self.v.iter().map(String::as_str).filter(move |s| s.len() > n))
+    }
+}
+fn main() {
+    let s = Set { v: vec!["a".to_string(), "abc".to_string()] };
+    println!("{}", s.long(1).count());
+}

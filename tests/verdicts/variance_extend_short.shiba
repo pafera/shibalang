@@ -1,0 +1,9 @@
+//! rust: E0597
+fn main() {
+    let mut words: Vec<&str> = Vec::new();
+    {
+        let text = String::from("a b c");
+        words.extend(text.split(' '));
+    }
+    println!("{words:?}");
+}

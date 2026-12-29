@@ -692,6 +692,7 @@ impl Context {
                 .unwrap_or_else(|| String::from("abort")),
             target_os: cfg_os(&self.target.operating_system),
             target_arch: self.target.architecture.to_string(),
+            target_env: cfg_env(&self.target).to_string(),
             target_pointer_width: self
                 .target
                 .pointer_width()
@@ -1047,6 +1048,22 @@ fn cfg_os(os: &target_lexicon::OperatingSystem) -> String {
         Os::Wasi | Os::WasiP1 | Os::WasiP2 => "wasi".to_string(),
         other => other.to_string(),
     }
+}
+
+/// The `cfg(target_env = "...")` that rustc gives `target`.
+fn cfg_env(target: &target_lexicon::Triple) -> &'static str {
+    use target_lexicon::OperatingSystem as Os;
+    match target.operating_system {
+        Os::WasiP1 => return "p1",
+        Os::WasiP2 => return "p2",
+        _ => {}
+    }
+    // The ABI follows the name: `gnueabihf`.
+    let env = target.environment.to_string();
+    ["msvc", "gnu", "musl", "uclibc", "ohos", "sim", "macabi"]
+        .into_iter()
+        .find(|name| env.starts_with(name))
+        .unwrap_or("")
 }
 
 /// How an aborted compilation ends: errors in the package, or (no errors, or

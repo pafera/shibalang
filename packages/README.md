@@ -133,6 +133,8 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |
 | [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |
 | [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
+| [`rs_specta`](rs_specta/README.md) | types described at run time, as `specta` 2.0.0-rc.22 |
+| [`rs_specta_typescript`](rs_specta_typescript/README.md) | TypeScript for those types, as `specta-typescript` 0.0.9 |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |
 | [`rs_sqlx`](rs_sqlx/README.md) | PostgreSQL client and pool, as `sqlx` 0.9 |
 | [`rs_stripe`](rs_stripe/README.md) | Stripe's API, as `async-stripe` 1.0.0-rc.8 |
@@ -148,7 +150,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_tauri_plugin_opener`](rs_tauri_plugin_opener/README.md) | open links and files in the system's programs, as `tauri-plugin-opener` 2 |
 | [`rs_tauri_plugin_process`](rs_tauri_plugin_process/README.md) | the page ends or restarts its program, as `tauri-plugin-process` 2 |
 | [`rs_tauri_plugin_single_instance`](rs_tauri_plugin_single_instance/README.md) | one running copy of a program, as `tauri-plugin-single-instance` 2 |
-| [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands of a program, as `tauri-specta` 2 |
+| [`rs_tauri_specta`](rs_tauri_specta/README.md) | the commands and events of a program and their TypeScript, as `tauri-specta` 2.0.0-rc.21 |
 | [`rs_tempfile`](rs_tempfile/README.md) | temporary files and directories, as `tempfile` 3 |
 | [`rs_tokio`](rs_tokio/README.md) | tasks, time, sync, files, processes and TCP on threads, as `tokio` 1 |
 | [`rs_tokio_postgres`](rs_tokio_postgres/README.md) | PostgreSQL client, as `tokio-postgres` 0.7 |

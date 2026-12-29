@@ -1,0 +1,22 @@
+//! Programs that format the file. Each has to be installed.
+use std::io
+use std::path::Path
+use std::process::Command
+
+pub fn eslint(file: Path) -> Result<(), io::Error> {
+    run("eslint", "--fix", file)
+}
+
+pub fn prettier(file: Path) -> Result<(), io::Error> {
+    run("prettier", "--write", file)
+}
+
+pub fn biome(file: Path) -> Result<(), io::Error> {
+    run("biome", "format", file)
+}
+
+/// As in Rust, only a program that does not start is an error.
+fn run(program: &str, how: &str, file: Path) -> Result<(), io::Error> {
+    Command::new(program).arg(how).arg(file).output()?
+    Ok(())
+}

@@ -555,6 +555,7 @@ fn bytes_that_come_early_are_not_the_next_answer() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap()
     let base = format("http://{}", listener.local_addr().unwrap())
     let size = 5000000usize
+    let (sent, was_sent) = std::sync::channel::<()>()
     let server = thread::spawn(
         move fn() {
             let (mut first, _) = listener.accept().unwrap()
@@ -562,6 +563,7 @@ fn bytes_that_come_early_are_not_the_next_answer() {
             let _ = first.read(&mut part).unwrap()
             first.write_all(&ok("one")).unwrap()
             first.write_all(&ok("evil")).unwrap()
+            sent.send(()).unwrap()
             let mut left = size - 65536
             while left > 0 {
                 let count = first.read(&mut part).unwrap_or(0)
@@ -578,6 +580,8 @@ fn bytes_that_come_early_are_not_the_next_answer() {
     let client = client()
     let got = client.post(&base).body("x".repeat(size)).send().unwrap().text().unwrap()
     assert_eq(got, "one")
+    // The body may be on its way before the server writes: nobody sees what is not sent yet.
+    was_sent.recv().unwrap()
     assert_eq(client.get(&base).send().unwrap().text().unwrap(), "two")
     server.join().unwrap()
 }

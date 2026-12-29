@@ -2800,20 +2800,23 @@ impl Session {
         // SPEC §11.5, docs/windows.md: the runtime builds for `x86_64-pc-windows-msvc`
         // on a Windows host only (no cross runtime yet), so any other
         // `*-windows-*` target stops here instead of reaching the linker with
-        // an archive it cannot use.
+        // an archive it cannot use. A check needs none.
         if self.options.target.operating_system == OperatingSystem::Windows
-            && !(shiba_link::is_host(&self.options.target)
-                && self.options.target.architecture == target_lexicon::Architecture::X86_64
-                && self.options.target.environment == target_lexicon::Environment::Msvc)
+            && !((self.only_checks() || shiba_link::is_host(&self.options.target))
+                && self.options.target.to_string() == "x86_64-pc-windows-msvc")
         {
-            self.sink.emit(Diagnostic::error(
-                codes::E1017,
-                Span::dummy(),
+            let target = &self.options.target;
+            let why = if target.to_string() == "x86_64-pc-windows-msvc" {
                 format!(
-                    "`{}` is not supported yet: the runtime builds for `x86_64-pc-windows-msvc` on a Windows host only",
-                    self.options.target
-                ),
-            ));
+                    "this system cannot build for `{target}`: programs for Windows are built on x86_64 Windows; `shibac check` works here"
+                )
+            } else {
+                format!(
+                    "`{target}` is not supported yet: the only target for Windows is `x86_64-pc-windows-msvc`"
+                )
+            };
+            self.sink
+                .emit(Diagnostic::error(codes::E1017, Span::dummy(), why));
             return Err(self.aborted());
         }
         // `build.shiba` runs before anything else, so a link directive it
@@ -3701,6 +3704,11 @@ impl Session {
             }
         }
         Ok(artifacts)
+    }
+
+    /// Whether it makes no code, and so needs nothing of the target's.
+    fn only_checks(&self) -> bool {
+        matches!(self.options.emit, Emit::Check | Emit::Ast | Emit::Sir)
     }
 
     /// Whether this build links, and so compiles its C dependencies.

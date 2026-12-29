@@ -1,0 +1,51 @@
+//! Comments as JSDoc.
+use rs_specta::datatype::DeprecatedType
+
+use pkg::CommentFormatterArgs
+
+/// The comment of a type, a field or a variant; empty when there is nothing to say.
+pub fn js_doc(arg: CommentFormatterArgs<'_>) -> String {
+    let mut lines = docs(arg.docs)
+    if let Some(how) = arg.deprecated {
+        lines.push(deprecated(how))
+    }
+    comment(&lines)
+}
+
+/// The lines of a doc comment, without the space each starts with.
+pub fn docs(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new()
+    }
+    text.split('\n').map(fn(line) { line.trim().to_string() }).collect()
+}
+
+/// The line `@deprecated ..`.
+pub fn deprecated(how: &DeprecatedType) -> String {
+    match how {
+        DeprecatedType::Deprecated => "@deprecated"
+        DeprecatedType::DeprecatedWithSince { since, note } => {
+            let mut line = format("@deprecated {}", note.trim())
+            if let Some(since) = since {
+                line.push_str(" since ")
+                line.push_str(since.trim())
+            }
+            line
+        }
+    }
+}
+
+/// `lines` between `/**` and ` */`.
+pub fn comment(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return ""
+    }
+    let mut out = "/**\n".to_string()
+    for line in lines {
+        out.push_str(" * ")
+        out.push_str(line)
+        out.push('\n')
+    }
+    out.push_str(" */\n")
+    out
+}

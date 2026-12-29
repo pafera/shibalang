@@ -1,0 +1,7 @@
+//! rust: ok
+struct S { a: Vec<i32>, b: i32 }
+fn main() {
+    let mut s = S { a: vec![1], b: 0 };
+    s.a.iter().for_each(|x| s.b += x);
+    println!("{}", s.b);
+}

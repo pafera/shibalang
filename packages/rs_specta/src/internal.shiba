@@ -1,0 +1,273 @@
+//! What the code that the importer writes calls. Do not use it yourself.
+use datatype::DataType
+use datatype::DataTypeReference
+use datatype::DeprecatedType
+use datatype::EnumRepr
+use datatype::EnumType
+use datatype::EnumVariant
+use datatype::Field
+use datatype::Fields
+use datatype::Function
+use datatype::StructType
+
+use pkg::Generics
+use pkg::NamedType
+use pkg::SpectaID
+use pkg::Type
+use pkg::TypeCollection
+
+/// The name of a type and what is said about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub name: &'static str
+    pub sid: SpectaID
+    /// Its file, line and column, for errors.
+    pub location: &'static str
+    pub docs: &'static str
+    pub deprecated: Option<DeprecatedType>
+}
+
+impl Named {
+    /// `place` is `::module:line:column` in Rust.
+    pub fn new(name: &'static str, place: &str, location: &'static str) -> Named {
+        Named { name, sid: SpectaID::new(name, place), location, docs: "", deprecated: None }
+    }
+    pub fn docs(mut self, docs: &'static str) -> Named {
+        self.docs = docs
+        self
+    }
+    pub fn deprecated(mut self, how: DeprecatedType) -> Named {
+        self.deprecated = Some(how)
+        self
+    }
+}
+
+impl DeprecatedType {
+    pub fn new(since: Option<&'static str>, note: &'static str) -> DeprecatedType {
+        DeprecatedType::DeprecatedWithSince { since, note }
+    }
+}
+
+/// A field, whose name is empty in a tuple.
+pub fn field(name: &'static str, ty: DataType) -> Field {
+    Field { ty: Some(ty), ..skipped(name) }
+}
+
+pub fn skipped(name: &'static str) -> Field {
+    Field { name, optional: false, flatten: false, deprecated: None, docs: "", ty: None }
+}
+
+pub fn variant(name: &'static str, fields: Fields) -> EnumVariant {
+    EnumVariant { name, skip: false, deprecated: None, docs: "", fields }
+}
+
+impl Field {
+    pub fn optional(mut self) -> Field {
+        self.optional = true
+        self
+    }
+    pub fn flatten(mut self) -> Field {
+        self.flatten = true
+        self
+    }
+    pub fn docs(mut self, docs: &'static str) -> Field {
+        self.docs = docs
+        self
+    }
+    pub fn deprecated(mut self, how: DeprecatedType) -> Field {
+        self.deprecated = Some(how)
+        self
+    }
+}
+
+impl EnumVariant {
+    pub fn skip(mut self) -> EnumVariant {
+        self.skip = true
+        self
+    }
+    pub fn docs(mut self, docs: &'static str) -> EnumVariant {
+        self.docs = docs
+        self
+    }
+    pub fn deprecated(mut self, how: DeprecatedType) -> EnumVariant {
+        self.deprecated = Some(how)
+        self
+    }
+}
+
+impl Function {
+    pub fn new(name: &'static str) -> Function {
+        Function { name, args: Vec::new(), result: None, docs: "", deprecated: None }
+    }
+    pub fn arg<T>(
+        mut self,
+        name: &'static str,
+        types: &mut TypeCollection,
+    ) -> Function where T: ?Sized + Type {
+        self.args.push((name, T::reference(types, &[])))
+        self
+    }
+    pub fn result<T>(mut self, types: &mut TypeCollection) -> Function where T: ?Sized + Type {
+        self.result = Some(T::result(types))
+        self
+    }
+    pub fn docs(mut self, docs: &'static str) -> Function {
+        self.docs = docs
+        self
+    }
+    pub fn deprecated(mut self, how: DeprecatedType) -> Function {
+        self.deprecated = Some(how)
+        self
+    }
+}
+
+/// What a type with these parameters is given.
+pub fn given(generics: Generics<'_>, names: &[&'static str]) -> Vec<DataType> {
+    match generics {
+        Generics::Definition => names.iter().map(fn(name) { DataType::Generic(*name) }).collect()
+        Generics::Provided(given) => given.to_vec()
+    }
+}
+
+/// `T`, which has no arguments, as a field names it.
+pub fn of<T>(types: &mut TypeCollection) -> DataType where T: ?Sized + Type {
+    T::reference(types, &[])
+}
+
+/// `T` as a field names it. The arguments of `T` come first, as they need `types` too.
+pub fn reference<T>(
+    generics: Vec<DataType>,
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    T::reference(types, &generics)
+}
+
+/// `T` written out.
+pub fn inline<T>(
+    generics: Vec<DataType>,
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    T::inline(types, Generics::Provided(&generics))
+}
+
+/// The type parameter `T`, the `index`th, in a field.
+pub fn parameter<T>(
+    given: &[DataType],
+    index: usize,
+    name: &'static str,
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    match given.get(index) {
+        Some(ty) => ty.clone()
+        None => T::reference(types, &[DataType::Generic(name)])
+    }
+}
+
+/// The same in a field that is written out.
+pub fn inline_parameter<T>(
+    given: &[DataType],
+    index: usize,
+    name: &'static str,
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    match given.get(index) {
+        Some(ty) => ty.clone()
+        None => T::inline(types, Generics::Provided(&[DataType::Generic(name)]))
+    }
+}
+
+/// The `index`th type argument of a type that is named.
+pub fn argument<T>(
+    given: &[DataType],
+    index: usize,
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    match given.get(index) {
+        Some(ty) => ty.clone()
+        None => T::reference(types, &[])
+    }
+}
+
+/// The members of `T`, for a field that is flattened. A type that holds itself panics.
+pub fn flatten<T>(
+    given: &[DataType],
+    types: &mut TypeCollection,
+) -> DataType where T: ?Sized + Type {
+    types.flattening += 1
+    if types.flattening > 25 {
+        panic("Type recursion limit exceeded!")
+    }
+    let ty = T::inline(types, Generics::Provided(given))
+    types.flattening -= 1
+    ty
+}
+
+/// The struct `T`.
+pub fn structure<T>(
+    generics: &[&'static str],
+    tag: Option<&'static str>,
+    fields: Fields,
+) -> DataType where T: NamedType {
+    let named = T::named()
+    DataType::Struct(
+        StructType {
+            name: named.name,
+            sid: Some(named.sid),
+            generics: generics.to_vec(),
+            tag,
+            fields,
+        },
+    )
+}
+
+/// The enum `T`.
+pub fn choice<T>(
+    generics: &[&'static str],
+    repr: EnumRepr,
+    skip_bigint_checks: bool,
+    variants: Vec<EnumVariant>,
+) -> DataType where T: NamedType {
+    let name = T::named().name
+    DataType::Enum(
+        EnumType { name, skip_bigint_checks, repr, generics: generics.to_vec(), variants },
+    )
+}
+
+/// `T` by its name, with its type arguments. Describes it if nothing has yet.
+pub fn link<T>(
+    generics: Vec<(&'static str, DataType)>,
+    types: &mut TypeCollection,
+) -> DataType where T: NamedType {
+    let named = T::named()
+    if !types.map.contains_key(&named.sid) {
+        types.map.insert(named.sid, None)
+        let made = T::definition_named_data_type(types)
+        types.map.insert(named.sid, Some(made))
+    }
+    DataType::Reference(DataTypeReference { name: named.name, sid: named.sid, generics })
+}
+
+/// Two types with the same name: the name, and where they are.
+pub fn detect_duplicate_type_names(types: &TypeCollection) -> Option<(
+    &'static str,
+    &'static str,
+    &'static str,
+)> {
+    let all = types.all()
+    // They are in the order of their names.
+    for pair in all.windows(2) {
+        let (first, second) = (&pair[0].1.about, &pair[1].1.about)
+        if first.name == second.name {
+            return Some((second.name, second.location, first.location))
+        }
+    }
+    None
+}
+
+/// The `index`th type argument, if it was given.
+pub(package) fn nth(generics: Generics<'_>, index: usize) -> Option<DataType> {
+    match generics {
+        Generics::Definition => None
+        Generics::Provided(given) => given.get(index).cloned()
+    }
+}
