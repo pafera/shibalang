@@ -329,7 +329,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y)) => {
                 self.callable(&(xs, x, false), &(ys, y, false), flip);
             }
-            (TyKind::Dyn(xs, _, x), TyKind::Dyn(ys, _, y)) => {
+            (TyKind::Dyn(xs, of_x, x), TyKind::Dyn(ys, of_y, y)) => {
                 let elided = match (self.within.take(), self.result) {
                     // The references are compared.
                     (Some(_), _) if x == Region::Erased && y == Region::Erased => None,
@@ -360,9 +360,31 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                         self.callable(&x, &y, flip);
                         continue;
                     }
-                    for (a, b) in x.substs.tys().zip(y.substs.tys()) {
-                        self.relate(a, b, flip);
-                        self.relate(a, b, !flip);
+                    for (x, y) in x.substs.0.iter().zip(&y.substs.0) {
+                        match (x, y) {
+                            // One without a name is not told from one that a `fn` binds.
+                            (GenericArg::Region(Region::Erased), _)
+                            | (_, GenericArg::Region(Region::Erased)) => {}
+                            (GenericArg::Region(x), GenericArg::Region(y)) => {
+                                self.region(*x, *y, flip, true);
+                            }
+                            (GenericArg::Ty(x), GenericArg::Ty(y)) => {
+                                self.relate(*x, *y, flip);
+                                self.relate(*x, *y, !flip);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                // `Item = &'a str`; what an `Fn` gives is compared above.
+                for (name, x) in &of_x {
+                    let Some((_, y)) = of_y.iter().find(|(other, _)| other == name) else {
+                        continue;
+                    };
+                    let unnamed = |ty| tcx.flags(ty).intersects(TyFlags::ERASED);
+                    if !unnamed(*x) && !unnamed(*y) {
+                        self.relate(*x, *y, flip);
+                        self.relate(*x, *y, !flip);
                     }
                 }
             }
