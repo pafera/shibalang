@@ -1,0 +1,22 @@
+// The unknown name decides nothing of the map: the wrong value is still an error, and
+// that the key is never known is not one of its own.
+use std::collections::HashMap
+
+fn wrong() {
+    let mut map = HashMap::new()
+    map.insert(missing, 1)
+//~ E0409 7:16
+    map.insert("a", "b")
+//~ E0710 9:21
+}
+
+fn open() {
+    let mut list = Vec::new()
+    list.push(missing)
+//~ E0409 15:15
+}
+
+fn main() {
+    wrong()
+    open()
+}

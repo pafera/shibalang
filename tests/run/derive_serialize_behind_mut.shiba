@@ -1,0 +1,35 @@
+//! stdout:
+//! {"alias":{"m":3},"boxed":{"m":4},"maybe":{"m":5},"many":[1,2]}
+//! {"t":{"m":6}}
+// What a `&mut T` refers to is written, wherever the field's type has it.
+type Mut<'a> = &'a mut Inner
+
+#[derive(Serialize)]
+struct Inner { m: i64 }
+
+#[derive(Serialize)]
+struct Fields<'a> {
+    alias: Mut<'a>
+    boxed: Box<&'a mut Inner>
+    maybe: Option<&'a mut Inner>
+    many: Vec<&'a mut i64>
+}
+
+#[derive(Serialize)]
+struct Any<T> { t: T }
+
+fn main() {
+    let mut a = Inner { m: 3 }
+    let mut b = Inner { m: 4 }
+    let mut c = Inner { m: 5 }
+    let mut d = Inner { m: 6 }
+    let (mut x, mut y) = (1, 2)
+    let fields = Fields {
+        alias: &mut a,
+        boxed: Box::new(&mut b),
+        maybe: Some(&mut c),
+        many: vec![&mut x, &mut y],
+    }
+    println("{}", fields.to_json())
+    println("{}", Any { t: &mut d }.to_json())
+}

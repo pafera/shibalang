@@ -933,6 +933,7 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let pkg = self.ctxt.pkg();
+        self.ctxt.read_method(ty, Symbol::intern(name));
         let trait_ = self.ctxt.first_named(trait_name, DefKind::Trait)?;
         let method = pkg.children(trait_).iter().copied().find(|&child| {
             let data = pkg.def(child);
@@ -946,6 +947,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn find_method(&self, ty: Ty, name: &str) -> Option<(DefId, Substs)> {
         let pkg = self.ctxt.pkg();
         let wanted = Symbol::intern(name);
+        self.ctxt.read_method(ty, wanted);
         let mut impls: Vec<DefId> = match self.adt_of(ty) {
             Some((adt, _)) => self.ctxt.inherent_impls_of(adt).to_vec(),
             None => Vec::new(),

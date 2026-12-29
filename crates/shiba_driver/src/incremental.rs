@@ -18,6 +18,7 @@ use shiba_ast::Symbol;
 use shiba_diag::{Confidence, Diagnostic, Fix, FixKind, Severity};
 use shiba_hir::{DefId, DefKind, Package};
 use shiba_span::{FileId, SourceMap, Span};
+use shiba_typeck::Read;
 use siphasher::sip128::{Hasher128, SipHasher13};
 
 use crate::resident::{changed_since, Stamp};
@@ -727,6 +728,8 @@ struct ItemInterface {
     /// A trait impl's self type (struct, enum, or the trait of a `dyn`),
     /// declared in this file: that item depends on the impl.
     head: Option<u32>,
+    /// Its text is in the file's structure too, which every key has.
+    coarse: bool,
 }
 
 /// A file's part of the interface. A std file is one opaque hash in
@@ -1089,7 +1092,9 @@ impl FileItems<'_> {
         names.sort_unstable();
         names.dedup();
         let index = self.items.len() as u32;
+        let coarse = matches!(tag, "header" | "mod");
         self.items.push(ItemInterface {
+            coarse,
             lo: lo as u32,
             hi: hi as u32,
             own: finish(hasher),
@@ -1177,12 +1182,14 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     let mut coarse: Vec<(u64, bool)> = Vec::new();
     let mut loose: Vec<(u64, bool)> = Vec::new();
     let mut heads: Vec<(u32, (Symbol, bool))> = Vec::new();
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
     let mut declared: FxHashMap<(Symbol, bool), u32> = FxHashMap::default();
     for item in &file.items {
         let range = span(item);
         // And so is a block that declares types.
         if shiba_resolve::declares_types(item) {
             structure.push(builder.content("block", &[range]));
+            blocks.push(range);
             let names = builder.mentions(&[range]);
             if shiba_resolve::declares_impl(item) {
                 loose.extend(&names);
@@ -1272,10 +1279,15 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             builder.items[index as usize].head = Some(head);
         } else {
             // Not hung on anything: structure, like any other coarse impl.
-            let item = &builder.items[index as usize];
+            let item = &mut builder.items[index as usize];
+            item.coarse = true;
             structure.push(item.own);
             loose.extend(&item.mentions);
         }
+    }
+    for item in &mut builder.items {
+        let (lo, hi) = (item.lo as usize, item.hi as usize);
+        item.coarse |= blocks.iter().any(|block| block.0 <= lo && hi <= block.1);
     }
     coarse.extend(&loose);
     loose.sort_unstable();
@@ -1377,6 +1389,8 @@ pub struct Deps {
     files: FxHashMap<FileId, Arc<DepFile>>,
     /// Per name, the key of the deep keys of the items answering to it.
     names: Arc<FxHashMap<u64, Key>>,
+    /// The graph the keys were made from, when the build checks them.
+    trace: Option<Arc<Trace>>,
     /// Per file, the hash of every file its `include_bytes`/`include_str`
     /// read: an edit to one changes the bodies that read it.
     includes: FxHashMap<FileId, [u8; 32]>,
@@ -1390,6 +1404,32 @@ struct DepFile {
     uses: Uses,
     decls: Vec<u32>,
     items: Vec<(u32, u32, Option<u32>, Key)>,
+    /// The place of its first item among all.
+    base: u32,
+}
+
+/// The graph the deep keys were made from.
+struct Trace {
+    /// Per item, those its deep key holds beside its own.
+    adj: Vec<Vec<u32>>,
+    /// The items the structure holds: their text, or their deep keys.
+    coarse: FxHashSet<u32>,
+    /// Per item, the names its text mentions.
+    mentions: Vec<FxHashSet<u64>>,
+    /// Per name, the items answering to it.
+    answering: FxHashMap<u64, Vec<u32>>,
+}
+
+/// Whether the build holds what each body reads against its key (`SHIBA_MONO_VERIFY`).
+pub(crate) fn tracing() -> bool {
+    TRACING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static TRACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on every build of this process does ([`tracing`]).
+pub(crate) fn trace() {
+    TRACING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl Deps {
@@ -1534,6 +1574,7 @@ impl Deps {
             structure.update(key.0);
         }
         let structure = finish(structure);
+        let traced: Vec<&FileInterface> = files.iter().map(|&(_, _, file)| file).collect();
         let files = files
             .iter()
             .zip(&base)
@@ -1549,15 +1590,43 @@ impl Deps {
                     uses: file.uses.clone(),
                     decls: file.decls.clone(),
                     items,
+                    base: base as u32,
                 };
                 (*id, Arc::new(dep))
             })
             .collect();
+        let trace = tracing().then(|| {
+            let mut mentions: Vec<FxHashSet<u64>> = (all.iter())
+                .map(|item| item.mentions.iter().map(|m| m.0).collect())
+                .collect();
+            // The structure has the text of these, and the keys of what the loose impls name.
+            let mut coarse: FxHashSet<u32> = FxHashSet::default();
+            for (file, &base) in traced.iter().zip(&base) {
+                let named = || file.loose.iter().chain(&file.coarse).map(|m| m.0);
+                for (local, _) in (file.items.iter().enumerate()).filter(|(_, item)| item.coarse) {
+                    coarse.insert((base + local) as u32);
+                    mentions[base + local].extend(named());
+                }
+                let loose = file.loose.iter().filter_map(|m| answering.get(&m.0));
+                coarse.extend(loose.flatten());
+            }
+            let mut next: Vec<u32> = coarse.iter().copied().collect();
+            while let Some(at) = next.pop() {
+                next.extend((adj[at as usize].iter()).filter(|&&to| coarse.insert(to)));
+            }
+            Arc::new(Trace {
+                adj,
+                coarse,
+                mentions,
+                answering,
+            })
+        });
         Deps {
             structure,
             surface,
             files,
             names: Arc::new(names),
+            trace,
             includes,
             scopes,
         }
@@ -1609,6 +1678,7 @@ impl Deps {
                                 uses: new.uses.clone(),
                                 decls: new.decls.clone(),
                                 items,
+                                base: dep.base,
                             })
                         };
                         (*id, dep)
@@ -1787,6 +1857,192 @@ impl Deps {
     }
 }
 
+/// Whether what `users` read is in the keys made for them: a definition by an item that those of
+/// the key reach, a name by a word of the text or of the code. Returns what is not, as text.
+pub(crate) fn unkeyed_reads(
+    package: &Package,
+    sources: &SourceMap,
+    deps: &Deps,
+    readers: &[(String, Vec<Held>, FxHashSet<Read>)],
+) -> Vec<String> {
+    let Some(trace) = &deps.trace else {
+        return Vec::new();
+    };
+    let mut bodies: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+    for &def in package.bodies.keys() {
+        bodies.entry(owner(package, def)).or_default().push(def);
+    }
+    let node = |def: DefId| {
+        let span = package.def(def).span;
+        let file = deps.files.get(&span.file)?;
+        let at = file
+            .items
+            .partition_point(|item| item.0 <= span.lo)
+            .checked_sub(1)?;
+        (span.hi <= file.items[at].1).then_some(file.base + at as u32)
+    };
+    // A derived method is what the derive says: who uses one has the type.
+    let types: FxHashSet<u32> = (package.iter_defs())
+        .filter(|(_, data)| matches!(data.kind, DefKind::Struct | DefKind::Enum))
+        .filter_map(|(def, _)| node(def))
+        .collect();
+    let derived = |kind: DefKind, node: u32| kind == DefKind::AssocFn && types.contains(&node);
+    let text_of = |span: Span| {
+        (sources.files().get(span.file.0 as usize))
+            .and_then(|file| file.text.get(span.lo as usize..span.hi as usize))
+            .unwrap_or_default()
+    };
+    let mut missing = Vec::new();
+    for (reader, held, reads) in readers {
+        let mut names: FxHashSet<u64> = FxHashSet::default();
+        let mut reached: FxHashSet<u32> = FxHashSet::default();
+        let mut own: FxHashSet<DefId> = FxHashSet::default();
+        let mut calls = HintCalls::default();
+        for held in held {
+            match *held {
+                Held::Item(def) => {
+                    own.insert(def);
+                    if let Some(node) = node(def) {
+                        names.extend(&trace.mentions[node as usize]);
+                        reached.insert(node);
+                    }
+                }
+                Held::Body(def) => {
+                    own.insert(def);
+                    let span = package.def(def).span;
+                    let hidden = Hidden::of(package, bodies.get(&def).map_or(&[], Vec::as_slice));
+                    calls.casts |= hidden.hints.casts;
+                    calls.calls.extend(&hidden.hints.calls);
+                    let mut seen = Vec::new();
+                    deps.body(
+                        span,
+                        deps.scopes.chain(package, def),
+                        text_of(span).as_bytes(),
+                        &hidden,
+                        &mut KeyHash::new(),
+                        Some(&mut seen),
+                    );
+                    reached.extend(
+                        seen.iter()
+                            .filter_map(|name| trace.answering.get(name))
+                            .flatten(),
+                    );
+                    names.extend(seen);
+                    reached.extend(node(def));
+                }
+            }
+        }
+        let named = |def: DefId| {
+            let name = package.def(def).name;
+            calls.calls.contains(&name_hash(name.as_str().as_bytes()))
+        };
+        // A function a call names, or one beside it.
+        let hinted = |def: DefId| {
+            let beside = (package.def(def).parent).map_or(&[][..], |at| package.children(at));
+            named(def) || beside.iter().any(|&other| named(other))
+        };
+        let mut next: Vec<u32> = reached.iter().copied().collect();
+        while let Some(at) = next.pop() {
+            next.extend((trace.adj[at as usize].iter()).filter(|&&to| reached.insert(to)));
+        }
+        for read in reads {
+            let what = match *read {
+                // The same holds for std's types.
+                Read::Method(on, _) if !deps.user(package.def(on).span.file) => continue,
+                Read::Name(name) | Read::Method(_, name) => {
+                    if names.contains(&name_hash(name.as_str().as_bytes())) {
+                        continue;
+                    }
+                    format!("the name `{name}`")
+                }
+                Read::Lost(kind) => format!("a kept answer without its reads ({kind})"),
+                // Hung on its type, or structure.
+                Read::Impl(def) => {
+                    if !deps.user(package.def(def).span.file)
+                        || node(def).is_none_or(|node| {
+                            reached.contains(&node) || trace.coarse.contains(&node)
+                        })
+                    {
+                        continue;
+                    }
+                    let file = sources.portable(package.def(def).span.file);
+                    format!("the impl in {}", file.display())
+                }
+                Read::Text(def) => {
+                    let data = package.def(def);
+                    let known = || {
+                        node(def).is_none_or(|node| {
+                            reached.contains(&node) || trace.coarse.contains(&node)
+                        })
+                    };
+                    if !deps.user(data.span.file)
+                        || own.contains(&owner(package, def))
+                        || (text_in_item(package, def) && known())
+                        || hinted(def)
+                    {
+                        continue;
+                    }
+                    format!("the code of `{}`", site_path(package, def))
+                }
+                Read::Def(def) => {
+                    let data = package.def(def);
+                    // `try_from_impl` reads the error types' `new` and the consts beside them.
+                    let errors = data.kind == DefKind::Const
+                        || (data.kind == DefKind::AssocFn && data.name.as_str() == "new");
+                    if errors && calls.casts {
+                        continue;
+                    }
+                    // An item without a node is part of the structure, which every key has.
+                    if !deps.user(data.span.file)
+                        || matches!(data.kind, DefKind::Impl | DefKind::Mod)
+                        || own.contains(&owner(package, def))
+                        || node(def).is_none_or(|node| {
+                            reached.contains(&node)
+                                || trace.coarse.contains(&node)
+                                || derived(data.kind, node)
+                        })
+                    {
+                        continue;
+                    }
+                    format!("{} `{}`", data.kind.describe(), site_path(package, def))
+                }
+            };
+            missing.push(format!("{reader} reads {what}"));
+        }
+    }
+    missing.sort_unstable();
+    missing
+}
+
+/// Whether the code of `def` is in its item's own text, as others read it.
+pub(crate) fn text_in_item(package: &Package, def: DefId) -> bool {
+    matches!(
+        package.def(def).kind,
+        DefKind::Const | DefKind::AssocConst | DefKind::Static
+    ) || matches!(package.item(def), Some(shiba_hir::ItemKind::Fn(decl)) if decl.is_const)
+}
+
+/// `def`'s path, for a message.
+pub(crate) fn site_path(package: &Package, def: DefId) -> String {
+    let mut names = vec![package.def(def).name.as_str()];
+    let mut at = package.def(def).parent;
+    while let Some(id) = at {
+        names.push(package.def(id).name.as_str());
+        at = package.def(id).parent;
+    }
+    names.reverse();
+    names.join("::")
+}
+
+/// What a key was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Held {
+    /// The deep key of an item.
+    Item(DefId),
+    /// The key of a body.
+    Body(DefId),
+}
+
 /// The hash of what one file's includes read: every path and the hash of the
 /// bytes it held, in path order.
 #[must_use]
@@ -1943,6 +2199,7 @@ struct OwnedClosure {
 /// writes `x.to_json()` for `json!(x)`, a derive writes whole bodies, a `for` calls `next`.
 #[derive(Default)]
 struct Hidden {
+    hints: HintCalls,
     /// Its methods and the names of its definitions, sorted.
     names: Vec<u64>,
     /// The key of the definitions' paths: a name may come to mean another one.
@@ -1955,6 +2212,12 @@ impl Hidden {
             package,
             names: FxHashSet::default(),
             targets: FxHashSet::default(),
+            methods: Vec::new(),
+            functions: Vec::new(),
+            insert: false,
+            object: false,
+            literal: false,
+            casts: false,
         };
         for body in bodies {
             shiba_hir::visit::Visitor::walk_body(&mut walk, &package.bodies[body]);
@@ -1967,7 +2230,21 @@ impl Hidden {
         let targets = sorted_key(paths.collect());
         let mut names: Vec<u64> = walk.names.into_iter().collect();
         names.sort_unstable();
-        Hidden { names, targets }
+        // An object is built by `insert` or from a literal's pairs, a struct read by a literal.
+        let object = [walk.insert, walk.object].contains(&true);
+        let mut calls = if object { walk.methods } else { Vec::new() };
+        calls.extend(walk.functions.iter().filter(|_| walk.literal));
+        calls.sort_unstable();
+        calls.dedup();
+        let hints = HintCalls {
+            calls,
+            casts: walk.casts,
+        };
+        Hidden {
+            hints,
+            names,
+            targets,
+        }
     }
 }
 
@@ -1975,6 +2252,101 @@ struct HiddenWalk<'a> {
     package: &'a Package,
     names: FxHashSet<u64>,
     targets: FxHashSet<DefId>,
+    /// The names of the methods called without arguments.
+    methods: Vec<u64>,
+    /// The names of the functions called by path.
+    functions: Vec<u64>,
+    /// What else it has: a call of an `insert`, a path to an `Object`, a struct literal, `as`.
+    insert: bool,
+    object: bool,
+    literal: bool,
+    casts: bool,
+}
+
+/// What of a body lets a hint read other items than the code names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HintCalls {
+    /// The names of the functions whose code it may read (`json_derive`), sorted.
+    calls: Vec<u64>,
+    /// Whether it may read the error types' `new` (`try_from_impl`).
+    casts: bool,
+}
+
+/// What `W0008` reads of other items: `json_derive` the code of an enum's `as_str` and of the parse
+/// functions beside it, `try_from_impl` the `new` of an error type and the consts of its module.
+struct HintReads {
+    /// Per name, the functions it means that have such code, and those beside them.
+    texts: FxHashMap<u64, Vec<DefId>>,
+    /// The headers of every `new` and const.
+    errors: Key,
+}
+
+impl HintReads {
+    fn new(package: &Package, sources: &SourceMap, deps: &Deps) -> HintReads {
+        let text = |file: FileId, lo: u32, hi: u32| {
+            (sources.files().get(file.0 as usize))
+                .and_then(|file| file.text.get(lo as usize..hi as usize))
+                .unwrap_or_default()
+        };
+        let mut texts: FxHashMap<u64, Vec<DefId>> = FxHashMap::default();
+        let mut errors = Vec::new();
+        for (def, data) in package.iter_defs() {
+            let span = data.span;
+            if !deps.user(span.file) {
+                continue;
+            }
+            let name = data.name.as_str();
+            match data.kind {
+                DefKind::Fn | DefKind::AssocFn => {
+                    let whole = text(span.file, span.lo, span.hi);
+                    if whole.contains("match") && whole.contains('"') {
+                        texts
+                            .entry(name_hash(name.as_bytes()))
+                            .or_default()
+                            .push(def);
+                    }
+                }
+                _ => {}
+            }
+            let (from, end) = match data.kind {
+                DefKind::Const => (span.lo, '='),
+                // From the header of its impl, which names the type.
+                DefKind::AssocFn if name == "new" => (
+                    data.parent.map_or(span.lo, |at| package.def(at).span.lo),
+                    '{',
+                ),
+                _ => continue,
+            };
+            let mut hasher = site_names(package, def);
+            let head = |lo: u32| text(span.file, lo, span.hi).split(end).next().unwrap_or("");
+            field(&mut hasher, head(from).as_bytes());
+            field(&mut hasher, head(span.lo).as_bytes());
+            errors.push(finish(hasher));
+        }
+        HintReads {
+            texts,
+            errors: sorted_key(errors),
+        }
+    }
+
+    /// Per name, the key of the code a hint may read at a call of it. Those beside a function are
+    /// one key per impl, so many impls with a method of one name cost no more than their methods.
+    fn keys(&self, package: &Package, check: impl Fn(DefId) -> Option<Key>) -> FxHashMap<u64, Key> {
+        let mut beside: FxHashMap<Option<DefId>, Vec<Key>> = FxHashMap::default();
+        for &def in self.texts.values().flatten() {
+            let group = beside.entry(package.def(def).parent).or_default();
+            group.extend(check(def));
+        }
+        let beside: FxHashMap<Option<DefId>, Key> = (beside.into_iter())
+            .map(|(parent, keys)| (parent, sorted_key(keys)))
+            .collect();
+        (self.texts.iter())
+            .map(|(&name, defs)| {
+                let groups = defs.iter().map(|&def| beside[&package.def(def).parent]);
+                (name, sorted_key(groups.collect()))
+            })
+            .collect()
+    }
 }
 
 impl HiddenWalk<'_> {
@@ -1984,7 +2356,9 @@ impl HiddenWalk<'_> {
 
     fn target(&mut self, target: DefId) {
         if self.targets.insert(target) {
-            self.name(self.package.def(target).name.as_str());
+            let name = self.package.def(target).name.as_str();
+            self.object |= name == "Object";
+            self.name(name);
         }
     }
 
@@ -1999,8 +2373,26 @@ impl<'hir> shiba_hir::visit::Visitor<'hir> for HiddenWalk<'_> {
     fn walk_expr(&mut self, expr: &'hir shiba_hir::HirExpr) {
         use shiba_hir::ExprKind;
         match &expr.kind {
-            ExprKind::Res(res, _) | ExprKind::StructLit(res, ..) => self.res(res),
-            ExprKind::MethodCall(_, name, ..) => self.name(name.name.as_str()),
+            ExprKind::Res(res, _) => self.res(res),
+            ExprKind::StructLit(res, ..) => {
+                self.res(res);
+                self.literal = true;
+            }
+            ExprKind::MethodCall(_, name, _, args) => {
+                let name = name.name.as_str();
+                self.name(name);
+                self.insert |= name == "insert";
+                if args.is_empty() {
+                    self.methods.push(name_hash(name.as_bytes()));
+                }
+            }
+            ExprKind::Call(callee, _) => {
+                if let ExprKind::Res(shiba_hir::Res::Def(id), _) = &callee.kind {
+                    let name = self.package.def(*id).name.as_str();
+                    self.functions.push(name_hash(name.as_bytes()));
+                }
+            }
+            ExprKind::Cast(..) => self.casts = true,
             // Lowering looks these up, a method of the type's own first.
             ExprKind::For(..) => {
                 self.name("into_iter");
@@ -2433,23 +2825,15 @@ fn body_keys_timed(
             key.verdict = finish(hasher);
         }
     }
-    // `W0008`'s `json_derive` reads the text of an enum's `as_str` and parse functions: a `match`
-    // with string literals, by whoever calls them.
-    let mut texts: FxHashMap<u64, Vec<Key>> = FxHashMap::default();
+    // Some hints read other items than the code names.
+    let hints = HintReads::new(package, sources, deps);
+    let texts = hints.keys(package, |def| by_owner.get(&def).map(|key| key.check));
     for (owner, made) in owners.iter().zip(&keys) {
-        let def = package.def(*owner);
-        if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) && user(owner) {
-            let (_, text) = text_of(def.span);
-            if text.contains("match") && text.contains('"') {
-                let name = name_hash(def.name.as_str().as_bytes());
-                texts.entry(name).or_default().push(made.check);
-            }
-        }
-    }
-    for (owner, made) in owners.iter().zip(&keys) {
-        let read = made.hidden.names.iter().filter_map(|name| texts.get(name));
-        let read: Vec<Key> = read.flatten().copied().collect();
-        if !read.is_empty() {
+        let mut read: Vec<Key> = (made.hidden.hints.calls.iter())
+            .filter_map(|name| texts.get(name).copied())
+            .collect();
+        read.extend(made.hidden.hints.casts.then_some(hints.errors));
+        if !read.is_empty() && user(owner) {
             let key = by_owner.get_mut(owner).expect("an owner");
             key.verdict = chain_key([key.verdict, sorted_key(read)]);
         }

@@ -1,7 +1,7 @@
 //! Every type-level fact about a package, computed once.
 
 use std::any::{Any, TypeId};
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, Hash};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
@@ -24,6 +24,7 @@ use crate::binding::Binding;
 use crate::infer::{ClosureKind, TypeckResults};
 use crate::lower::{int_ty, uint_ty, Lowerer};
 use crate::variances::{Guess, Variances};
+use shiba_hir::{Read, Reader};
 
 /// What a struct or enum is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -753,10 +754,13 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .get(&key)
             .cloned();
         if let Some(value) = found.and_then(|value| value.downcast::<T>().ok()) {
+            self.replay("a value of a type", key);
             return value;
         }
         // Computed outside the lock: `compute` may memoize other types.
+        let keeping = self.keep("a value of a type", key);
         let value = Arc::new(compute());
+        drop(keeping);
         let mut map = shard.write().unwrap_or_else(PoisonError::into_inner);
         let stored = map.entry(key).or_insert_with(|| value.clone());
         stored.clone().downcast::<T>().unwrap_or(value)
@@ -769,14 +773,68 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// Whether `Send`, `Sync` or `Static` is known to hold for a type, whoever asks.
     pub(crate) fn auto_holds(&self, pair: (DefId, Ty)) -> bool {
         let shard = self.auto_shard(pair).read();
-        shard
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&pair)
+        let holds = (shard.unwrap_or_else(PoisonError::into_inner)).contains(&pair);
+        if holds {
+            self.replay("an auto trait", pair);
+        }
+        holds
     }
 
     pub(crate) fn auto_held(&self, pair: (DefId, Ty)) {
         let shard = self.auto_shard(pair).write();
         shard.unwrap_or_else(PoisonError::into_inner).insert(pair);
+    }
+
+    pub(crate) fn read(&self, def: DefId) {
+        self.pkg().read(Read::Def(def));
+    }
+
+    /// Keep what is read from here with an answer, when reads are recorded.
+    pub fn keep(&self, kind: &'static str, key: impl Hash) -> Option<shiba_hir::Keeping<'_>> {
+        self.pkg().reads().map(|reads| reads.keep(kind, key))
+    }
+
+    /// The answer was kept: whoever asks now reads what it read.
+    pub fn replay(&self, kind: &'static str, key: impl Hash) {
+        if let Some(reads) = self.pkg().reads() {
+            reads.replay(kind, key);
+        }
+    }
+
+    /// Note that `ty` is asked for its methods called `name`. A user's impl for a type of the
+    /// language is structure, which every key has.
+    pub fn read_method(&self, ty: Ty, name: Symbol) {
+        let Some(reads) = self.pkg().reads() else {
+            return;
+        };
+        let mut ty = ty;
+        while let TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner) = *self.tcx.kind_ref(ty) {
+            ty = inner;
+        }
+        match self.tcx.kind_ref(ty) {
+            TyKind::Adt(id, _) => reads.note(Read::Method(*id, name)),
+            TyKind::Param(..)
+            | TyKind::Projection { .. }
+            | TyKind::Opaque(..)
+            | TyKind::Dyn(..)
+            | TyKind::Infer(_)
+            | TyKind::Error => reads.note(Read::Name(name)),
+            _ => {}
+        }
+    }
+
+    /// The body of `def`, for another body's sake.
+    pub(crate) fn foreign_body(&self, def: DefId) -> Option<&shiba_hir::Body> {
+        self.read_text(def);
+        self.pkg().bodies.get(&def)
+    }
+
+    pub(crate) fn read_text(&self, def: DefId) {
+        self.pkg().read(Read::Text(def));
+    }
+
+    pub(crate) fn read_name(&self, name: Symbol) {
+        self.pkg().read(Read::Name(name));
     }
 
     /// Every impl block in the package, in definition order.
@@ -802,6 +860,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The consts and fns called `name` of every inherent impl, before those are indexed.
     pub(crate) fn written_items(&self, name: Symbol) -> &[DefId] {
+        self.read_name(name);
         let all = self.written_items.get_or_init(|| {
             let mut all: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
             let pkg = self.pkg();
@@ -852,6 +911,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The `Drop` impl of `adt`, if it has one.
     pub fn drop_impl(&self, adt: DefId) -> Option<DefId> {
+        self.read(adt);
         self.drop_impls.get(&adt).copied()
     }
 
@@ -1289,6 +1349,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The generic parameters of a definition, empty for one that has none.
     pub fn generics_of(&self, def: DefId) -> &Generics {
+        self.read(def);
         self.generics.get(&def).unwrap_or(&NO_GENERICS)
     }
 
@@ -1304,6 +1365,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// declare, as `Region::Param` indices; `'static` and unknown names are
     /// left out.
     pub fn declared_outlives(&self, def: DefId) -> Vec<(u32, u32)> {
+        self.read(def);
         let index = |name: Symbol| {
             let mut current = Some(def);
             while let Some(id) = current {
@@ -1326,6 +1388,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// Kept out of `declared_outlives`: no impl method bound is stricter.
     #[must_use]
     pub fn declared_self_outlives(&self, def: DefId) -> Vec<(u32, u32)> {
+        self.read(def);
         let tcx = self.tcx();
         let mut out = Vec::new();
         for (ty, short) in self.declared_proj_outlives(def) {
@@ -1365,6 +1428,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// The lifetimes `def` and its parents declare `'a: 'static`.
     #[must_use]
     pub fn declared_static(&self, def: DefId) -> Vec<u32> {
+        self.read(def);
         std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
                 let above = self.lifetimes_above(self.pkg().scope_parent(id));
@@ -1416,6 +1480,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// type parameter's index.
     #[must_use]
     pub fn declared_param_static(&self, def: DefId) -> Vec<u32> {
+        self.read(def);
         std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
                 self.generics_of(id)
@@ -1431,6 +1496,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// parameter's index and the lifetime's.
     #[must_use]
     pub fn declared_param_outlives(&self, def: DefId) -> Vec<(u32, u32)> {
+        self.read(def);
         std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id))
             .flat_map(|id| {
                 self.generics_of(id)
@@ -1450,6 +1516,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// projection `P`, or on `Self`, by the lifetime's index.
     #[must_use]
     pub fn declared_proj_outlives(&self, def: DefId) -> Vec<(Ty, u32)> {
+        self.read(def);
         let mut out = Vec::new();
         for id in std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id)) {
             let where_ = match self.pkg().item(id) {
@@ -1509,6 +1576,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// region checker has computed them.
     #[must_use]
     pub fn variances(&self, def: DefId) -> Option<Variances> {
+        self.read(def);
         self.variances
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1535,6 +1603,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The type a definition introduces, if it introduces one.
     pub fn type_of(&self, def: DefId) -> Option<Ty> {
+        self.read(def);
         if let Some(&ty) = self.types.get(&def) {
             return Some(ty);
         }
@@ -1570,6 +1639,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// A recorded closure's environment, the first argument of its type.
     pub fn closure_env(&self, def: DefId) -> Option<Ty> {
+        self.read(def);
         self.closures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1579,6 +1649,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// A closure recorded by [`Self::record_closures`].
     pub fn closure_info(&self, def: DefId) -> Option<ClosureInfo> {
+        self.read(def);
         self.closures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1588,6 +1659,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// Whether `def`'s return type holds an `impl Trait` anywhere.
     pub fn returns_opaque(&self, def: DefId) -> bool {
+        self.read(def);
         self.opaques.contains_key(&def)
     }
 
@@ -1662,6 +1734,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// the body is checked, so it is checked here when it has not been; its
     /// diagnostics are reported by the check that keeps the results.
     pub fn hidden_tys(&self, def: DefId) -> Vec<Ty> {
+        self.read(def);
         let recorded = || {
             self.hidden
                 .lock()
@@ -1681,7 +1754,9 @@ impl<'pkg> GlobalCtxt<'pkg> {
             return Vec::new();
         }
         REVEALING.with(|stack| stack.borrow_mut().push(def));
+        let reading = shiba_hir::reading(Reader::Body(def));
         let _ = crate::check::typeck_body(self, def);
+        drop(reading);
         REVEALING.with(|stack| stack.borrow_mut().pop());
         recorded().unwrap_or_default()
     }
@@ -1713,6 +1788,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The signature of a function, whether or not it is foreign.
     pub fn fn_sig(&self, def: DefId) -> Option<&FnSig> {
+        self.read(def);
         self.sigs.get(&def)
     }
 
@@ -1722,6 +1798,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// sees std's declarations.
     #[must_use]
     pub fn relaxes_sized(&self, param: DefId) -> bool {
+        self.read(param);
         let Some((owner, _)) = self.param_owner(param) else {
             return false;
         };
@@ -1741,6 +1818,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The where-clauses of a definition, as trait obligations.
     pub fn predicates_of(&self, def: DefId) -> &[TraitRef] {
+        self.read(def);
         self.predicates
             .get(&def)
             .map_or(&[], |predicates| predicates.as_slice())
@@ -1749,6 +1827,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// The associated types a definition's where-clauses bind, its parents'
     /// included.
     pub fn bindings_of(&self, def: DefId) -> Vec<Binding> {
+        self.read(def);
         let mut out = Vec::new();
         let mut current = Some(def);
         while let Some(id) = current {
@@ -1860,6 +1939,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The associated types `def`'s own bounds bind, without its parents'.
     pub fn own_bindings(&self, def: DefId) -> &[Binding] {
+        self.read(def);
         self.bindings.get(&def).map_or(&[], Vec::as_slice)
     }
 
@@ -1888,12 +1968,18 @@ impl<'pkg> GlobalCtxt<'pkg> {
             let map = map.lock().unwrap_or_else(PoisonError::into_inner);
             map.get(&def).copied()
         };
-        known(&self.names_borrows).unwrap_or_else(|| {
+        if let Some(known) = known(&self.names_borrows) {
+            self.replay("names_borrows", def);
+            return known;
+        }
+        {
+            let keeping = self.keep("names_borrows", def);
             let names = compute();
+            drop(keeping);
             let mut map = (self.names_borrows.lock()).unwrap_or_else(PoisonError::into_inner);
             map.insert(def, names);
             names
-        })
+        }
     }
 
     /// `compute`d once for each type; the second of what it gives is whether to keep it.
@@ -1903,10 +1989,13 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(&known) = known.get(&def) {
+            self.replay("invariant", def);
             return known;
         }
         drop(known);
+        let keeping = self.keep("invariant", def);
         let (is, keep) = compute();
+        drop(keeping);
         if keep {
             let mut map = (self.invariant.write()).unwrap_or_else(PoisonError::into_inner);
             map.insert(def, is);
@@ -1923,6 +2012,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The struct or enum a definition is.
     pub fn adt_def(&self, def: DefId) -> Option<&AdtDef> {
+        self.read(def);
         self.adts.get(&def)
     }
 

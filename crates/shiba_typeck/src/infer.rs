@@ -37,6 +37,8 @@ pub struct InferCtxt<'a, 'pkg> {
     literals: RefCell<Vec<u32>>,
     /// Those that became `i64` for want of anything that says what they are.
     defaulted: RefCell<FxHashSet<u32>>,
+    /// Those that met an error: where nothing else decides one, that error says so.
+    erred: RefCell<Vec<InferVar>>,
 }
 
 impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
@@ -47,6 +49,7 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             spans: RefCell::new(FxHashMap::default()),
             literals: RefCell::new(Vec::new()),
             defaulted: RefCell::new(FxHashSet::default()),
+            erred: RefCell::new(Vec::new()),
         }
     }
 
@@ -233,11 +236,10 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             return true;
         }
         match (self.tcx.kind(a), self.tcx.kind(b)) {
-            // The error was reported: a variable it decides is not one nothing constrains.
-            (TyKind::Infer(var), TyKind::Error) | (TyKind::Error, TyKind::Infer(var))
-                if self.var_kind(var) == Some(VarKind::General) =>
-            {
-                self.bind(var, self.tcx.error())
+            // The error was reported. The variable stays open, for the other uses to decide.
+            (TyKind::Infer(var), TyKind::Error) | (TyKind::Error, TyKind::Infer(var)) => {
+                self.erred.borrow_mut().push(var);
+                true
             }
             (TyKind::Error, _) | (_, TyKind::Error) => true,
             // A literal's variable keeps its kind: the general one points at it.
@@ -424,6 +426,17 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
     /// A variable whose span lies inside one of `quiet` is not reported.
     pub fn finalize(&self, sink: &mut ErrorSink, quiet: &[Span]) {
         let count = self.vars.borrow().len();
+        let erred: Vec<InferVar> = (self.erred.borrow().iter())
+            .filter_map(|&var| {
+                match self
+                    .tcx
+                    .kind(self.shallow(self.tcx.intern(TyKind::Infer(var))))
+                {
+                    TyKind::Infer(open) => Some(open),
+                    _ => None,
+                }
+            })
+            .collect();
         for index in 0..count {
             let state = self.vars.borrow()[index];
             let VarState::Unbound(kind) = state else {
@@ -440,7 +453,7 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             };
             if let Some(ty) = default {
                 self.vars.borrow_mut()[index] = VarState::Value(ty);
-            } else {
+            } else if !erred.contains(&InferVar(index as u32)) {
                 let span = self
                     .spans
                     .borrow()

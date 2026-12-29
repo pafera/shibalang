@@ -2900,6 +2900,12 @@ impl<'a, T> Serialize for &'a T where T: ?Sized + Serialize {
     }
 }
 
+impl<'a, T> Serialize for &'a mut T where T: ?Sized + Serialize {
+    fn to_json(&self) -> Value {
+        (**self).to_json()
+    }
+}
+
 impl Deserialize for String {
     fn __json_read(input: &mut Reader) -> Result<String, JsonError> {
         match input.small()? {
