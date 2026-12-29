@@ -68,7 +68,7 @@ dependencies = ["rs_opentelemetry", "rs_tracing"]
 name = "rs_reqwest"
 version = "0.1.1"
 source = "path+../rs_reqwest"
-checksum = "sha256:9b768b03e1d98208cfca62fcfa1bd8f04f4e9dbdf545eb63c7b15565977bde63"
+checksum = "sha256:b360aa9b7dcf08119d7e7018e72090598cc218f3b0e2fdb9e255e205816cafe4"
 dependencies = ["flate", "http", "mime", "rs_bytes", "rs_form_urlencoded", "rs_futures", "rs_http", "rs_tokio", "rs_url", "tls"]
 
 [[package]]
