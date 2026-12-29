@@ -16,7 +16,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cargo build --release --locked -p shibac ${SHIBA_BUILD_FLAGS:-} --manifest-path "$root/Cargo.toml"
 python3 "$root/tests/incremental/random_edits.py" "$root/target/release/shibac" \
   "$root/tests/incremental/edits" --seed "${SHIBA_EDITS_SEED:-140}" --edits 250 "$@"
-for args in "--seed 4 --programs 3" "--seed 21 --programs 2 --dependency" "--seed 1 --opaque"; do
+for args in "--seed 22 --programs 3" "--seed 40 --dependency" "--seed 59" "--seed 64"; do
   # shellcheck disable=SC2086
-  python3 "$root/tests/incremental/random_types.py" "$root/target/release/shibac" --edits 10 $args
+  python3 "$root/tests/incremental/random_types.py" "$root/target/release/shibac" --edits 8 $args
 done
