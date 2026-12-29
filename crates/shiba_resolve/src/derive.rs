@@ -1379,7 +1379,9 @@ fn generate(target: &Target, trait_: &str) -> String {
                             _ if matches!(field.ty.kind, TypeKind::Ref(_, Mutability::Not, _)) => {
                                 place
                             }
-                            Class::Other => format!("{place}.clone()"),
+                            // By the trait's path, here and in the other derives: a type may have a
+                            // method of its own with that name.
+                            Class::Other => format!("std::clone::Clone::clone(&{place})"),
                             _ => place,
                         }
                     })
@@ -1452,10 +1454,11 @@ fn generate(target: &Target, trait_: &str) -> String {
                         }
                         None => out.line(&format!("let tag: usize = {}", tags.next().unwrap_or(0))),
                     }
-                    out.line("tag.hash(&mut *state)");
+                    out.line("std::hash::Hash::hash(&tag, &mut *state)");
                 }
                 for (index, field) in variant.fields.iter().enumerate() {
-                    out.line(&format!("{}.hash(&mut *state)", side.place(field, index)));
+                    let place = side.place(field, index);
+                    out.line(&format!("std::hash::Hash::hash(&{place}, &mut *state)"));
                 }
             });
         }
@@ -1859,14 +1862,16 @@ fn write_view(out: &mut Out, target: &Target, view: &View) {
 /// One member `name` from `place`, honouring `flatten`, `with`, `skip_if_none` and `skip_if`.
 fn write_member(out: &mut Out, field: &FieldRef, place: &str, name: &str) {
     if field.json.flatten {
-        out.line(&format!("match {place}.to_json().as_object() {{"));
+        out.line(&format!(
+            "match std::json::Serialize::to_json(&{place}).as_object() {{"
+        ));
         out.line("std::option::Option::Some(inner) => {");
         out.line("fields.merge(inner)");
         out.line("}");
         out.line("std::option::Option::None => {");
         // A unit variant is its name with `null` here.
         out.line(&format!(
-            "if let std::json::Value::String(name) = {place}.to_json() {{"
+            "if let std::json::Value::String(name) = std::json::Serialize::to_json(&{place}) {{"
         ));
         out.line("fields.insert(name, std::json::Value::Null)");
         out.line("}");
@@ -1891,11 +1896,11 @@ fn write_member(out: &mut Out, field: &FieldRef, place: &str, name: &str) {
     }
 }
 
-/// `place`'s JSON: `m::to_json(&place)` under `with = "m"`, else `place.to_json()`.
+/// `place`'s JSON: `m::to_json(&place)` under `with = "m"`, else that of its `Serialize`.
 fn encoded(field: &FieldRef, place: &str) -> String {
     match &field.json.with {
         Some((module, _)) => format!("{module}::to_json(&{place})"),
-        None => format!("{place}.to_json()"),
+        None => format!("std::json::Serialize::to_json(&{place})"),
     }
 }
 

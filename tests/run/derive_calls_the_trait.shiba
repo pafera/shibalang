@@ -1,0 +1,53 @@
+//! stdout:
+//! 1 99
+//! {"inner":1} 2
+//! true
+use std::collections::HashSet
+use std::hash::{Hash, Hasher}
+use std::json::{Serialize, Value}
+
+// Derived code calls the trait's method, not the type's own of that name, as rustc's does.
+#[derive(Debug, PartialEq, Eq)]
+struct Inner { n: i64 }
+
+impl Inner {
+    fn clone(&self) -> Inner {
+        Inner { n: 99 }
+    }
+    fn to_json(&self) -> i64 {
+        2
+    }
+    fn hash(&self) -> i64 {
+        self.n
+    }
+}
+
+impl Clone for Inner {
+    fn clone(&self) -> Inner {
+        Inner { n: self.n }
+    }
+}
+
+impl Hash for Inner {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_i64(self.n)
+    }
+}
+
+impl Serialize for Inner {
+    fn to_json(&self) -> Value {
+        Value::from(self.n)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+struct Outer { inner: Inner }
+
+fn main() {
+    let one = Outer { inner: Inner { n: 1 } }
+    println("{} {}", one.clone().inner.n, one.inner.clone().n)
+    println("{} {}", one.to_json(), one.inner.to_json())
+    let mut seen = HashSet::new()
+    seen.insert(one.clone())
+    println("{}", seen.contains(&one) && one.inner.hash() == 1)
+}
