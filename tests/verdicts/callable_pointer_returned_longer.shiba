@@ -1,7 +1,9 @@
 //! rust: ok
 //! known: refused: rustc misses it, and the program can read freed memory
-use std::fmt::Display;
-type Make<T, U> = fn(Option<&T>, U) -> Box<dyn Display + '_>;
-fn put<'x, 'a>(_: Option<&'x &'a str>, s: &'a str) -> Box<dyn Display + 'x> { Box::new(s) }
-fn turn<'a, 'b: 'a>(f: Make<&'a str, &'a str>) -> Make<&'b str, &'a str> { f }
-fn main() { let d = { let s = "owned text".to_string(); let g: Make<&'static str, &str> = turn(put); g(None, s.as_str()) }; println!("{}", d); }
+trait Str { fn text<'x>(self) -> &'x str where Self: 'x; }
+impl<'a> Str for &'a str { fn text<'x>(self) -> &'x str where Self: 'x { self } }
+type Put<T, U> = fn(Option<&T>, U) -> &str;
+fn put<'x, T: Str>(_: Option<&'x T>, t: T) -> &'x str { t.text() }
+fn make<T: Str>() -> Put<T, T> { put }
+fn longer<'a, 'b: 'a>(f: Put<&'a str, &'a str>) -> Put<&'b str, &'a str> { f }
+fn main() { let _ = make::<&'static str>; }

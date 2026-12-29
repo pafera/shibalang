@@ -1,0 +1,5 @@
+//! rust: ok
+struct Row<'r> { name: &'r str }
+struct Sink<T> { put: fn(T) }
+fn same<'r>(f: fn(Sink<&Row<'r>>)) -> fn(Sink<&Row<'r>>) { f }
+fn main() { let _ = same; }

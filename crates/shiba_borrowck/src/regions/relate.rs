@@ -427,6 +427,9 @@ impl Build<'_, '_> {
         self.next = next;
         if any {
             self.placeholders.extend(elided.iter().chain(&result));
+            if self.of_value {
+                self.own_bounds.extend(elided.iter().chain(&result));
+            }
             for &p in elided.iter().chain(&result) {
                 self.origins.entry(p).or_insert(self.span);
             }

@@ -101,7 +101,7 @@ impl Build<'_, '_> {
                         let TyKind::Adt(_, substs) = tcx.kind(ty) else {
                             return;
                         };
-                        self.require(*def, &substs, 0);
+                        self.require_of_value(*def, &substs);
                         let fields: Vec<Ty> = self
                             .ctxt
                             .adt_def(*def)
@@ -281,12 +281,21 @@ impl Build<'_, '_> {
         let edges: FxHashSet<(u32, u32)> = self.edges.iter().copied().collect();
         let mut graph = self.graph();
         let mut new: FxHashMap<(u32, u32), u32> = FxHashMap::default();
+        let longs: FxHashSet<u32> = swaps.iter().map(|swap| swap.0).collect();
         // What a new edge relies on stays.
         let mut kept: FxHashSet<(u32, u32)> = FxHashSet::default();
         for (long, short, other, any) in swaps {
             let known = |long, short| long == short || self.known.contains(&(long, short));
+            // Behind a `struct Sink<T>(fn(T))` it is `short: any`: `any` will do for `short`
+            // when that is all it has to outlive.
+            let free = |v: u32| v >= self.universals && !self.placeholders.contains(&v);
+            let mut may_be = || {
+                free(short)
+                    && (graph.reach(short, &|_| false).iter())
+                        .all(|&(to, _)| !longs.contains(&to) && (free(to) || known(any, to)))
+            };
             let holds = (other == STATIC || known(other, any))
-                && (known(any, short) || edges.contains(&(any, short)));
+                && (known(any, short) || edges.contains(&(any, short)) || may_be());
             let (own, by) = ((long, short), (any, short));
             if !holds || new.contains_key(&own) || kept.contains(&own) || new.contains_key(&by) {
                 continue;
@@ -348,6 +357,22 @@ impl Build<'_, '_> {
             out.extend(found.map(|(to, span)| (from, to, span)));
         }
         out
+    }
+
+    /// Which lifetimes that a bound `F: Fn(&T) -> &U` of a value's type binds `from` outlives:
+    /// it has to outlive a `v` of the body, and who calls the `F` shows `v: any`. Not by way of
+    /// another such one, as two that are equal would show each other.
+    pub(super) fn shown(&self, graph: &mut Graph, from: u32) -> FxHashSet<u32> {
+        if self.own_bounds.is_empty() {
+            return FxHashSet::default();
+        }
+        let own = |v: u32| self.placeholders.contains(&v);
+        let reached = graph.reach(from, &own).into_iter().map(|to| to.0);
+        let longs: FxHashSet<u32> = reached.filter(|&v| v != from && !own(v)).collect();
+        (self.known.iter())
+            .filter(|(long, any)| self.own_bounds.contains(any) && longs.contains(long))
+            .map(|&(_, any)| any)
+            .collect()
     }
 
     pub(super) fn close(&mut self) {

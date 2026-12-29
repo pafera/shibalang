@@ -189,12 +189,17 @@ pub(crate) fn summaries(ctxt: &GlobalCtxt<'_>, closures: &[(DefId, Body)]) -> Su
                     if escaped.iter().any(|&(own, ..)| own == from) {
                         continue;
                     }
+                    let mut shown = None;
                     for (to, _) in graph.reach(from, &|_| false) {
                         if to < summary.count && to != from && !build.known.contains(&(from, to)) {
                             summary.needs.push((from, to));
                         }
                         // Only `'static` outlives whatever a call picks.
-                        if build.placeholders.contains(&to) && !build.known.contains(&(from, to)) {
+                        if build.placeholders.contains(&to)
+                            && !build.known.contains(&(from, to))
+                            && !(shown.get_or_insert_with(|| build.shown(&mut graph, from)))
+                                .contains(&to)
+                        {
                             summary.needs.push((from, STATIC));
                         }
                     }

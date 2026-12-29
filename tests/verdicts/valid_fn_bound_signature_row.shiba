@@ -1,0 +1,25 @@
+//! rust: ok
+struct Row<'r> { name: &'r str }
+struct Col<T, F: Fn(&T) -> &str> { rows: Vec<T>, get: F }
+struct Same<T, F> where F: Fn(&T) -> &T { rows: Vec<T>, get: F }
+fn name<'a>(r: &'a Row<'_>) -> &'a str { r.name }
+fn pair(s: &str) -> usize {
+    let c = Col { rows: vec![(s, 1)], get: |p| p.0 };
+    (c.get)(&c.rows[0]).len()
+}
+fn item(s: &str) -> usize {
+    let c = Col { rows: vec![Row { name: s }], get: name };
+    (c.get)(&c.rows[0]).len()
+}
+fn plain<'r>(s: &'r str) -> usize {
+    let c = Same { rows: vec![s], get: |p| p };
+    (c.get)(&c.rows[0]).len()
+}
+fn nested(s: &str) -> usize {
+    let run = || {
+        let c = Col { rows: vec![(s, 1)], get: |p| p.0 };
+        (c.get)(&c.rows[0]).len()
+    };
+    run()
+}
+fn main() { println!("{}", pair("a") + item("bc") + plain("d") + nested("e")); }

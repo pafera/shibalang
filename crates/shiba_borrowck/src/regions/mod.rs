@@ -95,6 +95,10 @@ pub(super) struct Build<'a, 'pkg> {
     /// Universal regions: numbered below this, and placeholders.
     universals: u32,
     placeholders: FxHashSet<u32>,
+    /// Those of them that a bound of a value's own type binds. See `Build::shown`.
+    own_bounds: FxHashSet<u32>,
+    /// Whether such a bound is asked now.
+    of_value: bool,
     /// An item's early-bound lifetimes, chosen where it is named: no
     /// placeholder may reach one.
     early: FxHashSet<u32>,

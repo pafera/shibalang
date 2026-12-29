@@ -99,6 +99,8 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             next: universals + (param_vars.len() + proj_vars.len()) as u32,
             universals,
             placeholders: FxHashSet::default(),
+            own_bounds: FxHashSet::default(),
+            of_value: false,
             early: FxHashSet::default(),
             origins: FxHashMap::default(),
             known: FxHashSet::default(),

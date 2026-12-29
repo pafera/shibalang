@@ -1,11 +1,16 @@
 //! rust: ok
 //! known: refused: rustc misses it, and the program can read freed memory
-struct Row<'r> { name: &'r str }
+trait Str { fn text<'x>(self) -> &'x str where Self: 'x; }
+impl<'a> Str for &'a str { fn text<'x>(self) -> &'x str where Self: 'x { self } }
 type Pick<T, U> = fn(&T, U) -> &str;
-static ROW: Row<'static> = Row { name: "row" };
-fn pick<'x, 'a>(r: &'x Row<'a>, s: &'a str) -> &'x str { if s.is_empty() { r.name } else { s } }
-fn turn<'a>(f: Pick<Row<'a>, &'a str>, s: &'a str) -> &'static str {
-    let g: Pick<Row<'static>, &'a str> = f;
+static ROW: &str = "row";
+fn pick<'x, T: Str>(_: &'x T, t: T) -> &'x str { t.text() }
+fn make<T: Str>() -> Pick<T, T> { pick }
+fn turn<'a>(f: Pick<&'a str, &'a str>, s: &'a str) -> &'static str {
+    let g: Pick<&'static str, &'a str> = f;
     g(&ROW, s)
 }
-fn main() { let d = { let s = "owned text".to_string(); turn(pick, s.as_str()) }; println!("{}", d); }
+fn main() {
+    let d = { let s = "owned text".to_string(); turn(make(), s.as_str()) };
+    println!("{}", d);
+}

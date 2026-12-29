@@ -2,6 +2,7 @@
 //! 3 3 3
 //! b
 //! 3
+//! 3
 //! exit: 0
 // A `fn(&T) -> &U` whose `T` has a lifetime is read from a field and becomes another callable.
 struct Row<'r> { name: &'r str }
@@ -26,6 +27,13 @@ fn need<'a, T>(f: Option<fn(Option<&'a T>, T) -> usize>, t: T) -> usize {
 }
 fn size(_: Option<&&str>, s: &str) -> usize { s.len() }
 
+// The row's lifetime comes from the signature, and the bound is one of the struct.
+struct Held<T, F: Fn(&T) -> &str> { rows: Vec<T>, get: F }
+fn bound(s: &str) -> usize {
+    let c = Held { rows: vec![(s, 1)], get: fn(p) { p.0 } }
+    (c.get)(&c.rows[0]).len()
+}
+
 fn main() {
     let own = "own".to_string()
     let r = Row { name: own.as_str() }
@@ -35,4 +43,5 @@ fn main() {
     let l: Lens<Row<'static>, &'static str> = Lens { get, at }
     println("{}", change(&l, &mut r, "b"))
     println("{}", need(Some(size), own.as_str()))
+    println("{}", bound(own.as_str()))
 }

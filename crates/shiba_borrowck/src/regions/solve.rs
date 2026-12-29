@@ -50,9 +50,14 @@ pub(crate) fn solve(
     // Regions of the signature (a closure's go to its summary).
     if closure.is_none() {
         for from in 1..build.universals {
+            let mut shown = None;
             for (to, span) in graph.reach(from, &|_| false) {
                 let asked = universal(to) || build.placeholders.contains(&to);
-                if asked && to != from && !build.known.contains(&(from, to)) {
+                if asked
+                    && to != from
+                    && !build.known.contains(&(from, to))
+                    && !(shown.get_or_insert_with(|| build.shown(&mut graph, from))).contains(&to)
+                {
                     let text = build
                         .declared_need(from, to, span)
                         .unwrap_or_else(|| build.too_short(from, to, span));

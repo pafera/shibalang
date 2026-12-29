@@ -1,0 +1,14 @@
+//! rust: ok
+//! known: accepted: rustc accepts it too, and the program reads freed memory
+trait Str { fn text<'x>(self) -> &'x str where Self: 'x; }
+impl<'a> Str for &'a str { fn text<'x>(self) -> &'x str where Self: 'x { self } }
+struct Lens<T, U> { get: fn(&T, U) -> &str }
+static ROW: &str = "row";
+fn put<'x, T: Str>(_: &'x T, t: T) -> &'x str { t.text() }
+fn make<T: Str>() -> Lens<T, T> { Lens { get: put } }
+fn longer<'a>(f: Lens<&'a str, &'a str>) -> Lens<&'static str, &'a str> { f }
+fn turn<'a>(f: Lens<&'a str, &'a str>, s: &'a str) -> &'static str { (longer(f).get)(&ROW, s) }
+fn main() {
+    let d = { let s = "owned text".to_string(); turn(make(), s.as_str()) };
+    println!("{}", d);
+}

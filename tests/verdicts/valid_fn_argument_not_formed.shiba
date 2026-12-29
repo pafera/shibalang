@@ -1,0 +1,4 @@
+//! rust: ok
+//! known: refused: `&'static &'a str` asks for `'a: 'static`, also of a callable used as itself
+fn same<'a>(f: fn(&'static &'a str)) -> fn(&'static &'a str) { f }
+fn main() { let _ = same; }
