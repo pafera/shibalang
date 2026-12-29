@@ -4828,7 +4828,7 @@ fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
     let last =
         "\npub fn last<I: Iterator>(items: I) -> Option<I::Item> {\n    let mut last = None\n    \
                 for item in items {\n        last = Some(item)\n    }\n    last\n}\n";
-    let still = still + &sum + "    sum\n}\n" + last;
+    let still = still.replace("fn still", "pub fn still") + &sum + "    sum\n}\n" + last;
     let main = "mod still\nmod types\nmod uses\n\nfn main() {\n    uses::go()\n    \
                 println(\"{}\", still::all())\n}\n";
     let dir = tempfile::tempdir().expect("tempdir");
@@ -4849,6 +4849,57 @@ fn builds_of(steps: &[(&str, &str)]) -> Vec<(String, bool)> {
             (printed.trim_end().replace('\n', " "), stats.mono_partial)
         })
         .collect()
+}
+
+/// Two items that swap what they have leave a sum of their keys as it was.
+#[test]
+fn a_swap_of_two_values_is_an_edit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |left: i64, right: i64| {
+        format!(
+            "pub struct Left {{\n    pub n: i64\n}}\n\npub struct Right {{\n    pub n: i64\n}}\n\n\
+             impl Left {{\n    pub const WORTH: i64 = {left}\n}}\n\n\
+             impl Right {{\n    pub const WORTH: i64 = {right}\n}}\n"
+        )
+    };
+    let uses =
+        "use types::*\n\npub fn go() {\n    println(\"{} {}\", Left::WORTH, Right::WORTH)\n}\n";
+    let built = builds_of(&[(&types(3, 4), uses), (&types(4, 3), uses)]);
+    assert_eq!(built[0].0, "3 4");
+    assert_eq!(built[1].0, "4 3");
+}
+
+/// A swap of what two `use`s give their names, in the one body that has both.
+#[test]
+fn a_swap_of_two_renames_is_an_edit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |port: &str, starboard: &str| {
+        format!(
+            "pub use still::still{port} as port\npub use still::still{starboard} as starboard\n"
+        )
+    };
+    let uses = "use types::*\n\npub fn go() {\n    println(\"{} {}\", port(), starboard())\n}\n";
+    let built = builds_of(&[(&types("1", "2"), uses), (&types("2", "1"), uses)]);
+    assert_eq!(built[0].0, "1 2");
+    assert_eq!(built[1].0, "2 1");
+}
+
+/// The field of `struct Shell(Thing)` has no name in the file: its place is its type's.
+#[test]
+fn an_edit_to_a_type_reaches_a_newtype_of_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let types = |first: &str| format!("pub struct Thing {{\n    pub first: {first}\n}}\n");
+    let uses = "use types::Thing\n\npub struct Shell(Thing)\n\npub fn go() {\n    \
+                println(\"{}\", std::mem::size_of::<Shell>())\n}\n";
+    let built = builds_of(&[(&types("i64"), uses), (&types("[i64; 9]"), uses)]);
+    assert_eq!(built[0].0, "8");
+    assert_eq!(built[1].0, "72");
 }
 
 /// The glue of `Vec<Hub>` names what the types in `Hub` need dropped. No body of the program

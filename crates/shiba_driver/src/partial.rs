@@ -31,8 +31,9 @@ pub(crate) enum Src {
     ClosureBody(DefId, Option<Key>),
     Item(DefId),
     Opaque(DefId),
-    /// The names and layouts of the types in an instance's code ([`types_key`]).
-    Types(Key),
+    /// The names and layouts of the types in an instance's code ([`types_key`]); `None`: one is
+    /// not known, and nothing made from it is used again.
+    Types(Option<Key>),
 }
 
 /// An instance as a unit sees it.
@@ -203,16 +204,26 @@ fn type_sources(
 
 /// One key of the names and layouts of `types`. The definitions they name have keys, but what a
 /// closure, an associated type or an `impl Trait` stands for may change to another type, also
-/// one that has no definition.
-fn types_key(ctxt: &GlobalCtxt<'_>, types: &[Ty]) -> Key {
+/// one that has no definition. `None` if one has no layout to ask for: a key without it would say
+/// that code is the same which need not be.
+fn types_key(ctxt: &GlobalCtxt<'_>, types: &[Ty]) -> Option<Key> {
     struct Facts(Key);
     let tcx = ctxt.tcx();
     let mut keys = Vec::with_capacity(types.len());
     let mut seen: FxHashSet<Ty> = FxHashSet::default();
-    let mut stack = types.to_vec();
-    while let Some(ty) = stack.pop() {
-        if !seen.insert(ty) {
+    // Those given count each time and in their order: two of them may swap what they are.
+    let mut stack: Vec<(Ty, bool)> = types.iter().rev().map(|&ty| (ty, true)).collect();
+    while let Some((ty, given)) = stack.pop() {
+        let ty = shiba_mono::normalize(ctxt, ty);
+        let new = seen.insert(ty);
+        if !new && !given {
             continue;
+        }
+        if matches!(
+            tcx.kind_ref(ty),
+            TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Param(..) | TyKind::Infer(_)
+        ) {
+            return None;
         }
         let facts = || {
             let mut text = shiba_mono::type_key(ctxt, ty);
@@ -222,10 +233,19 @@ fn types_key(ctxt: &GlobalCtxt<'_>, types: &[Ty]) -> Key {
             Facts(incremental::content_key(text.as_bytes()))
         };
         keys.push(ctxt.memo(ty, facts).0);
-        stack.extend(ty.walk(tcx));
+        if !new {
+            continue;
+        }
+        if let TyKind::Dyn(refs, bindings, _) = tcx.kind_ref(ty) {
+            // The self type of its traits is a parameter: no value has it.
+            let args = refs.iter().flat_map(|reference| reference.substs.tys());
+            stack.extend(args.map(|ty| (ty, false)));
+            stack.extend(bindings.iter().map(|&(_, value)| (value, false)));
+        } else {
+            stack.extend(ty.walk(tcx).map(|ty| (ty, false)));
+        }
     }
-    keys.sort_unstable();
-    incremental::set_key(&keys, std::iter::empty())
+    Some(incremental::set_key(&keys, std::iter::empty()))
 }
 
 /// What code naming a closure's type uses of it beyond its symbol
@@ -360,8 +380,8 @@ pub(crate) fn source_keys(keys: &Keys, package: &Package, sources: &[Src]) -> Ve
             ),
             Src::Closure(def, key) => found.push(closure_source(keys, package, *def, *key)),
             Src::ClosureBody(def, key) => found.push(body_source(keys, package, *def, *key)),
-            Src::Item(def) => found.extend(item_key(keys, package, *def)),
-            Src::Types(key) => found.push(*key),
+            Src::Item(def) => found.push(item_key(keys, package, *def).unwrap_or_default()),
+            Src::Types(key) => found.push(key.unwrap_or_else(incremental::fresh)),
         }
     }
     found
@@ -995,7 +1015,7 @@ pub(crate) fn reach_keys(
                 Source::Body(def) | Source::Opaque(def) => check(def),
                 Source::Closure(def, ..) | Source::ClosureBody(def, ..) => closure(def),
                 Source::Item(def) => item(def),
-                Source::Types(key) => key,
+                Source::Types(key) => key.unwrap_or_else(incremental::fresh),
             });
         }
         parts.extend(node.statics.iter().map(|&def| item(def)));
@@ -1222,6 +1242,7 @@ impl Session {
             node.sources.iter().any(|source| match *source {
                 Source::Item(at) => retyped.contains(&at),
                 Source::Closure(at, check, key) => resigned(defs[at as usize], check, key),
+                Source::Types(key) => key.is_none(),
                 _ => false,
             })
         };
