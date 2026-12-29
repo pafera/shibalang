@@ -2386,10 +2386,10 @@ impl Session {
     /// stamp does, its content.
     fn identity(&self, path: &PathBuf) -> String {
         match resident::Stamp::of(path).and_then(resident::Stamp::exact) {
-            Some(stamp) => format!("{path:?} {stamp:?}"),
+            Some(stamp) => format!("{:?}", (path, stamp)),
             None => format!(
-                "{path:?} {:?}",
-                self.content_keys(std::slice::from_ref(path))
+                "{:?}",
+                (path, self.content_keys(std::slice::from_ref(path)))
             ),
         }
     }
