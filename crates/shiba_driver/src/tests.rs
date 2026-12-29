@@ -3335,3 +3335,23 @@ fn a_file_saved_since_a_build_began_counts_as_changed() {
         std::time::SystemTime::now()
     ));
 }
+
+/// `LIB` lists the system's folders as well.
+#[test]
+fn a_folder_of_the_package_is_found_in_a_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, system) = (dir.path().join("app"), dir.path().join("system"));
+    let ours = |path: &std::path::Path| path.starts_with(&root);
+    let found = |dirs: &[std::path::PathBuf]| {
+        let dirs = std::env::join_paths(dirs).expect("a list");
+        crate::native::names_one_of_ours(&dirs, &ours)
+    };
+    assert!(!found(&[]));
+    assert!(!found(&[
+        system.clone(),
+        "".into(),
+        dir.path().join("application")
+    ]));
+    assert!(found(&[system.clone(), root.join("vendor")]));
+    assert!(found(&[system, "vendor".into()]));
+}

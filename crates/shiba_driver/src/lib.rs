@@ -2300,9 +2300,40 @@ impl Session {
         if self.reach_roots.is_empty() || unlisted {
             return;
         }
-        // The C side is one key for every root: no edge says who calls what.
-        // So are the build scripts, what they depend on and what they made.
-        let mut read = self.c_inputs();
+        if let (Some(graph), Some(keys)) = (&self.next_graph, &self.keys) {
+            let roots = &self.reach_roots;
+            let threads = self.threads;
+            self.reach = Some(partial::reach_keys(graph, keys, package, roots, threads));
+        }
+    }
+
+    /// Add [`Session::reach_world`] to the keys of [`Session::note_reach`], or
+    /// drop them. After the link: until then the C compiler may still run.
+    fn settle_reach(&mut self) {
+        let Some(keys) = self.reach.take() else {
+            return;
+        };
+        self.reach = self.reach_world().map(|world| {
+            let with = |key| incremental::set_key(&[key, world], std::iter::empty());
+            keys.into_iter().map(|key| key.map(with)).collect()
+        });
+    }
+
+    /// One key of what no edge says who uses: the C side, the build scripts,
+    /// what they depend on and what they made. `None` when some of it changed
+    /// since the build began: the program may not be made from it.
+    fn reach_world(&self) -> Option<incremental::Key> {
+        let options = &self.options;
+        let dir = options.out_dir.join(".c");
+        let told = |dep: &shiba_pkg::CDep, source: &PathBuf| {
+            (c_object_path(&dir, &dep.name, source).with_extension("d")).is_file()
+        };
+        // A compiler that wrote no list of headers may have read any.
+        if (options.c_deps.iter()).any(|dep| !dep.sources.iter().all(|path| told(dep, path))) {
+            return None;
+        }
+        let (certain, mut inputs) = (self.c_reads(), self.c_inputs());
+        let mut read = inputs.clone();
         let scripts = self.script_marks.iter().flatten();
         read.extend(scripts.map(|(path, _)| path.clone()));
         read.sort();
@@ -2319,41 +2350,25 @@ impl Session {
             let text = format!("{printed:?}{:?}", options.c_deps);
             world.push(incremental::content_key(text.as_bytes()));
         }
-        let world = incremental::set_key(&world, std::iter::empty());
-        if let (Some(graph), Some(keys)) = (&self.next_graph, &self.keys) {
-            let roots = &self.reach_roots;
-            let threads = self.threads;
-            self.reach = Some(partial::reach_keys(
-                graph, keys, package, roots, world, threads,
-            ));
-        }
-    }
-
-    /// Keep no reach keys when what [`Session::note_reach`] read changed under
-    /// the build: the program may not be made from it. Asked after the link.
-    fn settle_reach(&mut self) {
-        if self.reach.is_none() {
-            return;
-        }
+        // Asked after the bytes were read. `mark_scripts` asks for the scripts.
         let changed = |path: &Path| resident::changed_since(path, self.build_started);
-        let mut read = self.c_inputs();
-        read.retain(|path| path.is_file());
+        inputs.retain(|path| path.is_file());
         // One that the C compiler read must still be there.
-        let mut lost = self.c_reads().iter().chain(&read).any(|path| changed(path));
-        if self.options.has_build_script() {
+        if certain.iter().chain(&inputs).any(|path| changed(path)) {
+            return None;
+        }
+        if options.has_build_script() {
             // A folder may have taken the place of another, its files with it.
-            let folders: FxHashSet<&Path> = (read.iter())
+            let folders: FxHashSet<&Path> = (inputs.iter())
                 .flat_map(|path| path.ancestors().skip(1).enumerate())
                 .filter(|(up, dir)| *up == 0 || self.in_package(dir))
                 .map(|(_, dir)| dir)
                 .collect();
-            lost = lost
-                || folders.into_iter().any(changed)
-                || self.mark_scripts() != self.script_marks;
+            if folders.into_iter().any(changed) || self.mark_scripts() != self.script_marks {
+                return None;
+            }
         }
-        if lost {
-            self.reach = None;
-        }
+        Some(incremental::set_key(&world, std::iter::empty()))
     }
 
     /// What the incremental cache saved in the last build.

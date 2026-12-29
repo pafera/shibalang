@@ -842,7 +842,7 @@ pub(crate) fn build_graph(
 /// Per root, a function named by its `::` path, one key of everything it
 /// reaches in `graph`: each instance's symbol, its body's check key and the
 /// keys of what its code names, under the build's global key, structure
-/// and surface and `world`, the key of what no instance names. `None` for a root the graph has no plain instance of. A
+/// and surface. `None` for a root the graph has no plain instance of. A
 /// check key, not an object key: a line added above a body moves its panic
 /// locations and is not a change here.
 pub(crate) fn reach_keys(
@@ -850,7 +850,6 @@ pub(crate) fn reach_keys(
     keys: &Keys,
     package: &Package,
     roots: &[String],
-    world: Key,
     threads: usize,
 ) -> Vec<Option<Key>> {
     let def_of = |at: u32| {
@@ -897,7 +896,7 @@ pub(crate) fn reach_keys(
             }
         }
     }
-    let head = [keys.global, keys.interface, keys.deps.surface, world];
+    let head = [keys.global, keys.interface, keys.deps.surface];
     parallel_map(threads, roots, |root| {
         let start = *named.get(root.as_str())?;
         let mut seen = vec![false; graph.nodes.len()];

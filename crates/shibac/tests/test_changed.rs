@@ -916,3 +916,115 @@ fn a_touched_file_runs_the_script_again_for_a_plain_test() {
     test();
     assert_eq!(runs(), before + 1);
 }
+
+/// `package` whose test `a` passes only when the C function `one` returns 1,
+/// built with a C compiler that is slower than the rest of the build.
+#[cfg(unix)] // the compiler is a shell script
+struct SlowC {
+    dir: tempfile::TempDir,
+    cc: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl SlowC {
+    fn new(script: bool) -> SlowC {
+        use std::os::unix::fs::PermissionsExt;
+        let app = SlowC {
+            dir: package_with_headers(""),
+            cc: tempfile::tempdir().expect("tempdir"),
+        };
+        if !script {
+            fs::remove_file(app.dir.path().join("dep/build.shiba")).expect("remove");
+        }
+        let cc = app.cc.path().join("cc");
+        let text = "#!/bin/sh\ncase \"$*\" in *one.c*) sleep 2 ;; esac\nexec cc \"$@\"\n";
+        fs::write(&cc, text).expect("cc");
+        fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).expect("chmod");
+        app
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        // A text of its own, which no cache of objects has.
+        let text = format!("/* {} */\n{text}\n", self.dir.path().display());
+        fs::write(self.dir.path().join(name), text).expect(name);
+    }
+
+    /// `one.c`, which takes its value from `header`.
+    fn source(&self, header: &str) {
+        let text = format!("#include \"{header}\"\nint one(void) {{ return V; }}");
+        self.write("one.c", &text);
+    }
+
+    fn command(&self) -> Command {
+        let mut command = crate::shibac_cmd();
+        command.env("SHIBA_CC", self.cc.path().join("cc"));
+        command
+    }
+
+    fn run(&self, flags: &[&str]) -> (i32, usize) {
+        let (code, ran, _) = test_with(self.command(), self.dir.path(), flags);
+        (code, ran.len())
+    }
+}
+
+/// The list of headers is there only once the C compiler is done. A build that
+/// failed leaves none.
+#[test]
+#[cfg(unix)]
+fn a_header_is_an_input_though_the_last_build_failed() {
+    for script in [true, false] {
+        let app = SlowC::new(script);
+        app.write("util.h", "#define V 1");
+        app.source("util.h");
+        assert_eq!(app.run(&[]), (0, 4));
+        app.source("utli.h");
+        let failed = app
+            .command()
+            .current_dir(app.dir.path())
+            .args(["test", "--no-daemon"])
+            .output()
+            .expect("run shibac");
+        assert!(!failed.status.success());
+        app.write("util.h", "#define V 2");
+        app.source("util.h");
+        assert_eq!(app.run(&["--changed"]), (1, 4), "{script}");
+    }
+}
+
+/// Before the C compiler is done, the list is that of the build before.
+#[test]
+#[cfg(unix)]
+fn a_header_is_an_input_though_the_last_build_read_another() {
+    for script in [true, false] {
+        let app = SlowC::new(script);
+        app.write("util.h", "#define V 1");
+        app.write("other.h", "#define V 1");
+        app.source("other.h");
+        assert_eq!(app.run(&[]), (0, 4));
+        app.source("util.h");
+        assert_eq!(app.run(&[]), (0, 4));
+        app.source("other.h");
+        assert_eq!(app.run(&["app::c"]), (0, 1));
+        app.write("util.h", "#define V 2");
+        app.source("util.h");
+        assert_eq!(app.run(&["--changed"]), (1, 4), "{script}");
+    }
+}
+
+/// An argument of the C compiler may name a library's folder.
+#[test]
+#[cfg(unix)]
+fn a_c_compiler_with_arguments_selects_everything_beside_a_script() {
+    let dir = package_with_body(&format!("println(\"shiba:link-lib={}\")", SYSTEM[0]));
+    let run = |cc: &str| {
+        let mut command = crate::shibac_cmd();
+        command.env("SHIBA_CC", cc);
+        test_with(command, dir.path(), &["--changed"]).1.len()
+    };
+    run("cc");
+    assert_eq!(run("cc"), 0);
+    let vendor = format!("cc -L{}", dir.path().display());
+    for _ in 0..2 {
+        assert_eq!(run(&vendor), 4);
+    }
+}

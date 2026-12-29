@@ -226,6 +226,7 @@ A line or a comment added outside a body selects nothing. Every run, with or wit
 - every script names a file with `rerun-if-changed`, and each file named is there, inside the script's package or `$OUT_DIR`, and not reached through a link;
 - the scripts print no other directive than `link-lib`, and leave no link in `$OUT_DIR`;
 - `[dependencies.c]` has no `static`, no `pkg-config`, and in `link` only library names, `-l<name>` and `-framework <name>`;
+- `SHIBA_CC` is no more than the name of a program;
 - when a library is linked, `LIBRARY_PATH` is not set, and on Windows no `<name>.lib` lies in the working directory and `LIB` names no directory of the package;
 - no script, file named, manifest, or C source or header changed while the program was built, and no folder with one in it.
 
