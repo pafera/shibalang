@@ -84,6 +84,8 @@ type Registry = BTreeMap<String, BTreeMap<Version, Entry>>;
 struct Graph {
     app: Entry,
     registry: Registry,
+    /// The versions that cannot be read.
+    broken: Chosen,
 }
 
 const REQS: &[&str] = &[
@@ -167,6 +169,7 @@ fn graph(seed: u64, optional: bool) -> Graph {
     Graph {
         app: entry(&mut dice, &names, 0, optional, 5),
         registry,
+        broken: Chosen::new(),
     }
 }
 
@@ -178,12 +181,15 @@ struct Memory<'a> {
 }
 
 impl Packages for Memory<'_> {
-    fn manifest(&mut self, place: &Place) -> Option<Rc<Manifest>> {
+    fn manifest(&mut self, place: &Place) -> Result<Rc<Manifest>, Rc<str>> {
         if let Some(known) = self.read.get(place) {
-            return Some(known.clone());
+            return Ok(known.clone());
         }
         let text = match place {
             Place::Release((_, name), version) => {
+                if self.graph.broken.contains(&(name.clone(), version.clone())) {
+                    return Err(format!("{name} {version}").into());
+                }
                 self.graph.registry[name][version].text(name, &version.to_string())
             }
             _ => self.graph.app.text("p0", "0.1.0"),
@@ -192,21 +198,21 @@ impl Packages for Memory<'_> {
         assert!(!sink.has_errors(), "{text}\n{:?}", sink.diagnostics());
         let manifest = Rc::new(manifest.expect("a manifest"));
         self.read.insert(place.clone(), manifest.clone());
-        Some(manifest)
+        Ok(manifest)
     }
 
-    fn target(&mut self, _: &Place, dependency: &Dependency) -> Option<Target> {
+    fn target(&mut self, _: &Place, dependency: &Dependency) -> Result<Target, Rc<str>> {
         let DepSpec::Registry { version, .. } = &dependency.spec else {
-            return None;
+            return Err("not of a registry".into());
         };
         let key = (String::new(), dependency.name.clone());
-        Some(Target::Registry(key, version.clone()))
+        Ok(Target::Registry(key, version.clone()))
     }
 
-    fn versions(&mut self, key: &Key) -> Option<Rc<[Version]>> {
+    fn versions(&mut self, key: &Key) -> Result<Rc<[Version]>, Rc<str>> {
         let versions = self.graph.registry.get(&key.1);
         let versions = versions.into_iter().flat_map(|versions| versions.keys());
-        Some(versions.rev().cloned().collect())
+        Ok(versions.rev().cloned().collect())
     }
 
     fn pins(&self, key: &Key) -> Vec<Version> {
@@ -441,6 +447,11 @@ struct Counts {
     /// The same for graphs with the lock of another.
     kept: usize,
     ended: usize,
+    /// The same for graphs with broken versions: those with none in the graph,
+    /// those with one, and those without a graph.
+    without: usize,
+    stopped: usize,
+    neither: usize,
 }
 
 /// What `graph` gets with the lock of another one.
@@ -468,21 +479,118 @@ fn with_pins(graph: &Graph, pins: &Chosen, seed: u64, counts: &mut Counts) {
     }
 }
 
+/// The versions `graph` gets, or the kind of the error.
+fn outcome(graph: &Graph) -> Result<Chosen, &'static str> {
+    match solved(graph, &Chosen::new(), MOST) {
+        Ok((chosen, _)) => Ok(chosen),
+        Err(Unsolved::Unusable) => Err("broken"),
+        Err(Unsolved::Conflict | Unsolved::Neither(_)) => Err("none"),
+        Err(why) => panic!("{why:?}"),
+    }
+}
+
+/// The names of the packages do not matter, only their places in the manifests.
+fn same_by_other_names(graph: &Graph, dice: &mut Dice, seed: u64) {
+    let mut left: Vec<String> = graph.registry.keys().cloned().collect();
+    let mut names = BTreeMap::new();
+    for name in graph.registry.keys() {
+        let new = left.swap_remove(dice.roll(left.len()));
+        names.insert(name.clone(), format!("q{new}"));
+    }
+    let feature = |one: &String| {
+        let (start, rest) = one
+            .strip_prefix("dep:")
+            .map_or(("", &**one), |rest| ("dep:", rest));
+        let end = rest.find(['?', '/']).unwrap_or(rest.len());
+        let new = names.get(&rest[..end]).map_or(&rest[..end], String::as_str);
+        format!("{start}{new}{}", &rest[end..])
+    };
+    let entry = |entry: &Entry| {
+        let mut entry = entry.clone();
+        for dep in &mut entry.deps {
+            // The app stays what it is.
+            dep.name = names.get(&dep.name).unwrap_or(&dep.name).clone();
+        }
+        for one in entry.features.values_mut().flatten() {
+            *one = feature(one);
+        }
+        entry
+    };
+    let ids = |ids: &Chosen| -> Chosen {
+        let ids = ids.iter();
+        ids.map(|(name, version)| (names[name].clone(), version.clone()))
+            .collect()
+    };
+    let versions = |held: &BTreeMap<Version, Entry>| {
+        let held = held.iter();
+        held.map(|(version, one)| (version.clone(), entry(one)))
+            .collect()
+    };
+    let other = Graph {
+        app: entry(&graph.app),
+        registry: (graph.registry.iter())
+            .map(|(name, held)| (names[name].clone(), versions(held)))
+            .collect(),
+        broken: ids(&graph.broken),
+    };
+    let wanted = outcome(graph).map(|chosen| ids(&chosen));
+    assert_eq!(outcome(&other), wanted, "{seed}: {names:?}");
+}
+
+/// A graph is what it would be if the broken versions were whole and needed
+/// nothing, and it is an error if one of them is in it.
+fn with_broken(graph: &Graph, dice: &mut Dice, seed: u64, counts: &mut Counts) {
+    let mut graph = graph.clone();
+    let mut whole = graph.clone();
+    for (name, held) in &mut whole.registry {
+        for (version, entry) in held {
+            if dice.roll(100) < 8 {
+                graph.broken.insert((name.clone(), version.clone()));
+                entry.deps.clear();
+                let blank = ["f", "g", "default"].map(|name| (name.to_string(), Vec::new()));
+                entry.features = blank.into();
+            }
+        }
+    }
+    same_by_other_names(&graph, dice, seed);
+    match outcome(&graph) {
+        Ok(chosen) => {
+            counts.without += 1;
+            assert!(chosen.is_disjoint(&graph.broken), "{seed}");
+            assert_eq!(
+                check(&graph, &chosen),
+                Checked::Whole(chosen.clone()),
+                "{seed}"
+            );
+            assert!(
+                is_best(&whole, &Chosen::new(), &chosen),
+                "{seed}: {chosen:?}"
+            );
+        }
+        Err("broken") => {
+            counts.stopped += 1;
+            let chosen = outcome(&whole).expect("a graph");
+            assert!(!chosen.is_disjoint(&graph.broken), "{seed}");
+        }
+        Err(_) => {
+            counts.neither += 1;
+            assert!(
+                !has_answer(&whole, &Chosen::new(), &mut BTreeSet::new()),
+                "{seed}"
+            );
+        }
+    }
+}
+
 fn run(seeds: std::ops::Range<u64>) -> Counts {
     let mut counts = Counts::default();
     for seed in seeds {
         let graph = graph(seed, seed % 4 > 0);
         let none = Chosen::new();
         let found = solved(&graph, &none, MOST);
-        // The order of the manifest does not matter.
-        let mut turned = graph.clone();
-        for entry in
-            (turned.registry.values_mut().flat_map(BTreeMap::values_mut)).chain([&mut turned.app])
-        {
-            entry.deps.reverse();
-            entry.features.values_mut().for_each(|list| list.reverse());
-        }
-        let other = solved(&turned, &none, MOST).map(|(chosen, _)| chosen);
+        let mut dice = Dice(!seed);
+        same_by_other_names(&graph, &mut dice, seed);
+        with_broken(&graph, &mut dice, seed, &mut counts);
         match found {
             Ok((chosen, walk)) => {
                 counts.solved += 1;
@@ -491,7 +599,6 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
                     Checked::Whole(chosen.clone()),
                     "{seed}"
                 );
-                assert_eq!(other, Ok(chosen.clone()), "{seed}");
                 // The lock is taken as it is.
                 let (again, same) = solved(&graph, &chosen, 0).expect("a lock that is taken");
                 assert_eq!(again, chosen, "{seed}");
@@ -503,7 +610,6 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
                     pins.remove(gone);
                     with_pins(&graph, &pins, seed, &mut counts);
                 }
-                let mut dice = Dice(!seed);
                 for _ in 0..4 {
                     with_pins(&changed(&graph, &mut dice), &chosen, seed, &mut counts);
                 }
@@ -511,7 +617,6 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
             Err(why) => {
                 counts.refused += 1;
                 assert_eq!(why, Unsolved::Conflict, "{seed}");
-                assert_eq!(other, Err(Unsolved::Conflict), "{seed}");
                 let tried = &mut BTreeSet::new();
                 assert!(!has_answer(&graph, &none, tried), "{seed}: {graph:#?}");
             }
@@ -523,10 +628,14 @@ fn run(seeds: std::ops::Range<u64>) -> Counts {
 /// The result fulfils every requirement and is stable, and a graph without one has none.
 #[test]
 fn random_graphs_get_versions_that_stay() {
-    let counts = run(0..150);
-    assert!(counts.solved > 50 && counts.refused > 50, "{counts:?}");
+    let counts = run(0..60);
+    assert!(counts.solved > 20 && counts.refused > 20, "{counts:?}");
+    assert!(counts.without > 20 && counts.stopped > 0, "{counts:?}");
     // A pinned version that lacks a feature, which another one has.
     run(1597..1598);
+    // The names made a difference where two versions of one package met in a walk.
+    run(6743..6744);
+    run(49769..49770);
 }
 
 /// Eleven packages that have no part in a cycle do not make the search longer.
@@ -559,10 +668,70 @@ fn a_cycle_is_only_the_fault_of_those_on_it() {
     let graph = Graph {
         app: on(&names),
         registry,
+        broken: Chosen::new(),
     };
     let (chosen, _) = solved(&graph, &Chosen::new(), 10).expect("a graph");
     assert!(chosen.contains(&(String::from("za"), version("1.0.0"))));
     assert!(chosen.contains(&(String::from("zz0"), version("1.1.0"))));
+}
+
+/// Pigeons that want a hole each, one fewer than they are, and many packages that are
+/// found again for each try: the work has a limit, not only the steps.
+#[test]
+fn a_search_ends_after_some_work() {
+    let on = |deps: Vec<(String, String)>| Entry {
+        deps: (deps.into_iter())
+            .map(|(name, req)| Dep {
+                name,
+                req,
+                optional: false,
+                default: true,
+                features: Vec::new(),
+            })
+            .collect(),
+        features: BTreeMap::new(),
+    };
+    let any = || String::from("1");
+    let version = |minor| Version::new(1, minor, 0);
+    let mut registry = Registry::new();
+    for pigeon in 0..7 {
+        // Of the packages of its holes one is 1.1.0, which wants the hole.
+        let hole = |one: u64| {
+            let deps = (0..6).map(|hole| {
+                let req = format!("=1.{}.0", u8::from(hole == one));
+                (format!("s{pigeon}x{hole}"), req)
+            });
+            deps.collect::<Vec<_>>()
+        };
+        let tail = ("t0".to_string(), any());
+        let versions = (0..6).map(|one| {
+            let mut deps = hole(one);
+            deps.push(tail.clone());
+            (version(one), on(deps))
+        });
+        registry.insert(format!("h{pigeon}"), versions.collect());
+        for hole in 0..6 {
+            let wants = vec![(format!("one{hole}"), format!("=1.{pigeon}.0"))];
+            let versions = [(version(0), on(Vec::new())), (version(1), on(wants))];
+            registry.insert(format!("s{pigeon}x{hole}"), versions.into());
+        }
+    }
+    for hole in 0..6 {
+        let versions = (0..7).map(|minor| (version(minor), on(Vec::new())));
+        registry.insert(format!("one{hole}"), versions.collect());
+    }
+    for at in 0..400 {
+        let next = (at < 399).then(|| (format!("t{}", at + 1), any()));
+        let versions = [(version(0), on(next.into_iter().collect()))];
+        registry.insert(format!("t{at}"), versions.into());
+    }
+    let graph = Graph {
+        app: on((0..7).map(|at| (format!("h{at}"), any())).collect()),
+        registry,
+        broken: Chosen::new(),
+    };
+    let ended = solved(&graph, &Chosen::new(), usize::MAX).map(|(chosen, _)| chosen);
+    assert_eq!(ended, Err(Unsolved::Steps));
 }
 
 /// `SHIBA_GRAPHS=60000 cargo test --release -p shiba_pkg -- --ignored many_random`

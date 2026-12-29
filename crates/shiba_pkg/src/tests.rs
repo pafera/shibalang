@@ -3098,8 +3098,8 @@ fn an_older_version_that_is_broken_is_named() {
         std::fs::write(tar, "no tarball").expect("write");
     };
     let said = chosen_after(&versions, deps, 10_000, &broken).expect_err("no graph");
-    assert!(said.contains("`p1`: `p1 1.1.0` is sha256:"), "{said}");
-    assert!(said.contains("satisfies all of"), "{said}");
+    assert!(said.contains("`p1 1.1.0` is sha256:"), "{said}");
+    assert!(!said.contains("satisfies all of"), "{said}");
     // One that is never tried does not matter.
     let broken = |registry: &Path| {
         std::fs::write(registry.join("packages/p1/p1-1.0.0.tar"), old).expect("write");
@@ -3138,6 +3138,103 @@ fn the_newest_version_that_is_broken_is_named() {
     check(&corrupt);
 }
 
+/// A broken version counts as whole and in need of nothing: it is an error only
+/// in a graph that has it then, whatever the names are.
+#[test]
+fn a_broken_version_that_no_graph_can_have_does_not_matter() {
+    let gone = |name: &'static str| {
+        move |registry: &Path| {
+            let at = registry.join(format!("packages/{name}"));
+            let version = if name == "x" { "1.2.0" } else { "1.0.0" };
+            std::fs::remove_file(at.join(format!("{name}-{version}.tar"))).expect("remove");
+        }
+    };
+    for name in ["a", "d", "z"] {
+        let (needs, free) = (format!("[dependencies]\n{name} = \"1\"\n"), "");
+        let both = format!("{needs}m = \"=1.0.0\"\n");
+        let cycle = [
+            ("m", "1.0.0", free),
+            ("m", "1.1.0", "[dependencies]\nb = \"1\"\n"),
+            ("b", "1.0.0", free),
+            ("b", "1.1.0", both.as_str()),
+            (name, "1.0.0", free),
+        ];
+        let app = "[dependencies]\nm = \"1\"\n";
+        // With `b 1.1.0` it is a cycle, and `b 1.0.0` would do.
+        let found = chosen_after(&cycle, app, 10_000, &gone(name));
+        assert_eq!(found, chosen(&cycle, app), "{name}");
+        let only = [&cycle[..2], &cycle[3..]].concat();
+        let found = chosen_after(&only, app, 10_000, &gone(name));
+        assert_eq!(found.expect("a graph"), ["app 0.1.0", "m 1.0.0"], "{name}");
+        // Here nothing but the broken package is against `m 1.1.0`.
+        let moved = [("m", "1.0.0", free), ("m", "1.1.0", &needs), cycle[4]];
+        let said = chosen_after(&moved, app, 10_000, &gone(name)).expect_err("no graph");
+        assert!(said.contains(&format!("`{name} 1.0.0`: ")), "{said}");
+        let app = "[dependencies]\nm = \"<1.1\"\n";
+        let found = chosen_after(&moved, app, 10_000, &gone(name));
+        assert_eq!(found.expect("a graph"), ["app 0.1.0", "m 1.0.0"], "{name}");
+        // No graph at all: the error is the broken package, with no others.
+        let wrong = format!("{needs}k = \"=1.1.0\"\n");
+        let none = [
+            ("m", "1.1.0", wrong.as_str()),
+            cycle[4],
+            ("k", "1.0.0", free),
+            ("k", "1.1.0", free),
+        ];
+        let app = "[dependencies]\nk = \"=1.0.0\"\nm = \"1\"\n";
+        let said = chosen_after(&none, app, 10_000, &gone(name)).expect_err("no graph");
+        assert!(said.contains(&format!("`{name} 1.0.0`: ")), "{said}");
+        assert!(
+            !said.contains("satisfies all of") && !said.contains("; `"),
+            "{said}"
+        );
+    }
+    let versions = [
+        ("p", "1.0.0", ""),
+        ("p", "1.1.0", "[dependencies]\nq = \"=1.0.0\"\n"),
+        ("q", "1.0.0", ""),
+        ("q", "1.1.0", ""),
+        ("x", "1.1.0", ""),
+        ("x", "1.2.0", ""),
+        ("y", "1.0.0", "[dependencies]\nx = \"<1.2\"\n"),
+    ];
+    let app = "[dependencies]\np = \"1\"\nq = \"1.1\"\nx = \"1\"\ny = \"1\"\n";
+    let found = chosen_after(&versions, app, 10_000, &gone("x"));
+    let wanted = ["app 0.1.0", "p 1.0.0", "q 1.1.0", "x 1.1.0", "y 1.0.0"];
+    assert_eq!(found.expect("a graph"), wanted);
+}
+
+/// The error names the package and the version that has the `path` dependency.
+#[test]
+fn a_path_dependency_of_an_older_registry_package_is_named() {
+    // `publish` does not take a path, so it is written into the tarball.
+    let (before, after) = ("near = \"1\" # isn't a path", "near = { path = \"../ne\" }");
+    let needs = format!("[dependencies]\n{before}\n");
+    let versions = [
+        ("p", "1.1.0", needs.as_str()),
+        ("p", "1.2.0", "[dependencies]\nq = \"=1.0.0\"\n"),
+        ("q", "1.0.0", ""),
+        ("q", "1.1.0", ""),
+    ];
+    let change = |registry: &Path| {
+        let tar = registry.join("packages/p/p-1.1.0.tar");
+        let old = std::fs::read(&tar).expect("the tarball");
+        let at = (old.windows(before.len())).position(|part| part == before.as_bytes());
+        let mut new = old.clone();
+        new[at.expect("the entry")..][..after.len()].copy_from_slice(after.as_bytes());
+        std::fs::write(&tar, &new).expect("the tarball");
+        let index = registry.join("index/p.json");
+        let text = std::fs::read_to_string(&index).expect("the index");
+        let sum = crate::registry::checksum_of;
+        std::fs::write(index, text.replace(&sum(&old), &sum(&new))).expect("the index");
+    };
+    assert_eq!(before.len(), after.len());
+    let deps = "[dependencies]\np = \"1\"\nq = \"1.1\"\n";
+    let said = chosen_after(&versions, deps, 10_000, &change).expect_err("no graph");
+    let wanted = "`near` is a `path` dependency of `p 1.1.0`";
+    assert!(said.starts_with(wanted), "{said}");
+}
+
 /// A search that goes on and on ends with an error, not with a graph that is not finished.
 #[test]
 fn a_search_without_an_end_is_an_error() {
@@ -3150,10 +3247,10 @@ fn a_search_without_an_end_is_an_error() {
     ];
     let deps = "[dependencies]\np1 = \"1\"\np2 = \"1.1\"\n";
     let said = chosen_in(&versions, deps, 1).expect_err("no graph");
-    assert!(said.contains("in 1 steps"), "{said}");
+    assert!(said.contains("within the limits"), "{said}");
     let said = chosen(&versions, deps).expect_err("no graph");
     assert!(
-        said.contains("satisfies all of") && !said.contains("steps"),
+        said.contains("satisfies all of") && !said.contains("limits"),
         "{said}"
     );
 }
