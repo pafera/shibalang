@@ -1,0 +1,12 @@
+//! rust: E0309
+use std::fmt::Display;
+use std::marker::PhantomData;
+struct R;
+trait Tr<P> { type O<'x>; fn m<'x>(&self, u: &'x u8, o: Option<Self::O<'x>>, p: P) -> Box<dyn Display + 'x>; }
+impl<P: Display> Tr<P> for R {
+    type O<'x> = &'x P;
+    fn m<'x>(&self, u: &'x u8, o: Option<&'x P>, p: P) -> Box<dyn Display + 'x> { Box::new(p) }
+}
+fn go<P, X: Tr<P>>(x: &X, p: P) -> Box<dyn Display> { x.m(&1, None, p) }
+fn dies() -> Box<dyn Display> { let s = "owned text".to_string(); go(&R, s.as_str()) }
+fn main() { println!("{}", dies()); }

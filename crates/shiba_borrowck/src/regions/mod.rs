@@ -508,6 +508,15 @@ impl Build<'_, '_> {
         .unwrap_or_else(|| "'long".to_string())
     }
 
+    /// Whether `v` is a lifetime of a method that a trait declares: a bound on it is the trait's.
+    fn of_trait(&self, v: u32) -> bool {
+        let own = self.owner.and_then(|own| self.ctxt.pkg().def(own).parent);
+        let Some(id) = own.filter(|&id| self.ctxt.impl_trait_ref(id).is_some()) else {
+            return false;
+        };
+        v != STATIC && v > self.ctxt.lifetimes_above(Some(id))
+    }
+
     /// That `from` does not outlive `to`, as asked at `span`, and the bound that is missing.
     fn too_short(&self, from: u32, to: u32, span: Span) -> String {
         let long = match self.owed_name(from, span) {
@@ -521,7 +530,9 @@ impl Build<'_, '_> {
         };
         // A lifetime of a function is seldom meant to be longer.
         let advice = (self.bound(from, to, span))
-            .filter(|&(_, place)| place != "function" || self.param_names.contains_key(&from))
+            .filter(|&(_, place)| {
+                place != "function" || (self.param_names.contains_key(&from) && !self.of_trait(to))
+            })
             .map_or_else(String::new, |(bound, place)| {
                 format!("; add `where {bound}` to this {place}")
             });

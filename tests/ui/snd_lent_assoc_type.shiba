@@ -1,0 +1,84 @@
+// The body of an impl's method does not take `T: 'x` of its `&'x T` as given where the trait says
+// `Self::O<'x>`: a caller that knows only the trait does not show it. One that needs it has it
+// from `&'x self`, or an argument that holds a `T`.
+use std::borrow::Cow
+use std::fmt::Display
+use std::marker::PhantomData
+struct Z<T>(PhantomData<T>)
+struct Q<T> { t: T }
+struct Vw<'a, T> { t: &'a T }
+
+trait Tr {
+    type O<'x>
+    type A
+    fn m<'x>(&self, o: Option<Self::O<'x>>, t: Self::A) -> Box<dyn Display + 'x>
+}
+impl<T> Tr for Z<T> where T: Display {
+    type O<'x> = &'x T
+    type A = T
+    fn m<'x>(&self, o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> { Box::new(t) } //~ E0805 19:72
+}
+trait El {
+    type O<'x>
+    type A
+    fn m(&self, o: Option<Self::O<'_>>, t: Self::A) -> usize
+}
+impl<T> El for Z<T> {
+    type O<'x> = Vw<'x, T>
+    type A = T
+    fn m(&self, o: Option<Vw<'_, T>>, t: T) -> usize { 0 }
+}
+trait P1<P> {
+    type O<'x>
+    fn m<'x>(&self, o: Option<Self::O<'x>>, t: P) -> Box<dyn Display + 'x>
+    fn tied<'x>(&self, p: &'x P, o: Option<Self::O<'x>>, t: P) -> Box<dyn Display + 'x>
+    fn lone<'x>(&'x self, o: Option<Self::O<'x>>, t: P) -> Box<dyn Display + 'x>
+}
+impl<P> P1<P> for Z<u8> where P: Display {
+    type O<'x> = &'x P
+    fn m<'x>(&self, o: Option<&'x P>, t: P) -> Box<dyn Display + 'x> { Box::new(t) } //~ E0805 39:72
+    fn tied<'x>(&self, p: &'x P, o: Option<&'x P>, t: P) -> Box<dyn Display + 'x> { Box::new(t) }
+    fn lone<'x>(&'x self, o: Option<&'x P>, t: P) -> Box<dyn Display + 'x> { Box::new(t) } //~ E0805 41:78
+}
+trait Lend {
+    type Item<'x>
+    fn next<'x>(&'x mut self) -> Option<Self::Item<'x>>
+    fn peek(&self) -> Option<Self::Item<'_>>
+    fn eat<'x>(&self, i: Self::Item<'x>, s: &'x Self) -> usize
+}
+impl<T> Lend for Q<T> {
+    type Item<'x> = &'x T
+    fn next<'x>(&'x mut self) -> Option<&'x T> { Some(&self.t) }
+    fn peek(&self) -> Option<&T> { Some(&self.t) }
+    fn eat<'x>(&self, i: &'x T, s: &'x Q<T>) -> usize { 0 }
+}
+trait Use: Lend { type A
+    fn u<'x>(o: Option<Self::Item<'x>>, t: Self::A) -> Box<dyn Display + 'x> }
+impl<T> Use for Q<T> where T: Display { type A = T
+    fn u<'x>(o: Option<&'x T>, t: T) -> Box<dyn Display + 'x> { Box::new(t) } } //~ E0805 58:65
+trait Fam { type Of<'x>
+    fn dec<'x>(s: &'x str) -> Self::Of<'x>
+    fn enc<'x>(o: Self::Of<'x>) -> String }
+struct St
+impl Fam for St { type Of<'x> = &'x str
+    fn dec<'x>(s: &'x str) -> &'x str { s }
+    fn enc<'x>(o: &'x str) -> String { o.to_string() } }
+struct Wr<T>(PhantomData<T>)
+impl<T> Fam for Wr<T> where T: Fam { type Of<'x> = (T::Of<'x>, Cow<'x, str>)
+    fn dec<'x>(s: &'x str) -> (T::Of<'x>, Cow<'x, str>) { (T::dec(s), Cow::Borrowed(s)) }
+    fn enc<'x>(o: (T::Of<'x>, Cow<'x, str>)) -> String { T::enc(o.0) } }
+impl<T> Fam for Vec<T> where T: Default + 'static { type Of<'x> = &'x [T]
+    fn dec<'x>(s: &'x str) -> &'x [T] { &[] }
+    fn enc<'x>(o: &'x [T]) -> String { "".to_string() } }
+trait Key { type K<'x>
+    fn get<'x>(&'x self, k: Self::K<'x>) -> Option<Self::K<'x>>
+    fn put<'x, 'y>(&'x self, k: Self::K<'y>) }
+impl<T> Key for Q<T> where T: Clone { type K<'x> = Cow<'x, T>
+    fn get<'x>(&'x self, k: Cow<'x, T>) -> Option<Cow<'x, T>> { None }
+    fn put<'x, 'y>(&'x self, k: Cow<'y, T>) {} }
+struct Bo<'a, T> { t: &'a T }
+impl<'a, T> Lend for Bo<'a, T> { type Item<'x> = &'x T
+    fn next<'x>(&'x mut self) -> Option<&'x T> { Some(self.t) }
+    fn peek(&self) -> Option<&T> { Some(self.t) }
+    fn eat<'x>(&self, i: &'x T, s: &'x Bo<'a, T>) -> usize { 0 } }
+fn main() {}
