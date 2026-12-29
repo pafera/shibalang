@@ -654,9 +654,10 @@ def render(parts, name="main"):
 
 
 def spelled(source):
-    """The program as shiba writes it: no `for<'x>` (§4.3), and no bound on an associated
-    type's own lifetime."""
+    """The program as shiba writes it: no `for<'x>` (§4.3), no bound on an associated
+    type's own lifetime, and `T::Ref<'x>` where Rust may ask for `<T as Tr>::Ref<'x>`."""
     source = re.sub(r"for<'x> Fn\(&'x T\) -> &'x T", "Fn(&T) -> &T", source)
+    source = re.sub(r"<(\w+) as \w+>::(\w+)(?=<')", r"\1::\2", source)
     return source.replace(" where Self: 'x", "")
 
 
