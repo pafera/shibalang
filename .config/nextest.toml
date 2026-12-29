@@ -14,26 +14,26 @@ not (
 )
 '''
 
-# CI on a working branch: the Linux debug job runs everything, the others leave out what gives the same result
-# there. `main`, `mac/combined-*` and pull requests run everything on every system.
+# CI on a working branch: the Linux debug job runs everything, the others leave out what has given the same
+# result there. `main`, `mac/combined-*` and pull requests run everything on every system.
 [profile.working]
 
 [[profile.working.overrides]]
 platform = 'cfg(target_os = "macos")'
 default-filter = 'not test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain)::/)'
 
-# These packages, and all they depend on, use no files, processes, threads, network, clock or C.
+# These packages, and all they depend on, use no files, processes, threads, network, clock, random numbers or C.
 [[profile.working.overrides]]
 platform = 'cfg(windows)'
 default-filter = '''
 not (
     test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain)::/)
     | test(/^check_implies_build::/)
-    | test(/^packages::canonical_and_green::(csv|digest|natsort|rs_aho_corasick|rs_base64|rs_form_urlencoded|rs_getrandom|rs_hex|rs_http|rs_maud|rs_miniserde|rs_ndarray|rs_percent_encoding|rs_rand|rs_rust_decimal|rs_serde|rs_stripe_types|rs_toml|rs_zeroize|toml|url|uuid)$/)
+    | test(/^packages::canonical_and_green::(csv|digest|natsort|rs_aho_corasick|rs_base64|rs_form_urlencoded|rs_hex|rs_http|rs_maud|rs_miniserde|rs_ndarray|rs_percent_encoding|rs_rust_decimal|rs_serde|rs_stripe_types|rs_toml|rs_zeroize|toml|url)$/)
 )
 '''
 
-# An optimized compiler, or one with LLVM: without the tests that only read source.
+# An optimized compiler, or one with LLVM: without the import tests and the loops over fixtures, which the debug job runs.
 [profile.working-release]
 default-filter = 'not test(/^(fix_property|fe_fmt_roundtrip|dx_fixes|cli_explain|check_implies_build|import|import_[a-z]+)::/)'
 
