@@ -1,0 +1,11 @@
+//! An argument of an unknown type decides the type parameter it is given for: one error.
+struct A { x: Missing }
+//~ E0409 2:15
+
+fn one<T>(t: &T) {}
+
+fn g(a: &A) {
+    one(&a.x)
+}
+
+fn main() {}

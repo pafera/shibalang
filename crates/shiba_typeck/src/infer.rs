@@ -233,6 +233,12 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             return true;
         }
         match (self.tcx.kind(a), self.tcx.kind(b)) {
+            // The error was reported: a variable it decides is not one nothing constrains.
+            (TyKind::Infer(var), TyKind::Error) | (TyKind::Error, TyKind::Infer(var))
+                if self.var_kind(var) == Some(VarKind::General) =>
+            {
+                self.bind(var, self.tcx.error())
+            }
             (TyKind::Error, _) | (_, TyKind::Error) => true,
             // A literal's variable keeps its kind: the general one points at it.
             (TyKind::Infer(literal), TyKind::Infer(general))

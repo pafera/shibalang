@@ -1,0 +1,30 @@
+//! stdout:
+//! true
+//! {"r":{"m":3},"m":4}
+use std::borrow::Cow
+use std::collections::HashSet
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct A<'a> {
+    s: Cow<'a, str>
+    v: Cow<'a, [i32]>
+}
+
+#[derive(Serialize)]
+struct Inner { m: i64 }
+
+#[derive(Serialize)]
+struct B<'a> {
+    r: &'a mut Inner
+    #[json(flatten)]
+    f: &'a mut Inner
+}
+
+fn main() {
+    let mut set = HashSet::new()
+    set.insert(A { s: Cow::Borrowed("x"), v: Cow::Borrowed(&[1]) })
+    println("{}", set.contains(&A { s: Cow::Owned("x".to_string()), v: Cow::Owned(vec![1]) }))
+    let mut one = Inner { m: 3 }
+    let mut two = Inner { m: 4 }
+    println("{}", B { r: &mut one, f: &mut two }.to_json())
+}
