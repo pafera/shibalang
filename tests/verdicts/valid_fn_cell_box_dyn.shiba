@@ -1,0 +1,6 @@
+//! rust: ok
+//! known: refused: a box's callable may be used as one for a fixed lifetime, but not inside a `Cell`
+use std::cell::Cell;
+struct N;
+fn c<'a>(f: Cell<Box<dyn Fn(&N) -> usize>>) -> Cell<Box<dyn Fn(&'a N) -> usize>> { f }
+fn main() { let _ = c; }
