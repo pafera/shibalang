@@ -426,17 +426,15 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
     /// A variable whose span lies inside one of `quiet` is not reported.
     pub fn finalize(&self, sink: &mut ErrorSink, quiet: &[Span]) {
         let count = self.vars.borrow().len();
-        let erred: Vec<InferVar> = (self.erred.borrow().iter())
-            .filter_map(|&var| {
-                match self
-                    .tcx
-                    .kind(self.shallow(self.tcx.intern(TyKind::Infer(var))))
-                {
-                    TyKind::Infer(open) => Some(open),
-                    _ => None,
+        // What else could decide them has.
+        for var in self.erred.take() {
+            let open = self.shallow(self.tcx.intern(TyKind::Infer(var)));
+            if let TyKind::Infer(var) = *self.tcx.kind_ref(open) {
+                if self.var_kind(var) == Some(VarKind::General) {
+                    self.vars.borrow_mut()[var.0 as usize] = VarState::Value(self.tcx.error());
                 }
-            })
-            .collect();
+            }
+        }
         for index in 0..count {
             let state = self.vars.borrow()[index];
             let VarState::Unbound(kind) = state else {
@@ -453,7 +451,7 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             };
             if let Some(ty) = default {
                 self.vars.borrow_mut()[index] = VarState::Value(ty);
-            } else if !erred.contains(&InferVar(index as u32)) {
+            } else {
                 let span = self
                     .spans
                     .borrow()

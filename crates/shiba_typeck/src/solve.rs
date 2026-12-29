@@ -163,6 +163,8 @@ pub struct Solver<'a, 'pkg> {
     /// binding's arguments name the associated types before it again.
     replaced: RefCell<FxHashMap<Ty, Ty>>,
     replaced_with: Cell<Option<*const TraitRef>>,
+    /// As `memo_age`, for `replaced`.
+    replaced_age: Cell<u64>,
     /// How often one was left as it is because it needs itself.
     cycles: Cell<u32>,
     /// What a callable's signature is read through, for a caller whose types
@@ -218,6 +220,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             no_end: Cell::new(None),
             replaced: RefCell::default(),
             replaced_with: Cell::new(None),
+            replaced_age: Cell::new(0),
             cycles: Cell::new(0),
             reveal: None,
         }
@@ -1369,7 +1372,11 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.auto_held.borrow_mut().clear();
             self.auto_known.borrow_mut().clear();
         }
-        if self.auto_stack.borrow().contains(&pair) || self.auto_known.borrow().contains(&pair) {
+        if self.auto_stack.borrow().contains(&pair) {
+            return Some(true);
+        }
+        if self.auto_known.borrow().contains(&pair) {
+            self.ctxt.replay("an auto trait", pair);
             return Some(true);
         }
         let before = self.auto_held.borrow().len();
@@ -2298,6 +2305,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.endless.set(false);
             self.no_end.set(None);
             self.replaced_with.set(Some(param_env.as_ptr()));
+            self.replaced_age
+                .set(MEMO_AGE.fetch_add(1, Ordering::Relaxed));
             if self.depth.get() == 0 {
                 self.overflowed.set(false);
             }
@@ -2313,11 +2322,15 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
                 let solver = self.solver;
                 let same = solver.replaced_with.get() == Some(self.param_env.as_ptr());
+                let key = (solver.replaced_age.get(), ty);
                 if let Some(&known) = solver.replaced.borrow().get(&ty).filter(|_| same) {
+                    solver.ctxt.replay("a replaced type", key);
                     return known;
                 }
                 let before = solver.cycles.get();
+                let keeping = same.then(|| solver.ctxt.keep("a replaced type", key));
                 let found = self.replace(tcx, ty);
+                drop(keeping);
                 // One cut short in a cycle is only right inside of it.
                 if same && solver.cycles.get() == before {
                     solver.replaced.borrow_mut().insert(ty, found);
@@ -2883,7 +2896,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// probes of a call.
     fn impls_named(&self, name: Symbol) -> NamedMethods {
         if let Some((seen, found)) = &*self.named.borrow() {
-            if *seen == name {
+            // Asked again where what is read is recorded.
+            if *seen == name && self.ctxt.pkg().reads().is_none() {
                 return found.clone();
             }
         }
@@ -2901,7 +2915,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// it is, with that method.
     fn defaults_named(&self, name: Symbol) -> NamedMethods {
         if let Some((seen, found)) = &*self.defaults.borrow() {
-            if *seen == name {
+            // Asked again where what is read is recorded.
+            if *seen == name && self.ctxt.pkg().reads().is_none() {
                 return found.clone();
             }
         }
