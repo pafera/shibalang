@@ -1670,6 +1670,10 @@ impl Session {
     /// builds before it (docs/architecture.md, Resident compiler); [`Session::take_resident`] gives it back.
     #[must_use]
     pub fn with_resident(options: Options, resident: Option<Resident>) -> Session {
+        let verify = std::env::var_os("SHIBA_MONO_VERIFY").is_some();
+        if verify {
+            incremental::trace();
+        }
         if timing_on() {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| {
@@ -1736,7 +1740,7 @@ impl Session {
             skip_sizes: false,
             keep_bodies: false,
             wide: false,
-            verify_mono: std::env::var_os("SHIBA_MONO_VERIFY").is_some(),
+            verify_mono: verify,
             llvm_partial: std::env::var_os("SHIBA_LLVM_PARTIAL").map(|flag| flag != "0"),
             std_files: FxHashSet::default(),
             foreign_files: FxHashSet::default(),
@@ -2033,10 +2037,11 @@ impl Session {
         self.digests.take().unwrap_or_default()
     }
 
-    /// Check each partial mono against the whole one, as `SHIBA_MONO_VERIFY`
-    /// does.
+    /// Check each partial mono against the whole one, and that what each body reads is in its key,
+    /// as `SHIBA_MONO_VERIFY` does.
     pub fn verify_mono(&mut self) {
         self.verify_mono = true;
+        incremental::trace();
     }
 
     /// Plan and collect partially where no object is reused, or not, as
@@ -3055,6 +3060,9 @@ impl Session {
 
         let pointer =
             (self.options.target.pointer_width()).map_or(8, |width| u64::from(width.bytes()));
+        if incremental::tracing() {
+            package.record_reads();
+        }
         let (ctxt, sink, deps, kept_base) = {
             let _timing = Timing::start("global");
             // The dependency graph is built beside the global context;
@@ -3247,6 +3255,7 @@ impl Session {
                 eprintln!("  {label:<8} {millis:>9.1} ms cpu");
             }
         }
+        self.verify_body_reads(&ctxt, &package)?;
         // Memory by structure; `bodies` is complete here.
         memstats::print("bodies", ctxt.tcx().count(), &package, &self.sources);
         let mut bodies = Teardown::deferred(bodies, skip, graveyard);
@@ -5972,6 +5981,7 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
     };
     let clock = || timing_on().then(std::time::Instant::now);
     let start = clock();
+    let _reading = shiba_typeck::reading(shiba_typeck::Reader::Body(def));
     let (results, sink) = typeck_body(ctxt, def);
     body_time(0, start);
     if indexing {

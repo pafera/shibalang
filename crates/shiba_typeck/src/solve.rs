@@ -1,6 +1,7 @@
 //! Trait solving: candidate selection, projections and coherence.
 
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::{Mutability, Symbol};
@@ -145,6 +146,8 @@ pub struct Solver<'a, 'pkg> {
     /// variable meanwhile. A nested `Chain` asks for each level's impl twice.
     memo: RefCell<FxHashMap<TraitRef, Result<ImplSource, SelectionError>>>,
     memo_env: Cell<(*const TraitRef, usize)>,
+    /// Which filling of `memo` this is, for what its answers read.
+    memo_age: Cell<u64>,
     /// The last answers of [`Self::impls_named`] and [`Self::defaults_named`].
     named: RefCell<Option<(Symbol, NamedMethods)>>,
     defaults: RefCell<Option<(Symbol, NamedMethods)>>,
@@ -166,6 +169,8 @@ pub struct Solver<'a, 'pkg> {
     /// name what is behind each `-> impl Trait`.
     reveal: Option<&'a dyn Fn(Ty) -> Ty>,
 }
+
+static MEMO_AGE: AtomicU64 = AtomicU64::new(0);
 
 /// Impls, each with its method of one name and how that takes `self`.
 type NamedMethods = std::rc::Rc<[(DefId, DefId, Takes)]>;
@@ -204,6 +209,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             auto_known: RefCell::default(),
             memo: RefCell::default(),
             memo_env: Cell::new((std::ptr::null(), 0)),
+            memo_age: Cell::new(0),
             named: RefCell::default(),
             defaults: RefCell::default(),
             overflowed: Cell::new(false),
@@ -850,6 +856,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let env = (param_env.as_ptr(), param_env.len());
         if depth == 0 {
             self.memo.borrow_mut().clear();
+            self.memo_age.set(MEMO_AGE.fetch_add(1, Ordering::Relaxed));
             self.memo_env.set(env);
             self.overflowed.set(false);
         }
@@ -864,10 +871,17 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             .as_ref()
             .and_then(|key| self.memo.borrow().get(key).cloned())
         {
+            self.ctxt.replay("select", (self.memo_age.get(), &key));
             return found;
         }
         self.depth.set(depth + 1);
+        let keeping = self.ctxt.keep("select", (self.memo_age.get(), &key));
+        self.read_goal(obligation);
         let selected = self.select_inner(obligation, param_env);
+        if let Ok(ImplSource::Impl(id, _)) = &selected {
+            self.ctxt.pkg().read(shiba_hir::Read::Impl(*id));
+        }
+        drop(keeping);
         self.depth.set(depth);
         if self.overflowed.get() {
             return Err(SelectionError::Overflow);
@@ -876,6 +890,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.memo.borrow_mut().insert(key, selected.clone());
         }
         selected
+    }
+
+    /// The impls of a trait for a type are written at the one or the other.
+    fn read_goal(&self, goal: &TraitRef) {
+        let pkg = self.ctxt.pkg();
+        if pkg.reads().is_none() {
+            return;
+        }
+        pkg.read(shiba_hir::Read::Def(goal.trait_));
+        for ty in std::iter::once(goal.self_ty).chain(goal.substs.tys()) {
+            let mut ty = self.infcx.resolve(ty);
+            while let TyKind::Ref(_, _, inner) = *self.tcx().kind_ref(ty) {
+                ty = inner;
+            }
+            if let TyKind::Adt(id, _) = *self.tcx().kind_ref(ty) {
+                pkg.read(shiba_hir::Read::Def(id));
+            }
+        }
     }
 
     /// `reference` with every known variable replaced.
@@ -1342,7 +1374,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         let before = self.auto_held.borrow().len();
         self.auto_stack.borrow_mut().push(pair);
+        let keeping = self.ctxt.keep("an auto trait", pair);
         let holds = self.auto_structural(trait_, name, ty, param_env);
+        drop(keeping);
         self.auto_stack.borrow_mut().pop();
         // Below the top it may rest on a type that is not decided yet.
         if holds && shared && self.auto_stack.borrow().is_empty() {
@@ -2448,6 +2482,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let tcx = self.tcx();
         let mut steps = vec![self.infcx.resolve(ty)];
         while let Some(&step) = steps.last() {
+            self.ctxt.read_method(step, name);
             if self.is_open(step) {
                 let found = self.inherent_methods(step, name, None);
                 if !found.is_empty() {
@@ -2509,6 +2544,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         for (self_ty, _) in &mut selfs {
             *self_ty = self.infcx.resolve(*self_ty);
+            self.ctxt.read_method(*self_ty, name);
         }
         selfs.retain(|&(self_ty, _)| !self.is_open(self_ty));
         let mut out = Vec::new();
@@ -3250,7 +3286,18 @@ pub fn is_copy_cx(ctxt: &GlobalCtxt<'_>, ty: Ty, cx: &CopyCx<'_>) -> bool {
     // Only answers that hold without bounds are memoized.
     let memo = |compute: &dyn Fn() -> bool| {
         if copies.is_empty() && cx.env.is_empty() && cx.lit.is_none() {
-            tcx.memo(ty, Memo::IsCopy, compute)
+            let mut asked = false;
+            let is_copy = tcx.memo(ty, Memo::IsCopy, || {
+                asked = true;
+                let _keeping = ctxt.keep("Copy", ty);
+                compute()
+            });
+            // std's types may come with their answers, from before anything was recorded.
+            if !asked && (ctxt.pkg().reads()).is_some_and(|reads| !reads.replays("Copy", ty)) {
+                let _keeping = ctxt.keep("Copy", ty);
+                compute();
+            }
+            is_copy
         } else {
             compute()
         }

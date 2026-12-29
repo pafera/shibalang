@@ -3340,6 +3340,50 @@ fn an_edit_to_as_str_rechecks_the_derive_hint_of_its_caller() {
     assert_ne!(first, hint(&edited));
 }
 
+/// The clause also names what the parse function beside `as_str` reads any other text as, which
+/// the caller does not name; and `try_from_impl` how an error is made, by the error type's `new`
+/// and the one `&str` const beside it.
+#[test]
+fn an_edit_to_what_only_a_hint_reads_rechecks_its_body() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let kind = "pub enum Kind {\n    Old\n    New\n}\n\nimpl Kind {\n    \
+                pub fn as_str(&self) -> &'static str {\n        match self {\n            \
+                Kind::Old => \"old\"\n            Kind::New => \"new\"\n        }\n    }\n    \
+                pub fn parse(text: &str) -> Kind {\n        match text {\n            \
+                \"new\" => Kind::New\n            _ => Kind::Old\n        }\n    }\n}\n";
+    let record = "use std::json\n\nstruct Record {\n    name: String\n    size: i64\n    kind: a::Kind\n}\n\n\
+                  pub fn run() {\n    let record = Record { name: \"n\".to_string(), size: 1, kind: a::Kind::Old }\n    \
+                  println(\"{}\", json::to_string(&full(&record)))\n}\n\n\
+                  fn full(record: &Record) -> json::Value {\n    \
+                  json!({\"name\": record.name, \"size\": record.size, \"kind\": record.kind.as_str()})\n}\n";
+    let error = "pub const OTHER: &str = \"other\"\n\npub struct E {\n    pub code: &'static str\n    \
+                 pub why: String\n}\n\nimpl E {\n    pub fn new(code: &'static str, why: String) -> E {\n        \
+                 E { code: code, why: why }\n    }\n}\n";
+    let narrow = "pub fn run() {\n    println(\"{}\", narrow(3).is_ok())\n}\n\n\
+                  fn narrow(x: i64) -> Result<i32, a::E> {\n    Ok(x as i32)\n}\n";
+    let swapped = kind
+        .replace("\"new\" => Kind::New", "\"old\" => Kind::Old")
+        .replace("_ => Kind::Old", "_ => Kind::New");
+    for (a, edited, b) in [
+        (kind, swapped, record),
+        (error, error.replace("OTHER", "UNKNOWN"), narrow),
+        (error, error.replace("fn new", "fn make"), narrow),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hint = |a: &str| {
+            let files = [("a", a), ("b", b), ("c", UNRELATED), ("main", MAIN)];
+            let (outcome, _) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true));
+            outcome.diagnostics
+        };
+        let first = hint(a);
+        assert!(first.contains("warning[W0008]"), "{first}");
+        assert_ne!(first, hint(&edited));
+    }
+}
+
 /// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
 /// the error type) and a `mutex_atomic` static are stored with the key: a
 /// rebuild after an edit elsewhere checks none of them, a one-fn edit one.

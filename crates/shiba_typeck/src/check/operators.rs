@@ -219,10 +219,6 @@ impl Checker<'_, '_> {
             if comparison {
                 return self.bool_ty();
             }
-            // The other side may have made it an error, which was reported.
-            if self.infcx.resolve(left).has_error(self.tcx()) {
-                return self.error_ty();
-            }
             if !self.is_numeric(resolved) {
                 let message = format!(
                     "`{}` is not defined for `{}`",

@@ -27,7 +27,7 @@ use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::DefId;
 use shiba_mono::{layout_of, vtable_methods, Instance, Reloc, VTABLE_FIRST_METHOD};
 use shiba_span::{SourceMap, Span};
-use shiba_typeck::GlobalCtxt;
+use shiba_typeck::{GlobalCtxt, Reader};
 use shiba_types::{Substs, TraitRef, Ty};
 use std::sync::Arc;
 use target_lexicon::Triple;
@@ -1460,6 +1460,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
                 return;
             }
             let symbol = instance.symbol(self.ctxt, &self.package);
+            let _reading = shiba_typeck::reading(Reader::Code(symbol.as_str().into()));
             match instance {
                 Instance::Fn { def, body, .. } => {
                     let track = shiba_mono::has_attr(self.ctxt, *def, "track_caller");

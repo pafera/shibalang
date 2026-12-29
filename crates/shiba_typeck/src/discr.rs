@@ -104,9 +104,12 @@ impl GlobalCtxt<'_> {
         let kept = &self.consts.tags;
         let found = (kept.lock().ok()).and_then(|tags| tags.get(&key?).cloned());
         if let Some(found) = found {
+            self.replay("tags", key);
             return found;
         }
+        let keeping = self.keep("tags", key);
         let tags = Arc::new(self.find_tags(adt));
+        drop(keeping);
         // Inside a constant a cycle may have hidden a value.
         if let (Some(key), false, Ok(mut kept)) = (key, crate::consts::evaluating(), kept.lock()) {
             kept.insert(key, Arc::clone(&tags));

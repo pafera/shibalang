@@ -1269,7 +1269,7 @@ impl<'a> Len<'a, '_> {
                 (name, _) => self.intrinsic(name, args),
             };
         }
-        let body = pkg.bodies.get(&def).ok_or(Stop::Fail)?;
+        let body = self.ctxt.foreign_body(def).ok_or(Stop::Fail)?;
         if !sig.is_const
             || sig.is_unsafe
             || sig.abi.is_some()

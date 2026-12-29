@@ -224,7 +224,7 @@ daemon starts.
 | `SHIBA_INVALIDATED` | on when set: lists the function bodies a rebuild checks again |
 | `SHIBA_CHECK_STD` | on when set: checks all of `std`, not only what the program reaches |
 | `SHIBA_MONO_FULL` | on when set: a rebuild collects the whole program's functions again |
-| `SHIBA_MONO_VERIFY` | on when set: compares each partial rebuild with a full one |
+| `SHIBA_MONO_VERIFY` | on when set: compares each partial rebuild with a full one, and checks that what each function reads is in its key |
 | `SHIBA_LLVM_TIME` | on when set: prints the LLVM backend's steps |
 
 SPEC §11.7 lists more of these for work on the compiler.

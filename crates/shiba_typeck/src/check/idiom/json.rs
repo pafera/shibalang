@@ -932,8 +932,7 @@ impl Checker<'_, '_> {
     /// A local enum's `as_str`-shaped fn `id`, `match self` of every unit
     /// variant to a distinct literal: the enum and each variant's text.
     pub(super) fn idiom_enum_text(&self, id: DefId) -> Option<(DefId, Texts)> {
-        let pkg = self.ctxt.pkg();
-        let body = pkg.bodies.get(&id).filter(|_| !self.idiom_std_def(id))?;
+        let body = (self.ctxt.foreign_body(id)).filter(|_| !self.idiom_std_def(id))?;
         let ExprKind::Match(scrutinee, arms) = &tail_of(&body.value).kind else {
             return None;
         };
@@ -965,7 +964,7 @@ impl Checker<'_, '_> {
         id: DefId,
     ) -> Option<(DefId, Texts, Option<shiba_ast::Symbol>)> {
         let pkg = self.ctxt.pkg();
-        let body = pkg.bodies.get(&id).filter(|_| !self.idiom_std_def(id))?;
+        let body = (self.ctxt.foreign_body(id)).filter(|_| !self.idiom_std_def(id))?;
         let [(
             _,
             HirPat {

@@ -8,6 +8,7 @@ use shiba_ast::{Mutability, Symbol, Vis};
 use shiba_borrowck::{drop_method, needs_drop};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, ItemKind, VariantKind};
+use shiba_hir::{Reader, Reading};
 use shiba_sir::{
     lower_body, AggKind, BasicBlock, BinOp, BlockId, Body, CastKind, Const, ConstKind, DropGuard,
     Local, LocalDecl, Operand, Place, Proj, Rvalue, Stmt, Terminator, UnwindDrop,
@@ -681,6 +682,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 continue;
             }
             if let Some(held) = self.unrun.held.remove(&key) {
+                let _reading = self.reading(|| Reader::Instance(key.0, key.1.as_str().into()));
                 let chain = Chain::push(&self.chain, key.0);
                 self.unrun.chains.insert(key.clone(), chain);
                 stack.extend(held.calls);
@@ -799,6 +801,11 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         self.known.is_some_and(|known| known(item))
     }
 
+    /// Until the result is dropped, what is asked is asked for `reader`, if that is recorded.
+    fn reading(&self, reader: impl FnOnce() -> Reader) -> Option<Reading> {
+        (self.ctxt.pkg().reads()).map(|_| shiba_hir::reading(reader()))
+    }
+
     /// The uses recorded since the last call, sorted, each once.
     fn take_uses(&mut self) -> Vec<Use> {
         let mut uses = std::mem::take(&mut self.current);
@@ -907,6 +914,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 if let Some(body) = constructor_body(self.ctxt, def) {
                     vec![(def, body)]
                 } else {
+                    let _reading = self.reading(|| Reader::Body(def));
                     let (results, mut errors) = typeck_body(self.ctxt, def);
                     self.sink.extend(errors.take());
                     let Some(lowered) = lower_body(self.ctxt, def, &results) else {
@@ -923,6 +931,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 continue;
             }
             self.current.clear();
+            let _reading = self.reading(|| Reader::Instance(owner, hash.as_str().into()));
             let mut body = subst_body_owned(self.ctxt, def, body, substs);
             fold_is_copy(self.ctxt, &mut body);
             let key = (owner, hash.clone());
@@ -2188,6 +2197,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     /// The `drop` method of `ty` and the glue of its fields.
     fn glue_parts(&mut self, ty: Ty) {
+        let _reading = self.reading(|| Reader::Glue(mangle::type_key(self.ctxt, ty).into()));
         if let TyKind::Adt(def, substs) = self.tcx().kind(ty) {
             if let Some(method) = drop_method(self.ctxt, def) {
                 self.enqueue(method, substs.clone());

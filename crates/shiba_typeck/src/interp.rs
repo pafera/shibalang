@@ -218,6 +218,7 @@ pub(crate) fn eval_initializer(
     substs: Substs,
 ) -> Result<ConstValue, ConstError> {
     let span = ctxt.pkg().def(def).span;
+    ctxt.read_text(def);
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
         return Err(error(codes::E0729, span, "this constant has no value"));
     };
@@ -258,6 +259,8 @@ pub(crate) fn results_of(
         .lock()
         .ok()
         .and_then(|map| map.get(&def).cloned());
+    ctxt.read(def);
+    let _reading = shiba_hir::reading(shiba_hir::Reader::Body(def));
     let results = if let Some(results) = cached {
         results
     } else {
@@ -1454,6 +1457,7 @@ impl<'pkg> Interp<'_, 'pkg> {
                 format!("this constant nests `const fn` calls deeper than {DEPTH_LIMIT}"),
             );
         }
+        ctxt.read_text(def);
         let Some(body) = ctxt.pkg().bodies.get(&def) else {
             return Err(Stop::Err(unsupported(span)));
         };
@@ -2266,6 +2270,7 @@ pub(crate) fn check_const_fn(
     results: &TypeckResults,
     sink: &mut shiba_diag::ErrorSink,
 ) {
+    ctxt.read_text(def);
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
         return;
     };

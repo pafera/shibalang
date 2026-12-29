@@ -9,6 +9,7 @@ mod def_path;
 mod extend;
 mod item;
 mod node;
+mod reads;
 mod rehome;
 pub mod visit;
 
@@ -17,6 +18,7 @@ pub use def_path::{def_path_hashes, DefPathHash};
 pub use extend::{extending, let_else_operand, parts};
 pub use item::*;
 pub use node::*;
+pub use reads::{reading, Keeping, Read, Reader, Reading, Reads};
 
 use std::ops::Range;
 
@@ -406,6 +408,8 @@ pub struct Package {
     overflowed: bool,
     /// The top module of each dependency.
     pub deps: Vec<DefId>,
+    /// What each body asks for, when the build checks its keys.
+    reads: std::sync::OnceLock<std::sync::Arc<Reads>>,
 }
 
 impl Package {
@@ -421,6 +425,7 @@ impl Package {
             seek: None,
             overflowed: false,
             deps: Vec::new(),
+            reads: std::sync::OnceLock::new(),
         }
     }
 
@@ -547,7 +552,26 @@ impl Package {
 
     #[must_use]
     pub fn item(&self, id: DefId) -> Option<&ItemKind> {
+        self.read(Read::Def(id));
         self.items.get(&id)
+    }
+
+    /// Record from now on what each body asks for.
+    pub fn record_reads(&self) {
+        self.reads.get_or_init(Default::default);
+    }
+
+    /// What each body asks for, if it is recorded.
+    #[inline]
+    pub fn reads(&self) -> Option<&Reads> {
+        self.reads.get().map(|reads| &**reads)
+    }
+
+    #[inline]
+    pub fn read(&self, read: Read) {
+        if let Some(reads) = self.reads() {
+            reads.note(read);
+        }
     }
 
     pub fn set_item(&mut self, id: DefId, kind: ItemKind) {

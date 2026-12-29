@@ -7,6 +7,12 @@ use super::{
     LINES_UNIT,
 };
 
+use rustc_hash::FxHashSet;
+use shiba_typeck::{Read, Reader};
+
+use incremental::Held;
+use partial::Src;
+
 impl Session {
     /// Each instance's key (its symbol and the body and item keys it
     /// is built from) and what every instance depends on besides (the
@@ -506,9 +512,123 @@ impl Session {
             )
         });
         let paths = self.emit_units(package, &split, &table, cache)?;
+        self.verify_code_reads(ctxt, package, &options.package, &descs, graph.as_ref())?;
         self.next_graph = graph;
         self.note_reach(package);
         Ok(paths)
+    }
+
+    /// `SHIBA_MONO_VERIFY`: what the check of each body, and each constant's value, read must be
+    /// in its key. What others take from the text of a constant, a `const fn` or a fn that returns
+    /// `impl Trait` is held by its item's key alone.
+    pub(super) fn verify_body_reads(
+        &self,
+        ctxt: &GlobalCtxt<'_>,
+        package: &Package,
+    ) -> Result<(), Aborted> {
+        let Some(keys) = self.keys.as_ref().filter(|_| incremental::tracing()) else {
+            return Ok(());
+        };
+        let mut by: FxHashMap<DefId, FxHashSet<Read>> = FxHashMap::default();
+        for (reader, read) in taken(package) {
+            if let Reader::Body(def) = reader {
+                by.entry(incremental::owner(package, def))
+                    .or_default()
+                    .insert(read);
+            }
+        }
+        let mut readers = Vec::new();
+        for (def, reads) in by {
+            let data = package.def(def);
+            if !keys.deps.user(data.span.file) {
+                continue;
+            }
+            let read_by_text = incremental::text_in_item(package, def) || ctxt.returns_opaque(def);
+            let held = if read_by_text {
+                Held::Item(def)
+            } else {
+                Held::Body(def)
+            };
+            let name = format!("the body of `{}`", incremental::site_path(package, def));
+            readers.push((name, vec![held], reads));
+        }
+        self.unkeyed(package, keys, &readers)
+    }
+
+    /// The same for what the code of each instance read, and for the instances it uses.
+    fn verify_code_reads(
+        &self,
+        ctxt: &GlobalCtxt<'_>,
+        package: &Package,
+        name: &str,
+        descs: &[partial::Desc],
+        graph: Option<&graph::Graph>,
+    ) -> Result<(), Aborted> {
+        let Some(keys) = self.keys.as_ref().filter(|_| incremental::tracing()) else {
+            return Ok(());
+        };
+        let mut by: FxHashMap<String, FxHashSet<Read>> = FxHashMap::default();
+        for (reader, read) in taken(package) {
+            use shiba_mono::Use;
+            let symbol = match reader {
+                Reader::Body(_) => continue,
+                Reader::Code(symbol) => symbol.to_string(),
+                Reader::Instance(def, hash) => Use::Fn(def, hash.to_string()).symbol(ctxt, name),
+                Reader::Glue(key) => Use::Glue(key.to_string()).symbol(ctxt, name),
+            };
+            by.entry(symbol).or_default().insert(read);
+        }
+        for node in graph.iter().flat_map(|graph| &graph.nodes) {
+            let graph = graph.expect("its node");
+            for used in node
+                .uses
+                .iter()
+                .filter_map(|&at| graph.nodes[at as usize].def)
+            {
+                let (pkg, index, _) = &graph.defs[used as usize];
+                let read = Read::Def(DefId::new(shiba_hir::PkgId(*pkg), *index));
+                by.entry(node.symbol.clone()).or_default().insert(read);
+            }
+        }
+        let mut readers = Vec::new();
+        for desc in descs {
+            let Some(reads) = by.remove(&desc.symbol) else {
+                continue;
+            };
+            let owner = |def| incremental::owner(package, def);
+            let mut held = Vec::new();
+            for source in &desc.sources {
+                match *source {
+                    Src::Body(def) => held.push(Held::Body(def)),
+                    Src::Closure(def, _) | Src::ClosureBody(def, _) => {
+                        held.push(Held::Body(owner(def)));
+                    }
+                    Src::Opaque(def) => held.extend([Held::Body(def), Held::Item(def)]),
+                    Src::Item(def) if owner(def) != def => held.push(Held::Body(owner(def))),
+                    Src::Item(def) => held.push(Held::Item(def)),
+                    Src::Types(_) => {}
+                }
+            }
+            readers.push((format!("the code of `{}`", desc.symbol), held, reads));
+        }
+        self.unkeyed(package, keys, &readers)
+    }
+
+    fn unkeyed(
+        &self,
+        package: &Package,
+        keys: &incremental::Keys,
+        readers: &[(String, Vec<Held>, FxHashSet<Read>)],
+    ) -> Result<(), Aborted> {
+        let missing = incremental::unkeyed_reads(package, &self.sources, &keys.deps, readers);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(Aborted::Internal(format!(
+            "{} reads that no key holds:\n  {}",
+            missing.len(),
+            missing[..missing.len().min(40)].join("\n  ")
+        )))
     }
 
     /// Every instance's unit item and the units they make.
@@ -795,4 +915,12 @@ impl Session {
             renamed.is_some(),
         ))
     }
+}
+
+/// What was recorded since the last call.
+fn taken(package: &Package) -> FxHashSet<(Reader, Read)> {
+    package
+        .reads()
+        .map(shiba_hir::Reads::take)
+        .unwrap_or_default()
 }

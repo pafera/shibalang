@@ -381,7 +381,11 @@ pub(crate) fn waits(span: Span) -> ConstError {
 }
 
 fn eval(ctxt: &GlobalCtxt<'_>, def: DefId, substs: Substs) -> Result<ConstValue, ConstError> {
+    ctxt.read(def);
     let key = (def, substs);
+    // At arguments, what it reads depends on them: whoever asks reads that.
+    let given = !key.1 .0.is_empty();
+    let _reading = (!given).then(|| shiba_hir::reading(shiba_hir::Reader::Body(def)));
     let cached = ctxt
         .consts
         .values
@@ -389,8 +393,12 @@ fn eval(ctxt: &GlobalCtxt<'_>, def: DefId, substs: Substs) -> Result<ConstValue,
         .ok()
         .and_then(|values| values.get(&key).cloned());
     if let Some(found) = cached {
+        if given {
+            ctxt.replay("a constant", &key);
+        }
         return found;
     }
+    let keeping = given.then(|| ctxt.keep("a constant", &key)).flatten();
     let span = ctxt.pkg().def(def).span;
     let mut deep = false;
     let cycle = EVALUATING.with(|stack| {
@@ -425,6 +433,7 @@ fn eval(ctxt: &GlobalCtxt<'_>, def: DefId, substs: Substs) -> Result<ConstValue,
         other => other,
     };
     EVALUATING.with(|stack| stack.borrow_mut().pop());
+    drop(keeping);
     if let Ok(mut values) = ctxt.consts.values.lock() {
         values.insert(key, result.clone());
     }
@@ -504,7 +513,7 @@ pub(crate) fn check_arith(
     ) {
         return;
     }
-    let Some(body) = ctxt.pkg().bodies.get(&def) else {
+    let Some(body) = ctxt.foreign_body(def) else {
         return;
     };
     let mut walker = Arith {
