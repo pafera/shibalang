@@ -438,9 +438,7 @@ impl Session {
         // files it reads and each of them is there now; a script naming
         // nothing, or naming a file that is absent, could read anything (a
         // later-created file would otherwise leave the record standing).
-        let unnamed = self.scripts_run.iter().any(|script| {
-            script.named.is_empty() || script.named.iter().any(|path| !path.is_file())
-        });
+        let unnamed = self.unnamed_script();
         let unlisted = self.foreign_import
             || self.python
             || !options.go_deps.is_empty()

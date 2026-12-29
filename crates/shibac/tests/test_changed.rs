@@ -285,3 +285,71 @@ fn a_test_under_cfg_panic_is_found_as_it_is_built() {
         assert!(ran.len() == 1 && ran[0].ends_with("unwinds"), "{ran:?}");
     }
 }
+
+/// `package` with a dependency that has the build script `script`.
+fn package_with_script(script: &str) -> tempfile::TempDir {
+    let dir = package();
+    let dep = dir.path().join("dep");
+    fs::create_dir_all(dep.join("src")).expect("dep");
+    fs::write(
+        dep.join("shiba.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("dep manifest");
+    fs::write(
+        dep.join("src/lib.shiba"),
+        "pub fn one() -> i32 {\n    1\n}\n",
+    )
+    .expect("dep");
+    fs::write(dep.join("build.shiba"), script).expect("script");
+    fs::write(dep.join("named.txt"), "one\n").expect("named");
+    let manifest = dir.path().join("shiba.toml");
+    let text = fs::read_to_string(&manifest).expect("manifest");
+    fs::write(
+        &manifest,
+        text + "\n[dependencies]\ndep = { path = \"dep\" }\n",
+    )
+    .expect("manifest");
+    let (code, ran, _) = test(dir.path(), crate::build_script_flag());
+    assert_eq!((code, ran.len()), (0, 4));
+    dir
+}
+
+fn changed_with_script(dir: &Path) -> (i32, Vec<String>, u64) {
+    let flags = [&["--changed"], crate::build_script_flag()].concat();
+    test(dir, &flags)
+}
+
+/// A build script of a dependency is an input of every test, as are the files
+/// it names; an edit elsewhere still selects only the tests that reach it.
+#[test]
+fn a_build_script_that_names_its_files_leaves_the_selection() {
+    let script = "fn main() {\n    println(\"shiba:rerun-if-changed=build.shiba\")\n    println(\"shiba:rerun-if-changed=named.txt\")\n}\n";
+    let dir = package_with_script(script);
+    assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    edit(dir.path(), "return 7", "return 3 + 4");
+    let (code, ran, skipped) = changed_with_script(dir.path());
+    assert_eq!((code, ran, skipped), (0, vec!["app::c".to_string()], 3));
+    fs::write(dir.path().join("dep/named.txt"), "two\n").expect("named");
+    let (code, ran, skipped) = changed_with_script(dir.path());
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+    assert_eq!(changed_with_script(dir.path()), (0, vec![], 4));
+    let edited = script.replace("fn main() {\n", "fn main() {\n    // An edit.\n");
+    fs::write(dir.path().join("dep/build.shiba"), edited).expect("script");
+    let (code, ran, skipped) = changed_with_script(dir.path());
+    assert_eq!((code, ran.len(), skipped), (0, 4, 0));
+}
+
+/// A script that names nothing, or a file that is not there, may have read
+/// anything, so every test runs.
+#[test]
+fn a_build_script_that_names_no_file_selects_everything() {
+    for script in [
+        "fn main() {}\n",
+        "fn main() {\n    println(\"shiba:rerun-if-changed=gone.txt\")\n}\n",
+    ] {
+        let dir = package_with_script(script);
+        let (code, ran, skipped) = changed_with_script(dir.path());
+        assert_eq!((code, ran.len(), skipped), (0, 4, 0), "{script}");
+    }
+}
