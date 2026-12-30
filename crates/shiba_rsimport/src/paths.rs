@@ -2,6 +2,7 @@
 //! (`../lib/src/a.rs`) into a directory that `--with` names.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::shown;
@@ -21,6 +22,8 @@ pub struct Outside {
 pub struct Roots {
     source: PathBuf,
     outside: Vec<Outside>,
+    /// The shiba package to use for a crate, by the crate's name.
+    stand_ins: BTreeMap<String, PathBuf>,
 }
 
 thread_local! {
@@ -31,9 +34,13 @@ thread_local! {
 pub struct Open(());
 
 impl Open {
-    pub fn new(source: &Path, outside: Vec<Outside>) -> Open {
-        let source = source.to_path_buf();
-        ROOTS.with(|roots| *roots.borrow_mut() = Roots { source, outside });
+    pub fn new(source: &Path, outside: Vec<Outside>, stand_ins: BTreeMap<String, PathBuf>) -> Open {
+        let roots = Roots {
+            source: source.to_path_buf(),
+            outside,
+            stand_ins,
+        };
+        ROOTS.with(|own| *own.borrow_mut() = roots);
         Open(())
     }
 }
@@ -52,6 +59,11 @@ impl Drop for Open {
     fn drop(&mut self) {
         ROOTS.with(|roots| *roots.borrow_mut() = Roots::default());
     }
+}
+
+/// The physical directory of the shiba package to use for the crate `name`.
+pub fn stand_in(name: &str) -> Option<PathBuf> {
+    ROOTS.with(|roots| roots.borrow().stand_ins.get(name).cloned())
 }
 
 /// The outside directory that `path` is in.

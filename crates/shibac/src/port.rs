@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Instant;
 
 use shiba_diag::{codes, progress, Severity};
 use shiba_driver::Emit;
@@ -22,6 +23,7 @@ use crate::import_tests::Results;
 use crate::integers;
 use crate::report::Report;
 use crate::settle::{self, Calls};
+use crate::waits;
 use crate::{commands, tools};
 
 /// `PORT.md` is read whole by a model before it starts.
@@ -102,6 +104,9 @@ pub struct Checked {
     pub defaulted: BTreeSet<(PathBuf, usize)>,
     /// Where `into_inner` is called, and whether that is of a lock.
     pub inner: settle::Inner,
+    /// Calls of shiba packages that were there before.
+    pub waits: waits::Waits,
+    pub left: waits::Left,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
     /// Whether the errors are those of all its code.
@@ -167,6 +172,7 @@ pub fn fix(
     if imported.hangs {
         return BTreeMap::new();
     }
+    let started = Instant::now();
     step(imported, only, FIXING, again);
     let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
     let mut order = order(&imported.packages);
@@ -184,10 +190,19 @@ pub fn fix(
             .unwrap_or_else(PoisonError::into_inner)
             .insert(at, checked);
     });
+    timing("fix", only, started);
     done.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Check the packages `only` where they now are. Works in a new folder in `private`, but for what
+/// Print how long a round took, if `SHIBA_TIMINGS` is set.
+fn timing(what: &str, only: &BTreeSet<usize>, started: Instant) {
+    if std::env::var_os("SHIBA_TIMINGS").is_some() {
+        let (secs, count) = (started.elapsed().as_secs_f64(), only.len());
+        eprintln!("import: {what}, {count} packages, {secs:.1} s");
+    }
+}
+
+/// Check the packages `only` where they now are, with `tests` their test code too. Works in a new folder in `private`, but for what
 /// [`fix`] left: a check that finds its like's results there says less of the code.
 pub fn check(
     dest: &Path,
@@ -196,7 +211,9 @@ pub fn check(
     globals: &Globals,
     only: &BTreeSet<usize>,
     again: bool,
+    tests: bool,
 ) -> BTreeMap<usize, Checked> {
+    let started = Instant::now();
     if imported.hangs {
         let why = "`shibac check` would not end";
         return only.iter().map(|at| (*at, failed(why))).collect();
@@ -214,7 +231,9 @@ pub fn check(
                 let package = &imported.packages[at];
                 let _item = progress::item(format_args!("`{}`", package.name), package.lines);
                 let own = settings_of(globals, private, at);
-                let checked = guarded(imported, || check_one(dest, imported, package, &own, false));
+                let checked = guarded(imported, || {
+                    check_one(dest, imported, package, &own, tests, false)
+                });
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(at, checked);
@@ -232,6 +251,7 @@ pub fn check(
         done.entry(*at)
             .or_insert_with(|| failed("no thread to check it"));
     }
+    timing(if tests { "all" } else { "without tests" }, only, started);
     done
 }
 
@@ -337,16 +357,18 @@ fn learn(dest: &Path, imported: &Imported, ctx: &Context, report: &Report, out: 
     let std = ctx.std_path.as_deref();
     settle::calls(dest, std, imported, report, &mut out.calls);
     settle::values(dest, std, report, out);
+    waits::read(dest, std, imported, &ctx.packages, report, out);
     follow::read(dest, report, &mut out.read);
 }
 
-/// `sizes`: look for types that are too big in the check without the tests too, which else
-/// leaves that to the one with them.
+/// `tests`: check the test code too. `sizes`: look for types that are too big in the check without
+/// the tests too, which else leaves that to the one with them.
 fn check_one(
     dest: &Path,
     imported: &Imported,
     package: &Package,
     globals: &Globals,
+    tests: bool,
     sizes: bool,
 ) -> Checked {
     let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
@@ -365,12 +387,13 @@ fn check_one(
     };
     let mut all = BTreeSet::new();
     let several = programs.len() > 1;
-    let (mut has_tests, mut lacks) = (false, false);
+    let (mut has_tests, mut lacks, mut differs) = (false, false, false);
     for source in &package.sources {
         let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
         // A file of benches is test code by its name.
         has_tests |= shiba_driver::holds_test_code(&text) || text.contains("#[bench]");
         lacks |= tools::lacks_code(&text);
+        differs |= !tests && waits::differs(&text);
     }
     *ctx.parses.borrow_mut() = has_tests.then(shiba_driver::ParseCache::new);
     let later = has_tests && !lacks && !sizes;
@@ -417,7 +440,8 @@ fn check_one(
     }
     ctx.unsized_.set(false);
     let mut big = false;
-    if clean && has_tests {
+    // A wait goes only if the tests let it, too, and each that is lost is told of.
+    if has_tests && (tests || differs) && (clean || !imported.there.is_empty()) {
         out.calls.clear();
         let mut known = true;
         for program in programs {
@@ -431,11 +455,11 @@ fn check_one(
                 .any(|diag| diag.code == codes::E1021 || diag.code == codes::E0729);
             all.extend(found);
         }
-        if later && big {
+        if clean && later && big {
             // They may be of more than the tests.
-            return check_one(dest, imported, package, globals, true);
+            return check_one(dest, imported, package, globals, tests, true);
         }
-        out.in_tests = known.then_some(all.len());
+        out.in_tests = (clean && known).then_some(all.len());
     } else if clean {
         out.in_tests = Some(0);
     }

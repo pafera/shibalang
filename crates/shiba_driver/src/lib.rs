@@ -32,7 +32,7 @@ mod store;
 mod tests;
 
 pub use incremental::{content_key, know_compiler, Key};
-pub use index::{IndexEntry, Shape};
+pub use index::{IndexEntry, Made, Shape};
 pub use parses::ParseCache;
 pub use resident::{Held, Resident, ResidentStats};
 pub use shared::{StdCache, StdCacheStats};
@@ -1105,6 +1105,7 @@ pub struct Session {
     index: Option<Vec<IndexEntry>>,
     /// With `index`: the integer literals that are `i64` for want of a type.
     defaulted: Vec<Span>,
+    made: Vec<Made>,
     /// Whether the package imports a Python module, which decides the link.
     python: bool,
     /// The C++ shims compiled for an `import cpp`, and the libraries it names.
@@ -1740,6 +1741,7 @@ impl Session {
             threads: thread_count(),
             index: None,
             defaulted: Vec::new(),
+            made: Vec::new(),
             python: false,
             cpp_objects: Vec::new(),
             cpp_libs: Vec::new(),
@@ -2549,6 +2551,12 @@ impl Session {
     #[must_use]
     pub fn defaulted(&self) -> &[Span] {
         &self.defaulted
+    }
+
+    /// The calls in the bodies checked, and the functions named there, with the index on.
+    #[must_use]
+    pub fn made(&self) -> &[Made] {
+        &self.made
     }
 
     /// How many errors the limit suppressed.
@@ -5283,6 +5291,7 @@ impl Session {
             elaborated.extend(checked.bodies);
             raw.extend(checked.index);
             self.defaulted.extend(checked.defaulted);
+            self.made.extend(checked.made);
         }
         replay(self, None);
         facts.sort_unstable_by_key(|(def, _)| def.index);
@@ -5811,12 +5820,36 @@ impl Session {
         }
     }
 
+    /// The `,` after the only argument goes with it: `load(,)` is no call.
+    fn take_comma(&self, diag: &mut Diagnostic) {
+        for fix in &mut diag.fixes {
+            let Some(file) = self.sources.files().get(fix.span.file.0 as usize) else {
+                continue;
+            };
+            let before = file.text.get(..fix.span.lo as usize).unwrap_or("");
+            let rest = file.text.get(fix.span.hi as usize..).unwrap_or("");
+            if let (true, Some(after)) = (
+                before.trim_end().ends_with('('),
+                rest.trim_start().strip_prefix(','),
+            ) {
+                fix.span.hi += (rest.len() - after.len()) as u32;
+            }
+        }
+    }
+
     /// Lay out the text of an `E0330` or `E0720` fix the way the formatter would,
     /// for the line the insertion point sits on.
     fn indent_arms(&self, diag: &mut Diagnostic) {
         let arms = diag.code == codes::E0330;
         if diag.code == codes::E0704 || diag.code == codes::E0706 {
             self.tighten_generics(diag);
+        }
+        if diag
+            .extra
+            .get("spelling")
+            .is_some_and(|it| it == "atomic_ordering")
+        {
+            self.take_comma(diag);
         }
         if !arms && diag.code != codes::E0720 {
             return;
@@ -6029,6 +6062,7 @@ struct Checked {
     kept: Vec<DefId>,
     index: Vec<index::Raw>,
     defaulted: Vec<Span>,
+    made: Vec<Made>,
     digest: Option<Vec<String>>,
     /// How far its generic calls grow a type ([`shiba_mono::growth`]).
     growth: u32,
@@ -6106,6 +6140,7 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
         kept: Vec::new(),
         index: Vec::new(),
         defaulted: Vec::new(),
+        made: Vec::new(),
         digest: None,
         growth: 0,
     };
@@ -6117,6 +6152,7 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
     if indexing {
         checked.index = index::index_body(ctxt, def, &results);
         checked.defaulted.clone_from(&results.defaulted);
+        checked.made = index::made(ctxt, def, &results);
     }
     // An unresolved name can leave a type unconstrained: not its own error.
     let sink = if poisoned {

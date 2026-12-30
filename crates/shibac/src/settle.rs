@@ -42,7 +42,7 @@ fn last(path: &str) -> &str {
 }
 
 /// Whether `names` has `name`.
-fn has(names: &BTreeSet<String>, name: &str) -> bool {
+pub fn has(names: &BTreeSet<String>, name: &str) -> bool {
     names.contains(name) || names.iter().any(|one| plain(one) == plain(name))
 }
 

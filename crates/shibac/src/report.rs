@@ -73,6 +73,8 @@ pub struct Report {
     pub types: Vec<(Span, shiba_driver::Shape)>,
     /// With them, the integer literals that are `i64` for want of a type.
     pub defaulted: Vec<Span>,
+    /// With them too, the calls and the functions named as values.
+    pub made: Vec<shiba_driver::Made>,
     /// The diagnostics dropped as accepted spellings and idioms.
     pub accepted: usize,
     /// How many of those are `W0008` idioms, and how many of those
@@ -110,6 +112,7 @@ impl Report {
             names: Vec::new(),
             types: Vec::new(),
             defaulted: Vec::new(),
+            made: Vec::new(),
             accepted: 0,
             accepted_idioms: 0,
             accepted_fixable: 0,

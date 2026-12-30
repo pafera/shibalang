@@ -14,7 +14,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 use crate::edits::Edits;
 use crate::locks::{self, Locals, Scope, Sort};
 use crate::names::Crate;
-use crate::scopes::Here;
+use crate::scopes::{Called, Here, Ty};
 use crate::{
     absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, deps, elses, errors,
     foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects,
@@ -366,6 +366,7 @@ fn names(
                 .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
         of: None,
         crates,
+        here,
         holders: comments::holders(file),
         bare: comments::bare(file),
         edits,
@@ -396,6 +397,7 @@ struct Names<'a> {
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
+    here: &'a Here<'a>,
     holders: Vec<Range<usize>>,
     /// Where the attributes start that cannot be a doc comment.
     bare: Vec<usize>,
@@ -982,6 +984,18 @@ impl<'ast> Visit<'ast> for Names<'_> {
         visit::visit_expr_await(self, wait);
         let base = range(&*wait.base).end;
         let gap = base..range(&wait.await_token).end;
+        if !self.stands("tokio") && !self.crates.there.is_empty() {
+            let base = crate::behaviour::bare(&wait.base);
+            let local = |name: &str| self.sorts.has(name).then_some(Ty::Unknown);
+            let is_done = matches!(base, Expr::Async(_))
+                || matches!(self.here.call(base, &local), Called::Own(function)
+                    if function.waits == Some(true));
+            // Not known here to be done: the check decides.
+            if !is_done {
+                self.edits.replace(range(&wait.await_token), "wait_task()");
+                return self.count("R13 async");
+            }
+        }
         comments::erase(self.text, gap, &self.holders, self.edits);
         self.count("R13 async");
     }

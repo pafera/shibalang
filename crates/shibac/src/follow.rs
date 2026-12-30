@@ -14,7 +14,8 @@ use shiba_rsimport::{copied, visible, Finding, Imported, Kind, Package, Source};
 use crate::cli::Globals;
 use crate::port::{self, Checked, Needs, Problem};
 use crate::report::Report;
-use crate::{integers, settle};
+use crate::waits::Gone;
+use crate::{integers, settle, waits};
 
 /// Bytes of a new file to write anew.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,6 +64,7 @@ fn forget_moved(dest: &Path, state: &mut [Checked]) {
         checked.calls.retain(|file, _| same(file));
         checked.integers.retain(|file, _| same(file));
         checked.inner.retain(|(file, _), _| same(file));
+        checked.waits.retain(|(file, _), _| same(file));
     }
 }
 
@@ -122,15 +124,52 @@ fn is_worse(old: &Checked, new: &Checked) -> bool {
         || errors.any(|error| !sizes.contains(&error.code) && !is_known(error))
 }
 
+/// Drop the waits after calls of shiba packages that were there before: code with an error for one
+/// is not rewritten by `shibac fix`. These rounds leave the tests out.
+fn settle_waits(
+    dest: &Path,
+    private: &Path,
+    imported: &Imported,
+    globals: &Globals,
+    needs: &Needs,
+    gone: &mut Gone,
+) -> io::Result<()> {
+    let mut state = vec![Checked::default(); imported.packages.len()];
+    let mut only: BTreeSet<usize> = (0..state.len()).collect();
+    // A third layer of waits is rare: the rounds with `shibac fix` find it.
+    for again in [false, true] {
+        for (at, new) in port::check(dest, private, imported, globals, &only, again, false) {
+            state[at] = new;
+        }
+        let edits = waits::edits(dest, &state, imported.made, gone);
+        let files: BTreeSet<PathBuf> = make(dest, edits)?.into_keys().collect();
+        if files.is_empty() {
+            break;
+        }
+        // Those that only use such a package have to be seen again if their errors may be of it.
+        let own = needs.owners(&files);
+        only = needs.reached(&files);
+        only.retain(|at| {
+            let one = &state[*at];
+            own.contains(at)
+                || !one.errors.is_empty()
+                || one.failed.is_some()
+                || one.programs.iter().any(|(_, count)| count.is_err())
+                || one.waits.keys().any(|(file, _)| files.contains(file))
+        });
+    }
+    Ok(())
+}
+
 /// `shibac fix` the packages, if asked for, check them, and make what follows from that.
-/// What the last check of each says.
+/// What the last check of each says, and what is told of waits that are gone.
 pub fn check(
     dest: &Path,
     private: &Path,
     imported: &mut Imported,
     globals: &Globals,
     fix: bool,
-) -> io::Result<Vec<Checked>> {
+) -> io::Result<(Vec<Checked>, Gone)> {
     /// Without one edit the type for the next is known.
     const ROUNDS: usize = 6;
     let every: BTreeSet<usize> = (0..imported.packages.len()).collect();
@@ -141,7 +180,11 @@ pub fn check(
     let mut open = every;
     // Files with types already.
     let mut typed: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut again = false;
+    let mut gone = Gone::new();
+    let mut again = !imported.there.is_empty();
+    if again {
+        settle_waits(dest, private, imported, globals, &needs, &mut gone)?;
+    }
     for round in 0..=ROUNDS {
         if !refix.is_empty() {
             for (at, new) in port::fix(dest, private, imported, globals, &refix, &needs, again) {
@@ -154,6 +197,7 @@ pub fn check(
         if round < ROUNDS {
             forget_moved(dest, &mut state);
             let mut edits = settle::unlock(dest, imported, &state);
+            edits.extend(waits::edits(dest, &state, imported.made, &mut gone));
             if fix && !edits.is_empty() {
                 // Code that had an error for it was not rewritten.
                 let files = make(dest, edits)?.into_keys().collect();
@@ -178,7 +222,7 @@ pub fn check(
         if open.is_empty() {
             break;
         }
-        let new = port::check(dest, private, imported, globals, &open, again);
+        let new = port::check(dest, private, imported, globals, &open, again, true);
         again = true;
         let worse: BTreeSet<usize> = (new.iter())
             .filter(|(at, new)| is_worse(&state[**at], new))
@@ -203,16 +247,16 @@ pub fn check(
             }
         }
         if open.is_empty() {
-            let gone = leave_benches(dest, imported, &mut state)?;
-            if !gone.is_empty() {
-                open = needs.owners(&gone);
+            let left = leave_benches(dest, imported, &mut state)?;
+            if !left.is_empty() {
+                open = needs.owners(&left);
             }
         }
     }
     for (checked, fixes) in state.iter_mut().zip(fixes) {
         checked.fixes = fixes;
     }
-    Ok(state)
+    Ok((state, gone))
 }
 
 /// By the file of each bench of `package` that is there, its shiba files that only benches have as

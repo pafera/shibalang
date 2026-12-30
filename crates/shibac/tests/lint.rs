@@ -344,6 +344,26 @@ fn fix_takes_out_an_annotation_with_an_elided_lifetime() {
     assert!(fixed.contains("many(\"a\", fn(s) { s })"), "{fixed}");
 }
 
+/// The `,` after the only argument goes with it.
+#[test]
+fn fix_takes_out_an_ordering_on_a_line_of_its_own() {
+    let dir = package(
+        "use std::sync::atomic::{AtomicI64, Ordering}\n\nfn main() {\n    \
+         let n = AtomicI64::new(3)\n    println(\"{}\", n.load(\n        Ordering::Relaxed,\n    ))\n    \
+         let _ = (n.load(Ordering::Relaxed)) as f64\n    \
+         let _ = ((n.load(Ordering::Relaxed))).max(1)\n    \
+         let _ = -(n.load(Ordering::Relaxed))\n    \
+         println(\"{}\", (n.load(Ordering::Relaxed,)))\n}\n",
+    );
+    let (code, _, err) = shibac(dir.path(), &["fix", "--no-daemon"]);
+    assert_eq!(code, 0, "{err}");
+    let fixed = fs::read_to_string(dir.path().join("src/main.shiba")).expect("main");
+    assert_eq!(fixed.matches("n.load()").count(), 5, "{fixed}");
+    assert!(!fixed.contains("Ordering::"), "{fixed}");
+    let (code, _, err) = shibac(dir.path(), &["check", "--no-daemon"]);
+    assert_eq!(code, 0, "{fixed} {err}");
+}
+
 const IDIOMS: &str = "fn main() {\n    let s = \"a\".to_string()\n    let t = String::from(s.as_str())\n    println(\"{} {}\", s, t)\n}\n";
 
 /// Hidden idioms are counted in one line, `[lints]` turns them on, and

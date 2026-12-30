@@ -1019,7 +1019,41 @@ impl Reader<'_> {
         }
         let package = of("package").and_then(Value::as_str);
         let (mut path, mut left, mut ready) = (None, None, None);
-        if let Some(text) = of("path").and_then(Value::as_str) {
+        let stand_in = paths::stand_in(package.unwrap_or(key));
+        // What the crate it stands for calls itself.
+        let library = (stand_in.as_ref().and(of("path")).and_then(Value::as_str))
+            .and_then(|text| reach(self.source, base, text))
+            .and_then(|dir| std::fs::read_to_string(self.source.join(dir).join(CARGO)).ok())
+            .and_then(|text| text.parse::<Table>().ok())
+            .and_then(|table| Some(table.get("lib")?.get("name")?.as_str()?.to_string()));
+        let mut given = None;
+        if let Some(real) = &stand_in {
+            // The caller chose it, so one that cannot be used is no detail.
+            let text = real.to_string_lossy();
+            let mut found = shiba(self.source, Path::new(""), &text, key)
+                .unwrap_or_else(|| Err(format!("it holds no `{MANIFEST}` that may be read")))
+                .map_err(|why| format!("`--use {}={text}`: {why}", package.unwrap_or(key)))?;
+            let known = crate::deps::table().get(key);
+            if package.is_some() {
+                found.library = key.replace('-', "_");
+            } else if let Some(own) = known.and_then(|entry| entry.library.clone()) {
+                found.library = own;
+            } else if let Some(own) = library {
+                found.library = own.replace('-', "_");
+                given = Some(found.library.clone());
+            }
+            let version = (of("version").and_then(Value::as_str))
+                .or(value.as_str())
+                .map_or_else(String::new, |version| format!(" {version}"));
+            let text = format!(
+                "`{key}`{version} is the shiba package `{}`, as `--use` says",
+                found.name
+            );
+            findings.push(note(dir, text));
+            ready = Some(found);
+        }
+        let named = of("path").and_then(Value::as_str);
+        if let Some(text) = named.filter(|_| stand_in.is_none()) {
             match shiba(self.source, base, text, key) {
                 Some(Ok(mut found)) => {
                     if package.is_some() {
@@ -1051,7 +1085,7 @@ impl Reader<'_> {
         let library = (crate::deps::table().get(key).filter(|_| package.is_none()))
             .and_then(|entry| entry.library.clone());
         Ok(Dep {
-            key: library.unwrap_or(key.to_string()),
+            key: library.or(given).unwrap_or(key.to_string()),
             package: package.unwrap_or(key).to_string(),
             renamed: package.is_some(),
             version: (of("version").and_then(Value::as_str))

@@ -18,6 +18,16 @@ use crate::{comments, scopes, selects};
 
 const RULE: &str = "R26 futures as closures";
 
+/// Whether a call of `name`, of `std` or a bundled package, is what Rust waits for, not one that
+/// only gives back what it was given.
+#[must_use]
+pub fn is_wait(name: &str, of_std: bool) -> bool {
+    if of_std {
+        return name == "ready" || name != "scope" && WAITS.contains(&name);
+    }
+    ["insert", "remove"].contains(&name) || !TAKES.contains(&name)
+}
+
 /// Whether the rule is on.
 pub fn stands(crates: &Crate) -> bool {
     crates.standing.contains("tokio")
@@ -1008,6 +1018,47 @@ fn starts_early(call: &Expr) -> bool {
     })
 }
 
+/// What the body of a closure may give.
+#[derive(Default)]
+struct Ends<'a>(Vec<&'a Expr>);
+
+impl<'a> Ends<'a> {
+    fn block(&mut self, block: &'a syn::Block) {
+        if let Some(Stmt::Expr(last, None)) = block.stmts.last() {
+            self.add(last);
+        }
+    }
+
+    fn add(&mut self, body: &'a Expr) {
+        match bare(body) {
+            Expr::Block(body) => self.block(&body.block),
+            Expr::Unsafe(body) => self.block(&body.block),
+            Expr::If(body) => {
+                self.block(&body.then_branch);
+                if let Some((_, other)) = &body.else_branch {
+                    self.add(other);
+                }
+            }
+            Expr::Match(body) => body.arms.iter().for_each(|arm| self.add(&arm.body)),
+            // A visit finds these.
+            Expr::Return(_) => {}
+            other => self.0.push(other),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Ends<'a> {
+    fn visit_expr_return(&mut self, given: &'a syn::ExprReturn) {
+        if let Some(value) = &given.expr {
+            self.add(value);
+        }
+        visit::visit_expr_return(self, given);
+    }
+    fn visit_expr_closure(&mut self, _: &'a syn::ExprClosure) {}
+    fn visit_expr_async(&mut self, _: &'a syn::ExprAsync) {}
+    fn visit_item(&mut self, _: &'a syn::Item) {}
+}
+
 /// Whether `call`, of `called`, calls what it is given and waits for its future at once.
 pub fn is_flat(called: &Called, call: &Expr, crates: &Crate) -> bool {
     let standing = |name: &str| crates.standing.contains(name);
@@ -1274,6 +1325,7 @@ impl Futures<'_> {
             let indent = if before.trim().is_empty() { before } else { "" };
             self.edits
                 .before(start, format!("use tokio::WaitTask;\n{indent}"));
+            self.out.needs.insert(("tokio", "WaitTask"));
         }
     }
 
@@ -1433,6 +1485,24 @@ impl Futures<'_> {
         self.here.type_of(expr, &locals)
     }
 
+    fn is_there(&self, path: &[String]) -> bool {
+        (path.first()).is_some_and(|head| self.crates.there.contains(head))
+    }
+
+    /// Whether only its name tells that `call`, which runs, is done when it returns, where it may
+    /// be of a shiba package that was there before: it gets a wait, which the check decides on.
+    fn is_unsure(&self, call: &Expr) -> bool {
+        let is_open = match self.called(call) {
+            Called::Unknown => true,
+            // A guard or an extractor has the methods of its value too.
+            Called::Outside(path) => {
+                matches!(call, Expr::MethodCall(_)) && !self.is_there(&path) && !is_inherent(&path)
+            }
+            Called::Own(_) => false,
+        };
+        !self.crates.there.is_empty() && is_open && !self.is_work(call) && !self.asks_stream(call)
+    }
+
     /// What to do with an `.await` after `call`.
     fn way(&self, call: &Expr) -> Way {
         if self.gives(call) {
@@ -1444,6 +1514,8 @@ impl Futures<'_> {
         let own = &self.crates.asyncs;
         let runs = match (self.called(call), call) {
             (Called::Own(_), _) => false,
+            // The check knows what such a function gives.
+            (Called::Outside(path), _) if self.is_there(&path) => false,
             (Called::Outside(path), _) => {
                 let name = path.last().map_or("", String::as_str);
                 let from = path.first().and_then(|head| self.crates.package(head));
@@ -1590,9 +1662,61 @@ impl Futures<'_> {
             _ => None,
         }
         .is_some_and(|name| KEEPS.iter().any(|keeps| name == keeps));
+        let is_method = |names: &[&str]| matches!(call, Expr::MethodCall(call) if names.iter().any(|name| call.method == name));
+        // Those of an iterator have the names too.
+        let is_flat = match call {
+            Expr::MethodCall(made) if !self.is_stream(&made.receiver) => {
+                // Nor is the cell of `std` waited for.
+                let of_async = is_method(&["fold", "for_each", "try_for_each"]);
+                (of_async || is_method(&FLAT_CELLS)) && self.settled.contains(&key(call))
+                    || is_method(&["then"])
+            }
+            _ => true,
+        };
+        let there = is_flat && !self.crates.there.is_empty();
         for given in args {
+            // `s.then(far::go)`
+            if let (true, Expr::Path(path), Expr::MethodCall(made)) = (there, bare(given), call) {
+                let of = match path.path.get_ident() {
+                    Some(name) if self.find(&name.to_string()).is_some() => Called::Unknown,
+                    _ => self.here.called(path.qself.as_ref(), &path.path),
+                };
+                let is_far = matches!(of, Called::Outside(path) if self.is_there(&path));
+                let names = match made.method.to_string().as_str() {
+                    "fold" => "all, one",
+                    "get_or_init" | "get_or_try_init" => "",
+                    _ => "one",
+                };
+                if is_far && (made.method != "then" || self.is_stream(&made.receiver)) {
+                    self.boxed = true;
+                    self.edits.before(range(given).start, format!("|{names}| "));
+                    let end = range(given).end;
+                    self.edits.after(end, format!("({names}).wait_task()"));
+                }
+            }
             if let Expr::Closure(closure) = bare(given) {
                 let body = tail(&closure.body);
+                // `is_paid.then(|| ..)` is of `std`.
+                if there && !(closure.inputs.is_empty() && is_method(&["then"])) {
+                    let mut ends = Ends::default();
+                    ends.add(&closure.body);
+                    ends.visit_expr(&closure.body);
+                    for end in ends.0 {
+                        let waits = match end {
+                            Expr::Call(_) | Expr::MethodCall(_) => match self.way(end) {
+                                Way::Runs => self.is_unsure(end),
+                                Way::Gives => false,
+                                Way::Task => true,
+                            },
+                            Expr::Path(_) | Expr::Field(_) => self.kind(end) == Kind::Other,
+                            _ => false,
+                        };
+                        if waits {
+                            self.boxed = true;
+                            self.edits.after(range(end).end, ".wait_task()");
+                        }
+                    }
+                }
                 if keeps && self.awaits(body) {
                     let line = body.span().start().line;
                     self.out.differ.push((line, LOST.to_string()));
@@ -2067,6 +2191,8 @@ impl Futures<'_> {
                 .iter()
                 .all(|given| is_plain(given) && !self.lends(given)),
         };
+        let unsure = self.is_unsure(call);
+        self.boxed |= unsure;
         let joined = std::mem::take(&mut self.joined);
         let mapped = std::mem::take(&mut self.mapped);
         let clock = (place == Place::Away || joined)
@@ -2124,7 +2250,11 @@ impl Futures<'_> {
                 Place::Away => "move || ",
             };
             self.edits.before(whole.start, start);
-            return self.visit_expr(call);
+            self.visit_expr(call);
+            if unsure {
+                self.edits.after(whole.end, ".wait_task()");
+            }
+            return;
         }
         // What is called, without its arguments.
         let callee = match call {
@@ -2141,6 +2271,7 @@ impl Futures<'_> {
             _ => return,
         };
         let names: Vec<String> = (0..all.len()).map(|at| format!("a{at}")).collect();
+        let wait = if unsure { ".wait_task()" } else { "" };
         let borrowed = receiver.map(bare).is_some_and(|value| {
             // It is moved or copied when the call is made.
             if takes {
@@ -2213,9 +2344,9 @@ impl Futures<'_> {
         self.edits.replace(
             last.end..whole.end,
             if on {
-                format!("{close}, move |{bound}| {callee}({passed}))")
+                format!("{close}, move |{bound}| {callee}({passed}){wait})")
             } else {
-                format!("{close}; move || {callee}({passed}) }}")
+                format!("{close}; move || {callee}({passed}){wait} }}")
             },
         );
         for (at, given) in all.into_iter().enumerate() {
@@ -3135,12 +3266,12 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 self.settled.insert(key(base));
                 match self.way(base) {
                     // A call that waits by itself: R13 drops the `.await`.
-                    Way::Runs => {
+                    Way::Runs if !self.is_unsure(base) => {
                         return self
                             .awaiting(true, |futures| visit::visit_expr_await(futures, wait))
                     }
                     Way::Gives => true,
-                    Way::Task => {
+                    Way::Runs | Way::Task => {
                         self.twice(base, false);
                         self.boxed = true;
                         false

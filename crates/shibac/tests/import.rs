@@ -940,6 +940,648 @@ fn import_depends_on_a_shiba_package_that_is_there() {
     assert!(all.starts_with("1 3\n"), "{all}");
 }
 
+/// `--use` names the shiba package that stands for a crate, wherever the crate is from.
+#[test]
+fn import_uses_a_named_shiba_package_for_a_crate() {
+    let shiba = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
+    let tokio = format!("[dependencies]\nrs_tokio = {{ path = {tokio:?} }}\n");
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             far-off = { path = \"../gone/far\" }\nshort = { package = \"long-name\", version = \"1\" }\n\
+             left = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "use far_off::deep;\n\n#[tokio::main]\nasync fn main() {\n    \
+             println!(\"{} {}\", deep::name().await, short::name());\n    \
+             println!(\"{}\", far_off::deep::later().await.unwrap());\n}\n",
+        ),
+        ("x/far/shiba.toml", &(shiba("faraway") + &tokio)),
+        ("x/far/src/lib.shiba", "pub mod deep {\n    pub fn name() -> i64 {\n        3\n    }\n    \
+             pub fn later() -> rs_tokio::task::JoinHandle<i64> {\n        \
+             rs_tokio::spawn(move || 5)\n    }\n}\n"),
+        ("y/shiba.toml", &shiba("long")),
+        ("y/src/lib.shiba", "pub fn name() -> i64 {\n    4\n}\n"),
+        ("empty/a.txt", "a\n"),
+    ]);
+    let run = |uses: &[&str]| {
+        let mut args = vec!["import", "rs", "new", "--json"];
+        args.extend(uses.iter().flat_map(|one| match one.strip_prefix("done:") {
+            Some(name) => ["--done", name],
+            None => ["--use", *one],
+        }));
+        shibac(dir.path(), &args)
+    };
+    for (uses, why) in [
+        (&["far-off"][..], "write it as `--use CRATE=DIR`"),
+        (&["far-off=nowhere"], "`--use nowhere`: "),
+        (&["far-off=empty"], "the directory has no `shiba.toml`"),
+        (&["far-off=x/far", "far-off=y"], "names `far-off` twice"),
+        (&["far_off=x/far"], "depends on a crate `far_off`"),
+        (&["short=y"], "depends on a crate `short`"),
+    ] {
+        let (code, _, all) = run(uses);
+        assert_eq!(code, 2, "{uses:?}: {all}");
+        assert!(all.contains(why), "{uses:?}: {all}");
+        assert!(!dir.path().join("new").exists());
+    }
+    let (code, json, all) = run(&["far-off=x/far", "long-name=y", "done:far-off"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let new = dir.path().join("new");
+    let text = fs::read_to_string(new.join("shiba.toml")).expect("read");
+    for line in [
+        "far_off = { path = \"../x/far\", package = \"faraway\" }",
+        "short = { path = \"../y\", package = \"long\" }",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    let (code, _, all) = shibac(&new, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What gives a task is still waited for, and what is done is not.
+    let main = fs::read_to_string(new.join("src/main.shiba")).expect("read");
+    assert_eq!(main.matches("wait_task").count(), 1, "{main}");
+    assert!(all.starts_with("3 4\n5\n"), "{all}");
+    let found = findings(&json["data"]);
+    has(
+        &found,
+        "`deep::name` gives `i64`; the `.await` after it was dropped, as `--done` says",
+    );
+    has(
+        &found,
+        "`far-off` is the shiba package `faraway`, as `--use` says",
+    );
+}
+
+/// The wait after a call that gives work, or a handle of it, is never dropped.
+#[test]
+fn import_keeps_each_wait_for_work_of_a_shiba_package() {
+    let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
+    let calls = [
+        "alias().await.unwrap();",
+        "maker().await.is_err();",
+        "work().await;",
+        "same(async { 1 }).await;",
+        "renamed(async { 2 }).await.unwrap();",
+        "told().await.unwrap();",
+        "plain().await;",
+    ];
+    let body: String = calls
+        .iter()
+        .map(|call| format!("    let _ = far::{call}\n"))
+        .collect();
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             far = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            &format!("#[tokio::main]\nasync fn main() {{\n{body}}}\n"),
+        ),
+        (
+            "far/shiba.toml",
+            &format!(
+                "[package]\nname = \"far\"\nversion = \"0.1.0\"\n[dependencies]\n\
+                 rs_tokio = {{ path = {tokio:?} }}\n"
+            ),
+        ),
+        (
+            "far/src/lib.shiba",
+            "use rs_tokio::task::JoinHandle\n\npub use rs_tokio::spawn as renamed\n\n\
+             pub type Job = JoinHandle<i64>\n\npub struct Work {}\n\nimpl Work {\n    \
+             pub fn wait_task(self) -> i64 {\n        7\n    }\n}\n\n\
+             pub fn alias() -> Job {\n    rs_tokio::spawn(move || 5)\n}\n\n\
+             pub fn maker() -> Result<Job, String> {\n    Ok(alias())\n}\n\n\
+             pub fn work() -> Work {\n    Work {}\n}\n\n\
+             pub fn same<Fut>(from: Fut) -> Fut {\n    from\n}\n\n\
+             pub fn told() -> rs_tokio::sync::oneshot::Receiver<i64> {\n    \
+             let (tx, rx) = rs_tokio::sync::oneshot::channel()\n    \
+             let _ = tx.send(1)\n    rx\n}\n\n\
+             pub fn plain() -> i64 {\n    1\n}\n",
+        ),
+    ]);
+    let args = ["import", "rs", "new", "--json", "--use", "far=far"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let main = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
+    let lines: Vec<&str> = main.lines().filter(|line| line.contains("far::")).collect();
+    assert_eq!(lines.len(), calls.len(), "{main}");
+    // `same` gives the closure back, which is waited for or run.
+    for line in lines {
+        let runs = line.contains("same") && line.contains(")()");
+        assert!(line.contains("wait_task()") || runs, "{line}\n{main}");
+    }
+    // A handle in a result, a closure that a generic function gives back and a plain value
+    // cannot be waited for so: those stay errors, and are not lost.
+    let (_, _, all) = shibac(&dir.path().join("new"), &["check"]);
+    for line in all.lines().filter(|line| line.contains("E0715")) {
+        assert!(
+            ["Result<", "closure", "`i64`"]
+                .iter()
+                .any(|ty| line.contains(ty)),
+            "{line}"
+        );
+    }
+    assert_eq!(json["data"]["errors"], 3, "{all}");
+}
+
+/// What `main` becomes with the package `far` and more arguments: the lines, the data and all
+/// output.
+fn with_far(cargo: &str, main: &str, far: &str, more: &[&str]) -> (Vec<String>, Value, String) {
+    let dir = with_far_files(cargo, &[("rs/src/main.rs", main)], far);
+    let mut args = vec!["import", "rs", "new", "--json", "--use", "far=far"];
+    args.extend(more);
+    let (_, json, all) = shibac(dir.path(), &args);
+    let text = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
+    let lines = text.lines().map(|line| line.trim().to_string()).collect();
+    (lines, json["data"].clone(), all)
+}
+
+/// A project of `files` with the package `far` beside it.
+fn with_far_files(cargo: &str, files: &[(&str, &str)], far: &str) -> TempDir {
+    let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
+    let cargo = format!(
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+         far = \"1\"\n{cargo}"
+    );
+    let needs = format!(
+        "[package]\nname = \"far\"\nversion = \"0.1.0\"\n[dependencies]\n\
+         rs_tokio = {{ path = {tokio:?} }}\n[profile.dev]\npanic = \"unwind\"\n"
+    );
+    let mut all = vec![
+        ("rs/Cargo.toml", cargo.as_str()),
+        ("far/shiba.toml", &needs),
+        ("far/src/lib.shiba", far),
+    ];
+    all.extend(files);
+    tree(&all)
+}
+
+const DONE: [&str; 2] = ["--done", "far"];
+
+const TOKIO: &str = "tokio = { version = \"1\", features = [\"full\"] }\n";
+
+const DONE_FAR: &str = "use rs_tokio::task::JoinHandle\n\n\
+    pub struct Job {\n    id: i64\n}\n\npub struct Client {}\n\nimpl Client {\n    \
+    pub fn new() -> Client {\n        Client {}\n    }\n    \
+    pub fn send(&self) -> JoinHandle<i64> {\n        rs_tokio::spawn(move || 5)\n    }\n}\n\n\
+    pub fn one() -> i64 {\n    1\n}\n\npub fn job() -> Job {\n    Job { id: 1 }\n}\n\n\
+    pub fn go() -> JoinHandle<i64> {\n    rs_tokio::spawn(move || 5)\n}\n\n\
+    pub fn lazy() -> impl FnOnce() -> i64 {\n    move || 5\n}\n";
+
+/// Without `--done` no wait is dropped, whatever the value: it may stand for work.
+#[test]
+fn import_drops_no_wait_by_itself() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n    \
+                let _ = far::job().await;\n    let _ = far::go().await;\n}\n";
+    let (lines, data, all) = with_far(TOKIO, main, DONE_FAR, &[]);
+    assert_eq!(data["errors"], 2, "{all}");
+    for name in ["one", "job", "go"] {
+        let wait = format!("let _ = far::{name}().wait_task()");
+        assert!(lines.contains(&wait), "{name}: {lines:?}");
+    }
+    has(&findings(&data), "`--done far` drops it");
+}
+
+/// With it those that the check refuses go, but not of a task or a closure.
+#[test]
+fn import_drops_waits_of_a_package_that_is_done() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n    \
+                let _ = far::job()\n        .await;\n    let _ = far::go().await;\n    \
+                let _ = far::lazy().await;\n    let _ = mine().await;\n}\n\n\
+                struct Mine;\n\nfn mine() -> Mine {\n    Mine\n}\n";
+    let (lines, data, all) = with_far(TOKIO, main, DONE_FAR, &DONE);
+    assert_eq!(data["errors"], 2, "{all}");
+    for line in [
+        "let _ = far::one()",
+        "let _ = far::job()",
+        "let _ = far::go().wait_task()",
+    ] {
+        assert!(lines.iter().any(|one| one == line), "{line}: {lines:?}");
+    }
+    for name in ["far::lazy()", "mine()"] {
+        let wait = format!("let _ = {name}.wait_task()");
+        assert!(lines.contains(&wait), "{name}: {lines:?}");
+    }
+    let found = findings(&data);
+    has(
+        &found,
+        "`far::one` gives `i64`; the `.await` after it was dropped, as `--done` says",
+    );
+    has(
+        &found,
+        "`far::job` gives `Job`; the `.await` after it was dropped, as `--done` says",
+    );
+}
+
+const FAR_WORK: &str = "use rs_tokio::task::JoinHandle
+
+pub type Job = JoinHandle<i64>
+
+pub struct Client {}
+
+pub struct Call {}
+
+impl Client {
+    pub fn get(&self, _at: &str) -> Call {
+        Call {}
+    }
+    pub fn accept(&self) -> Job {
+        go()
+    }
+}
+
+impl Call {
+    pub fn send(self) -> Job {
+        go()
+    }
+    pub fn text(self) -> Job {
+        go()
+    }
+    pub fn query<T>(self) -> Job {
+        go()
+    }
+}
+
+pub fn go() -> Job {
+    rs_tokio::spawn(move || 5)
+}
+
+pub fn after(n: i64) -> Job {
+    rs_tokio::spawn(move || n)
+}
+
+pub trait Ask {
+    fn ask(&self) -> Job
+}
+
+impl Ask for Client {
+    fn ask(&self) -> Job {
+        go()
+    }
+}
+
+impl Iterator for Client {
+    type Item = Job
+
+    fn next(&mut self) -> Option<Job> {
+        Some(go())
+    }
+}
+
+pub fn pass<F>(f: F) -> F {
+    f
+}
+
+pub fn maker() -> Result<Job, String> {
+    Ok(go())
+}
+";
+
+/// `forms`, each as the body of a function of its line after `head`: all waits are kept, also
+/// with `--done` and without a check.
+fn keeps_waits(cargo: &str, head: &str, forms: &[&str]) {
+    let mut main = head.to_string();
+    for (at, form) in forms.iter().enumerate() {
+        main.push_str(&format!(
+            "async fn f{at}(c: &far::Client, mut v: Vec<far::Job>, mut h: far::Job) {{ {form} }}\n"
+        ));
+    }
+    main.push_str("fn main() {}\n");
+    let unsettled = "the check did not reach all code";
+    for more in [
+        &[][..],
+        &DONE,
+        &["--no-check"],
+        &["--no-check", "--done", "far"],
+    ] {
+        let (lines, data, all) = with_far(cargo, &main, FAR_WORK, more);
+        let text = lines.join("\n") + "\nfn main";
+        for (at, form) in forms.iter().enumerate() {
+            let start = text.find(&format!("fn f{at}(")).expect("the function");
+            let body = &text[start..];
+            let body = &body[..body[3..].find("fn main").map_or(body.len(), |end| end + 3)];
+            let next = body.find(&format!("fn f{}(", at + 1));
+            let body = &body[..next.unwrap_or(body.len())];
+            // As many as calls that give work.
+            let wanted = 1.max(form.matches("if x").count() * 2);
+            let found = body.matches("wait_task()").count();
+            assert!(found >= wanted, "{more:?} {form}: {body}\n{all}");
+        }
+        assert!(!all.contains("was dropped, as `--done` says"), "{all}");
+        if more.contains(&"--no-check") {
+            has(&findings(&data), unsettled);
+        }
+    }
+}
+
+/// No wait for running work is lost, whatever the form.
+#[test]
+fn import_keeps_the_wait_of_each_form() {
+    let head = "use futures::{future::join_all, stream, StreamExt};\nuse std::future::Future;\n\
+                use std::time::Duration;\nconst D: Duration = Duration::from_secs(1);\n\
+                struct Own(i64);\nimpl Own { fn send(&self) -> far::Job { far::go() } }\n";
+    let forms = [
+        "let _ = c.get(\"a\").send().await;",
+        "let _ = c.get(\"a\").text().await;",
+        "let _ = c.get(\"a\").query::<(i64, i64)>().await;",
+        "let _ = (c.get(\"a\").send()).await;",
+        "let _ = tokio::time::timeout(D, c.get(\"a\").send()).await;",
+        "let _ = tokio::join!(c.get(\"a\").send(), c.get(\"b\").text());",
+        "tokio::select! { _ = c.get(\"a\").text() => {} _ = c.get(\"b\").send() => {} }",
+        "let _ = join_all((0..2).map(|_| c.get(\"a\").send())).await;",
+        "let f = c.get(\"a\").send(); let _ = f.await;",
+        "let _ = [Own(3)][0].send().await;",
+        "#[cfg(windows)] let _ = c.get(\"a\").send().await;",
+        "let _ = far::maker().await;",
+        "async fn g<F: Future<Output = i64>>(f: F) { let _ = far::pass(f).await; }",
+        "stream::iter(0..2).for_each(|x| if x == 0 { far::go() } else { far::go() }).await;",
+        "stream::iter(0..2).for_each(|x| match x { 0 => far::go(), _ if x > 1 => far::go(), _ => far::go() }).await;",
+        "stream::iter(0..2).for_each(|_| unsafe { far::go() }).await;",
+        "stream::iter(0..2).for_each(|x| { if x == 0 { return far::go(); } far::go() }).await;",
+        "let _: Vec<_> = stream::iter(0..2).then(|x| if x == 0 { far::go() } else { far::go() }).collect().await;",
+        "let _: Vec<_> = stream::iter(0..2).then(far::after).collect().await;",
+        "let cell = tokio::sync::OnceCell::new(); let _ = cell.get_or_init(|| far::go()).await;",
+        "async fn g(c: tokio::sync::MutexGuard<'_, far::Client>) { let _ = c.accept().await; }",
+        "async fn g(c: std::sync::RwLockReadGuard<'_, far::Client>) { let _ = c.accept().await; }",
+        "async fn g(c: axum::extract::State<std::sync::Arc<far::Client>>) { let _ = c.accept().await; }",
+        "async fn g(axum::Extension(c): axum::Extension<far::Client>) { let _ = c.accept().await; }",
+    ];
+    let cargo = format!("{TOKIO}futures = \"0.3\"\naxum = \"0.8\"\n");
+    keeps_waits(&cargo, head, &forms);
+}
+
+/// Also where the function is a pointer, a constant's, or gives its work inside a type.
+#[test]
+fn import_tells_of_work_inside_types_and_tables() {
+    let far = format!(
+        "use rs_tokio::sync::oneshot\n{FAR_WORK}\n\
+         pub struct Slot {{\n    job: Option<Job>\n}}\n\npub enum Step {{\n    Runs(Vec<Slot>)\n    Done\n}}\n\n\
+         pub struct Tree {{\n    slots: Vec<Tree>\n    slot: Slot\n}}\n\npub struct Plain {{\n    next: Option<Box<Plain>>\n}}\n\n\
+         pub struct Own {{\n    id: i64\n}}\n\nimpl Own {{\n    pub fn wait_task(self) -> i64 {{\n        self.id\n    }}\n}}\n\n\
+         pub fn step() -> Step {{\n    Step::Runs(vec![Slot {{ job: Some(go()) }}])\n}}\n\n\
+         pub fn tree() -> Tree {{\n    Tree {{ slots: vec![], slot: Slot {{ job: None }} }}\n}}\n\n\
+         pub fn plain() -> Plain {{\n    Plain {{ next: None }}\n}}\n\n\
+         pub fn own() -> Own {{\n    Own {{ id: 1 }}\n}}\n\n\
+         pub fn pointer() -> fn(i64) -> Job {{\n    after\n}}\n\n\
+         pub fn answer() -> oneshot::Receiver<i64> {{\n    let (tx, rx) = oneshot::channel()\n    let _ = tx.send(5)\n    rx\n}}\n"
+    );
+    let main = "const K: fn(i64) -> far::Job = far::after;\nstatic S: fn(i64) -> far::Job = far::after;\n\
+                const T: [fn(i64) -> far::Job; 1] = [far::after];\nstruct Ops { f: fn(i64) -> far::Job }\n\
+                fn ops() -> Ops {\n    Ops { f: far::after }\n}\n\
+                fn given() -> fn(i64) -> far::Job {\n    far::after\n}\n\
+                fn typed() {\n    let _k: fn(i64) -> far::Job = far::after;\n}\n\
+                fn all() {\n    let _ = far::step();\n    let _ = far::tree();\n    let _ = far::own();\n    \
+                let _ = far::pointer();\n    let _ = far::answer();\n    let _ = far::plain();\n}\n\
+                async fn waits() {\n    let _ = far::answer().await;\n    let _ = far::own().await;\n    \
+                let r = far::answer(); let _ = r.await;\n}\n\
+                fn main() { let _ = (K, S, T); let _ = (ops(), given()); typed(); all(); }\n";
+    let (lines, data, all) = with_far(TOKIO, main, &far, &[]);
+    assert_eq!(data["errors"], 0, "{all}");
+    let wanted: Vec<String> = (lines.iter().enumerate())
+        .filter(|(_, line)| {
+            let not = ["wait_task()", "plain"]
+                .iter()
+                .any(|word| line.contains(word));
+            line.replace("-> far::Job", "").contains("far::") && !not
+        })
+        .map(|(at, _)| (at + 1).to_string())
+        .collect();
+    assert_eq!(wanted.len(), 12, "{lines:?}");
+    let told = format!("on 12 line(s) of `src/main.shiba`: {}.", wanted.join(", "));
+    has(&findings(&data), &told);
+    assert!(!all.contains("did not reach all code"), "{all}");
+}
+
+/// What the check did not read is told of, also where no wait is left in the text.
+#[test]
+fn import_tells_of_code_that_was_not_checked() {
+    let text = "the check did not reach all code";
+    let plain = "fn main() { let _ = far::go(); }\n";
+    let hidden = "#[cfg(windows)]\nfn gone() { let _ = far::go(); }\nfn main() {}\n";
+    let wrong = "fn main() { let _: i64 = \"a\"; }\n";
+    for (main, more, wanted) in [
+        (plain, &[][..], false),
+        (plain, &["--no-check"], true),
+        (hidden, &[], true),
+        (wrong, &[], true),
+    ] {
+        let (_, data, all) = with_far(TOKIO, main, FAR_WORK, more);
+        let told = findings(&data).iter().any(|found| found.contains(text));
+        assert_eq!(told, wanted, "{main} {all}");
+    }
+}
+
+/// A wait that only the build without the tests refuses stays.
+#[test]
+fn import_keeps_a_wait_that_the_tests_need() {
+    let main = "#[cfg(not(test))]\nuse far::one as go;\n#[cfg(test)]\nuse fake::go;\n\
+                #[cfg(test)]\nmod fake {\n    pub fn go() -> far::Job {\n        far::go()\n    }\n}\n\
+                pub async fn run() {\n    let _ = go().await;\n}\nfn main() {}\n";
+    let far = format!("{FAR_WORK}\npub fn one() -> i64 {{\n    1\n}}\n");
+    let (lines, _, all) = with_far(TOKIO, main, &far, &DONE);
+    let wait = "let _ = go().wait_task()".to_string();
+    assert!(lines.contains(&wait), "{lines:?} {all}");
+}
+
+/// What still runs without a wait is told of by the types, whatever the importer made of it.
+#[test]
+fn import_tells_of_work_that_is_not_waited_for() {
+    let main = "use futures::{stream, StreamExt};\nuse far::Ask;\n\
+                async fn a() {\n    let k = |n| far::after(n);\n    \
+                let _: Vec<_> = stream::iter(0..2).then(k).collect().await;\n}\n\
+                async fn b(c: &mut far::Client) {\n    \
+                let _ = c.next();\n    \
+                let _ = c.ask();\n    \
+                let _ = (0..2).map(far::after).count();\n    \
+                let _ = Ask::ask(c);\n    \
+                let _ = c.ask().await;\n    let _ = c.next().unwrap().await;\n    \
+                let _ = far::one(c);\n}\n\
+                fn main() {}\n\
+                #[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        \
+                let _ = far::go();\n    }\n}\n";
+    let cargo = format!("{TOKIO}futures = \"0.3\"\n");
+    let far = format!("{FAR_WORK}\npub fn one(_c: &Client) -> i64 {{\n    1\n}}\n");
+    let (lines, data, all) = with_far(&cargo, main, &far, &[]);
+    assert_eq!(data["errors"], 0, "{all}");
+    let wanted: Vec<String> = (lines.iter().enumerate())
+        .filter(|(_, line)| {
+            let calls = ["far::after", "far::go()", ".next()", ".ask()", "Ask::ask"];
+            calls.iter().any(|call| line.contains(call)) && !line.contains("wait_task()")
+        })
+        .map(|(at, _)| (at + 1).to_string())
+        .collect();
+    assert_eq!(wanted.len(), 6, "{lines:?}");
+    let told = format!(
+        "is not waited for at once, on 6 line(s) of `src/main.shiba`: {}.",
+        wanted.join(", ")
+    );
+    has(&findings(&data), &told);
+}
+
+/// Nor after what gives back what it was given.
+#[test]
+fn import_keeps_the_wait_after_a_function_of_std() {
+    let forms = [
+        "let _ = Some(far::go()).unwrap().await;",
+        "let _ = Box::new(c.get(\"a\").send()).await;",
+        "let _ = v.pop().unwrap().await;",
+        "let _ = Option::unwrap(Some(h)).await;",
+        "let h = std::sync::Mutex::new(Some(h)); let _ = h.lock().unwrap().take().unwrap().await;",
+        "let _ = std::convert::identity(far::go()).await;",
+        "let _ = std::mem::replace(&mut h, far::go()).await;",
+        "let _ = c.get(\"a\").send().await;",
+    ];
+    keeps_waits(
+        "",
+        "async fn go() {}\n",
+        &[&forms[..], &["let go = || far::go(); let _ = go().await;"]].concat(),
+    );
+    keeps_waits(TOKIO, "", &forms);
+}
+
+/// A wait for a call that is known to be done goes without a word, and each place is decided
+/// for itself.
+#[test]
+fn import_drops_the_waits_of_known_calls() {
+    let main = "mod far_s { pub type Cl = far::Call; include!(\"s.rs\"); }\n\
+                mod own_s { pub type Cl = super::Slow; include!(\"s.rs\"); }\n\
+                use tokio::sync::mpsc::Sender;\n\
+                pub struct Slow;\nimpl Slow { pub async fn send(self) -> i64 { 1 } }\n\
+                struct A { all: Vec<Sender<i64>> }\nstruct B { all: Vec<far::Call> }\n\
+                struct C;\nimpl C { async fn send(&self, n: i64) -> Option<i64> { Some(n) } }\n\
+                impl A { async fn run(mut self) { let _ = self.all.remove(0).send(1).await; } }\n\
+                impl B { async fn run(mut self) { let _ = self.all.remove(0).send().await; } }\n\
+                async fn some(c: &[C]) -> i64 { let Some(send) = c[0].send(1).await else { return 0 }; send }\n\
+                async fn two(a: Vec<Sender<i64>>, mut b: Vec<far::Call>) { { let _ = a[0].send(1).await; } { let _ = b.remove(0).send().await; } }\n\
+                fn main() {}\n";
+    let dir = with_far_files(
+        TOKIO,
+        &[
+            ("rs/src/main.rs", main),
+            (
+                "rs/src/s.rs",
+                "pub async fn s(c: Vec<Cl>) { for c in c { let _ = c.send().await; } }\n",
+            ),
+        ],
+        FAR_WORK,
+    );
+    let args = ["import", "rs", "new", "--json", "--use", "far=far"];
+    let (_, json, all) = shibac(dir.path(), &args);
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let new: String = contents(&dir.path().join("new"))
+        .into_iter()
+        .filter(|(name, _)| name.contains(".shiba"))
+        .map(|(_, text)| String::from_utf8_lossy(&text).into_owned())
+        .collect();
+    assert_eq!(new.matches("wait_task()").count(), 3, "{new}");
+    assert_eq!(new.matches("send(1)").count(), 3, "{new}");
+    assert!(!new.contains("send(1).wait_task()"), "{new}");
+    assert!(!all.contains("`.await` after"), "{all}");
+}
+
+/// `use tokio::WaitTask` comes with the package, also where the code does not name it.
+#[test]
+fn import_keeps_tokio_for_its_trait() {
+    let main = "pub async fn all() {\n    far::go().await;\n}\n\nfn main() {}\n";
+    for cargo in ["", TOKIO] {
+        let (lines, data, all) = with_far(cargo, main, DONE_FAR, &[]);
+        assert_eq!(data["errors"], 0, "{all}");
+        let wait = "far::go().wait_task()";
+        assert!(lines.iter().any(|line| line.contains(wait)), "{lines:?}");
+    }
+}
+
+/// What a package's own dependency gives is of the package that the project reaches it by.
+#[test]
+fn import_names_the_package_that_leads_to_a_function() {
+    let shiba = |name: &str, deps: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\n{deps}")
+    };
+    let deep = "deep = { path = \"../deep\" }\n";
+    let again = "pub use deep::one\n";
+    for (of_other, other, done, told) in [
+        ("", "", &["--done", "far"][..], "`far::one` gives `i64`"),
+        (
+            "",
+            "",
+            &["--done", "a-other"],
+            "the shiba package for `far` is an error",
+        ),
+        (
+            deep,
+            again,
+            &["--done", "far"],
+            "a package that a shiba package needs is an error",
+        ),
+    ] {
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\na-other = \"1\"\nfar = \"1\"\n",
+            ),
+            (
+                "rs/src/main.rs",
+                "pub async fn all() {\n    far::one().await;\n}\n\nfn main() {}\n",
+            ),
+            ("deep/shiba.toml", &shiba("deep", "")),
+            ("deep/src/lib.shiba", "pub fn one() -> i64 {\n    1\n}\n"),
+            ("far/shiba.toml", &shiba("far", deep)),
+            ("far/src/lib.shiba", again),
+            ("other/shiba.toml", &shiba("other", of_other)),
+            ("other/src/lib.shiba", other),
+        ]);
+        let uses = ["--use", "far=far", "--use", "a-other=other"];
+        let args = [&["import", "rs", "new", "--json"][..], &uses, done].concat();
+        let (_, _, all) = shibac(dir.path(), &args);
+        assert!(all.contains(told), "{told}: {all}");
+    }
+}
+
+/// `--done` names a crate for which a shiba package is used.
+#[test]
+fn import_refuses_done_for_another_crate() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\ntokio = \"1\"\n",
+        ),
+        ("rs/src/main.rs", "fn main() {}\n"),
+    ]);
+    for (name, why) in [
+        ("far", "no package that is imported uses a shiba package"),
+        ("tokio", "the shiba package for `tokio` is a bundled one"),
+    ] {
+        let (code, _, all) = shibac(dir.path(), &["import", "rs", "new", "--done", name]);
+        assert_eq!(code, 2, "{all}");
+        assert!(all.contains(why), "{all}");
+        assert!(!dir.path().join("new").exists());
+    }
+}
+
+/// Many refused waits in one file take no time worth telling.
+#[test]
+fn import_reads_many_waits_once() {
+    let calls = "    let _ = far::one().await;\n".repeat(1500);
+    let main = format!("#[tokio::main]\nasync fn main() {{\n{calls}}}\n");
+    let started = std::time::Instant::now();
+    let (lines, data, _) = with_far(TOKIO, &main, DONE_FAR, &DONE);
+    let waits = lines
+        .iter()
+        .filter(|line| line.contains("wait_task"))
+        .count();
+    assert_eq!(data["errors"], 0);
+    assert_eq!(waits, 0);
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
 /// A member gives way to a package that the used one needs.
 #[test]
 fn import_copies_no_build_script() {

@@ -238,6 +238,10 @@ impl Locals {
         self.0.clear();
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
     pub fn put(&mut self, name: &impl ToString, sort: Sort, ty: Option<String>) {
         self.0.insert(name.to_string(), (sort, ty));
     }

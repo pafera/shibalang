@@ -21,7 +21,7 @@ use crate::import_tests::{self, Results};
 use crate::integers;
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
-use crate::{settle, stopped};
+use crate::{settle, stopped, waits};
 
 /// `shibac import`.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -32,6 +32,8 @@ pub fn import(
     members: &[String],
     with: &[PathBuf],
     copy_assets: bool,
+    stand_ins: &[String],
+    done: &[String],
     fix: bool,
     check: bool,
     macros: bool,
@@ -41,14 +43,29 @@ pub fn import(
         Ok(places) => places,
         Err(why) => return Report::usage(why),
     };
-    let with = match with
+    let mut with: Vec<PathBuf> = match with
         .iter()
-        .map(|dir| readable(dir, &source, &dest))
+        .map(|dir| readable("--with", dir, &source, &dest))
         .collect()
     {
         Ok(with) => with,
         Err(why) => return Report::usage(why),
     };
+    let stand_ins = match stand_ins
+        .iter()
+        .map(|text| stand_in(text, &source, &dest))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(found) => found,
+        Err(why) => return Report::usage(why),
+    };
+    with.extend(stand_ins.iter().map(|(_, dir)| dir.clone()));
+    let mut named = BTreeMap::new();
+    for (name, dir) in stand_ins {
+        if named.insert(name.clone(), dir).is_some() {
+            return Report::usage(format!("`--use` names `{name}` twice"));
+        }
+    }
     let started = Instant::now();
     if crate::cli::shows_progress(globals) {
         let steps = steps(macros, check, check && fix, tests);
@@ -63,6 +80,8 @@ pub fn import(
             .collect(),
         with,
         copy_assets,
+        stand_ins: named,
+        done: done.to_vec(),
         dest: dest.clone(),
         cargo_home: import_tests::cargo_home(),
         macros: macros.then_some(crate::import_macros::run),
@@ -112,6 +131,10 @@ pub fn import(
     // It is `dest` now.
     let _ = staging.keep();
     let Some(kept) = kept else {
+        waits::tell(&dest, &mut imported, &[], &BTreeSet::new());
+        if let Err(why) = write_port(&dest, &imported, None, std, None) {
+            return Report::internal(lines(&why));
+        }
         return report(
             &dest,
             &imported,
@@ -125,11 +148,12 @@ pub fn import(
     // A package that was there before is not asked for its script.
     let runs = macros && !port::no_sandbox(globals);
     own.scripts_in = (!runs).then_some(options.bundled);
-    let mut checked = match follow::check(&dest, kept.path(), &mut imported, &own, fix) {
+    let (mut checked, gone) = match follow::check(&dest, kept.path(), &mut imported, &own, fix) {
         Ok(checked) => checked,
         Err(why) => return Report::internal(format!("the new files could not be changed: {why}")),
     };
     drop(kept);
+    waits::tell(&dest, &mut imported, &checked, &gone);
     integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
@@ -230,12 +254,27 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((source, dest))
 }
 
-/// A directory of `--with`, physical.
-fn readable(dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
+/// The crate and the physical directory in a `CRATE=DIR` of `--use`.
+fn stand_in(text: &str, source: &Path, dest: &Path) -> Result<(String, PathBuf), String> {
+    let (name, dir) = (text.split_once('='))
+        .filter(|(name, dir)| !name.is_empty() && !dir.is_empty())
+        .ok_or_else(|| format!("`--use {text}`: write it as `--use CRATE=DIR`"))?;
+    let real = readable("--use", Path::new(dir), source, dest)?;
+    if !real.join(shiba_pkg::MANIFEST).is_file() {
+        return Err(format!(
+            "`--use {text}`: the directory has no `{}`",
+            shiba_pkg::MANIFEST
+        ));
+    }
+    Ok((name.to_string(), real))
+}
+
+/// A directory that `option` names, physical.
+fn readable(option: &str, dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
     let shown = dir.display();
-    let real = physical(dir).map_err(|why| format!("`--with {shown}`: {why}"))?;
+    let real = physical(dir).map_err(|why| format!("`{option} {shown}`: {why}"))?;
     if !real.is_dir() {
-        return Err(format!("`--with {shown}` is not a directory"));
+        return Err(format!("`{option} {shown}` is not a directory"));
     }
     // One that holds both is only where they are.
     if real.starts_with(dest) || dest.starts_with(&real) && !source.starts_with(&real) {

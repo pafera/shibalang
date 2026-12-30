@@ -2,14 +2,16 @@
 
 use std::fmt::Write as _;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_ast::Symbol;
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{
-    Body, DefId, DefKind, ExprKind, HirExpr, HirPat, HirType, Package, PatKind, Res, TypeKind,
+    Body, DefId, DefKind, ExprKind, HirExpr, HirId, HirPat, HirType, Package, PatKind, Res,
+    TypeKind,
 };
 use shiba_span::{SourceMap, Span};
 use shiba_typeck::{FieldDef, GlobalCtxt, TypeckResults};
-use shiba_types::{Ty, TyKind};
+use shiba_types::{Substs, Ty, TyKind};
 
 /// What a type is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +47,221 @@ pub(crate) struct Raw {
     at: Option<Span>,
     shorthand: bool,
     shape: Option<Shape>,
+}
+
+/// A call, or a function that is named as a value.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub span: Span,
+    /// The function, and the types that it is a method of.
+    pub of: Vec<Span>,
+    /// Whether what it gives may hold work that still runs, or has yet to.
+    pub works: bool,
+    /// The method that is called on that at once, also after `?` or `unwrap`.
+    pub then: Option<Symbol>,
+    /// The function that it is a direct argument of.
+    pub taken: Option<(Symbol, Span)>,
+}
+
+/// The method that waits for work.
+const WAIT: &str = "wait_task";
+
+/// The calls in the body of `def`, and the functions named there.
+pub(crate) fn made(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -> Vec<Made> {
+    let mut maker = Maker {
+        ctxt,
+        def,
+        results,
+        then: FxHashMap::default(),
+        called: FxHashSet::default(),
+        taken: FxHashMap::default(),
+        known: FxHashMap::default(),
+        out: Vec::new(),
+    };
+    if let Some(body) = ctxt.pkg().bodies.get(&def) {
+        maker.walk_body(body);
+    }
+    maker.out
+}
+
+struct Maker<'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    def: DefId,
+    results: &'a TypeckResults,
+    /// By node, the method called on its value.
+    then: FxHashMap<u32, Symbol>,
+    /// The callees of calls.
+    called: FxHashSet<u32>,
+    /// By argument, the function called with it.
+    taken: FxHashMap<u32, DefId>,
+    known: FxHashMap<Ty, bool>,
+    out: Vec<Made>,
+}
+
+impl Maker<'_, '_> {
+    /// Whether a value of `ty` may hold what can be waited for or called.
+    fn works(&mut self, ty: Ty) -> bool {
+        if let Some(known) = self.known.get(&ty) {
+            return *known;
+        }
+        let found = self.holds(ty, &mut FxHashSet::default(), 0);
+        self.known.insert(ty, found);
+        found
+    }
+
+    /// Nothing of one that is `seen`, which holds itself.
+    fn holds(&self, ty: Ty, seen: &mut FxHashSet<Ty>, depth: usize) -> bool {
+        // A type that grows inside itself has no end.
+        if depth > 30 {
+            return true;
+        }
+        if !seen.insert(ty) {
+            return false;
+        }
+        let mut any = |tys: Vec<Ty>| tys.iter().any(|ty| self.holds(*ty, seen, depth + 1));
+        match self.ctxt.tcx().kind(ty) {
+            TyKind::Adt(adt, args) => {
+                if self.waits(adt) || any(args.tys().collect()) {
+                    return true;
+                }
+                // What is in one of std is among its arguments.
+                if self.of_std(adt) {
+                    return false;
+                }
+                let Some(def) = self.ctxt.adt_def(adt) else {
+                    return true;
+                };
+                let fields = def.variants.iter().flat_map(|variant| &variant.fields);
+                any(fields
+                    .map(|field| self.ctxt.field_ty(field, &args))
+                    .collect())
+            }
+            TyKind::Tuple(tys) => any(tys),
+            TyKind::Array(ty, _)
+            | TyKind::Slice(ty)
+            | TyKind::Ref(_, _, ty)
+            | TyKind::Ptr(_, ty) => any(vec![ty]),
+            TyKind::FnPtr(..)
+            | TyKind::FnDef(..)
+            | TyKind::Closure(..)
+            | TyKind::Opaque(..)
+            | TyKind::Dyn(..)
+            | TyKind::Projection { .. }
+            | TyKind::Param(..)
+            | TyKind::Infer(_)
+            | TyKind::Error => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `adt` has a method that waits.
+    fn waits(&self, adt: DefId) -> bool {
+        let is_its = |of: &DefId| {
+            let head = self.ctxt.impl_trait_ref(*of).map(|of| of.self_ty);
+            self.ctxt.inherent_impls_of(adt).contains(of)
+                || head.is_some_and(
+                    |ty| matches!(self.ctxt.tcx().kind(ty), TyKind::Adt(of, _) if of == adt),
+                )
+        };
+        self.ctxt.pkg().def(adt).name.as_str() == "JoinHandle"
+            // A `Box` only waits for the `dyn` in it.
+            || !self.of_std(adt) && (self.ctxt.impls_with_method(Symbol::intern(WAIT)).iter()).any(is_its)
+    }
+
+    fn of_std(&self, mut def: DefId) -> bool {
+        let package = self.ctxt.pkg();
+        let mut top = def;
+        while let Some(parent) = package.def(def).parent {
+            (top, def) = (def, parent);
+        }
+        package.def(top).name.as_str() == "std"
+    }
+
+    fn push(&mut self, expr: &HirExpr, def: DefId, args: &Substs, gives: Ty) {
+        let (tcx, package) = (self.ctxt.tcx(), self.ctxt.pkg());
+        let mut of = vec![package.def(def).span];
+        // A trait's `Self` comes after its parameters; what is in a pointer has its methods too.
+        let owner = package.def(def).parent;
+        let mut next = owner
+            .filter(|owner| package.def(*owner).kind == DefKind::Trait)
+            .and_then(|owner| args.ty(self.ctxt.generics_of(owner).params.len()));
+        for _ in 0..8 {
+            next = match next.map(|ty| tcx.kind(ty)) {
+                Some(TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner)) => Some(inner),
+                Some(TyKind::Adt(adt, args)) => {
+                    of.push(package.def(adt).span);
+                    args.ty(0)
+                }
+                _ => break,
+            };
+        }
+        let taken = self.taken.get(&expr.id.0);
+        let taken = taken.map(|def| (package.def(*def).name, package.def(*def).span));
+        let works = self.works(gives);
+        self.out.push(Made {
+            span: expr.span,
+            of,
+            works,
+            then: self.then.get(&expr.id.0).copied(),
+            taken,
+        });
+    }
+}
+
+impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
+    fn package(&self) -> Option<&'hir Package> {
+        Some(self.ctxt.pkg())
+    }
+
+    fn walk_expr(&mut self, expr: &'hir HirExpr) {
+        let results = self.results;
+        let ty = |expr: &HirExpr| results.expr(HirId::new(self.def, expr.id));
+        let function = |expr: &HirExpr| match self.ctxt.tcx().kind(ty(expr)?) {
+            TyKind::FnDef(def, args) => Some((def, args)),
+            _ => None,
+        };
+        let then = self.then.get(&expr.id.0).copied();
+        match &expr.kind {
+            ExprKind::Call(callee, given) => {
+                self.called.insert(callee.id.0);
+                if let (Some((def, args)), Some(gives)) = (function(callee), ty(expr)) {
+                    self.taken
+                        .extend(given.iter().map(|given| (given.id.0, def)));
+                    self.push(expr, def, &args, gives);
+                }
+            }
+            ExprKind::MethodCall(on, name, _, _) => {
+                let passes = ["unwrap", "expect"].contains(&name.name.as_str());
+                self.then
+                    .insert(on.id.0, then.filter(|_| passes).unwrap_or(name.name));
+                let method = results
+                    .method_resolutions
+                    .get(&HirId::new(self.def, expr.id));
+                if let (Some(method), Some(gives)) = (method, ty(expr)) {
+                    self.push(expr, method.def, &method.substs, gives);
+                }
+            }
+            ExprKind::Try(on) => {
+                self.then.extend(then.map(|then| (on.id.0, then)));
+            }
+            // Also one that became a pointer.
+            ExprKind::Res(res, _) if !self.called.contains(&expr.id.0) => {
+                let natural = results.reified_from.get(&HirId::new(self.def, expr.id));
+                let found = match natural.map(|ty| self.ctxt.tcx().kind(*ty)) {
+                    Some(TyKind::FnDef(def, args)) => Some((def, args)),
+                    _ => function(expr).or_else(|| Some((res.def()?, Substs::empty()))),
+                };
+                if let Some((def, args)) = found {
+                    if let Some(sig) = self.ctxt.fn_sig(def) {
+                        let gives = args.subst(self.ctxt.tcx(), sig.output);
+                        self.push(expr, def, &args, gives);
+                    }
+                }
+            }
+            _ => {}
+        }
+        walk::expr(self, expr);
+    }
 }
 
 /// The entries of one checked body.
@@ -240,7 +457,7 @@ impl Indexer<'_, '_> {
     }
 
     /// A struct literal's or pattern's field name, whose value is at `value`.
-    fn push_field(&mut self, res: &Res, name: Span, symbol: shiba_ast::Symbol, value: Span) {
+    fn push_field(&mut self, res: &Res, name: Span, symbol: Symbol, value: Span) {
         let field = match res {
             Res::Def(def) => self.field_of(*def, symbol),
             _ => None,
@@ -265,7 +482,7 @@ impl Indexer<'_, '_> {
     /// The field `name` a field access on `ty` reaches, autoderefing like
     /// typeck (SPEC §3.6): references, `Box`, and the user `Deref` steps the
     /// body recorded, up to eight, stopping at the first type that has it.
-    fn peel(&self, ty: Ty, name: shiba_ast::Symbol) -> Option<DefId> {
+    fn peel(&self, ty: Ty, name: Symbol) -> Option<DefId> {
         let tcx = self.ctxt.tcx();
         let mut ty = ty;
         for _ in 0..8 {
@@ -284,7 +501,7 @@ impl Indexer<'_, '_> {
     }
 
     /// The field `name` of the struct (or variant) `def`.
-    fn field_of(&self, def: DefId, name: shiba_ast::Symbol) -> Option<DefId> {
+    fn field_of(&self, def: DefId, name: Symbol) -> Option<DefId> {
         let pkg = self.ctxt.pkg();
         let adt = self.ctxt.adt_def(def).or_else(|| {
             (pkg.def(def).kind == DefKind::Variant)

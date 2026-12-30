@@ -78,6 +78,7 @@ use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use builds::{BuildScript, Builder, Built, MAY_HOLD};
+pub use futures::is_wait;
 pub use rules::APART;
 
 /// Whether many places have what a finding says, so that a few of them do.
@@ -119,6 +120,11 @@ pub struct Options {
     pub with: Vec<PathBuf>,
     /// Copy the directories that strings name however large they are.
     pub copy_assets: bool,
+    /// Shiba packages to use for crates: the crate's name, and a physical directory that
+    /// `with` covers.
+    pub stand_ins: BTreeMap<String, PathBuf>,
+    /// Crates whose shiba package leaves no work behind when a function returns.
+    pub done: Vec<String>,
     /// Where the new project goes, physical.
     pub dest: PathBuf,
     /// Where Cargo keeps its files. Only the source of `windows-sys` is read there.
@@ -145,13 +151,18 @@ pub struct Imported {
     pub extensions: Vec<Extension>,
     /// The names of the `async` functions in each shiba file, as in Rust.
     pub asyncs: BTreeMap<PathBuf, BTreeSet<String>>,
+    /// Those of the functions that are not, if `there` has any.
+    pub plain: BTreeMap<PathBuf, BTreeSet<String>>,
     /// What `with` needs for the path dependencies that were left out.
     pub outside: Vec<PathBuf>,
-    /// Whether it uses shiba packages that were there before.
+    /// Whether it uses shiba packages that were there before, and which.
     pub linked: bool,
     /// Whether it has files that a build script made on this computer, so that no report may
     /// quote its code.
     pub made: bool,
+    pub there: Vec<There>,
+    /// Where the bundled packages are.
+    pub bundled: Vec<PathBuf>,
     /// `shibac check` would never end.
     pub hangs: bool,
     /// The project's own macros that were not run.
@@ -171,6 +182,16 @@ pub struct OwnMacros {
     pub types: BTreeSet<String>,
     /// The packages, by their Cargo directory, that are gone once the derives are run.
     pub dirs: BTreeSet<PathBuf>,
+}
+
+/// A shiba package that was there before.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct There {
+    pub dir: PathBuf,
+    /// The crate it stands for.
+    pub name: String,
+    /// Nothing is left to wait for when a function of it returns.
+    pub done: bool,
 }
 
 /// One shiba package.
@@ -382,12 +403,62 @@ const OF_MADE: &str = "the import has something to say of the code that the buil
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     progress::step(READING, "", 0, 0);
     let mut findings = Vec::new();
-    let _open = paths::Open::new(source, outside(source, &options.with));
+    let _open = paths::Open::new(
+        source,
+        outside(source, &options.with),
+        options.stand_ins.clone(),
+    );
     let mut project =
         cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    let named: BTreeSet<&str> = (project.packages.iter())
+        .flat_map(|package| &package.deps)
+        .map(|dep| dep.package.as_str())
+        .collect();
+    // What is `async` is written for the bundled one.
+    if options.stand_ins.contains_key("tokio") {
+        return Err(Error::Project(
+            "`--use tokio=..`: the import writes code for the bundled `rs_tokio` only".to_string(),
+        ));
+    }
+    if let Some(name) = (options.stand_ins.keys()).find(|name| !named.contains(name.as_str())) {
+        return Err(Error::Project(format!(
+            "`--use {name}=..`: no package that is imported depends on a crate `{name}`, \
+             other than for its build script"
+        )));
+    }
     let left = std::mem::take(&mut project.left);
     let mut deps = project.packages.iter().flat_map(|package| &package.deps);
     let linked = deps.any(|dep| dep.shiba.is_some());
+    let there: BTreeSet<There> = (project.packages.iter().flat_map(|package| &package.deps))
+        .filter_map(|dep| {
+            Some(There {
+                dir: shiba_pkg::physical(&source.join(&dep.shiba.as_ref()?.dir)).ok()?,
+                name: dep.package.clone(),
+                done: options.done.contains(&dep.package),
+            })
+        })
+        .collect();
+    let is_bundled = |name: &&String| {
+        let mut there = there.iter().filter(|one| one.name == **name).peekable();
+        match there.peek() {
+            Some(_) => there.any(|one| options.bundled.iter().any(|dir| one.dir.starts_with(dir))),
+            None => {
+                named.contains(name.as_str()) && layout::stand_in(name, &options.bundled).is_some()
+            }
+        }
+    };
+    if let Some(name) = options.done.iter().find(is_bundled) {
+        return Err(Error::Project(format!(
+            "`--done {name}`: the shiba package for `{name}` is a bundled one, and the import \
+             knows what of it is done: leave this out"
+        )));
+    }
+    let is_there = |name: &&String| there.iter().any(|one| one.name == **name);
+    if let Some(name) = options.done.iter().find(|name| !is_there(name)) {
+        return Err(Error::Project(format!(
+            "`--done {name}`: no package that is imported uses a shiba package for a crate `{name}`"
+        )));
+    }
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     let benches = benches::run(source, &mut project.packages, &mut expanded, &mut findings);
@@ -441,6 +512,11 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.linked = linked;
     imported.own_macros = own_macros;
     imported.benches = benches;
+    if !there.is_empty() {
+        imported.plain = plain(source, &imported.packages);
+    }
+    imported.there = there.into_iter().collect();
+    imported.bundled.clone_from(&options.bundled);
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
@@ -520,6 +596,27 @@ fn asyncs(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<Str
                 let end = name.find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#'));
                 let name = &name[..end.unwrap_or(name.len())];
                 names.insert(name.trim_start_matches("r#").to_string());
+            }
+        }
+    }
+    found
+}
+
+/// The functions that are not `async`, by shiba file; one in a comment is one too many.
+fn plain(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<String>> {
+    let mut found: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for file in packages.iter().flat_map(|package| &package.sources) {
+        let text = tree::read(source, &file.rust).unwrap_or_default();
+        let names = found.entry(file.out.clone()).or_default();
+        for (at, word) in text.match_indices("fn ") {
+            let mut before = text[..at].split_whitespace().rev();
+            let head = |word: &&str| ["unsafe", "extern", "\"C\""].contains(word);
+            if before.find(|word| !head(word)) != Some("async") {
+                let name = text[at + word.len()..]
+                    .trim_start()
+                    .trim_start_matches("r#");
+                let end = name.find(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+                names.insert(name[..end.unwrap_or(name.len())].to_string());
             }
         }
     }
