@@ -1,7 +1,8 @@
 // A small stand-in for ONNX Runtime, for the tests of the shim. For each token its output holds
 // the id, the mask and how many inputs there are. The name of the model says what it is like:
 // "bad" does not load, "fails" does not run, "types" takes token_type_ids, "ints" gives integers,
-// "several" has more than one output.
+// "several" has more than one output, one with a long name. "live" does not load and tells how
+// many sessions and values are not released yet.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,18 @@ static OrtStatus *ORT_API_CALL session(const OrtEnv *e, const ORTCHAR_T *path,
                                        const OrtSessionOptions *o, OrtSession **out) {
     (void)e; (void)o;
     OrtSession *s = calloc(1, sizeof *s);
-    for (int i = 0; path[i] && i < 1023; i++) s->model[i] = (char)path[i];
+    // The name of the file only.
+    const ORTCHAR_T *name = path;
+    for (const ORTCHAR_T *c = path; *c; c++) {
+        if (*c == '/' || *c == '\\') name = c + 1;
+    }
+    for (int i = 0; name[i] && i < 1023; i++) s->model[i] = (char)name[i];
+    if (strstr(s->model, "live")) {
+        static char told[32];
+        free(s);
+        snprintf(told, sizeof told, "%d live", live);
+        return fail(told);
+    }
     if (strstr(s->model, "bad")) { free(s); return fail("a bad model"); }
     live++;
     *out = s;
@@ -78,7 +90,9 @@ static OrtStatus *ORT_API_CALL input(const OrtSession *s, size_t i, OrtAllocator
 }
 static OrtStatus *ORT_API_CALL output(const OrtSession *s, size_t i, OrtAllocator *a, char **out) {
     (void)a;
-    *out = copy(strstr(s->model, "several") ? (i ? "last_hidden_state" : "pooler") : "any");
+    static char pooler[400];
+    memset(pooler, 'p', sizeof pooler - 1);
+    *out = copy(strstr(s->model, "several") ? (i ? "last_hidden_state" : pooler) : "any");
     return NULL;
 }
 static OrtStatus *ORT_API_CALL default_memory(OrtAllocator **out) { *out = &memory; return NULL; }
@@ -100,7 +114,11 @@ static OrtStatus *ORT_API_CALL tensor(const OrtMemoryInfo *m, void *data, size_t
 static OrtStatus *ORT_API_CALL run(OrtSession *s, const OrtRunOptions *r, const char *const *names,
                                    const OrtValue *const *given, size_t count,
                                    const char *const *wanted, size_t wanted_count, OrtValue **out) {
-    (void)r; (void)names;
+    static const char *known[] = {"input_ids", "attention_mask", "token_type_ids"};
+    (void)r;
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(names[i], known[i])) return fail("a bad input name");
+    }
     if (strstr(s->model, "fails")) return fail("a bad run");
     if (wanted_count != 1 || strcmp(wanted[0], strstr(s->model, "several") ? "last_hidden_state" : "any"))
         return fail("a bad output");
@@ -138,8 +156,6 @@ static void ORT_API_CALL free_shape(OrtTensorTypeAndShapeInfo *i) { (void)i; }
 
 static const OrtApi *ORT_API_CALL get(uint32_t version) { return version == 17 ? &api : NULL; }
 static const char *ORT_API_CALL version(void) { return VERSION; }
-
-EXPORT int stub_live(void) { return live; }
 
 EXPORT const OrtApiBase *ORT_API_CALL OrtGetApiBase(void) {
     api.GetErrorMessage = message;

@@ -18,7 +18,7 @@ const ERR_CAP: usize = 1024
 /// Where to look for the output if the model has several and the table names none.
 const OUTPUTS: [&str; 3] = ["text_embeds", "last_hidden_state", "sentence_embedding"]
 
-pub(package) trait Runner: Send {
+pub(package) trait Runner: Send + Sync {
     fn run(&mut self, batch: &Batch) -> Result<Output, Error>
 }
 
@@ -63,9 +63,21 @@ fn library_name() -> &'static str {
     }
 }
 
+/// Where an installed library may be. Windows has an older one of its own, so nowhere there. On
+/// macOS a bare name is also looked for in the current folder, whose files may be anyone's; on
+/// Linux it is not.
+fn installed() -> &'static [&'static str] {
+    if cfg(windows) {
+        &[]
+    } else if cfg(target_os = "macos") {
+        &["/opt/homebrew/lib/libonnxruntime.dylib", "/usr/local/lib/libonnxruntime.dylib"]
+    } else {
+        &["libonnxruntime.so", "libonnxruntime.so.1"]
+    }
+}
+
 impl Library {
-    /// The library at `named`, else the one in the folder `beside`, else, but not on Windows,
-    /// the one that the system finds. Windows has an older one of its own.
+    /// The library at `named`, else the one in the folder `beside`, else one that is installed.
     pub(package) fn find(named: Option<&str>, beside: Option<&Path>) -> Result<Library, Error> {
         let name = library_name()
         if let Some(named) = named.filter(fn(named) { !named.is_empty() }) {
@@ -86,12 +98,14 @@ impl Library {
         ) {
             return Library::open(&path)
         }
-        let why = if cfg(windows) {
-            "there is none".to_string()
-        } else {
-            match Library::open(Path::new(name)) {
+        let mut why = "there is none".to_string()
+        for place in installed() {
+            // One that is there but cannot be used is worth telling, more than one that is not.
+            let there = Path::new(place).is_file()
+            match Library::open(Path::new(place)) {
                 Ok(library) => return Ok(library)
-                Err(why) => why.to_string()
+                Err(error) if there => why = error.to_string()
+                Err(_) => {}
             }
         }
         let folder = beside.map_or(
@@ -178,10 +192,24 @@ impl Session {
             let length = unsafe {
                 ffi::shiba_ort_name(self.handle, outputs as i32, at, name.as_mut_ptr(), 256)
             }
-            if length < 0 {
+            let Ok(length) = usize::try_from(length) else {
                 break
             }
-            names.push(text(&name))
+            if length < name.len() {
+                names.push(text(&name))
+                continue
+            }
+            let mut long = vec![0u8; length + 1]
+            unsafe {
+                ffi::shiba_ort_name(
+                    self.handle,
+                    outputs as i32,
+                    at,
+                    long.as_mut_ptr(),
+                    i32::saturating_from(long.len()),
+                )
+            }
+            names.push(text(&long))
         }
         names
     }
