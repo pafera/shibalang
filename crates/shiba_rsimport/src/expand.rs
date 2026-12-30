@@ -147,7 +147,11 @@ pub fn expand(
             let number = macros.scopes.walk(&root.path, &texts);
             macros.libs.insert(number);
         }
-        for root in package.bins.iter().chain(&package.tests) {
+        for root in (package.bins.iter())
+            .chain(&package.tests)
+            .chain(&package.examples)
+            .chain(&package.benches)
+        {
             macros.scopes.walk(&root.path, &texts);
         }
     }

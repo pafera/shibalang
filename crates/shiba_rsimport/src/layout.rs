@@ -144,6 +144,8 @@ struct Plan {
     name: String,
     dir: PathBuf,
     library: bool,
+    /// Its programs are examples, which may use the dev-dependencies.
+    examples: bool,
     /// The names of its `src/bin/` programs.
     bins: Vec<String>,
     modules: Vec<Placed>,
@@ -459,13 +461,19 @@ pub fn build(
         plans: Vec::new(),
     };
     // Libraries first: programs give way to them on a name.
-    let parts: Vec<Parts> = project.packages.iter().map(|p| layout.parts(p)).collect();
+    let parts: Vec<Parts> = (project.packages.iter())
+        .map(|package| layout.parts(package, &package.bins))
+        .collect();
     for (index, (package, parts)) in project.packages.iter().zip(&parts).enumerate() {
         layout.library(index, package, parts);
     }
     for (index, (package, parts)) in project.packages.iter().zip(parts).enumerate() {
         layout.programs(index, package, parts);
         layout.tests(index, package);
+    }
+    // Last, so that they give way to the others' names.
+    for (index, package) in project.packages.iter().enumerate() {
+        layout.examples(index, package);
     }
     layout.dependencies(&project.packages);
     layout.links(&project.packages, &options.dest);
@@ -674,13 +682,19 @@ fn convert<'env>(
         }
         files.differences(package, &summary);
         // What its programs need is on in their package.
-        let needed: Vec<(&str, &String)> = (package.bins.iter())
+        let needed: Vec<(&str, &String)> = (package.bins.iter().chain(&package.examples))
             .filter(|bin| !plan.library && plan.modules.iter().any(|it| it.module.rust == bin.path))
             .flat_map(|bin| bin.requires.iter().map(|on| (bin.name.as_str(), on)))
             .collect();
         for text in always(package, &deps) {
             let manifest = package.dir.join("Cargo.toml");
             (files.findings).push(Finding::new(Kind::Manifest, &manifest, 0, text));
+        }
+        if plan.examples {
+            for mut dep in std::mem::take(&mut deps) {
+                dep.dev = false;
+                put(&mut deps, dep);
+            }
         }
         let features = features(package, &deps, &needed, files.findings);
         let text = manifest::write(&ManifestOut {
@@ -1183,14 +1197,14 @@ struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    fn parts(&mut self, package: &CargoPackage) -> Parts {
+    fn parts(&mut self, package: &CargoPackage, bins: &[Target]) -> Parts {
         let mut parts = Parts {
             primary: None,
             beside: Vec::new(),
             apart: Vec::new(),
         };
         let on = package.defaults_on().0;
-        for bin in &package.bins {
+        for bin in bins {
             if !self.source.join(&bin.path).is_file() || !paths::inside(self.source, &bin.path) {
                 self.findings.push(Finding::new(
                     Kind::NotConverted,
@@ -1208,7 +1222,7 @@ impl Layout<'_> {
             };
             let alone = tree::walk(self.source, &root, &mut Vec::new()).len() == 1;
             // Its package has other features on by default than that of the others.
-            let more = package.bins.len() > 1 && !bin.requires.iter().all(|name| on.contains(name));
+            let more = bins.len() > 1 && !bin.requires.iter().all(|name| on.contains(name));
             if more {
                 parts.apart.push(bin.clone());
             } else if bin.name == package.name || (!alone && parts.primary.is_none()) {
@@ -1253,6 +1267,7 @@ impl Layout<'_> {
             name,
             dir,
             library: true,
+            examples: false,
             bins: Vec::new(),
             modules,
             deps: Vec::new(),
@@ -1304,7 +1319,23 @@ impl Layout<'_> {
         beside: &[Target],
     ) {
         let wanted = main.map_or(&package.name, |main| &main.name);
+        self.named_program(cargo, package, dir, wanted, main, beside);
+    }
+
+    /// The same, of a package that shall be called `wanted`.
+    fn named_program(
+        &mut self,
+        cargo: usize,
+        package: &CargoPackage,
+        dir: PathBuf,
+        wanted: &str,
+        main: Option<&Target>,
+        beside: &[Target],
+    ) {
         let name = self.name(&package_name(wanted), "_bin");
+        let roots: Vec<&PathBuf> = (main.iter().copied().chain(beside))
+            .map(|one| &one.path)
+            .collect();
         let mut bins = Vec::new();
         let mut modules = Vec::new();
         for bin in main.into_iter().chain(beside) {
@@ -1347,10 +1378,36 @@ impl Layout<'_> {
             name,
             dir,
             library: false,
+            examples: package
+                .examples
+                .iter()
+                .any(|one| roots.contains(&&one.path)),
             bins,
             modules,
             deps: Vec::new(),
         });
+    }
+
+    /// The examples, in packages of their own beside that of what they show: a build of that
+    /// does not build them.
+    fn examples(&mut self, cargo: usize, package: &CargoPackage) {
+        let mut parts = self.parts(package, &package.examples);
+        parts.apart.extend(parts.primary.take());
+        let stem = if package.dir == Path::new("") {
+            package.name.clone()
+        } else {
+            paths::slashed(&paths::placed(&package.dir))
+        };
+        if !parts.beside.is_empty() {
+            let dir = self.directory(PathBuf::from(format!("{stem}-examples")));
+            let name = format!("{}_examples", package_name(&package.name));
+            self.named_program(cargo, package, dir, &name, None, &parts.beside);
+        }
+        for example in &parts.apart {
+            let own = package_name(&example.name);
+            let dir = self.directory(PathBuf::from(format!("{stem}-example-{own}")));
+            self.program(cargo, package, dir, Some(example), &[]);
+        }
     }
 
     /// Integration tests become `#[cfg(test)]` modules, by their `_tests`
@@ -1792,7 +1849,8 @@ fn module_path(plan: &Plan, placed: &Placed, package: &CargoPackage) -> String {
         .lib
         .iter()
         .chain(&package.bins)
-        .chain(&package.tests);
+        .chain(&package.tests)
+        .chain(&package.examples);
     let name = (targets.into_iter())
         .find(|target| Some(&target.path) == root)
         .map_or(&package.name, |target| &target.name);

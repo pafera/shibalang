@@ -42,6 +42,8 @@ pub struct CargoPackage {
     pub bins: Vec<Target>,
     /// Integration tests: each a crate of its own.
     pub tests: Vec<Target>,
+    pub examples: Vec<Target>,
+    pub benches: Vec<Target>,
     /// Its build script.
     pub script: Option<PathBuf>,
     pub deps: Vec<Dep>,
@@ -681,7 +683,7 @@ impl Reader<'_> {
             _ => Some(dir.join("build.rs")),
         };
         let script = script.filter(|script| self.source.join(script).is_file());
-        self.left_out(dir, script.as_deref(), &table, findings);
+        self.left_out(script.as_deref(), findings);
         let edition = text("edition")?
             .and_then(|text| text.parse().ok())
             .unwrap_or(2015);
@@ -705,6 +707,8 @@ impl Reader<'_> {
             macros,
             bins,
             tests: self.found(dir, &table, "test", "tests"),
+            examples: self.examples(dir, &table, findings),
+            benches: self.found(dir, &table, "bench", "benches"),
             script,
             deps,
             features,
@@ -862,13 +866,7 @@ impl Reader<'_> {
     }
 
     /// Findings for the targets an import does not convert.
-    fn left_out(
-        &self,
-        dir: &Path,
-        script: Option<&Path>,
-        table: &Table,
-        findings: &mut Vec<Finding>,
-    ) {
+    fn left_out(&self, script: Option<&Path>, findings: &mut Vec<Finding>) {
         let mut left = |path: PathBuf, text: String| {
             findings.push(Finding::new(Kind::NotConverted, &path, 0, text));
         };
@@ -880,11 +878,31 @@ impl Reader<'_> {
                 );
             }
         }
-        for (kind, folder) in [("example", "examples"), ("bench", "benches")] {
-            for target in self.found(dir, table, kind, folder) {
-                left(target.path, kind.to_string());
+    }
+
+    /// The examples that are programs.
+    fn examples(&self, dir: &Path, table: &Table, findings: &mut Vec<Finding>) -> Vec<Target> {
+        let mut found = self.found(dir, table, "example", "examples");
+        let is_library = |target: &Target| {
+            listed(table, "example").into_iter().any(|entry| {
+                let kinds = strings(entry.get("crate-type"));
+                entry.get("name").and_then(Value::as_str) == Some(&target.name)
+                    && kinds.iter().any(|kind| kind != "bin")
+            })
+        };
+        found.retain(|target| {
+            let is_library = is_library(target);
+            if is_library {
+                findings.push(Finding::new(
+                    Kind::NotConverted,
+                    &target.path,
+                    0,
+                    "an example that is a library, not a program",
+                ));
             }
-        }
+            !is_library
+        });
+        found
     }
 
     fn dependencies(
