@@ -1307,6 +1307,11 @@ impl Checker<'_, '_> {
                         fitting = vec![only];
                     }
                 }
+                if fitting.len() != 1 && name.name.as_str() == "as_ref" {
+                    if let Some(text) = self.text_view(&candidates, self.peel_refs(resolved)) {
+                        fitting = vec![text];
+                    }
+                }
                 if fitting.len() != 1 {
                     // One trait's method over impls that differ in a trait
                     // argument (`Extend<T>`, `Extend<&T>`): it stays open for
@@ -1317,7 +1322,13 @@ impl Checker<'_, '_> {
                             name.name,
                             self.show(receiver_ty)
                         );
-                        self.emit(codes::E0714, name.span, message);
+                        let mut diag = Diagnostic::error(codes::E0714, name.span, message);
+                        if name.name.as_str() == "as_ref" {
+                            let note =
+                                "state the type of the view: `let view: &Type = value.as_ref()`";
+                            diag = diag.with_extra("note", note);
+                        }
+                        self.sink.emit(diag);
                         return self.error_ty();
                     };
                     fitting = vec![open];
@@ -1721,6 +1732,19 @@ impl Checker<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// `as_ref()` of a text, where nothing says that its bytes are meant, is the `&str`.
+    fn text_view(&self, candidates: &[probe::Candidate], receiver: Ty) -> Option<probe::Candidate> {
+        let tcx = self.tcx();
+        let is_text = match tcx.kind(receiver) {
+            TyKind::Str => true,
+            TyKind::Adt(id, _) => self.ctxt.lang_item("String") == Some(id),
+            _ => false,
+        };
+        let text = tcx.intern(TyKind::Str);
+        let view = tcx.intern(TyKind::Ref(Region::Erased, Mutability::Not, text));
+        (self.expected_return_pick(candidates, Some(view))).filter(|_| is_text)
     }
 
     /// Whether `tys`, the argument types, could be passed to `candidate`.

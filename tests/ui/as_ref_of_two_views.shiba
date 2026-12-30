@@ -1,0 +1,24 @@
+// A type with two views: where nothing says which, `as_ref()` is refused.
+use std::convert::AsRef
+
+struct Key([u8; 2])
+
+impl AsRef<[u8]> for Key {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<Key> for Key {
+    fn as_ref(&self) -> &Key {
+        self
+    }
+}
+
+fn main() {
+    let key = Key([1, 2])
+    let bytes: &[u8] = key.as_ref()
+    println("{}", bytes.len() + key.as_ref().len())
+//~ E0714 21:37
+//~ note: state the type of the view: `let view: &Type = value.as_ref()`
+}
