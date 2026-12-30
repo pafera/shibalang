@@ -79,6 +79,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `pins.rs` | pinned futures and timers of a `select!` (R27) |
 | `spells.rs` | lists with a `#[cfg]` inside, guards with a `let`, `file!()` and its like (R49) |
 | `views.rs` | `Path` and `OsStr` as views passed by value (R50) |
+| `benches.rs` | writes what `criterion` measures as `#[bench]` functions |
 | `derives.rs` | puts in what the project's derives write (R34) |
 | `maud.rs` | writes out the templates of `maud` (R37) |
 | `rules.rs`, `blocks.rs`, `bounds.rs`, `comments.rs`, `consts.rs`, `json.rs`, `forms.rs`, `serdes.rs` | the rewrites of §5.4 |
@@ -110,7 +111,9 @@ Read the manifests, find the targets by Cargo's rules, and follow `mod x;` from 
 | library and programs | a library package, and a program package in `<member>-bin` that depends on it by path |
 | `tests/*.rs` | `src/<name>_tests.shiba` in the library package |
 | a module of several tests, such as `mod common;` | once, as `src/common_tests`, if it is the same for each, has nothing of the test it is in, no macro, no static and no test, and no test has a macro or an `impl` for more than its own types; else a copy for each, which `PORT.md` lists |
-| `examples/`, `benches/`, `build.rs` | not converted; listed in `PORT.md` |
+| examples | a package beside it, `<member>-examples`, with a `[[bin]]` for each; one that has modules or needs a feature that is off gets a package of its own, `<member>-example-<name>`. They depend on the library and on what the dev-dependencies are. A build of the package does not build them, as its manifest has no way to leave a `[[bin]]` out. An example that is a library is listed in `PORT.md` |
+| `benches/*.rs` | `src/<name>_bench_tests.shiba` in the library package, for `shibac bench`, if the file has `#[bench]` functions or if all it does with `criterion` is `bench_function` with `iter`, in a group too. Each of these is a `#[bench]` function then, with the statements before it; settings are left out, which `PORT.md` says. Else it is listed there with the reason |
+| `build.rs` | not converted; listed in `PORT.md` |
 
 ### 5.3 Manifest
 

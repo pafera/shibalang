@@ -3,7 +3,7 @@
 
 use tempfile::TempDir;
 
-use crate::import::{import, shibac, tree};
+use crate::import::{every_finding, has, import, shibac, tree};
 
 fn manifest(name: &str, rest: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
@@ -267,4 +267,165 @@ fn the_folder_for_the_check_is_the_imports_own() {
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     holds(&said, &["no folder for the check in `"]);
     assert_eq!(names(dir.path()), ["out", "rs", "temp"]);
+}
+
+const LIB: (&str, &str) = (
+    "rs/src/lib.rs",
+    "pub fn twice(n: u64) -> u64 {\n    n * 2\n}\n",
+);
+
+#[test]
+fn examples_are_programs_beside_the_package() {
+    let rest = "[features]\nmore = []\n[dev-dependencies]\nhelp = { path = \"help\" }\n\
+                [[example]]\nname = \"with\"\nrequired-features = [\"more\"]\n\
+                [[example]]\nname = \"plug\"\ncrate-type = [\"cdylib\"]\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", rest)),
+        LIB,
+        ("rs/help/Cargo.toml", &manifest("help", "")),
+        ("rs/help/src/lib.rs", "pub fn one() -> u64 {\n    1\n}\n"),
+        (
+            "rs/examples/plain.rs",
+            "fn main() {\n    println!(\"{}\", app::twice(help::one()));\n}\n",
+        ),
+        (
+            "rs/examples/deep/main.rs",
+            "mod part;\n\nfn main() {\n    println!(\"{}\", part::go());\n}\n",
+        ),
+        (
+            "rs/examples/deep/part.rs",
+            "pub fn go() -> u64 {\n    app::twice(4)\n}\n",
+        ),
+        (
+            "rs/examples/with.rs",
+            "fn main() {\n    println!(\"{}\", cfg!(feature = \"more\"));\n}\n",
+        ),
+        ("rs/examples/plug.rs", "pub fn plug() {}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    // A build of the package builds no example.
+    lacks(&files["shiba.toml"], &["[[bin]]", "[dependencies]"]);
+    has(
+        &every_finding(&data),
+        "examples/plug.rs:0 an example that is a library",
+    );
+    for (at, args, wanted) in [
+        ("app-examples", &["run", "--bin", "plain"][..], "2\n"),
+        ("app-example-deep", &["run"], "8\n"),
+        ("app-example-with", &["run"], "true\n"),
+    ] {
+        let (code, _, all) = shibac(&dir.path().join("out").join(at), args);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(wanted), "{at}: {all}");
+    }
+}
+
+#[test]
+fn benches_are_for_shibac_bench() {
+    let rest = "[dev-dependencies]\ncriterion = \"0.5\"\n\
+                [[bench]]\nname = \"speed\"\nharness = false\n";
+    let speed = r#"use app::twice;
+use criterion::{black_box, criterion_group, criterion_main, Criterion};
+
+/// One.
+fn single(c: &mut Criterion) {
+    // Kept.
+    let n = 10;
+    c.bench_function("not its name", |b| b.iter(|| twice(black_box(n))));
+}
+
+fn grouped(c: &mut Criterion) {
+    let mut group = c.benchmark_group("all");
+    group.sample_size(20);
+    let start = 3;
+    group.bench_function("the first", |b| {
+        let n = start + 1;
+        b.iter(|| twice(n))
+    });
+    group.bench_function("the second", |timer| timer.iter(|| twice(start)));
+    group.finish();
+}
+
+criterion_group!(benches, single, grouped);
+criterion_main!(benches);
+"#;
+    let raw = "#![feature(test)]\nextern crate test;\nuse test::Bencher;\n\n#[bench]\n\
+               fn raw(b: &mut Bencher) {\n    b.iter(|| app::twice(test::black_box(6)));\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", rest)),
+        LIB,
+        ("rs/benches/speed.rs", speed),
+        ("rs/benches/raw.rs", raw),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let text = &files["src/speed_bench_tests.shiba"];
+    holds(
+        text,
+        &[
+            "/// One.\n#[bench]\nfn single(b: &mut std::test::Bencher) {\n    // Kept.\n    let n = 10\n",
+            "fn grouped_the_first(b: ",
+            "fn grouped_the_second(timer: ",
+        ],
+    );
+    lacks(text, &["criterion", "sample_size"]);
+    has(
+        &every_finding(&data),
+        "benches/speed.rs:0 what the bench tells `criterion`",
+    );
+    lacks(
+        &files["PORT.md"],
+        &["In `Cargo.toml` and not named in the code"],
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
+    assert_eq!(code, 0, "{all}");
+    holds(
+        &all,
+        &["::single ", "::grouped_the_first ", "::raw ", "4 passed"],
+    );
+}
+
+#[test]
+fn a_bench_that_does_more_stays_behind() {
+    let with = |body: &str| {
+        format!(
+            "use criterion::{{criterion_group, criterion_main, Criterion}};\n\n\
+             fn work(c: &mut Criterion) {{\n    {body}\n}}\n\n\
+             criterion_group!(benches, work);\ncriterion_main!(benches);\n"
+        )
+    };
+    let files = [
+        (
+            "for n in 0..3 { c.bench_function(\"a\", |b| b.iter(|| n)); }",
+            "`work` does more than call `bench_function`",
+        ),
+        (
+            "c.bench_function(\"a\", |b| b.iter_batched(|| 1, |n| n, criterion::BatchSize::SmallInput));",
+            "it measures with `iter_batched`",
+        ),
+        (
+            "c.bench_with_input(\"a\", &1, |b, n| b.iter(|| *n));",
+            "`work` calls `bench_with_input`",
+        ),
+    ];
+    for (body, why) in files {
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                &manifest("app", "[dev-dependencies]\ncriterion = \"0.5\"\n"),
+            ),
+            LIB,
+            ("rs/benches/speed.rs", &with(body)),
+        ]);
+        let (data, files) = import(&dir);
+        has(
+            &every_finding(&data),
+            &format!("benches/speed.rs:0 a bench: {why}"),
+        );
+        assert!(
+            !files.contains_key("src/speed_bench_tests.shiba"),
+            "{data:#}"
+        );
+    }
 }

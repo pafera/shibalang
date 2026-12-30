@@ -171,7 +171,7 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
     let blocked = blocked(packages, bundled);
     for (at, package) in packages.iter_mut().enumerate() {
         // A program that cannot be built is not worth a feature that is on.
-        for bin in &mut package.bins {
+        for bin in package.bins.iter_mut().chain(&mut package.examples) {
             bin.requires
                 .retain(|on| !blocked.contains_key(&(at, on.clone())));
         }

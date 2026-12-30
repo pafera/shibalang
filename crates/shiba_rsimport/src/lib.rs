@@ -6,6 +6,7 @@ mod anyhow;
 mod aspaths;
 mod axum;
 mod behaviour;
+mod benches;
 mod bindings;
 mod blocks;
 mod bound;
@@ -311,6 +312,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let linked = deps.any(|dep| dep.shiba.is_some());
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
+    benches::run(source, &mut project.packages, &mut expanded, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
     let mut built = Vec::new();
     if options.builds.is_some() || options.macros.is_some() {

@@ -328,6 +328,9 @@ fn import_copies_only_reachable_files() {
             "app-bin/shiba.lock",
             "app-bin/shiba.toml",
             "app-bin/src/bin/app.shiba",
+            "app-examples/shiba.lock",
+            "app-examples/shiba.toml",
+            "app-examples/src/bin/ex.shiba",
             "app/shiba.toml",
             "app/src/bad.shiba",
             "app/src/lib.shiba",
@@ -354,8 +357,10 @@ fn import_copies_only_reachable_files() {
     has(&found, "`inner/leaf.rs`, now shiba source");
     has(&found, "`far` is at `../far`, outside the project");
     has(&found, "build.rs:0 build script, 1 lines");
-    has(&found, "examples/ex.rs:0 example");
-    has(&found, "benches/speed.rs:0 bench");
+    has(
+        &found,
+        "benches/speed.rs:0 a bench: it has no `#[bench]` function",
+    );
 }
 
 /// What a test reads at run time goes where the new package looks for it.
@@ -603,9 +608,8 @@ fn import_member_keeps_its_own_findings() {
     assert_eq!(code, 0, "{all}");
     let found = findings(&json["data"]);
     has(&found, "a/build.rs:0 build script, 1 lines");
-    has(&found, "a/examples/ex.rs:0 example");
     has(&found, "a/src/lib.rs:2 `mod sys;` has a `cfg_attr` path");
-    assert_eq!(found.len(), 3, "{found:#?}");
+    assert_eq!(found.len(), 2, "{found:#?}");
 }
 
 /// An asset never shares a file with something the import writes.
