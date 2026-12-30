@@ -127,21 +127,28 @@ fn ordered(text: &str) -> (Vec<u32>, Vec<u32>) {
         index += 1
     }
     // Canonical ordering: marks sort by class, stably, between starters.
-    index = 1
-    while index < points.len() {
-        let mut at = index
-        while at > 0 && classes[at] != 0 && classes[at - 1] > classes[at] {
-            let point = points[at]
-            let before = points[at - 1]
-            points[at] = before
-            points[at - 1] = point
-            let class = classes[at]
-            let above = classes[at - 1]
-            classes[at] = above
-            classes[at - 1] = class
-            at -= 1
+    let mut start = 0
+    while start < points.len() {
+        let mut end = start
+        let mut sorted = true
+        while end < points.len() && classes[end] != 0 {
+            if end > start && classes[end - 1] > classes[end] {
+                sorted = false
+            }
+            end += 1
         }
-        index += 1
+        if !sorted {
+            let mut marks: Vec<(u32, u32)> = Vec::new()
+            for at in start..end {
+                marks.push((classes[at], points[at]))
+            }
+            marks.sort_by_key(fn(mark) { mark.0 })
+            for (offset, mark) in marks.iter().enumerate() {
+                classes[start + offset] = mark.0
+                points[start + offset] = mark.1
+            }
+        }
+        start = end + 1
     }
     (points, classes)
 }
