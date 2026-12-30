@@ -1,0 +1,45 @@
+//! stdout:
+//! before
+//! exit: 134
+//! panic: unwind
+// `abort` drops nothing, in no thread and whatever the profile says of a panic, and runs no exit
+// handler.
+use std::process
+
+struct Loud
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println("dropped")
+    }
+}
+
+extern "c" {
+    fn atexit(f: fn()) -> i32
+}
+
+extern "c" fn bye() {
+    println("handler")
+}
+
+fn pick(n: i64) -> i64 {
+    match n {
+        1 => 2
+        _ => process::abort()
+    }
+}
+
+fn main() {
+    let _loud = Loud
+    unsafe {
+        atexit(bye)
+    }
+    println("before")
+    let _ = std::panic::catch_unwind(
+        fn() {
+            let _inner = Loud
+            pick(2)
+        },
+    )
+    println("not reached")
+}

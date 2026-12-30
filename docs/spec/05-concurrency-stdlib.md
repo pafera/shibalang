@@ -79,7 +79,7 @@ std::io        Read, Write, Seek, Cursor, Error, ErrorKind, SeekFrom, copy, sink
 std::fs        File, OpenOptions, read, write, append, Metadata, read_dir, create_dir_all
 std::path      Path, PathBuf
 std::env       args, var, vars, set_var, remove_var, scoped_var, scoped_unset, current_dir, consts::{OS, ARCH, FAMILY}
-std::process   Command, Child, Stdio, ExitStatus, Output, exit, id, kill, kill_group, Command::spawn_pty, PtyChild, Pty
+std::process   Command, Child, Stdio, ExitStatus, Output, exit, abort, id, kill, kill_group, Command::spawn_pty, PtyChild, Pty
 std::net       TcpListener, TcpStream, UdpSocket, SocketAddr, IpAddr, lookup_host, ToSocketAddrs, Poller, Waker, Server, Service, Step, detach, AddrParseError
 std::time      Instant, Duration, SystemTime, DateTime, local_offset_at, days_from_civil, civil_from_days, testing::{pause, advance}
 std::thread    spawn, scope, sleep, current, available_parallelism, Pool
