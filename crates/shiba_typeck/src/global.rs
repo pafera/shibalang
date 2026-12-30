@@ -1020,7 +1020,10 @@ impl<'pkg> GlobalCtxt<'pkg> {
         // After `index_impls`, so an `impl` can meet a bound.
         crate::adt_where::check(self, scope, sink);
         crate::impls::supertrait_cycles(self, scope, sink);
-        crate::impls::check(self, scope, sink);
+        // After an error that let the build go on, the bodies would follow such a type for ever.
+        for item in crate::impls::check(self, scope, sink) {
+            self.types.insert(item, self.tcx.error());
+        }
         crate::derives::check(self, sink);
         crate::export::check(self, scope, sink);
         crate::export::plain_names(self, sink);

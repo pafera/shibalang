@@ -1,0 +1,20 @@
+// After another error the types of this call were followed for ever.
+trait Give {
+    type Out
+}
+
+struct Call<T>(Box<T>)
+
+impl<T> Give for Call<T> {
+    type Out = <Call<(T, T)> as Give>::Out
+}
+
+fn give<G>(g: G) -> Option<G::Out> where G: Give {
+    None
+}
+
+fn main() {
+    let c = give(Call(Box::new(1)))
+    let d = Some(c)
+    nothing()
+}

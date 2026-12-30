@@ -19,11 +19,31 @@ use crate::lower::OwnLifetimes;
 use crate::method_regions::{Mark, Regions};
 use crate::solve::{SelectionError, Solver};
 
-/// Check every trait impl of the package `scope` visits.
-pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
-    for &id in ctxt.impls() {
-        if let Some(reference) = ctxt.impl_trait_ref(id).filter(|_| scope.visits_impl(id)) {
-            check_impl(ctxt, id, reference, sink);
+/// Check every impl of the package `scope` visits. The associated types without an end.
+pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) -> Vec<DefId> {
+    let mut endless = Vec::new();
+    for &id in ctxt.impls().iter().filter(|&&id| scope.visits_impl(id)) {
+        if let Some(reference) = ctxt.impl_trait_ref(id) {
+            check_impl(ctxt, id, reference, &mut endless, sink);
+        } else {
+            check_own_consts(ctxt, id, sink);
+        }
+    }
+    endless
+}
+
+/// `E0729` for a `const` without a value in an impl of no trait.
+fn check_own_consts(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
+    let pkg = ctxt.pkg();
+    // One of a trait that was not found has been reported.
+    if matches!(pkg.item(id), Some(ItemKind::Impl(block)) if block.trait_ref.is_some()) {
+        return;
+    }
+    for &item in pkg.children(id) {
+        let data = pkg.def(item);
+        if data.kind == DefKind::AssocConst && !has_default(ctxt, item) {
+            let message = format!("`{}` has no value: write `= ..` after its type", data.name);
+            sink.emit(Diagnostic::error(codes::E0729, data.span, message));
         }
     }
 }
@@ -93,7 +113,7 @@ pub(crate) fn solver_impls(ctxt: &GlobalCtxt<'_>) -> FxHashSet<DefId> {
     for &id in ctxt.impls() {
         if let Some(reference) = ctxt.impl_trait_ref(id) {
             SOLVED.set(false);
-            check_impl(ctxt, id, reference, &mut ErrorSink::new());
+            check_impl(ctxt, id, reference, &mut Vec::new(), &mut ErrorSink::new());
             if SOLVED.get() {
                 found.insert(id);
             }
@@ -145,7 +165,13 @@ fn check_trait_args_sized(
     }
 }
 
-fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut ErrorSink) {
+fn check_impl(
+    ctxt: &GlobalCtxt<'_>,
+    id: DefId,
+    reference: &TraitRef,
+    endless: &mut Vec<DefId>,
+    sink: &mut ErrorSink,
+) {
     let pkg = ctxt.pkg();
     let trait_name = pkg.def(reference.trait_).name;
     check_trait_args_sized(ctxt, id, reference, sink);
@@ -181,18 +207,16 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
         // What `has_default` finds in a trait is the value in an impl.
         if data.kind != DefKind::AssocFn && !has_default(ctxt, item) {
             let name = data.name;
-            let form = match data.kind {
-                DefKind::AssocConst => format!("const {name}: .. = .."),
-                _ => format!("type {name} = .."),
-            };
-            let message =
-                format!("this impl of `{trait_name}` gives `{name}` no value: write `{form}`");
+            let message = format!(
+                "this impl of `{trait_name}` gives `{name}` no value: write `= ..` after it"
+            );
             sink.emit(Diagnostic::error(codes::E0740, data.span, message));
             continue;
         }
         if data.kind == DefKind::AssocType {
             if let Some(value) = ctxt.type_of(item) {
                 if !check_assoc_ends(ctxt, id, item, value, sink) {
+                    endless.push(item);
                     continue;
                 }
                 check_assoc_sized(ctxt, id, wanted, value, data.span, sink);
