@@ -1046,17 +1046,6 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        // `tls` has one provider, always there.
-        if call.method == "install_default" && is_rustls_provider(&call.receiver) {
-            let place = range(call);
-            self.edits.replace(place, "Ok::<(), ()>(())");
-            self.count("R18 `std` forms");
-            self.out.differ.push((
-                call.span().start().line,
-                "a second `install_default` gives `Ok` here, and an error in Rust".to_string(),
-            ));
-            return;
-        }
         let handles = ["unwrap_or_else", "map_err", "or_else", "map_or_else"]
             .iter()
             .any(|name| call.method == name);
@@ -2268,18 +2257,6 @@ impl<'ast> Visit<'ast> for Values<'_> {
         }
         visit::visit_expr(self, expr);
     }
-}
-
-/// `rustls::crypto::ring::default_provider()`.
-fn is_rustls_provider(expr: &Expr) -> bool {
-    let Expr::Call(call) = expr else { return false };
-    let Expr::Path(path) = &*call.func else {
-        return false;
-    };
-    let names: Vec<String> = (path.path.segments.iter())
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    names.len() == 4 && names[..2] == ["rustls", "crypto"] && names[3] == "default_provider"
 }
 
 #[cfg(test)]

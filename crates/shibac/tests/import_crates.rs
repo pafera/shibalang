@@ -43,3 +43,13 @@ fn layers_on_a_registry_write_the_same_lines() {
         include_str!("import_fixtures/crates/layers.txt"),
     );
 }
+
+/// `rustls` 0.23 made the lines.
+#[test]
+fn a_crypto_provider_is_installed_once() {
+    same(
+        "rustls = { version = \"0.23\", default-features = false, features = [\"ring\", \"std\"] }\n",
+        include_str!("import_fixtures/crates/provider.rs"),
+        include_str!("import_fixtures/crates/provider.txt"),
+    );
+}
