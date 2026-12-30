@@ -68,8 +68,6 @@ pub fn import(
         macros: macros.then_some(crate::import_macros::run),
         builds: macros.then_some(crate::import_macros::build),
     };
-    // Before the first folder.
-    let guard = stopped::guard();
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,
         Err(shiba_rsimport::Error::Project(why)) => return Report::usage(lines(&why)),
@@ -107,7 +105,7 @@ pub fn import(
             Err(_) if imported.linked => Ok(()),
             done => done,
         })
-        .and_then(|()| stopped::whole(|| install(staging.path(), &dest)));
+        .and_then(|()| install(staging.path(), &dest));
     if let Err(why) = written {
         return Report::internal(lines(&why));
     }
@@ -132,7 +130,6 @@ pub fn import(
         Err(why) => return Report::internal(format!("the new files could not be changed: {why}")),
     };
     drop(kept);
-    drop(guard);
     integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
@@ -186,6 +183,14 @@ fn steps(macros: bool, check: bool, fix: bool, tests: bool) -> Vec<(&'static str
 fn lines(text: &str) -> String {
     let all: Vec<String> = text.split('\n').map(printable).collect();
     all.join("\n")
+}
+
+/// Run the import in a second process: its exit code. `None` if it is to be run here.
+pub fn apart(source: &Path, dest: &Path) -> Option<u8> {
+    // What is wrong with them is said here.
+    let (_, dest) = places(source, dest).ok()?;
+    let beside = dest.parent().unwrap_or(Path::new("."));
+    stopped::apart(&[std::env::temp_dir(), beside.to_path_buf()])
 }
 
 /// Both directories, physical, once they are fit to use.
@@ -254,7 +259,8 @@ fn staging(dest: &Path) -> Result<tempfile::TempDir, Failure> {
     let parent = dest.parent().unwrap_or(Path::new("."));
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".import-");
-    let made = stopped::folder(|| tempfile::Builder::new().prefix(&name).tempdir_in(parent));
+    let name = stopped::prefix(name);
+    let made = tempfile::Builder::new().prefix(&name).tempdir_in(parent);
     made.map_err(|why| failure(parent, why))
 }
 
@@ -277,15 +283,10 @@ fn write(
             return Err(failure(&file.path, "leads out of the new project"));
         }
         let path = staging.join(&file.path);
-        let made = stopped::whole(|| {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
-            }
-            Ok::<_, String>(
-                fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents)),
-            )
-        })?;
-        match made {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+        }
+        match fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents)) {
             Err(why) if why.kind() == ErrorKind::AlreadyExists => {
                 if !fs::read(&path).is_ok_and(|there| there == file.contents) {
                     same.push(file.path.clone());
@@ -298,7 +299,7 @@ fn write(
     for (from, place) in &imported.copies {
         let path = staging.join(place);
         if let Some(parent) = path.parent() {
-            stopped::whole(|| fs::create_dir_all(parent)).map_err(|why| failure(parent, why))?;
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
         }
         let mut old = match fs::File::open(from) {
             Ok(old) => old,
@@ -320,7 +321,7 @@ fn write(
     for (place, to) in &imported.links {
         let path = staging.join(place);
         if let Some(parent) = path.parent() {
-            stopped::whole(|| fs::create_dir_all(parent)).map_err(|why| failure(parent, why))?;
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
         }
         std::os::unix::fs::symlink(to, &path).map_err(|why| failure(&path, why))?;
     }
@@ -421,7 +422,8 @@ fn resolve(staging: &Path, packages: &[Package]) -> Result<(), Failure> {
 }
 
 fn install(staging: &Path, dest: &Path) -> Result<(), Failure> {
-    if dest.exists() {
+    // Elsewhere, the new one takes the place of an empty directory.
+    if cfg!(not(unix)) && dest.exists() {
         // Removes only an empty directory.
         fs::remove_dir(dest).map_err(|why| failure(dest, why))?;
     }

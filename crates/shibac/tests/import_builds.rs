@@ -1897,6 +1897,60 @@ fn a_bench_that_is_taken_back_leaves_the_script() {
     }
 }
 
+/// A module `build` is no build script: what is said of it stays when a bench that has it too is
+/// taken back.
+#[test]
+fn a_module_named_build_is_no_script() {
+    let bench =
+        "#![feature(test)]\nextern crate test;\n#[path = \"../src/build.rs\"]\nmod build;\n\n\
+                 #[bench]\nfn one(b: &mut test::Bencher) {\n    \
+                 b.iter(|| no_such_package::twice(1));\n}\n";
+    let manifest = manifest("[dev-dependencies]\nno_such_package = \"1\"\n");
+    let module = "pub fn is_code(name: &str) -> bool {\n    \
+                  name.ends_with(\".rs\")\n}\n";
+    let (data, files) = import(&tree(&[
+        ("rs/Cargo.toml", &manifest),
+        ("rs/src/build.rs", module),
+        ("rs/src/lib.rs", "pub mod build;\n"),
+        ("rs/benches/b1.rs", bench),
+    ]));
+    let names: Vec<&String> = files.keys().collect();
+    assert!(
+        !names.iter().any(|name| name.contains("_tests")),
+        "{names:?}"
+    );
+    let found = findings(&data);
+    has(&found, "benches/b1.rs:0 a bench: in shiba, ");
+    has(&found, "src/build.rs:2 ");
+    hasnt(&found, "is a module of");
+    assert!(files["PORT.md"].contains("src/build.shiba:2"));
+}
+
+/// Nothing is said of what a script made for a bench that stays behind.
+#[test]
+fn a_bench_that_stays_behind_holds_nothing_that_a_script_made() {
+    let own = manifest("[[bench]]\nname = \"stay\"\nharness = false\n");
+    let script = "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                  std::fs::write(out + \"/a.txt\", \"a\").unwrap();\n    \
+                  std::process::exit(0);\n}\n";
+    let bench = "fn main() {\n    \
+                 println!(\"{}\", include_str!(concat!(env!(\"OUT_DIR\"), \"/a.txt\")));\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        ("rs/build.rs", script),
+        ("rs/src/lib.rs", "pub fn one() {}\n"),
+        ("rs/benches/stay.rs", bench),
+    ]);
+    let args = ["import", "rs", "out", "--run-macros", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "benches/stay.rs:0 a bench: ");
+    hasnt(&found, "on this computer");
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("PORT.md");
+    assert!(!port.contains("Read before you share"), "{port}");
+}
+
 /// Cargo links for the examples too if there is no library.
 #[test]
 fn an_example_of_a_program_has_the_script() {

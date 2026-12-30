@@ -697,6 +697,11 @@ pub fn run(cli: Cli) -> u8 {
         // SAFETY: set before any other thread starts.
         unsafe { std::env::set_var("SHIBA_SANITIZE", "1") };
     }
+    if let Command::Import { source, dest, .. } = &command {
+        if let Some(code) = import::apart(source, dest) {
+            return code;
+        }
+    }
     // After the variable: the display starts a thread.
     if let Some(check) = progress_wanted(&command, &globals) {
         shiba_diag::progress::begin(check, stderr_width());

@@ -1908,9 +1908,12 @@ fn a_stopped_check_leaves_nothing_behind() {
         assert!(start.elapsed().as_secs() < 300, "it never got there");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    // SAFETY: signals the process this test started.
-    unsafe { libc::kill(import.id() as i32, libc::SIGINT) };
+    // Ctrl-Z, and on again.
+    for signal in [libc::SIGTSTP, libc::SIGCONT, libc::SIGINT] {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // SAFETY: signals the process this test started.
+        unsafe { libc::kill(import.id() as i32, signal) };
+    }
     let status = import.wait().expect("wait");
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     assert_eq!(signal, Some(libc::SIGINT));
@@ -1994,6 +1997,55 @@ fn a_stopped_import_leaves_nothing_behind() {
     });
 }
 
+/// A shell that becomes the import leaves it its jobs: they go on.
+#[cfg(unix)]
+#[test]
+fn a_stopped_import_leaves_the_jobs_of_the_shell() {
+    let many: Vec<(String, String)> = (0..800)
+        .map(|at| (format!("rs/src/m{at}.rs"), "pub fn f() {}\n".to_string()))
+        .collect();
+    let mods: String = (0..800).map(|at| format!("mod m{at};\n")).collect();
+    let mut files: Vec<(&str, &str)> = vec![APP, HELLO, ("rs/src/lib.rs", &mods)];
+    files.extend(many.iter().map(|(at, text)| (at.as_str(), text.as_str())));
+    // `zsh` runs its last command in its own place.
+    for (shell, exec) in [("sh", "exec "), ("zsh", "exec "), ("zsh", "")] {
+        let has_shell = std::process::Command::new(shell).args(["-c", ":"]).output();
+        if has_shell.is_err() {
+            continue;
+        }
+        for args in [&["--no-check"][..], &[]] {
+            let dir = tree(&files);
+            let mut command = crate::shibac_cmd();
+            let program = command.get_program().to_os_string();
+            let envs: Vec<_> = command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name.to_os_string(), value?.to_os_string())))
+                .collect();
+            command = std::process::Command::new(shell);
+            let line = format!("sleep 312 & echo $! > job; {exec}\"$0\" import rs out \"$@\"");
+            command.arg("-c").arg(line).arg(program).args(args);
+            command.envs(envs);
+            stopped_as(&mut command, &dir, args, &|dir| {
+                let is_stage = |name: &String| name.starts_with("out.import-");
+                match args {
+                    [] => !names(&dir.join("tmp")).is_empty(),
+                    _ => names(dir).iter().any(is_stage),
+                }
+            });
+            let job = fs::read_to_string(dir.path().join("job")).expect("job");
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=,command=", "-p", job.trim()])
+                .output()
+                .expect("ps");
+            let state = String::from_utf8_lossy(&state.stdout).into_owned();
+            let lives = state.contains("sleep 312") && !state.trim_start().starts_with('Z');
+            assert!(lives, "{shell} {exec}{args:?}: {state}");
+            // SAFETY: the job that this test started, which still is that one.
+            unsafe { libc::kill(job.trim().parse().expect("number"), libc::SIGKILL) };
+        }
+    }
+}
+
 /// The processes whose command names the folder `tmp` of `dir`.
 #[cfg(unix)]
 fn started(dir: &Path) -> Vec<String> {
@@ -2021,12 +2073,23 @@ fn below(dir: &Path, name: &str) -> bool {
 /// Stop the import of `dir` once `now`: it leaves no folder and no process.
 #[cfg(unix)]
 fn stopped(dir: &tempfile::TempDir, args: &[&str], now: &dyn Fn(&Path) -> bool) {
+    let mut command = crate::shibac_cmd();
+    command.args(["import", "rs", "out"]).args(args);
+    stopped_as(&mut command, dir, args, now);
+}
+
+/// `command` is or becomes the import.
+#[cfg(unix)]
+fn stopped_as(
+    command: &mut std::process::Command,
+    dir: &tempfile::TempDir,
+    args: &[&str],
+    now: &dyn Fn(&Path) -> bool,
+) {
     let tmp = dir.path().join("tmp");
     fs::create_dir(&tmp).expect("mkdir");
-    let mut import = crate::shibac_cmd()
+    let mut import = command
         .current_dir(dir.path())
-        .args(["import", "rs", "out"])
-        .args(args)
         .env("TMPDIR", &tmp)
         .env("RUNS", dir.path().join("runs"))
         .stdout(std::process::Stdio::null())
@@ -2050,7 +2113,7 @@ fn stopped(dir: &tempfile::TempDir, args: &[&str], now: &dyn Fn(&Path) -> bool) 
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(started(dir.path()), Vec::<String>::new());
     let left = names(dir.path());
-    let known = ["rs", "tmp", "runs", "far"];
+    let known = ["rs", "tmp", "runs", "far", "job"];
     assert!(
         left.iter()
             .all(|name| known.contains(&name.as_str())
