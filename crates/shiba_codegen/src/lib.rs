@@ -132,15 +132,31 @@ pub struct UnitPlan {
 /// Every static the instances' bodies name, in `DefId` order.
 #[must_use]
 pub fn statics(instances: &[Instance]) -> Vec<DefId> {
-    use shiba_sir::{ConstKind, Operand, Rvalue, Stmt, Terminator};
+    named(instances, |kind| match kind {
+        shiba_sir::ConstKind::Static(def) => Some(*def),
+        _ => None,
+    })
+}
+
+/// Every function the instances' bodies name, `extern` ones too, in `DefId` order.
+#[must_use]
+pub fn functions(instances: &[Instance]) -> Vec<DefId> {
+    named(instances, |kind| match kind {
+        shiba_sir::ConstKind::FnItem(def, _) => Some(*def),
+        _ => None,
+    })
+}
+
+/// What `pick` takes of the constants in the instances' bodies, in `DefId` order.
+fn named(
+    instances: &[Instance],
+    pick: impl Fn(&shiba_sir::ConstKind) -> Option<DefId>,
+) -> Vec<DefId> {
+    use shiba_sir::{Operand, Rvalue, Stmt, Terminator};
     let mut found = Vec::new();
     let mut operand = |operand: &Operand| {
-        if let Operand::Const(shiba_sir::Const {
-            kind: ConstKind::Static(def),
-            ..
-        }) = operand
-        {
-            found.push(*def);
+        if let Operand::Const(constant) = operand {
+            found.extend(pick(&constant.kind));
         }
     };
     for body in instances.iter().filter_map(Instance::body) {

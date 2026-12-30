@@ -915,7 +915,35 @@ fn node_of(
         .into_iter()
         .map(|def| defs.intern(ctxt, def))
         .collect();
+    node.starts = starts(package, instance);
     node
+}
+
+/// The C functions that start a program: std's own, and the C library's.
+const STARTERS: [&str; 15] = [
+    "shiba_rt_spawn",
+    "shiba_rt_spawn_pty",
+    "shiba_rt_run",
+    "posix_spawn",
+    "posix_spawnp",
+    "system",
+    "popen",
+    "execl",
+    "execle",
+    "execlp",
+    "execv",
+    "execve",
+    "execvp",
+    "execvP",
+    "execvpe",
+];
+
+/// Whether `instance`'s body names one of [`STARTERS`].
+fn starts(package: &Package, instance: &Instance) -> bool {
+    (shiba_codegen::functions(std::slice::from_ref(instance)).into_iter()).any(|def| {
+        let data = package.def(def);
+        data.kind == DefKind::ExternFn && STARTERS.contains(&data.name.as_str())
+    })
 }
 
 /// The graph of a whole collection: `ids` and `uses` are its record.
@@ -984,6 +1012,48 @@ fn item_keys(
         .collect()
 }
 
+/// The node of each function with no type argument, by its `::` path.
+fn plain_nodes(graph: &Graph) -> FxHashMap<&str, usize> {
+    let mut named: FxHashMap<&str, usize> = FxHashMap::default();
+    for (index, node) in graph.nodes.iter().enumerate() {
+        if let (true, Some(def)) = (node.plain, node.def) {
+            // Stored from the root module's own name down.
+            let path = graph.defs.get(def as usize).map(|def| def.2.as_str());
+            if let Some((_, below)) = path.and_then(|path| path.split_once("::")) {
+                named.insert(below, index);
+            }
+        }
+    }
+    named
+}
+
+/// Per root, whether it reaches code that starts a program; `None` for one the graph does
+/// not name.
+pub(crate) fn starters(graph: &Graph, roots: &[String]) -> Vec<Option<bool>> {
+    let count = graph.nodes.len();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (at, node) in graph.nodes.iter().enumerate() {
+        for &to in &node.uses {
+            if let Some(users) = users.get_mut(to as usize) {
+                users.push(at);
+            }
+        }
+    }
+    let mut starts: Vec<bool> = graph.nodes.iter().map(|node| node.starts).collect();
+    let mut next: Vec<usize> = (0..count).filter(|&at| starts[at]).collect();
+    while let Some(at) = next.pop() {
+        for &user in &users[at] {
+            if !std::mem::replace(&mut starts[user], true) {
+                next.push(user);
+            }
+        }
+    }
+    let named = plain_nodes(graph);
+    (roots.iter())
+        .map(|root| named.get(root.as_str()).map(|&at| starts[at]))
+        .collect()
+}
+
 /// Per root, a function named by its `::` path, one key of everything it
 /// reaches in `graph`: each instance's symbol, its body's check key and the
 /// keys of what its code names, under the build's global key, structure
@@ -1022,16 +1092,7 @@ pub(crate) fn reach_keys(
         parts.extend(node.statics.iter().map(|&def| item(def)));
         incremental::set_key(&parts, std::iter::empty())
     });
-    let mut named: FxHashMap<&str, usize> = FxHashMap::default();
-    for (index, node) in graph.nodes.iter().enumerate() {
-        if let (true, Some(def)) = (node.plain, node.def) {
-            // Stored from the root module's own name down.
-            let path = graph.defs.get(def as usize).map(|def| def.2.as_str());
-            if let Some((_, below)) = path.and_then(|path| path.split_once("::")) {
-                named.insert(below, index);
-            }
-        }
-    }
+    let named = plain_nodes(graph);
     let head = [keys.global, keys.interface, keys.deps.surface];
     parallel_map(threads, roots, |root| {
         let start = *named.get(root.as_str())?;

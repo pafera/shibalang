@@ -3867,6 +3867,9 @@ pub struct Replay {
     pub objects: Vec<(PathBuf, Key)>,
     /// The roots a test build asked about, and what each reached.
     pub reach: Option<(Vec<String>, Vec<Option<Key>>)>,
+    /// Per root, whether it starts a program (`Session::starters`).
+    #[serde(default)]
+    pub starters: Option<Vec<Option<bool>>>,
     /// Kept in a file of its own. A record that a changed file rejects
     /// is read on every edit, and these are 88-91% of its bytes: parsing them
     /// to throw them away cost more than the rest of the record.

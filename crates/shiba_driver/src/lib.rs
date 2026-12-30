@@ -1146,6 +1146,8 @@ pub struct Session {
     reach_roots: Vec<String>,
     /// Per root, the key of what it reaches, when the build kept a graph.
     reach: Option<Vec<Option<incremental::Key>>>,
+    /// Per root, whether it reaches code that starts a program.
+    starters: Option<Vec<Option<bool>>>,
     /// The bodies mono asked for and this build checked for it.
     provided: FxHashSet<DefId>,
     /// How many diagnostics the front end had reported when bodies began.
@@ -1761,6 +1763,7 @@ impl Session {
             next_graph: None,
             reach_roots: Vec::new(),
             reach: None,
+            starters: None,
             provided: FxHashSet::default(),
             early: 0,
             warned: FxHashMap::default(),
@@ -2322,6 +2325,13 @@ impl Session {
         Some(keys.iter().map(|key| key.map(String::from)).collect())
     }
 
+    /// Per root of [`Session::want_reach`], whether it reaches code that starts a program
+    /// (what C code does by itself is not seen). `None` when the build kept no instance graph.
+    #[must_use]
+    pub fn starters(&self) -> Option<&[Option<bool>]> {
+        self.starters.as_deref()
+    }
+
     /// Whether a build script names no file, or one that is not there: it
     /// could have read anything.
     pub(crate) fn unnamed_script(&self) -> bool {
@@ -2333,6 +2343,9 @@ impl Session {
     /// Answer [`Session::want_reach`] from the graph this build keeps.
     fn note_reach(&mut self, package: &Package) {
         self.reach = None;
+        self.starters = (self.next_graph.as_ref())
+            .filter(|_| !self.reach_roots.is_empty())
+            .map(|graph| partial::starters(graph, &self.reach_roots));
         let options = &self.options;
         // Inputs no key covers, as for a replay record.
         let unlisted = self.foreign_import

@@ -206,7 +206,7 @@ daemon starts.
 |---|---|
 | `SHIBA_TEST_TIMEOUT_SECS` | seconds before a test is stopped and fails; default 600, and 0 means no limit; `shibac import --run-tests` uses it on both sides, with 120 as the default and for 0 |
 | `SHIBA_TEST_WATCHDOG_SECS` | seconds before a slow test is named on stderr; default 60, and 0 means never |
-| `SHIBA_TEST_FORK` | `0` starts a new process for each test instead of forking a prepared one |
+| `SHIBA_TEST_FORK` | `0` starts a new process for each test instead of forking a prepared one; `1` forks for every test. Unset, macOS starts a new process only for a test that can start programs |
 
 ### Compiled programs
 

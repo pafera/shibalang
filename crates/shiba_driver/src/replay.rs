@@ -375,6 +375,7 @@ impl Session {
             );
         }
         self.reach = reach;
+        self.starters.clone_from(&replay.starters);
         self.stats.replayed = true;
         self.stats.test_code = replay.test_code;
         Some(artifacts)
@@ -586,6 +587,7 @@ impl Session {
             reach: (!self.reach_roots.is_empty())
                 .then(|| Some((self.reach_roots.clone(), self.reach.clone()?)))
                 .flatten(),
+            starters: self.starters.clone(),
             diagnostics: self
                 .diagnostics()
                 .iter()

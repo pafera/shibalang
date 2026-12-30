@@ -7176,6 +7176,55 @@ fn right_panic() {
     }
 }
 
+/// On macOS a test that can start a program is a child of `shibac` itself, whatever it is
+/// called and however it gets there; the others are forked.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_test_that_can_start_a_program_is_not_forked() {
+    let dir = package(concat!(
+        "extern \"c\" {\n",
+        "    fn getppid() -> i32\n",
+        "    fn system(command: *const u8) -> i32\n",
+        "}\n",
+        "fn parent(name: &str) {\n",
+        "    let id = unsafe { getppid() }\n",
+        "    println(\"{name} {id}\")\n",
+        "}\n",
+        "trait Run {\n    fn run(&self)\n}\n",
+        "struct Shell {}\n",
+        "impl Run for Shell {\n",
+        "    fn run(&self) {\n",
+        "        let _ = std::process::Command::new(\"true\").status().unwrap()\n",
+        "    }\n",
+        "}\n",
+        "#[test]\nfn direct() {\n    parent(\"direct\")\n    Shell {}.run()\n}\n",
+        "#[test]\nfn behind_a_trait() {\n",
+        "    parent(\"behind_a_trait\")\n",
+        "    let run: Box<dyn Run> = Box::new(Shell {})\n",
+        "    run.run()\n",
+        "}\n",
+        "#[test]\nfn in_c() {\n    parent(\"in_c\")\n",
+        "    let _ = unsafe { system(\"true\\0\".as_ptr()) }\n}\n",
+        "#[test]\nfn plain() {\n    parent(\"plain\")\n}\n",
+        "#[test]\nfn names_command() {\n    parent(\"names_command\")\n}\n",
+    ));
+    // Built, then replayed.
+    for _ in 0..2 {
+        let run = shibac_env(dir.path(), &["test", "--no-daemon", "--show-output"], &[]);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        let parent = |name: &str| -> String {
+            let line = (run.stdout.lines()).find_map(|line| line.strip_prefix(&format!("{name} ")));
+            line.unwrap_or_else(|| panic!("{name}: {}", run.stdout))
+                .to_string()
+        };
+        let shibac = parent("direct");
+        assert_eq!(parent("behind_a_trait"), shibac);
+        assert_eq!(parent("in_c"), shibac);
+        assert_ne!(parent("plain"), shibac);
+        assert_ne!(parent("names_command"), shibac);
+    }
+}
+
 /// `shibac test` through the test binary's fork server prints and
 /// exits as one spawn per test does, and each child draws its own hash seed.
 #[cfg(unix)] // the fork server is Unix only (docs/windows.md): Windows spawns a process per test

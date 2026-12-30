@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::incremental::{self, Key};
 
 /// Bumped when the file's meaning changes.
-pub const GRAPH_FORMAT: u32 = 8;
+pub const GRAPH_FORMAT: u32 = 9;
 
 /// postcard, not JSON: 3 MB of JSON took 18 ms to read on a large package.
 const FILE: &str = "mono.bin";
@@ -102,6 +102,8 @@ pub struct Node {
     pub check: Key,
     pub sources: Vec<Source>,
     pub statics: Vec<u32>,
+    /// Its body names a C function that starts a program.
+    pub starts: bool,
     /// The nodes it needs emitted.
     pub uses: Vec<u32>,
 }

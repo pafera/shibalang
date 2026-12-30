@@ -45,6 +45,8 @@ struct Test {
     /// The test binary of its program, and its index there.
     binary: PathBuf,
     index: usize,
+    /// Whether it may start a program.
+    starts: bool,
 }
 
 /// The file the generated entry point is appended to.
@@ -416,6 +418,7 @@ fn discover(
                 returns: returns(item),
                 binary: PathBuf::new(),
                 index: 0,
+                starts: false,
             });
         }
         let display = file
@@ -633,6 +636,7 @@ fn build(
     }
 
     let reach = session.reach().unwrap_or_default();
+    let starters = session.starters().unwrap_or_default().to_vec();
     let link_time = session.link_time();
     // A daemon keeps the test build's front end for the next one.
     if let Some(mut resident) = session.take_resident() {
@@ -643,17 +647,46 @@ fn build(
     }
     shiba_driver::mark("test build");
     let binary = out_dir.join(&package);
+    // For a test the graph does not name.
+    let any = std::cell::LazyCell::new(|| starts_programs(&binary));
     let mut picked = Vec::new();
     let mut keys = Vec::new();
     for (index, (mut test, selected)) in tests.into_iter().zip(selected).enumerate() {
         if selected {
             test.binary.clone_from(&binary);
             test.index = index;
+            test.starts = cfg!(target_os = "macos")
+                && (starters.get(index).copied().flatten()).unwrap_or_else(|| *any);
             picked.push(test);
             keys.push(reach.get(index).cloned().flatten());
         }
     }
     Ok(Some((picked, keys, link_time)))
+}
+
+/// Whether `binary` imports what starts a program: the linker drops what nothing reaches.
+fn starts_programs(binary: &Path) -> bool {
+    use object::Object;
+    let Ok(bytes) = fs::read(binary) else {
+        return true;
+    };
+    let Ok(file) = object::File::parse(bytes.as_slice()) else {
+        return true;
+    };
+    let Ok(imports) = file.imports() else {
+        return true;
+    };
+    imports.flatten().any(|import| {
+        let object::NameOrOrdinal::Name(name) = import.name() else {
+            return false;
+        };
+        let name = name.strip_prefix(b"_").unwrap_or(name);
+        name.starts_with(b"exec")
+            || matches!(
+                name,
+                b"posix_spawn" | b"posix_spawnp" | b"system" | b"popen"
+            )
+    })
 }
 
 /// One test's outcome, what it printed, and its wall time in
@@ -696,6 +729,10 @@ fn command(
 
 /// How one worker runs a test's process: through a fork server per test
 /// binary unless `SHIBA_TEST_FORK=0`, and spawned when that fails.
+///
+/// On macOS a test that may start a program is spawned, unless `SHIBA_TEST_FORK=1`: security
+/// software can hold the first program of a process that never ran `exec` for 300 ms, and the
+/// tests beside it too.
 struct Runner<'a> {
     child: Option<&'a ChildEnv>,
     /// Where a panicking test's runtime leaves its mark (Windows only).
@@ -704,6 +741,9 @@ struct Runner<'a> {
     limit: Option<std::time::Duration>,
     #[cfg(unix)]
     fork: bool,
+    /// Fork the tests that start programs too.
+    #[cfg(unix)]
+    fork_all: bool,
     #[cfg(unix)]
     servers: Vec<(PathBuf, Option<crate::fork_server::Server>)>,
 }
@@ -732,14 +772,17 @@ impl<'a> Runner<'a> {
             #[cfg(unix)]
             fork: std::env::var_os("SHIBA_TEST_FORK").is_none_or(|v| v != "0"),
             #[cfg(unix)]
+            fork_all: std::env::var_os("SHIBA_TEST_FORK").is_some_and(|v| v == "1"),
+            #[cfg(unix)]
             servers: Vec::new(),
         }
     }
 
     /// The test's output, and whether the hard limit killed it.
-    fn output(&mut self, binary: &PathBuf, index: usize) -> std::io::Result<(Output, bool)> {
+    fn output(&mut self, test: &Test) -> std::io::Result<(Output, bool)> {
+        let (binary, index) = (&test.binary, test.index);
         #[cfg(unix)]
-        if self.fork {
+        if self.fork && (self.fork_all || !test.starts) {
             let at = if let Some(at) = self.servers.iter().position(|(path, _)| path == binary) {
                 at
             } else {
@@ -1175,14 +1218,9 @@ pub fn interrupted() -> bool {
 
 /// Run test `index` in its own process: how it ended, and what it printed
 /// (without the harness's own line).
-fn run_one(
-    runner: &mut Runner,
-    binary: &PathBuf,
-    index: usize,
-    should_panic: bool,
-    expected: Option<&str>,
-) -> (Outcome, String) {
-    let (output, timed_out) = match runner.output(binary, index) {
+fn run_one(runner: &mut Runner, test: &Test) -> (Outcome, String) {
+    let (binary, index) = (&test.binary, test.index);
+    let (output, timed_out) = match runner.output(test) {
         Ok(output) => output,
         Err(why) => {
             return (
@@ -1203,7 +1241,14 @@ fn run_one(
     // Windows: an abort left the mark; exit code 3 alone is any program's.
     let aborted = runner.mark.as_ref().is_some_and(|mark| mark.exists());
     (
-        outcome_of(&output, &stdout, index, should_panic, expected, aborted),
+        outcome_of(
+            &output,
+            &stdout,
+            index,
+            test.should_panic,
+            test.expected.as_deref(),
+            aborted,
+        ),
         printed,
     )
 }
@@ -1261,9 +1306,10 @@ fn outcome_of(
     Outcome::Failed(panic_message(own.map_or(&stderr, |at| &stderr[at + 1..])))
 }
 
-/// Run bench `index` and read the numbers it printed.
-fn run_bench(runner: &mut Runner, binary: &PathBuf, index: usize) -> Outcome {
-    let (output, timed_out) = match runner.output(binary, index) {
+/// Run a bench and read the numbers it printed.
+fn run_bench(runner: &mut Runner, test: &Test) -> Outcome {
+    let (binary, index) = (&test.binary, test.index);
+    let (output, timed_out) = match runner.output(test) {
         Ok(output) => output,
         Err(why) => return Outcome::Failed(format!("{}: {why}", binary.display())),
     };
@@ -1334,17 +1380,8 @@ fn run_binary(
                             // The test's own wall time, which the record reports.
                             let started = std::time::Instant::now();
                             let outcome = match mode {
-                                Mode::Test => run_one(
-                                    &mut runner,
-                                    &test.binary,
-                                    test.index,
-                                    test.should_panic,
-                                    test.expected.as_deref(),
-                                ),
-                                Mode::Bench => (
-                                    run_bench(&mut runner, &test.binary, test.index),
-                                    String::new(),
-                                ),
+                                Mode::Test => run_one(&mut runner, test),
+                                Mode::Bench => (run_bench(&mut runner, test), String::new()),
                             };
                             let spent = started.elapsed().as_secs_f64() * 1000.0;
                             *outcomes[index]
@@ -1848,6 +1885,7 @@ fn collect_doc_tests(
                 returns: !ret.is_empty(),
                 binary: PathBuf::new(),
                 index: 0,
+                starts: false,
             });
         }
     }
@@ -2019,6 +2057,7 @@ mod tests {
                 returns: false,
                 binary: PathBuf::new(),
                 index,
+                starts: false,
             })
             .collect()
     }
