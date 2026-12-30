@@ -1,6 +1,6 @@
 //! stdout:
 //! 0
-//! exit: 134
+//! exit: 101
 use std::collections::BTreeSet
 use std::ops::Bound
 

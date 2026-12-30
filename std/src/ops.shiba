@@ -11,7 +11,7 @@ use std::option::Option
 
 /// The place of `a += &b` on a primitive: the compiler calls this where Rust
 /// calls `AddAssign::add_assign`, so both borrows are live at one call.
-pub fn assigned_by_ref<'a, T>(place: &'a mut T, _value: &T) -> &'a mut T {
+pub fn assigned_by_ref<'a, T, V>(place: &'a mut T, _value: &V) -> &'a mut T {
     place
 }
 

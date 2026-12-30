@@ -147,7 +147,7 @@ pub fn is_set(cargo: &Table, name: &str, key: &str) -> bool {
 }
 
 /// The `[profile.*]` tables of a program. Cargo unwinds unless told not to and
-/// shiba aborts, so `panic` is always written.
+/// shiba does not, so `panic` is always written.
 pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
     let mut text = String::new();
     let mut lost = |what: String| {

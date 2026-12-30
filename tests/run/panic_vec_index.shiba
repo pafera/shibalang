@@ -1,5 +1,5 @@
 //! stdout:
-//! exit: 134
+//! exit: 101
 //! stderr: index 5 out of range for length 3
 fn main() {
     let mut v = Vec::new()

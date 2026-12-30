@@ -4,7 +4,7 @@
 //! [9, 4] 9
 //! 2 1
 //! 8 6 5
-//! exit: 134
+//! exit: 101
 use std::cell::RefCell
 use std::rc::Rc
 // An index goes through references, boxes and `Deref`s to the array or slice.

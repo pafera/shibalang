@@ -1,0 +1,160 @@
+//! stdout:
+//! 26 26 154 154 154 154 154 154 154 154 154 154 end
+//! 1073741824 [1, 512]
+//! 32 2
+//! 16 1 6
+//! 2 4 2
+// The count of `<<=` and `>>=` may be any integer type, as that of `<<`.
+use std::cell::Cell
+
+const fn folded() -> u8 {
+    let mut a = 3u8
+    let n = 2u64
+    a <<= n
+    a >>= 1i16
+    a
+}
+
+const FOLDED: u8 = folded()
+
+struct Bits {
+    hold: u64
+    all: [u32; 2]
+}
+
+fn count(seen: &Cell<i32>) -> u8 {
+    seen.set(seen.get() + 1)
+    4
+}
+
+fn low(n: u32) -> u32 {
+    n
+}
+
+fn main() {
+    {
+        let mut a: i8 = 77
+        let n: u16 = 3
+        let m: i64 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: u8 = 77
+        let n: isize = 3
+        let m: u8 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: i16 = 77
+        let n: u8 = 3
+        let m: isize = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: u16 = 77
+        let n: i64 = 3
+        let m: u16 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: i32 = 77
+        let n: u128 = 3
+        let m: i128 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: u32 = 77
+        let n: i32 = 3
+        let m: u32 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: i64 = 77
+        let n: usize = 3
+        let m: i8 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: u64 = 77
+        let n: i16 = 3
+        let m: u64 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: isize = 77
+        let n: u64 = 3
+        let m: i16 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: usize = 77
+        let n: i8 = 3
+        let m: usize = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: i128 = 77
+        let n: u32 = 3
+        let m: i32 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    {
+        let mut a: u128 = 77
+        let n: i128 = 3
+        let m: u128 = 2
+        a <<= n
+        a >>= m
+        print("{a} ")
+    }
+    println("end")
+    let mut bits = Bits { hold: 1 << 40, all: [1, 256] }
+    let n = 5u32
+    bits.hold >>= n
+    bits.all[1] <<= bits.all[0] as i64
+    let at = &mut bits.hold
+    *at >>= n
+    println("{} {:?}", bits.hold, bits.all)
+    let by = &3u16
+    let mut c = 1i32
+    c <<= *by
+    let k = 2
+    c <<= k
+    println("{c} {}", low(k))
+    let seen = Cell::new(0)
+    let mut d = 1i128
+    d <<= count(&seen)
+    println("{d} {} {FOLDED}", seen.get())
+    // The types are known only later.
+    let mut e = 1u64
+    let mut by = fn(n) { e <<= n }
+    by(3u32)
+    let mut f = "1".parse().unwrap()
+    f <<= 2u32
+    let g: u64 = f
+    let n = "2".parse().unwrap()
+    e >>= n
+    let m: u16 = n
+    println("{e} {g} {m}")
+}

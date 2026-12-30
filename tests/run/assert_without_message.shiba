@@ -1,6 +1,6 @@
 //! stdout:
 //! one
-//! exit: 134
+//! exit: 101
 //! stderr: assertion failed: n > 1
 // A one-argument `assert` names its own condition.
 fn main() {

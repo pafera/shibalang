@@ -24,7 +24,7 @@ use std::sync::atomic::AtomicUsize
 
 /// The runtime's panic entry point.
 extern "c" {
-    /// Print a panic record for `code` at a source location and abort.
+    /// Print a panic record for `code` at a source location and end the thread or program.
     fn shiba_rt_panic_coded(
         code: *const u8,
         code_len: usize,
@@ -81,7 +81,7 @@ extern "c" {
 }
 
 /// Print a panic record with `code` at `file`:`line`:`col`
-/// and abort.
+/// and end the thread or program.
 #[cold]
 pub fn panic_at(code: &str, message: &str, file: &str, line: u32, col: u32) -> ! {
     let code = code.as_bytes()
@@ -112,7 +112,7 @@ pub struct Location {
 }
 
 /// Print a panic record with `code` at the location of the
-/// outermost `#[track_caller]` call, and abort. A `#[track_caller]` function
+/// outermost `#[track_caller]` call, and end the thread or program. A `#[track_caller]` function
 /// takes the address of its caller's `Location` as a hidden last argument
 /// (0 when called through a pointer); `caller_location` reads it.
 #[cold]

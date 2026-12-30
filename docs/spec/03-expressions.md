@@ -179,8 +179,8 @@ fn read(path: &str) -> Result<String, Error> {
 - A panic prints a JSON record to stderr, or runs the `std::panic::set_hook` hook, and unwinds its thread.
   - A spawned thread unwinds under either profile. Its frames' values drop once, in Rust's order. Its locks are released and poisoned, and its `Sender`s disconnect. `join` returns `Err(Panic)` (code and message), and the process runs on. A `net::Server` worker closes the connection whose handler panicked.
   - `std::panic::catch_unwind` catches only under `[profile.<name>] panic = "unwind"`. Under the default `abort` it just calls the closure.
-  - A main-thread panic aborts (`SIGABRT`, exit 134), and drops first only under `unwind`.
-  - A panic in a drop that the unwind runs, `set_hook` in a panicking thread, or a panic that leaves a user `extern "c"` function aborts.
+  - A panic that leaves `main` ends the program with exit code 101, and drops first only under `unwind`. It aborts (exit 134) if the profile says `panic = "abort"`, in a library loaded by another language, and on `wasm32-wasip1`. A failed allocation is a panic too.
+  - A panic in a drop that the unwind runs, `set_hook` in a panicking thread, or a panic that leaves a user `extern "c"` function aborts. Without `unwind`, the last ends the main thread like any panic.
   - A partly moved value drops what it still holds, an enum's remaining payload included, on the normal path and on a panic's.
   - Unwinding costs nothing until a panic.
 

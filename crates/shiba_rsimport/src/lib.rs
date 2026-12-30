@@ -82,7 +82,6 @@ pub fn is_general(text: &str) -> bool {
         behaviour::HASHED,
         behaviour::TEMPORARIES,
         behaviour::IN_JSON,
-        layout::EXIT,
         sums::OVERFLOW,
         sums::SHIFT,
     ]

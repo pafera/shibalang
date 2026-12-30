@@ -60,8 +60,9 @@ Under `--json`, `run` sends the program's stdout to stderr. `test` puts its reco
 | 3 | the compiler could not do its work, for example because there is no C compiler |
 | 101 | the compiler crashed; this is a bug in `shibac`, so please report it |
 
-`shibac run` returns the program's own exit code. If a signal ends the program, the
-code is 128 plus the signal number: a panic gives 134 (SIGABRT). `shibac test`
+`shibac run` returns the program's own exit code, which is 101 after a panic. If a
+signal ends the program, the code is 128 plus the signal number: a stack overflow
+gives 134 (SIGABRT). `shibac test`
 returns 128 plus the signal number when a test crashes with a signal other than
 SIGABRT.
 

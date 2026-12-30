@@ -74,7 +74,7 @@ strip = true
 **Profiles** are `debug` (Cargo's `dev` is accepted for it) and `release`. Any other `[profile.<name>]` is `E1003`, and both `dev` and `debug` is `E1008`. `shibac test` uses the debug profile, or with `--release` the release one.
 
 - `backend` is `llvm` by default for `--release` and `cranelift` for debug. A `shibac` built with `--no-default-features` has no LLVM, so `--release` is `E1018` unless the profile says `backend = "cranelift"`.
-- `panic` is `abort` (the default) or `unwind` (§5.7). It decides whether `catch_unwind` catches, and whether a main-thread panic drops before it aborts. A spawned thread unwinds under both.
+- `panic` is `abort` (the default) or `unwind` (§5.7). It decides whether `catch_unwind` catches, and whether a main-thread panic drops before it ends the program. That gives exit code 101, or 134 if the profile names `abort`. A spawned thread unwinds under both.
 - `opt` in a debug profile is one of these. Every level keeps the debug profile's overflow checks, `cfg(debug_assertions)`, `debug_assert` and `panic` setting.
   - `0` (the default): no optimizer, and one object per codegen unit, so an edit rebuilds only what changed.
   - `1`: Cranelift's optimizer, still per unit.

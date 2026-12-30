@@ -92,24 +92,24 @@ impl Lowerer<'_, '_> {
         };
         let left = self.operand_through(lhs);
         let ty = self.ty_of(expr);
-        // A count may be any integer type; the shift works on the operand's.
-        let right = if bin.is_shift() {
-            let right = self.operand_through(rhs);
-            let mut from = self.ty_of(rhs);
-            if let TyKind::Ref(_, _, inner) = self.tcx().kind(from) {
-                from = inner;
-            }
-            if from == ty {
-                right
-            } else {
-                let temp = self.temp(ty);
-                self.assign(temp, Rvalue::Cast(CastKind::IntToInt, right, ty));
-                Operand::Move(Place::new(temp))
-            }
-        } else {
-            self.operand_through(rhs)
-        };
+        let right = self.operand_through(rhs);
+        let right = self.count(bin, right, rhs, ty);
         self.arith(bin, left, right, ty, dest);
+    }
+
+    /// `value` of `rhs` as the right operand of `bin` at `ty`. The count of a shift may be any
+    /// integer type; the shift works on the left operand's.
+    fn count(&mut self, bin: BinOp, value: Operand, rhs: &HirExpr, ty: Ty) -> Operand {
+        let mut from = self.ty_of(rhs);
+        if let TyKind::Ref(_, _, inner) = self.tcx().kind(from) {
+            from = inner;
+        }
+        if !bin.is_shift() || from == ty {
+            return value;
+        }
+        let temp = self.temp(ty);
+        self.assign(temp, Rvalue::Cast(CastKind::IntToInt, value, ty));
+        Operand::Move(Place::new(temp))
     }
 
     /// An operator's operand, read through the reference it is when typeck
@@ -349,7 +349,12 @@ impl Lowerer<'_, '_> {
                     let mut target = Place::new(reserved);
                     // Without the call `reserved` is a plain `&mut`: stricter.
                     if let Some(both) = self.std_item(&["std", "ops"], "assigned_by_ref") {
-                        let func = self.fn_item(both, &Substs::new(vec![GenericArg::Ty(ty)]));
+                        let mut from = self.ty_of(rhs);
+                        if let TyKind::Ref(_, _, inner) = self.tcx().kind(from) {
+                            from = inner;
+                        }
+                        let types = vec![GenericArg::Ty(ty), GenericArg::Ty(from)];
+                        let func = self.fn_item(both, &Substs::new(types));
                         let args = vec![Operand::Move(target), Operand::Copy(value.clone())];
                         target = Place::new(self.temp(by_mut));
                         self.call(func, args, target.clone());
@@ -357,6 +362,7 @@ impl Lowerer<'_, '_> {
                     let target = target.deref();
                     let left = self.read(target.clone());
                     let right = self.read(value.deref());
+                    let right = self.count(bin, right, rhs, ty);
                     self.arith(bin, left, right, ty, target);
                     let value = self.unit();
                     self.assign(dest, Rvalue::Use(value));
@@ -365,6 +371,7 @@ impl Lowerer<'_, '_> {
                 let right = self.rhs_value(rhs);
                 let place = self.mut_place(lhs);
                 let left = self.read(place.clone());
+                let right = self.count(bin, right, rhs, ty);
                 self.arith(bin, left, right, ty, place);
             }
         }

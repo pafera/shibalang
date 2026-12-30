@@ -7,6 +7,38 @@ use super::{
     Span, Substs, Symbol, TraitRef, Ty, TyKind, UnOp, VarKind,
 };
 
+/// An operand that its operator may read through a `&`.
+pub(super) struct ReadThrough {
+    op: &'static str,
+    expr: shiba_ast::NodeId,
+    at: Span,
+    /// Whether `*` needs no parentheses before it.
+    postfix: bool,
+    certain: bool,
+}
+
+impl ReadThrough {
+    fn new(op: &'static str, expr: &HirExpr, certain: bool) -> ReadThrough {
+        ReadThrough {
+            op,
+            expr: expr.id,
+            at: expr.span,
+            // `*` binds tighter than any binary operator or cast.
+            postfix: matches!(
+                expr.kind,
+                ExprKind::Res(..)
+                    | ExprKind::Call(..)
+                    | ExprKind::MethodCall(..)
+                    | ExprKind::Field(..)
+                    | ExprKind::TupleField(..)
+                    | ExprKind::Index(..)
+                    | ExprKind::Deref(_)
+            ),
+            certain,
+        }
+    }
+}
+
 /// The trait of an arithmetic, bitwise or shift operator.
 fn operator_name(op: BinOp) -> Option<&'static str> {
     Some(match op {
@@ -344,16 +376,8 @@ impl Checker<'_, '_> {
         if shift {
             // A count may be any integer type; SIR converts it to the
             // operand's, so `1u8 << 3u32` needs no cast in the source.
-            for (ty, at) in [(left, lhs.span), (right, rhs.span)] {
-                if !self.integer_like(ty) {
-                    let message = format!(
-                        "`{}` needs an integer operand, found `{}`",
-                        binop_text(op),
-                        self.show(self.infcx.resolve(ty))
-                    );
-                    self.emit(codes::E0710, at, message);
-                }
-            }
+            self.shift_operand(left, binop_text(op), lhs);
+            self.shift_operand(right, binop_text(op), rhs);
             return self.infcx.resolve(left);
         }
         let resolved = self.infcx.resolve(left);
@@ -370,6 +394,40 @@ impl Checker<'_, '_> {
             self.mismatch(left, right, rhs.span);
         }
         self.infcx.resolve(left)
+    }
+
+    /// Report `expr`, an operand of the shift `op`, unless `ty` is an integer, or look at it
+    /// again once its type is known.
+    fn shift_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr) {
+        if !self.integer_like(ty) {
+            self.not_shifted(ty, op, expr.span);
+        } else if !matches!(self.infcx.var_kind_of(ty), None | Some(VarKind::Int)) {
+            // No certain fix: `*` may not be written where the type is not known.
+            let read = ReadThrough::new(op, expr, false);
+            self.shifted.push((ty, read));
+        }
+    }
+
+    fn not_shifted(&mut self, ty: Ty, op: &str, at: Span) {
+        let ty = self.infcx.resolve(ty);
+        if !ty.has_error(self.tcx()) {
+            let found = self.show(ty);
+            let message = format!("`{op}` needs an integer operand, found `{found}`");
+            self.emit(codes::E0710, at, message);
+        }
+    }
+
+    /// The operands `shift_operand` left for the end of the body.
+    pub(super) fn check_shifts(&mut self) {
+        for (ty, read) in std::mem::take(&mut self.shifted) {
+            match self.tcx().kind(self.infcx.resolve(ty)) {
+                TyKind::Ref(_, Mutability::Not, inner) if self.integer_like(inner) => {
+                    self.report_read_through(&read, inner);
+                }
+                _ if !self.integer_like(ty) => self.not_shifted(ty, read.op, read.at),
+                _ => {}
+            }
+        }
     }
 
     /// An integer, or a type not known yet.
@@ -420,39 +478,40 @@ impl Checker<'_, '_> {
 
     /// Record that the operator `op` reads its operand through a `&inner`.
     /// The `*` is a `certain` fix unless it changes what is evaluated first.
-    pub(super) fn read_through(&mut self, op: &str, expr: &HirExpr, inner: Ty, certain: bool) {
+    pub(super) fn read_through(
+        &mut self,
+        op: &'static str,
+        expr: &HirExpr,
+        inner: Ty,
+        certain: bool,
+    ) {
+        self.report_read_through(&ReadThrough::new(op, expr, certain), inner);
+    }
+
+    fn report_read_through(&mut self, read: &ReadThrough, inner: Ty) {
         let message = format!(
-            "`{op}` reads through this `&{}`; the canonical form writes `*` before it",
+            "`{}` reads through this `&{}`; the canonical form writes `*` before it",
+            read.op,
             self.show(inner)
         );
-        // `*` binds tighter than any binary operator or cast.
-        let postfix = matches!(
-            expr.kind,
-            ExprKind::Res(..)
-                | ExprKind::Call(..)
-                | ExprKind::MethodCall(..)
-                | ExprKind::Field(..)
-                | ExprKind::TupleField(..)
-                | ExprKind::Index(..)
-                | ExprKind::Deref(_)
-        );
-        let at = Span::new(expr.span.file, expr.span.lo, expr.span.lo);
-        let end = Span::new(expr.span.file, expr.span.hi, expr.span.hi);
-        let mut diag = Diagnostic::warning(codes::W0006, expr.span, message)
+        let span = read.at;
+        let at = Span::new(span.file, span.lo, span.lo);
+        let end = Span::new(span.file, span.hi, span.hi);
+        let mut diag = Diagnostic::warning(codes::W0006, span, message)
             .with_extra("spelling", "operator_deref");
-        diag = if postfix {
+        diag = if read.postfix {
             diag.with_fix(Fix::insert(at, "*"))
         } else {
             diag.with_fix(Fix::insert(at, "*("))
                 .with_fix(Fix::insert(end, ")"))
         };
-        if !certain {
+        if !read.certain {
             for fix in &mut diag.fixes {
                 fix.confidence = Confidence::Likely;
             }
         }
         self.sink.emit(diag);
-        let key = self.hir(expr.id);
+        let key = self.hir(read.expr);
         self.results.operator_derefs.insert(key);
     }
 
@@ -825,6 +884,11 @@ impl Checker<'_, '_> {
         let overloaded = op != AssignOp::Assign && self.overloadable(left);
         // Any other compound assignment may read its value through a `&`.
         let plain = (op == AssignOp::Assign).then_some(left);
+        let shift = match op {
+            AssignOp::ShlAssign => Some("<<="),
+            AssignOp::ShrAssign => Some(">>="),
+            _ => None,
+        };
         let right = self.check_expr(rhs, plain);
         if overloaded {
             let (left, right) = (self.infcx.resolve(left), self.infcx.resolve(right));
@@ -841,6 +905,12 @@ impl Checker<'_, '_> {
                 }
                 _ => right,
             };
+            // As in `a << b`, a count may be any integer type.
+            if let Some(op) = shift {
+                self.shift_operand(left, op, lhs);
+                self.shift_operand(right, op, rhs);
+                return self.unit();
+            }
             self.unify_expect(left, right, rhs.span);
         }
         if op != AssignOp::Assign {

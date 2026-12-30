@@ -1,6 +1,6 @@
 //! stdout:
 //! 1
-//! exit: 134
+//! exit: 101
 //! wasm: skip a usize literal wider than 32 bits is E0101 on wasm32
 fn main() {
     println("{}", 1)

@@ -1,7 +1,7 @@
 //! release
 //! stdout:
 //! 6
-//! exit: 134
+//! exit: 101
 // An enclosing `j <= len` does not decide the bounds check of `s[j]`.
 fn main() {
     let mut v: Vec<u64> = Vec::new()

@@ -238,7 +238,7 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - integer overflow panics in release builds too, unless `Cargo.toml` says what `overflow-checks` is
 - a shift by the type's width or more does not panic
 - an integer literal with no other type is `i64`, not `i32`: the check says which ones are
-- a panic of a program exits with 134, not 101, unless panics abort in Rust too
+- `Vec::splice` replaces the items at once, not when its result is dropped
 - before the 2024 edition, temporaries in a tail expression drop at a different time; this line stays wherever a drop may have an effect, as the places named are only those that the import finds
 - a value in a `json!` object may be dropped after the whole object where R30 does not see that this shows, in every edition; the line stays wherever the project uses `json!` and a drop may have an effect
 - before the 2024 edition, an `if let` that R52 cannot rewrite lets go of its lock before its `else`
