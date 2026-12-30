@@ -181,3 +181,13 @@ fn json_is_in_the_form_of_serde() {
         &format("{error}"),
     )
 }
+
+#[test]
+fn a_uuid_is_its_bytes_and_itself() {
+    fn first<T>(from: T) -> u8 where T: AsRef<[u8]> {
+        from.as_ref()[0]
+    }
+    let id = Uuid::from_bytes([7; 16])
+    let same: &Uuid = id.as_ref()
+    assert_eq(first(same), 7)
+}

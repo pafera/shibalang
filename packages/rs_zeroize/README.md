@@ -23,7 +23,7 @@ vector, left behind stays.
 - There are no derives. `shibac import` writes the impls that
   `#[derive(Zeroize, ZeroizeOnDrop)]` stand for.
 - `ZeroizeOnDrop` is only a mark on `Zeroizing`, `Vec`, `Option`, arrays and `PhantomData`.
-- `Zeroizing` has no `as_ref`: borrow it, or use `byte_slice`.
+- `Zeroizing` has no `as_mut`: borrow it mutably.
 - `CString`, `NonZero`, `Wrapping` and `MaybeUninit` have no `Zeroize`, and there
   is no `zeroize_flat_type`, `zeroize_stack` or `optimization_barrier`.
 - Nothing is wiped by a panic with `panic = "abort"`, the default.
