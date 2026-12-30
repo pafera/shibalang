@@ -1647,6 +1647,19 @@ fn tidy(ranges: Vec<u32>) -> Vec<u32> {
 /// Marks that no match can be found with it, and no instruction.
 pub(package) const NOTHING: u32 = u32::MAX
 
+/// A repeat with one copy of what it repeats.
+struct Level {
+    /// The way around it, or `NO_SPLIT`.
+    split: usize
+    body: u32
+    /// Whether it repeats, and with a split after the copy.
+    repeats: bool
+    last: bool
+    greedy: bool
+}
+
+const NO_SPLIT: usize = usize::MAX
+
 /// A program being made.
 struct Code<'p> {
     insts: Vec<Inst>
@@ -1654,6 +1667,9 @@ struct Code<'p> {
     /// The set of each node, or `NOTHING`.
     known: Vec<u32>
     costs: &'p [u64]
+    facts: Vec<Fact>
+    /// The repeats around the node being compiled.
+    levels: Vec<Level>
     /// Whether a repeat was left out, maybe with groups.
     gone: bool
 }
@@ -1783,8 +1799,8 @@ impl Program {
         }
         // One NFA's own bytes: `regex` builds a forward and a reverse NFA and
         // gives each the whole limit, so there is no halving.
-        if size(parser.nodes.as_slice(), parser.costs.as_slice(), root, cap) +
-            16 * STATE_BYTES > cap {
+        let facts = facts(&parser.nodes, &parser.costs, cap)
+        if facts[root].size + 16 * STATE_BYTES > cap {
             let message = format("Compiled regex exceeds size limit of {size_limit} bytes.")
             return Err(Error::new(&message))
         }
@@ -1795,6 +1811,8 @@ impl Program {
             sets: Vec::new(),
             known: vec![NOTHING; nodes.len()],
             costs: &parser.costs,
+            facts,
+            levels: Vec::new(),
             gone: false,
         }
         code.emit(INST_SAVE, 0)
@@ -1916,57 +1934,88 @@ fn place() -> usize {
     ((&here as *const u8 as usize) >> 19) % SPARES
 }
 
-/// The bytes `node` compiles to, or `cap + 1` once that is passed.
-fn size(nodes: &[Node], costs: &[u64], node: usize, cap: u64) -> u64 {
-    let kind = nodes[node].kind
-    if kind == KIND_EMPTY {
-        return 0
-    }
-    if kind == KIND_CLASS || kind == KIND_ANY {
-        // A class a table measured (`\w`, `\p{…}`) carries what one copy of its
-        // UTF-8 automaton really costs; anything else is estimated at one state
-        // per range plus the eight a four-byte sequence needs, and thirteen for
-        // an ASCII-only class.
-        let measured = costs[node]
-        if measured > 0 {
-            return measured
-        }
-        let states = nodes[node].ranges.len() as u64 + 8
-        if states < 13 {
-            return 13 * STATE_BYTES
-        }
-        return states * STATE_BYTES
-    }
-    if kind == KIND_LITERAL {
-        // One state per byte; the program's own entry and match states are
-        // counted once, at the top.
-        return STATE_BYTES * width(nodes[node].value) as u64
-    }
-    if kind == KIND_ASSERT {
-        return STATE_BYTES
-    }
-    let kids = &nodes[node].kids
-    if kind == KIND_GROUP {
-        return capped(2 * INST_BYTES + size(nodes, costs, kids[0], cap), cap)
-    }
-    if kind == KIND_CONCAT || kind == KIND_ALTERNATE {
-        // Each alternative but the last adds a split and a jump.
-        let extra = if kind == KIND_ALTERNATE {
-            2 * INST_BYTES
+/// What a node compiles to.
+#[derive(Clone, Copy)]
+struct Fact {
+    /// Its bytes, or `cap + 1` once that is passed.
+    size: u64
+    /// Whether that is no instruction.
+    nothing: bool
+    /// Whether it can match no text at all.
+    empty: bool
+}
+
+/// The facts of all nodes. The kids of a node come before it, so any depth
+/// takes one step for each.
+fn facts(nodes: &[Node], costs: &[u64], cap: u64) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::with_capacity(nodes.len())
+    for (at, node) in nodes.iter().enumerate() {
+        let kind = node.kind
+        let mut size = 0
+        let mut nothing = false
+        let mut empty = false
+        if kind == KIND_LITERAL {
+            // One state per byte; the program's own entry and match states are
+            // counted once, at the top.
+            size = STATE_BYTES * width(node.value) as u64
+        } else if kind == KIND_CLASS || kind == KIND_ANY {
+            // A class a table measured (`\w`, `\p{…}`) carries what one copy of its
+            // UTF-8 automaton really costs; anything else is estimated at one state
+            // per range plus the eight a four-byte sequence needs, and thirteen for
+            // an ASCII-only class.
+            size = if costs[at] > 0 {
+                costs[at]
+            } else {
+                (node.ranges.len() as u64 + 8).max(13) * STATE_BYTES
+            }
+        } else if kind == KIND_EMPTY {
+            nothing = true
+            empty = true
+        } else if kind == KIND_ASSERT {
+            size = STATE_BYTES
+            empty = true
+        } else if kind == KIND_GROUP {
+            let kid = out[node.kids[0]]
+            size = capped(2 * INST_BYTES + kid.size, cap)
+            empty = kid.empty
+        } else if kind == KIND_REPEAT {
+            let kid = out[node.kids[0]]
+            size = repeated_size(kid.size, node.min as u64, node.max, cap)
+            nothing = node.max == 0 || kid.nothing
+            empty = node.min == 0 || kid.empty
         } else {
-            0
+            // Each alternative but the last adds a split and a jump.
+            let either = kind == KIND_ALTERNATE
+            nothing = !either
+            empty = !either
+            for &kid in &node.kids {
+                let kid = out[kid]
+                size = capped(
+                    size +
+                        kid.size +
+                        if either {
+                            2 * INST_BYTES
+                        } else {
+                            0
+                        },
+                    cap,
+                )
+                nothing = nothing && kid.nothing
+                empty = if either {
+                    empty || kid.empty
+                } else {
+                    empty && kid.empty
+                }
+            }
         }
-        let mut total: u64 = 0
-        for &kid in kids {
-            total = capped(total + extra + size(nodes, costs, kid, cap), cap)
-        }
-        return total
+        out.push(Fact { size, nothing, empty })
     }
-    // KIND_REPEAT: `min` copies, then a split and a copy per optional one, or
-    // a split, a copy and a jump for no upper bound.
-    let inner = size(nodes, costs, kids[0], cap)
-    let min = nodes[node].min as u64
-    let max = nodes[node].max
+    out
+}
+
+/// The bytes of a repeat: `min` copies, then a split and a copy per optional
+/// one, or a split, a copy and a jump for no upper bound.
+fn repeated_size(inner: u64, min: u64, max: u32, cap: u64) -> u64 {
     if max == UNBOUNDED {
         if min > 0 && inner > cap / min {
             return cap + 1
@@ -1986,23 +2035,6 @@ fn capped(value: u64, cap: u64) -> u64 {
         return cap + 1
     }
     value
-}
-
-/// Whether `node` can match no text at all.
-fn may_be_empty(nodes: &[Node], node: usize) -> bool {
-    let kids = &nodes[node].kids
-    let kind = nodes[node].kind
-    if kind == KIND_LITERAL || kind == KIND_CLASS || kind == KIND_ANY {
-        return false
-    }
-    if kind == KIND_REPEAT {
-        return nodes[node].min == 0 || may_be_empty(nodes, kids[0])
-    }
-    if kind == KIND_ALTERNATE {
-        return kids.iter().any(fn(kid) { may_be_empty(nodes, *kid) })
-    }
-    // A sequence, a group, a place or nothing.
-    kids.iter().all(fn(kid) { may_be_empty(nodes, *kid) })
 }
 
 /// Compile `node` into `code`, which takes the ranges of the nodes.
@@ -2070,34 +2102,75 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
         return
     }
     // KIND_REPEAT
-    if is_nothing(nodes, node) {
+    if code.facts[node].nothing {
         code.gone = true
         return
     }
+    // Repeats with one copy of another may be nested without a limit, so they
+    // are taken in turn. The others double the size, which has one.
+    let start = code.levels.len()
+    let mut node = node
+    while nodes[node].kind == KIND_REPEAT {
+        let inner = nodes[node].kids[0]
+        let (min, max) = (nodes[node].min, nodes[node].max)
+        // As Rust does it: `(x+)?` for `x*`, and the last of the least copies
+        // is the one that repeats. A copy that matched nothing then ends the
+        // repeat, with its groups set, rather than skip over the text.
+        let last = max == UNBOUNDED && code.facts[inner].empty
+        if max != 1 && !(max == UNBOUNDED && (min == 0 || (min == 1 && last))) {
+            break
+        }
+        let split = if min == 0 {
+            code.emit(INST_SPLIT, 0)
+        } else {
+            NO_SPLIT
+        }
+        code.levels.push(
+            Level {
+                split,
+                body: code.insts.len() as u32,
+                repeats: max == UNBOUNDED,
+                last,
+                greedy: nodes[node].greedy,
+            },
+        )
+        node = inner
+    }
+    if nodes[node].kind == KIND_REPEAT {
+        copies(code, nodes, node)
+    } else {
+        compile(code, nodes, node)
+    }
+    while code.levels.len() > start {
+        let Some(level) = code.levels.pop() else {
+            return
+        }
+        if level.last {
+            let again = code.emit(INST_SPLIT, 0)
+            code.fork(again, level.greedy, level.body, again as u32 + 1)
+        } else if level.repeats {
+            code.emit(INST_JMP, level.split as u32)
+        }
+        if level.split != NO_SPLIT {
+            code.fork(level.split, level.greedy, level.body, code.insts.len() as u32)
+        }
+    }
+}
+
+/// Compile a repeat of more than one copy.
+fn copies(code: &mut Code, nodes: &mut [Node], node: usize) {
     let inner = nodes[node].kids[0]
     let min = nodes[node].min
     let max = nodes[node].max
     let greedy = nodes[node].greedy
-    if max == UNBOUNDED && may_be_empty(nodes, inner) {
-        // As Rust does it: `(x+)?` for `x*`, and the last of the least copies
-        // is the one that repeats. A copy that matched nothing then ends the
-        // repeat, with its groups set, rather than skip over the text.
-        let skip = if min == 0 {
-            Some(code.emit(INST_SPLIT, 0))
-        } else {
-            None
-        }
+    if max == UNBOUNDED && code.facts[inner].empty {
         for _ in 1..min {
             compile(code, nodes, inner)
         }
         let body = code.insts.len() as u32
         compile(code, nodes, inner)
         let again = code.emit(INST_SPLIT, 0)
-        let after = code.insts.len() as u32
-        code.fork(again, greedy, body, after)
-        if let Some(skip) = skip {
-            code.fork(skip, greedy, body, after)
-        }
+        code.fork(again, greedy, body, again as u32 + 1)
         return
     }
     for _ in 0..min {
@@ -2106,10 +2179,8 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
     if max == UNBOUNDED {
         let split = code.emit(INST_SPLIT, 0)
         compile(code, nodes, inner)
-        let jump = code.emit(INST_JMP, 0)
-        code.insts[jump].a = split as u32
-        let after = code.insts.len() as u32
-        code.fork(split, greedy, split as u32 + 1, after)
+        code.emit(INST_JMP, split as u32)
+        code.fork(split, greedy, split as u32 + 1, code.insts.len() as u32)
         return
     }
     let mut splits: Vec<usize> = Vec::new()
@@ -2122,15 +2193,6 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
     for split in splits {
         code.fork(split, greedy, split as u32 + 1, after)
     }
-}
-
-/// Whether `node` compiles to no instruction.
-fn is_nothing(nodes: &[Node], node: usize) -> bool {
-    let kids = &nodes[node].kids
-    let kind = nodes[node].kind
-    kind == KIND_EMPTY || (kind == KIND_REPEAT && nodes[node].max == 0) ||
-        ((kind == KIND_REPEAT || kind == KIND_CONCAT) &&
-            kids.iter().all(fn(kid) { is_nothing(nodes, *kid) }))
 }
 
 /// A thread list: the pcs visited at one position, stamped with the list's
@@ -2578,8 +2640,8 @@ pub(package) fn is_word_char(value: u32) -> bool {
     in_sorted_ranges(WORDS, value)
 }
 
-/// What bytes stand for that have the form of a char and are none: the first
-/// surrogate, which no pattern can name.
+/// What the bytes of a surrogate stand for: the first one, which no pattern can
+/// name.
 pub(package) const NO_CHAR: u32 = 0xd800
 
 /// One char of the text.
@@ -2625,10 +2687,11 @@ fn decode_long(input: &[u8], at: usize, lead: u32) -> Symbol {
         }
         value = (value << 6) | (byte & 63)
     }
-    if value < 128 || value > 1114111 {
+    // Too large, or not the shortest way to write it.
+    if lead >= 248 || width(value) != length || value > 1114111 {
         return Symbol { value: NOTHING, length, exact: false }
     }
-    if lead >= 248 || width(value) != length || (value >= 55296 && value < 57344) {
+    if value >= 55296 && value < 57344 {
         return Symbol { value: NO_CHAR, length, exact: false }
     }
     Symbol { value, length, exact: true }

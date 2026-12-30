@@ -16,7 +16,7 @@ checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e
 name = "regex"
 version = "0.1.2"
 source = "path+../regex"
-checksum = "sha256:0a427141a1657eb6e5e3ae43c4f6ba323501acf47da3a2508b3a086c71e15abf"
+checksum = "sha256:e89c2214d3d913b4753e8dd16d0258c9d0eee231a26d3fbc6e885d29727a9a3b"
 
 [[package]]
 name = "rs_axum"
@@ -60,7 +60,7 @@ checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648
 name = "rs_regex"
 version = "0.1.2"
 source = "path+../rs_regex"
-checksum = "sha256:86e2e21c0b11389bd9670db8773274cf6cccac7e790538fe0d1cb6fc1c1a6a4b"
+checksum = "sha256:17703716c90f7b79046e6f6e1b909e8447bccd7cd8d63e7af655cb765b6d9c39"
 dependencies = ["regex"]
 
 [[package]]

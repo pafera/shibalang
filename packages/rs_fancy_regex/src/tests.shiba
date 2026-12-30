@@ -121,3 +121,13 @@ fn a_clone_matches_the_same() {
         assert(clone.is_match("xaab").unwrap() && !clone.is_match("xba").unwrap(), pattern)
     }
 }
+
+#[test]
+fn a_group_that_is_repeated_0_times_counts_next_to_a_word_boundary() {
+    assert_eq(groups("(?:(x){0}|\\b)y", "y").as_str(), "0:1,x")
+    assert_eq(groups("(x){0}(y)\\B", "yy").as_str(), "0:1,x,0:1")
+    assert_eq(groups("(x){0}y", "y").as_str(), "0:1")
+    let named = Regex::new("(?<n>x){0}\\by").unwrap()
+    assert(named.captures_len() == 2 && named.captures("y").unwrap().unwrap().name("n").is_none())
+    assert(named.captures_iter("y y").all(fn(found) { found.unwrap().len() == 2 }))
+}

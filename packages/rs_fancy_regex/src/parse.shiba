@@ -64,6 +64,8 @@ pub(package) struct Tree {
     pub(package) groups: usize
     /// Whether it needs more than the package `regex` has.
     pub(package) fancy: bool
+    /// Whether it has `\b` or `\B`.
+    pub(package) words: bool
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +88,7 @@ struct Parser {
     /// The greatest group a back-reference names.
     referred: usize
     fancy: bool
+    words: bool
 }
 
 pub(package) fn parse(pattern: &str) -> Result<Tree, Error> {
@@ -105,6 +108,7 @@ pub(package) fn parse(pattern: &str) -> Result<Tree, Error> {
         groups: 1,
         referred: 0,
         fancy: false,
+        words: false,
     }
     let node = parser.either(0)?
     if parser.at < parser.chars.len() {
@@ -120,6 +124,7 @@ pub(package) fn parse(pattern: &str) -> Result<Tree, Error> {
             names: parser.names,
             groups: parser.groups,
             fancy: parser.fancy,
+            words: parser.words,
         },
     )
 }
@@ -534,8 +539,14 @@ impl Parser {
                     }
                 }
             }
-            'b' => return Ok(Node::At(Place::Word))
-            'B' => return Ok(Node::At(Place::NotWord))
+            'b' => {
+                self.words = true
+                return Ok(Node::At(Place::Word))
+            }
+            'B' => {
+                self.words = true
+                return Ok(Node::At(Place::NotWord))
+            }
             'A' => return Ok(Node::At(Place::Start))
             'z' => return Ok(Node::At(Place::End))
             'Z' => return Ok(Node::At(Place::EndOrNewline))
