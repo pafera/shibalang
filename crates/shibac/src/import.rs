@@ -516,6 +516,7 @@ fn summary(
     }
 
     let mut next = Vec::new();
+    next.extend(port::macros(imported, checked));
     if let Some(flags) = port::flags(imported).map(|flags| printable(&flags)) {
         next.push(format!(
             "crates outside the project were left out: import again with `{flags}` to use them too"

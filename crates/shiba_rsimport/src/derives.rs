@@ -16,7 +16,7 @@ use crate::edits::Edits;
 use crate::expand::{files_of, imports, moved, Expanded, Spans};
 use crate::reach::used;
 use crate::rules::range;
-use crate::{tree, Finding, Kind};
+use crate::{tree, Finding, Kind, OwnMacros};
 
 /// A proc-macro crate of the project.
 #[derive(Debug)]
@@ -67,8 +67,8 @@ struct Found {
     helpers: HashSet<String>,
     /// The crate's name in a path.
     krate: String,
-    /// Whether the crate has other macros too.
-    others: bool,
+    /// The names of its other macros: attributes and functions.
+    others: BTreeSet<String>,
 }
 
 /// Derives of these names are Rust's unless the file imports the project's.
@@ -90,7 +90,8 @@ pub fn run(
     runner: Option<Runner>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
-) {
+) -> OwnMacros {
+    let mut left = OwnMacros::default();
     let mut gone: Vec<PathBuf> = Vec::new();
     let crates: Vec<(PathBuf, PathBuf, PathBuf, String, String)> = (project.packages.iter())
         .filter(|package| package.macros)
@@ -108,6 +109,20 @@ pub fn run(
         .collect();
     for (dir, workspace, lib, krate, name) in crates {
         let found = derives_of(source, &lib, krate);
+        let others = named(source, &project.packages, &dir, &found, files);
+        if !others.is_empty() {
+            findings.push(Finding::new(
+                Kind::NotConverted,
+                &lib,
+                0,
+                format!(
+                    "the project's own {} {} not run, also not by `--run-macros`, which runs \
+                     derives only: write what they make in the Rust code, or here",
+                    list("macro", &others),
+                    if others.len() == 1 { "was" } else { "were" }
+                ),
+            ));
+        }
         if found.derives.is_empty() {
             continue;
         }
@@ -116,17 +131,30 @@ pub fn run(
             continue;
         }
         let Some(runner) = runner else {
-            let names: Vec<String> = found.derives.keys().map(|n| format!("`{n}`")).collect();
             findings.push(Finding::new(
                 Kind::NotConverted,
                 &lib,
                 0,
                 format!(
-                    "the project's own derive {} was not run; `shibac import --run-macros` builds \
-                     this crate with cargo and runs it",
-                    names.join(", ")
+                    "the project's own {} {} not run; `shibac import --run-macros` builds this \
+                     crate with cargo and runs it",
+                    list("derive", found.derives.keys()),
+                    if found.derives.len() == 1 {
+                        "was"
+                    } else {
+                        "were"
+                    }
                 ),
             ));
+            for item in uses.iter().flat_map(|file| &file.items) {
+                left.types.insert(item.ty.clone());
+                left.derives
+                    .extend(item.names.iter().map(|(name, _)| name.clone()));
+            }
+            if others.is_empty() && found.others.is_empty() {
+                left.dirs.insert(dir);
+            }
+            left.helpers.extend(found.helpers);
             continue;
         };
         let asking: Vec<_> = (project.packages.iter().flat_map(|package| &package.deps))
@@ -186,7 +214,7 @@ pub fn run(
         for file in uses {
             whole &= file.put(source, &mut made, files, findings);
         }
-        if whole && !found.others {
+        if whole && found.others.is_empty() {
             unimport(source, &project.packages, &dir, &found, files);
             let manifest = dir.join("Cargo.toml");
             findings.retain(|known| known.file != manifest || known.text != MACRO_CRATE);
@@ -198,6 +226,34 @@ pub fn run(
     for package in &mut project.packages {
         (package.deps).retain(|dep| !dep.path.as_ref().is_some_and(|path| gone.contains(path)));
     }
+    left
+}
+
+/// "derive `A`", "derives `A`, `B`".
+fn list<'a>(noun: &str, names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<String> = names.into_iter().map(|name| format!("`{name}`")).collect();
+    let end = if names.len() == 1 { "" } else { "s" };
+    format!("{noun}{end} {}", names.join(", "))
+}
+
+/// The attributes and function macros of the crate that another package has the name of.
+fn named(
+    source: &Path,
+    packages: &[CargoPackage],
+    own: &Path,
+    found: &Found,
+    files: &HashMap<PathBuf, Arc<Expanded>>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    if found.others.is_empty() {
+        return names;
+    }
+    for (_, text, ..) in texts(source, packages, own, files) {
+        // The crate may be passed on by another, so only the name counts.
+        let words = crate::layout::words(&crate::comments::code_only(&text));
+        names.extend(found.others.intersection(&words).cloned());
+    }
+    names
 }
 
 /// Take the derives out of the `use` items.
@@ -302,8 +358,12 @@ fn derives_of(source: &Path, lib: &Path, krate: String) -> Found {
     for item in &file.items {
         let syn::Item::Fn(item) = item else { continue };
         for attribute in &item.attrs {
-            found.others |= attribute.path().is_ident("proc_macro")
-                || attribute.path().is_ident("proc_macro_attribute");
+            if ["proc_macro", "proc_macro_attribute"]
+                .iter()
+                .any(|kind| attribute.path().is_ident(kind))
+            {
+                found.others.insert(item.sig.ident.to_string());
+            }
             if !attribute.path().is_ident("proc_macro_derive") {
                 continue;
             }
@@ -344,6 +404,7 @@ struct FileUses {
 }
 
 struct Item {
+    ty: String,
     /// The derives, in order, and the item as each sees it.
     names: Vec<(String, String)>,
     /// Why they cannot be run.
@@ -503,12 +564,21 @@ impl<'ast> Visit<'ast> for Items<'_> {
     fn visit_item(&mut self, item: &'ast syn::Item) {
         visit::visit_item(self, item);
         let mut attributes = Attributes::default();
-        match item {
-            syn::Item::Struct(item) => attributes.visit_item_struct(item),
-            syn::Item::Enum(item) => attributes.visit_item_enum(item),
-            syn::Item::Union(item) => attributes.visit_item_union(item),
+        let ty = match item {
+            syn::Item::Struct(item) => {
+                attributes.visit_item_struct(item);
+                &item.ident
+            }
+            syn::Item::Enum(item) => {
+                attributes.visit_item_enum(item);
+                &item.ident
+            }
+            syn::Item::Union(item) => {
+                attributes.visit_item_union(item);
+                &item.ident
+            }
             _ => return,
-        }
+        };
         let place = range(item);
         let mut names = Vec::new();
         let mut edits = Vec::new();
@@ -557,6 +627,7 @@ impl<'ast> Visit<'ast> for Items<'_> {
             return;
         }
         self.items.push(Item {
+            ty: ty.to_string(),
             names,
             refused,
             edits,

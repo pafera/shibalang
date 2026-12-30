@@ -994,6 +994,9 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
              Import again with `{flags}` to use them too."
         );
     }
+    if let Some(step) = macros(imported, checked.unwrap_or(&[])) {
+        let _ = write!(intro, "\n\n**First step:** {step}.");
+    }
     let scripts: BTreeSet<&str> = (checked.iter().flat_map(|checked| *checked))
         .flat_map(|checked| checked.scripts.iter().map(String::as_str))
         .collect();
@@ -1022,6 +1025,57 @@ pub fn flags(imported: &Imported) -> Option<String> {
         .map(|dir| format!("--with {}", shiba_rsimport::argument(dir)))
         .collect::<Vec<_>>();
     (!each.is_empty()).then(|| each.join(" "))
+}
+
+/// What to do first about the project's own derives, if they were not run.
+pub fn macros(imported: &Imported, checked: &[Checked]) -> Option<String> {
+    let own = &imported.own_macros;
+    if own.derives.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = (own.derives.iter().take(6))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let more = own.derives.len() - names.len();
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    let from: usize = (imported.packages.iter().zip(checked))
+        .map(|(package, checked)| {
+            if own.dirs.contains(&package.rust) {
+                return checked.errors.len();
+            }
+            let ours = checked.errors.iter().filter(|error| of_macro(own, error));
+            ours.count()
+        })
+        .sum();
+    let all: usize = checked.iter().map(|checked| checked.errors.len()).sum();
+    let errors = match (all, from) {
+        (0, _) | (_, 0) => String::new(),
+        _ => format!(", which at least {from} of the {all} errors come from"),
+    };
+    let end = if own.derives.len() == 1 { "" } else { "s" };
+    Some(format!(
+        "import again with `--run-macros`: it runs the project's own derive{end} {}{more}\
+         {errors}. That runs code of the project",
+        names.join(", ")
+    ))
+}
+
+/// Whether `error` is there because a derive of the project did not run.
+fn of_macro(own: &shiba_rsimport::OwnMacros, error: &Problem) -> bool {
+    let has = |name: &str| own.derives.contains(name) || own.helpers.contains(name);
+    let lacks = ["no associated ", "no method ", "no field "];
+    has(&error.word)
+        || quoted(&error.message).any(has)
+        || lacks.iter().any(|start| error.message.starts_with(start))
+            && quoted(&error.message).skip(1).any(|ty| {
+                let ty = ty.trim_start_matches(['&', '*']);
+                let ty = ty.split('<').next().unwrap_or(ty);
+                own.types.contains(ty.rsplit("::").next().unwrap_or(ty))
+            })
 }
 
 /// Where findings are in the new files.
@@ -1307,7 +1361,8 @@ fn outside<'a>(
     causes: Option<&[(Cause, Vec<&Problem>)]>,
 ) -> Vec<(usize, &'a str, (CrateUse, bool))> {
     let mut used: BTreeMap<&str, (CrateUse, bool)> = BTreeMap::new();
-    for package in &imported.packages {
+    // Shiba has no macros, so what a crate of macros uses has nothing to be replaced by.
+    for package in imported.packages.iter().filter(|package| !package.macros) {
         for dep in &package.unmapped {
             let (_, dev) = used
                 .entry(&dep.name)
