@@ -3434,6 +3434,38 @@ fn an_impl_elsewhere_that_decides_a_type_rechecks_its_body() {
     }
 }
 
+/// The same behind `-> impl Trait`: whether the caller may send it is what that type is made of.
+#[test]
+fn an_impl_elsewhere_that_decides_a_hidden_type_rechecks_the_callers() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let a =
+        "pub trait Shape: Default {\n    fn new() -> Self {\n        Self::default()\n    }\n    \
+             fn area(&self) -> i64 {\n        1\n    }\n}\n\n\
+             pub fn hidden() -> impl Shape {\n    let s = Shape::new()\n    s.area()\n    s\n}\n\n\
+             pub fn through() -> impl Shape {\n    hidden()\n}\n";
+    // Nothing calls `sends`, so only its own key can have it checked again.
+    let b = "fn need<T: Send>(t: T) {}\n\npub fn sends() {\n    need(a::through())\n}\n\n\
+             pub fn run() {\n    println(\"ran\")\n}\n";
+    let main = "fn main() {\n    b::run()\n}\n";
+    let of = |side: &str| {
+        format!("#[derive(Default)]\npub struct Sq {{\n    pub side: {side}\n}}\n\nimpl a::Shape for Sq {{}}\n")
+    };
+    let (plain, shared) = (of("i64"), of("Option<std::rc::Rc<i64>>"));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let build = |c: &str| {
+        let files = [("a", a), ("b", b), ("c", c), ("main", main)];
+        let (outcome, _) = build_with(dir.path(), &files, true);
+        assert_eq!(outcome, clean_with(&files, true));
+        outcome
+    };
+    assert!(build(&plain).run.is_some());
+    let refused = build(&shared).diagnostics;
+    assert!(refused.contains("error[E0747]"), "{refused}");
+    assert!(build(&plain).run.is_some());
+}
+
 /// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
 /// the error type) and a `mutex_atomic` static are stored with the key: a
 /// rebuild after an edit elsewhere checks none of them, a one-fn edit one.

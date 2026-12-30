@@ -1780,15 +1780,17 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// Record that the check of `body` looked through the impls of `traits` for a type that was
-    /// not known.
-    pub(crate) fn note_searched(&self, body: DefId, traits: &[DefId]) {
-        if !traits.is_empty() {
+    /// not known, and holds what the functions `opaque` return.
+    pub(crate) fn note_searched(&self, body: DefId, traits: &[DefId], opaque: &FxHashSet<DefId>) {
+        if !traits.is_empty() || !opaque.is_empty() {
             let mut all = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
-            all.entry(body).or_default().extend(traits);
+            all.entry(body)
+                .or_default()
+                .extend(traits.iter().chain(opaque));
         }
     }
 
-    /// Those traits, per body checked so far.
+    /// Those traits and functions, per body checked so far.
     pub fn searched(&self) -> FxHashMap<DefId, FxHashSet<DefId>> {
         self.searched
             .lock()

@@ -3610,10 +3610,31 @@ impl Keys {
             of.iter()
                 .map(|(key, traits)| (*key, traits.iter().copied().collect())),
         );
-        for (body, traits) in found {
-            if let Some(key) = self.bodies.get(&owner(package, body)) {
-                let traits = traits.iter().map(|&trait_| trait_key(package, trait_));
-                all.entry(key.check).or_default().extend(traits);
+        // What a function behind `-> impl Trait` searched decides what its callers hold.
+        let mut callers = Vec::new();
+        for (body, searched) in found {
+            let Some(key) = self.bodies.get(&owner(package, body)) else {
+                continue;
+            };
+            for def in searched {
+                if package.def(def).kind == DefKind::Trait {
+                    let traits = all.entry(key.check).or_default();
+                    traits.insert(trait_key(package, def));
+                } else if let Some(from) = self.bodies.get(&owner(package, def)) {
+                    callers.push((key.check, from.check));
+                }
+            }
+        }
+        let mut grew = true;
+        while std::mem::take(&mut grew) {
+            for (to, from) in &callers {
+                let Some(traits) = all.get(from).filter(|_| to != from).cloned() else {
+                    continue;
+                };
+                let held = all.entry(*to).or_default();
+                let before = held.len();
+                held.extend(traits);
+                grew |= held.len() > before;
             }
         }
         let mut sets: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
