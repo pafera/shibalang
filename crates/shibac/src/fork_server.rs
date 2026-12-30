@@ -24,6 +24,8 @@ pub struct Server {
     process: Child,
     socket: Option<UnixStream>,
     ready: bool,
+    /// Whether a test was asked for whose end is not known.
+    pub asked: bool,
 }
 
 /// How long a server may take to start: a scanner can hold a new binary's
@@ -48,12 +50,13 @@ impl Server {
             process,
             socket: Some(ours),
             ready: false,
+            asked: false,
         })
     }
 
     /// Run test `index` in a child, with `new` one that ran `exec`: what `binary <index>`'s
     /// `Command::output` would give. An error is the protocol's (a binary
-    /// that predates it, a dead server): spawn the test instead.
+    /// that predates it, a dead server): spawn the test instead, unless it was `asked` for.
     /// Past `limit`, the test's process group is killed (closing the
     /// socket makes the server do it) and the flag is set; the server is gone.
     pub fn output(
@@ -80,6 +83,7 @@ impl Server {
             format!("{index}{}", if new { " new" } else { "" }).as_bytes(),
             [out_w.as_raw_fd(), err_w.as_raw_fd()],
         )?;
+        self.asked = true;
         drop((out_w, err_w));
         let mut pipes = [Some(out), Some(err)];
         let mut kept = [Kept::default(), Kept::default()];
@@ -112,6 +116,7 @@ impl Server {
             let _ = self.process.wait();
             libc::SIGKILL
         };
+        self.asked = false;
         let [mut stdout, mut stderr] = kept;
         let output = Output {
             status: ExitStatus::from_raw(status),

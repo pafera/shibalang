@@ -5625,6 +5625,75 @@ fn a_child_that_a_test_leaves_is_ended() {
     }
 }
 
+/// A program that a test starts while its group is killed goes too.
+#[cfg(unix)]
+#[test]
+fn a_timed_out_test_leaves_no_program() {
+    for (at, fork) in [Some("0"), Some("1"), None].into_iter().enumerate() {
+        let nap = format!("sleep 9{at}.{}", std::process::id());
+        let tests: Vec<String> = (0..16)
+            .map(|n| {
+                format!(
+                    "#[test]\nfn t{n}() {{\n    let _ = std::process::Command::new(\"sh\")\
+                     .arg(\"-c\").arg(\"{nap}; {nap}; {nap}\").status()\n}}\n"
+                )
+            })
+            .collect();
+        let dir = package(&tests.concat());
+        let mut env = vec![
+            ("SHIBA_TEST_TIMEOUT_SECS", "1"),
+            ("SHIBA_TEST_WATCHDOG_SECS", "0"),
+        ];
+        env.extend(fork.map(|fork| ("SHIBA_TEST_FORK", fork)));
+        let run = shibac_env(dir.path(), &["test"], &env);
+        // Linux may still be ending them.
+        let start = std::time::Instant::now();
+        let mut left = pids_with(&nap);
+        while !left.is_empty() && start.elapsed().as_secs() < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            left = pids_with(&nap);
+        }
+        for &pid in &left {
+            // SAFETY: programs of this test's own package.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert_eq!(run.code, 1, "fork {fork:?}: {}{}", run.stdout, run.stderr);
+        assert!(
+            run.stdout.contains("0 passed; 16 failed"),
+            "fork {fork:?}: {}",
+            run.stdout
+        );
+        assert!(left.is_empty(), "fork {fork:?}: {} left", left.len());
+    }
+}
+
+/// A test whose server ends is reported, not started a second time beside its first copy.
+#[cfg(unix)]
+#[test]
+fn a_test_whose_server_ends_runs_once() {
+    let dir = package(
+        r#"use std::io::Write
+extern "c" {
+    fn getppid() -> i32
+    fn kill(pid: i32, sig: i32) -> i32
+}
+#[test]
+fn ends_its_server() {
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open("runs").unwrap()
+    file.write_all("run\n".as_bytes()).unwrap()
+    unsafe { kill(getppid(), 9) }
+    std::thread::sleep(std::time::Duration::from_millis(200))
+}
+"#,
+    );
+    let run = shibac_env(dir.path(), &["test"], &[]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let said = format!("{}{}", run.stdout, run.stderr);
+    assert!(said.contains("the server of this test ended"), "{said}");
+    let runs = fs::read_to_string(dir.path().join("runs")).expect("runs");
+    assert_eq!(runs, "run\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_test_that_closes_its_streams_still_times_out() {

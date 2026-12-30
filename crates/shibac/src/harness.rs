@@ -801,7 +801,15 @@ impl<'a> Runner<'a> {
                         }
                         return Ok((output, timed_out));
                     }
-                    Err(_) => self.servers[at].1 = None,
+                    Err(why) => {
+                        // The first copy of the test may still run.
+                        let asked = server.asked;
+                        self.servers[at].1 = None;
+                        if asked {
+                            let why = format!("the server of this test ended: {why}");
+                            return Err(std::io::Error::other(why));
+                        }
+                    }
                 }
             }
         }
@@ -878,14 +886,71 @@ mod groups {
         kill_tests();
     }
 
+    /// How often a group is killed: on macOS a fork during the kill adds a process that it
+    /// misses, and a group with only a zombie left is an error. Linux ends such a fork.
+    const KILLS: usize = if cfg!(target_vendor = "apple") {
+        1000
+    } else {
+        1
+    };
+
+    /// Ends the group of `child`, which is not waited for yet: until then its number names no
+    /// other group.
+    pub fn end_group(child: &Child) {
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: signals the group `spawn` made and looks at this process's own child.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOWAIT;
+            while libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, how) != 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+            }
+        }
+        for _ in 0..KILLS {
+            // SAFETY: as above.
+            if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
+                break;
+            }
+            pause();
+        }
+    }
+
+    /// Whether `child` ended. It is not waited for.
+    pub fn ended(child: &Child) -> std::io::Result<bool> {
+        let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: a zeroed siginfo is valid, and its pid stays 0 while the child runs.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            if libc::waitid(libc::P_PID, child.id() as libc::id_t, &raw mut info, how) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(info.si_pid() != 0)
+        }
+    }
+
+    /// A millisecond, async-signal-safe.
+    fn pause() {
+        if KILLS > 1 {
+            // SAFETY: no descriptors.
+            unsafe { libc::poll(std::ptr::null_mut(), 0, 1) };
+        }
+    }
+
     /// Async-signal-safe.
     fn kill_tests() {
-        for slot in &SLOTS {
-            let pid = slot.load(SeqCst);
-            if pid > 0 {
+        for _ in 0..KILLS {
+            let mut some = false;
+            for slot in &SLOTS {
+                let pid = slot.load(SeqCst);
                 // SAFETY: kill is async-signal-safe.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                some |= pid > 0 && unsafe { libc::kill(-pid, libc::SIGKILL) } == 0;
             }
+            if !some {
+                break;
+            }
+            pause();
         }
     }
 
@@ -1130,28 +1195,24 @@ pub fn spawn_output(
     ];
     let started = std::time::Instant::now();
     let mut timed_out = false;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
+    while !ended(&mut child)? {
         timed_out = limit.is_some_and(|limit| started.elapsed() >= limit);
         if timed_out || interrupted() {
-            break stop(&mut child, ran)?;
+            stop(&mut child, ran)?;
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+    }
     let open = read_out(&readers, [out_w, err_w], &mark);
-    // What still runs keeps the group's number from being reused.
     #[cfg(unix)]
-    {
-        if open || ran == Ran::Test {
-            // SAFETY: signals the group `process_group(0)` made.
-            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-        }
-        drop(group);
+    if open || ran == Ran::Test {
+        groups::end_group(&child);
     }
     #[cfg(not(unix))]
     let _ = open;
+    let status = child.wait()?;
+    #[cfg(unix)]
+    drop(group);
     if interrupted() {
         return Err(std::io::ErrorKind::Interrupted.into());
     }
@@ -1165,29 +1226,37 @@ pub fn spawn_output(
     ))
 }
 
+/// Whether `child` ended. On Unix it is not waited for.
+fn ended(child: &mut std::process::Child) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    return groups::ended(child);
+    #[cfg(not(unix))]
+    Ok(child.try_wait()?.is_some())
+}
+
 /// Ends `child` and its group. A tool may end what it started itself first.
-fn stop(child: &mut std::process::Child, ran: Ran) -> std::io::Result<std::process::ExitStatus> {
+fn stop(child: &mut std::process::Child, ran: Ran) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let group = -(child.id() as libc::pid_t);
         if ran == Ran::Tool {
             // SAFETY: signals the group `process_group(0)` made.
-            unsafe { libc::kill(group, libc::SIGTERM) };
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
             let end = std::time::Instant::now() + 2 * KILL_GRACE;
             while std::time::Instant::now() < end {
-                if let Some(status) = child.try_wait()? {
-                    return Ok(status);
+                if ended(child)? {
+                    return Ok(());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
-        // SAFETY: as above; `child` was not waited for yet.
-        unsafe { libc::kill(group, libc::SIGKILL) };
+        groups::end_group(child);
     }
     #[cfg(not(unix))]
-    let _ = ran;
-    let _ = child.kill();
-    child.wait()
+    {
+        let _ = ran;
+        let _ = child.kill();
+    }
+    Ok(())
 }
 
 /// Ends the tests that run, for a process that is about to be killed.

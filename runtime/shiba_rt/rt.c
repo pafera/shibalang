@@ -4267,12 +4267,32 @@ static void serve_child_exited(int sig) {
 
 static volatile pid_t serve_child;
 
+/// Kill the test `pid`, a child not waited for yet, and its group, then reap it.
+/// Until then its number names no other group. Async-signal-safe.
+static void serve_end(pid_t pid) {
+  kill(-pid, SIGKILL);
+  kill(pid, SIGKILL);
+  siginfo_t info;
+  while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+  }
+#ifdef __APPLE__
+  // A fork during the kill adds a process that it misses. Linux ends such a fork.
+  // EPERM: only the zombie is left. For a second at most.
+  for (int i = 0; i < 1000 && kill(-pid, SIGKILL) == 0; i++) {
+    poll(NULL, 0, 1);
+  }
+#endif
+  serve_child = 0;
+  while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+  }
+}
+
 /// The test runs in its own group, so a group signal to the harness
 /// misses it: take it down, then die of the signal.
 static void serve_terminated(int sig) {
   pid_t pid = serve_child;
   if (pid > 0) {
-    kill(-pid, SIGKILL);
+    serve_end(pid);
   }
   signal(sig, SIG_DFL);
   raise(sig);
@@ -4336,7 +4356,7 @@ static void serve(char *argv0) {
   if (write(0, "\n", 1) != 1) {
     _exit(0);
   }
-  pid_t left = 0; // The group of the last test, if something of it still runs
+  pid_t left = 0; // The last test, not reaped, if something of its group may still run
   for (;;) {
     char text[32];
     int fds[2];
@@ -4356,9 +4376,8 @@ static void serve(char *argv0) {
       got = recvmsg(0, &msg, 0);
     } while (got < 0 && errno == EINTR);
     if (left > 0) {
-      kill(-left, SIGKILL);
+      serve_end(left);
       left = 0;
-      serve_child = 0;
     }
     if (got <= 0) {
       _exit(0);
@@ -4426,13 +4445,14 @@ static void serve(char *argv0) {
     setpgid(pid, pid);
     serve_child = pid;
     sigprocmask(SIG_SETMASK, &mask, NULL);
-    int status = 0;
+    siginfo_t info;
     for (;;) {
-      pid_t done = waitpid(pid, &status, WNOHANG);
-      if (done == pid) {
+      memset(&info, 0, sizeof info);
+      int seen = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
+      if (seen == 0 && info.si_pid == pid) {
         break;
       }
-      if (done < 0 && errno != EINTR) {
+      if (seen < 0 && errno != EINTR) {
         _exit(4);
       }
       // The parent sends nothing during a test, so a readable socket
@@ -4442,21 +4462,24 @@ static void serve(char *argv0) {
         _exit(4);
       }
       if (waits[0].revents != 0) {
-        kill(-pid, SIGKILL);
-        kill(pid, SIGKILL);
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-        }
+        serve_end(pid);
         _exit(0);
       }
       char drain[64];
       while (read(serve_wake[0], drain, sizeof drain) > 0) {
       }
     }
+    int status = info.si_status;
+    if (info.si_code == CLD_EXITED) {
+      status = (status & 0xff) << 8;
+    } else if (info.si_code == CLD_DUMPED) {
+      status |= 0x80;
+    }
     // `shibac test` reads the output of what the test left for a while longer.
     if (kill(-pid, 0) == 0) {
       left = pid;
     } else {
-      serve_child = 0;
+      serve_end(pid);
     }
     char reply[32];
     int len = snprintf(reply, sizeof reply, "%d\n", status);
