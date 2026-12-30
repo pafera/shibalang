@@ -905,6 +905,7 @@ impl Context {
             let mut known = Report::new();
             known.sources = tests.sources.clone();
             known.names = std::mem::take(&mut tests.names);
+            known.types = std::mem::take(&mut tests.types);
             known.defaulted = std::mem::take(&mut tests.defaulted);
             known
         });
@@ -1046,6 +1047,9 @@ impl Context {
         report.digests = session.take_digests();
         report.names = (session.index().iter())
             .filter_map(|entry| Some((entry.span, entry.def?)))
+            .collect();
+        report.types = (session.index().iter())
+            .filter_map(|entry| Some((entry.span, entry.shape?)))
             .collect();
         report.defaulted = session.defaulted().to_vec();
         // A replay has no text, so the record's answer stands in for it.
