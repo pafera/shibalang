@@ -18,7 +18,7 @@ use crate::scopes::{Called, Here, Ty};
 use crate::{
     absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, decimals, deps, elses,
     errors, foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite,
-    selects, serdes, shown, specta, spells, sqlx, stds, tauri, threads, tracing, tree, turns,
+    selects, serdes, shown, soa, specta, spells, sqlx, stds, tauri, threads, tracing, tree, turns,
     views,
 };
 
@@ -72,7 +72,7 @@ pub fn rewrite_in(
 ) -> Option<Result<Rewritten, &'static str>> {
     let mut out = Rewritten::default();
     let mut text = text.to_string();
-    let passes: [&Pass<'_>; 40] = [
+    let passes: [&Pass<'_>; 41] = [
         // It reads what the derives of Rust read, and where they are.
         &|text, file, edits, out| specta::rewrite(text, file, crates, here, module, edits, out),
         &|text, file, edits, out| spells::rewrite(text, file, crates, here, edits, out),
@@ -101,6 +101,7 @@ pub fn rewrite_in(
         &|text, file, edits, out| tracing::rewrite(text, file, crates, module, edits, out),
         &|text, file, edits, out| anyhow::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| errors::rewrite(text, file, crates, edits, out),
+        &|text, file, edits, out| soa::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| guards::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| maxmind::rewrite(text, file, crates, edits, out),
         &|text, file, edits, out| decimals::rewrite(text, file, crates, edits, out),
