@@ -1,0 +1,89 @@
+//! From what a model says of each token to one embedding a text.
+use rs_anyhow::Error
+
+use pkg::tokenizer::Batch
+
+/// How the numbers of a text's tokens become those of the text.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum Pooling {
+    /// Those of the first token.
+    #[default]
+    Cls
+    /// The mean over the tokens.
+    Mean
+}
+
+/// The numbers a model gives, and how many there are in each direction.
+pub(package) struct Output {
+    pub(package) shape: Vec<usize>
+    pub(package) data: Vec<f32>
+}
+
+/// One embedding of length 1 for each text of `batch`.
+pub(package) fn embeddings(output: &Output, batch: &Batch, pooling: &Pooling) -> Result<
+    Vec<Vec<f32>>,
+    Error,
+> {
+    let odd = fn() {
+        Error::msg(
+            format(
+                "the model gives numbers of the shape {:?} for {} texts of {} tokens",
+                output.shape,
+                batch.rows,
+                batch.columns,
+            ),
+        )
+    }
+    let (rows, width) = match output.shape.as_slice() {
+        [rows, width] => (*rows, *width)
+        [rows, columns, width] if *columns == batch.columns => (*rows, *width)
+        _ => return Err(odd())
+    }
+    let whole: usize = output.shape.iter().product()
+    if rows != batch.rows || width == 0 || output.data.len() != whole {
+        return Err(odd())
+    }
+    let of_row = whole / rows.max(1)
+    let made = output.data.chunks(of_row.max(1)).enumerate().map(
+        fn(at) {
+            let (row, numbers) = at
+            let mut found = if output.shape.len() == 3 && *pooling == Pooling::Mean {
+                mean(numbers, &batch.mask[row * batch.columns..(row + 1) * batch.columns], width)
+            } else {
+                numbers[..width].to_vec()
+            }
+            normalize(&mut found)
+            found
+        },
+    ).collect()
+    Ok(made)
+}
+
+/// The mean over the tokens whose mask is 1.
+fn mean(numbers: &[f32], mask: &[i64], width: usize) -> Vec<f32> {
+    let mut sum = vec![0.0f32; width]
+    let mut count: f32 = 0.0
+    for (token, on) in numbers.chunks(width).zip(mask) {
+        if *on != 0 {
+            count += 1.0
+            for (to, number) in sum.iter_mut().zip(token) {
+                *to += *number
+            }
+        }
+    }
+    let count = if count == 0.0 {
+        1.0
+    } else {
+        count
+    }
+    sum.iter().map(fn(number) { *number / count }).collect()
+}
+
+/// To length 1; what is zero stays so.
+fn normalize(numbers: &mut Vec<f32>) {
+    let square: f32 = numbers.iter().map(fn(number) { *number * *number }).sum()
+    let length = square.sqrt() + 1e-12
+    for number in numbers.iter_mut() {
+        *number /= length
+    }
+}

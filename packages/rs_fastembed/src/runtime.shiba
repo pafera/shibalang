@@ -1,0 +1,27 @@
+//! What runs a model.
+use std::path::Path
+
+use rs_anyhow::Error
+
+use pkg::models::OutputKey
+use pkg::pooling::Output
+use pkg::tokenizer::Batch
+
+pub(package) trait Runner: Send {
+    fn run(&mut self, batch: &Batch) -> Result<Output, Error>
+}
+
+/// Whether there is something to run a model with. Asked before anything is downloaded.
+pub(package) fn ready() -> Result<(), Error> {
+    Err(Error::msg("this version of rs_fastembed cannot run models yet"))
+}
+
+/// Load the model in `file`; `threads` is how many it may use.
+pub(package) fn open(file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
+    Box<dyn Runner>,
+    Error,
+> {
+    let _ = (file, threads, output)
+    ready()?
+    unreachable()
+}
