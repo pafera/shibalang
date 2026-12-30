@@ -2487,6 +2487,16 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
     read
 }
 
+/// For derived code: `None` of the type of a field.
+pub fn no_field<S, T>(field: fn(&S) -> &T) -> Option<T> {
+    None
+}
+
+/// For derived code: `None` of the type that `make` makes.
+pub fn no_default<T>(make: fn() -> T) -> Option<T> {
+    None
+}
+
 /// The `__json_own` of an enum with `tag` and `content`, whose tag stops the read when it names
 /// none of `variants`.
 pub fn read_tagged<T>(own: &Value, tag: &str, variants: &[&str], taken: &mut usize) -> Result<

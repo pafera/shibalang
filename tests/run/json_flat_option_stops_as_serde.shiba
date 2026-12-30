@@ -18,9 +18,17 @@
 //! true
 //! false
 //! true 
+//! true 
+//! false b
+//! Typed { a: "word", b: "x", c: "word" }
+//! empty
+//! Word { c: "word" }
+//! empty
+//! Text { c: "x" }
 //! exit: 0
 // What a flattened `Option` of a struct leaves to the next field, as serde: the members after
 // the one that stopped the read, in the order of the document.
+use std::borrow::Cow
 use std::collections::BTreeMap
 use std::json
 
@@ -140,6 +148,42 @@ struct Checked {
     b: i32
 }
 
+mod any_error {
+    use std::json::Value
+    pub fn from_json<E>(value: &Value) -> Result<String, E> where E: From<json::JsonError> {
+        std::json::from_value::<String>(value).map_err(fn(error) { E::from(error) })
+    }
+}
+
+fn word() -> String {
+    "word".to_string()
+}
+
+fn not_empty(text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        Err("empty".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// The type of `a` is known at its check, and the error type of `any_error::from_json`.
+#[derive(Debug, Deserialize)]
+struct Typed {
+    #[json(default = "word", alias = "aa", check = "not_empty")]
+    a: String
+    #[json(with = "any_error")]
+    b: String
+    #[json(default = "word", check = "not_empty")]
+    c: String
+}
+
+#[derive(Debug, Deserialize)]
+enum Kind {
+    Word { #[json(default = "word", check = "not_empty")] c: String }
+    Other
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Pair {
     a: i32
@@ -149,6 +193,16 @@ struct Pair {
 #[derive(Debug, Deserialize)]
 #[json(lenient)]
 struct Soft(Pair)
+
+fn any<T>(_: &T) -> Result<(), String> {
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+enum Lent<'a> {
+    Text { #[json(check = "any")] c: Cow<'a, str> }
+    Other
+}
 
 fn main() {
     left::<P>("{\"a.b\":1,\"b\":1}")
@@ -170,4 +224,11 @@ fn main() {
     nested(",\"z\":1}")
     nested(",\"z\":\"\"}")
     left::<Soft>("{\"a\":\"x\",\"b\":1}")
+    left::<Typed>("{\"b\":\"x\"}")
+    left::<Typed>("{\"aa\":\"\",\"b\":\"x\"}")
+    println("{:?}", json::from_str::<Typed>("{\"b\":\"x\"}").unwrap())
+    println("{}", json::from_str::<Typed>("{\"b\":\"x\",\"c\":\"\"}").unwrap_err())
+    println("{:?}", json::from_str::<Kind>("{\"Word\":{}}").unwrap())
+    println("{}", json::from_str::<Kind>("{\"Word\":{\"c\":\"\"}}").unwrap_err())
+    println("{:?}", json::from_str::<Lent>("{\"Text\":{\"c\":\"x\"}}").unwrap())
 }
