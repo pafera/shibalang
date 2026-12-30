@@ -112,6 +112,9 @@ pub struct Globals {
     /// Whether the client's stdout is a terminal, when a daemon serves it.
     #[arg(skip)]
     pub stdout_tty: Option<bool>,
+    /// The client's `SHIBA_DIAG`, when a daemon serves it.
+    #[arg(skip)]
+    pub diag_env: Option<String>,
     /// Run by [`run_in`]: share std's front end, free each build.
     #[arg(skip)]
     pub in_process: bool,
@@ -172,7 +175,7 @@ pub(crate) fn shows_progress(globals: &Globals) -> bool {
             std::io::stderr().is_terminal()
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
                 && !globals.json
-                && globals.diag != Some(DiagArg::Json)
+                && globals.diag_format() != DiagFormat::Json
         }
     }
 }
@@ -220,11 +223,12 @@ impl Globals {
     /// The format diagnostics are rendered in: short unless a terminal is watching.
     pub fn diag_format(&self) -> DiagFormat {
         // Before the terminal, as an editor's or a script's choice for all it runs.
-        let set = || match std::env::var("SHIBA_DIAG").ok()?.trim() {
-            "human" => Some(DiagArg::Human),
-            "json" => Some(DiagArg::Json),
-            "short" => Some(DiagArg::Short),
-            _ => None,
+        let set = || {
+            let name = match &self.diag_env {
+                Some(client) => client.clone(),
+                None => std::env::var("SHIBA_DIAG").unwrap_or_default(),
+            };
+            <DiagArg as clap::ValueEnum>::from_str(name.trim(), true).ok()
         };
         match self.diag.or_else(set) {
             Some(DiagArg::Human) => DiagFormat::Human,
@@ -636,6 +640,7 @@ fn usage_error(error: clap::Error) -> u8 {
         no_daemon: false,
         update_lint: false,
         stdout_tty: None,
+        diag_env: None,
         offline: false,
         in_process: false,
         threads: None,

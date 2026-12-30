@@ -141,6 +141,13 @@ impl Report {
             .any(|diag| diag.severity == Severity::Error)
     }
 
+    /// The directories to which paths are shown: the package's, else the current one.
+    pub(crate) fn bases(&self) -> Vec<PathBuf> {
+        let here = std::env::current_dir().ok();
+        let here = here.filter(|dir| dir.parent().is_some());
+        self.base.clone().into_iter().chain(here).collect()
+    }
+
     /// The numbers of errors and of warnings reported.
     fn counts(&self) -> (usize, usize) {
         let count = |severity| {
@@ -304,7 +311,7 @@ impl Report {
                     }
                 }
             }
-            let text = shiba_diag::render_short(&short, &self.sources, self.base.as_deref());
+            let text = shiba_diag::render_short(&short, &self.sources, &self.bases());
             if own_stdout {
                 rendered.push(Stream::Stdout, std::mem::take(&mut out));
                 rendered.push(Stream::Stderr, text);
@@ -344,11 +351,7 @@ impl Report {
         if !globals.json && !globals.canonical && !self.spelling_files.is_empty() {
             let total: usize = self.spelling_files.iter().map(|entry| entry.1).sum();
             let (file, _, line, col) = &self.spelling_files[0];
-            let file = self
-                .base
-                .as_ref()
-                .and_then(|base| Path::new(file).strip_prefix(base).ok())
-                .map_or_else(|| file.clone(), |path| path.display().to_string());
+            let file = shiba_diag::relative(Path::new(file), &self.bases()).display();
             rendered.push(
                 Stream::Stderr,
                 format!(

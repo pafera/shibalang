@@ -55,7 +55,7 @@ def shiba(binary, mode, text, first):
         env = dict(os.environ, SHIBA_INCREMENTAL='0', SHIBA_IGNORE_PIN='1')
         env.pop('SHIBA_REGIONS', None)
         if mode: env['SHIBA_REGIONS'] = mode
-        p = subprocess.run([binary, 'check', d + '/a.shiba'], capture_output=True, text=True, env=env)
+        p = subprocess.run([binary, 'check', '--diag', 'json', d + '/a.shiba'], capture_output=True, text=True, env=env)
     finally:
         shutil.rmtree(d)
     if p.returncode not in (0, 1): return 'crash'
