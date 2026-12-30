@@ -47,6 +47,7 @@ mod import_rules;
 mod import_serde;
 mod import_sources;
 mod import_specta;
+mod import_targets;
 mod import_tauri;
 #[cfg(unix)] // it runs `sh`
 mod import_tokio;

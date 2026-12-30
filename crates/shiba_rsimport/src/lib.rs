@@ -141,6 +141,21 @@ pub struct Imported {
     pub linked: bool,
     /// `shibac check` would never end.
     pub hangs: bool,
+    /// The project's own macros that were not run.
+    pub own_macros: OwnMacros,
+}
+
+/// Macros of the project that the code still names.
+#[derive(Debug, Default)]
+pub struct OwnMacros {
+    /// The derives that an import with `--run-macros` runs.
+    pub derives: BTreeSet<String>,
+    /// Their helper attributes.
+    pub helpers: BTreeSet<String>,
+    /// The types that have one of them.
+    pub types: BTreeSet<String>,
+    /// The packages, by their Cargo directory, that are gone once the derives are run.
+    pub dirs: BTreeSet<PathBuf>,
 }
 
 /// One shiba package.
@@ -150,6 +165,8 @@ pub struct Package {
     pub dir: PathBuf,
     /// The Cargo package it came from.
     pub cargo: String,
+    /// Whether that is a library of procedural macros.
+    pub macros: bool,
     /// That package's directory, relative to the source.
     pub rust: PathBuf,
     /// What is left of its `default` features, if some were turned off.
@@ -307,7 +324,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut built,
     );
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
-    derives::run(
+    let own_macros = derives::run(
         source,
         &mut project,
         options.macros,
@@ -334,6 +351,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.asyncs = asyncs(source, &imported.packages);
     imported.outside = left;
     imported.linked = linked;
+    imported.own_macros = own_macros;
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {

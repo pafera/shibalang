@@ -552,6 +552,7 @@ fn convert<'env>(
             name: plan.name.clone(),
             dir: plan.dir.clone(),
             cargo: package.name.clone(),
+            macros: package.macros,
             rust: package.dir.clone(),
             defaults: package.defaults.clone(),
             edition: package.edition,
