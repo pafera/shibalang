@@ -4,6 +4,7 @@
 //! text 40000000 true
 //! shrunk 3000000 true
 //! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 // A block over 1 MiB that outgrows its mapping moves to a larger one. The
 // bytes must come along, also while other threads map and free blocks.
 use std::thread
