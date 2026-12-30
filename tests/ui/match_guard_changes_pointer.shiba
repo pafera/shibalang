@@ -1,0 +1,39 @@
+// `[x, y]` is read from `s[999]` once the guard has passed, so the guard may not make `s` something
+// shorter.
+struct Row {
+    name: &'static str
+    n: i64
+}
+
+fn main() {
+    let a = vec![[1, 2]; 1000]
+    let b = [[7, 8]]
+    let mut s: &[[i64; 2]] = &a
+    match s[999] {
+        [x, y] if {
+            s = &b
+//~ E0804 14:13
+            true
+        } => println("{x} {y}")
+        _ => {}
+    }
+    match s[0] {
+        ref row if {
+            s = &b
+//~ E0804 22:13
+            true
+        } => println("{row:?}")
+        _ => {}
+    }
+    let (c, d) = (vec![Row { name: "c", n: 1 }], vec![Row { name: "d", n: 2 }])
+    let mut rows: &[Row] = &c
+    match rows[0] {
+        Row { name, n } if {
+            rows = &d
+//~ E0804 32:13
+            true
+        } => println("{name} {n}")
+        _ => {}
+    }
+    println("{} {}", s.len(), rows.len())
+}

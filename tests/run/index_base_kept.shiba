@@ -1,0 +1,60 @@
+//! stdout:
+//! [9, 2] [1, 5]
+//! [6, 2] 1
+//! 1 [5, 6]
+//! [[7, 8], [7, 5]]
+//! 2 2 3
+//! [4, 2]
+// What the index expression of `s[i][..]` may do: anything but change what `s` points to.
+struct Holder<'a> {
+    rows: &'a mut [[i64; 2]]
+    n: i64
+}
+
+fn main() {
+    let mut a = vec![[1, 2]; 1000]
+    let mut s: &mut [[i64; 2]] = &mut a
+    s[999][{
+        s[0][0] = 9
+        1
+    }] = 5
+    println("{:?} {:?}", s[0], s[999])
+    let mut h = Holder { rows: s, n: 0 }
+    h.rows[3][{
+        h.n = 1
+        0
+    }] = 6
+    println("{:?} {}", h.rows[3], h.n)
+    // With one index, the slice is looked at after it is evaluated.
+    let mut b = [[7, 8]]
+    let mut t: &mut [[i64; 2]] = h.rows
+    t[{
+        t = &mut b
+        0
+    }] = [5, 6]
+    println("{} {:?}", t.len(), t[0])
+    // An array has the same length whatever it holds.
+    let mut c = [[1, 2]; 2]
+    c[1][{
+        c = [[7, 8]; 2]
+        1
+    }] = 5
+    println("{c:?}")
+    let rows: &[[usize; 2]] = &[[1, 2], [2, 3]]
+    println(
+        "{} {} {}",
+        rows[0][rows.len() - 1],
+        rows[1][rows[1][0] - 2],
+        rows[1][{
+            let last = rows.len()
+            last - 1
+        }],
+    )
+    let (mut d, mut i) = ([[1, 2], [3, 2]], 1)
+    let v: &mut [[i64; 2]] = &mut d
+    v[i][{
+        i = 0
+        i
+    }] = 4
+    println("{:?}", v[1])
+}

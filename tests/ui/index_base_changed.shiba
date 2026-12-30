@@ -1,0 +1,48 @@
+// In `s[i][j]`, `i` is in bounds of what `s` was before `j` is evaluated, so `j` may not make `s`
+// something else. Sound neighbours: tests/run/index_base_kept.shiba.
+struct Holder<'a> {
+    rows: &'a mut [[i64; 2]]
+    n: i64
+}
+
+fn main() {
+    let mut a = vec![[1, 2]; 1000]
+    let mut b = [[7, 8]]
+    let mut s: &mut [[i64; 2]] = &mut a
+    s[999][{
+        s = &mut b
+//~ E0804 13:9
+        1
+    }] = 5
+    println("{}", s.len())
+    let (c, d) = (vec![[1, 2]; 1000], [[7, 8]])
+    let mut t: &[[i64; 2]] = &c
+    let x = t[999][{
+        t = &d
+//~ E0804 21:9
+        1
+    }]
+    let mut u: &[[i64; 2]] = &d
+    let y = &t[0][{
+        std::mem::swap(&mut t, &mut u)
+//~ E0802 27:24
+        1
+    }]
+    println("{x} {y} {} {}", t.len(), u.len())
+    let mut e = [[1, 2], [3, 4]]
+    let mut f = [[7, 8]]
+    let mut h = Holder { rows: &mut e, n: 0 }
+    h.rows[1][{
+        h.rows = &mut f
+//~ E0804 36:9
+        1
+    }] += 5
+    println("{} {}", h.rows.len(), h.n)
+    let mut p: Box<[[i64; 2]]> = vec![[1, 2]; 9].into_boxed_slice()
+    p[8][{
+        p = vec![[3, 4]].into_boxed_slice()
+//~ E0804 43:9
+        1
+    }] = 5
+    println("{}", p.len())
+}
