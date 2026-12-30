@@ -88,7 +88,9 @@
 #define pthread_create shiba_px_pthread_create
 #define pthread_detach shiba_px_pthread_detach
 #define pthread_equal shiba_px_pthread_equal
+#define pthread_getspecific shiba_px_pthread_getspecific
 #define pthread_join shiba_px_pthread_join
+#define pthread_key_create shiba_px_pthread_key_create
 #define pthread_mutex_destroy shiba_px_pthread_mutex_destroy
 #define pthread_mutex_init shiba_px_pthread_mutex_init
 #define pthread_mutex_lock shiba_px_pthread_mutex_lock
@@ -103,6 +105,7 @@
 #define pthread_rwlock_unlock shiba_px_pthread_rwlock_unlock
 #define pthread_rwlock_wrlock shiba_px_pthread_rwlock_wrlock
 #define pthread_self shiba_px_pthread_self
+#define pthread_setspecific shiba_px_pthread_setspecific
 #define pthread_sigmask shiba_px_pthread_sigmask
 #define pwrite shiba_px_pwrite
 #define read shiba_px_read

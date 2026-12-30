@@ -258,3 +258,62 @@ fn both_names_of_the_trait_are_one() {
 fn a_probability_above_one_panics() {
     println("{}", pkg::random_bool(1.5))
 }
+
+#[test]
+fn threads_have_numbers_of_their_own() {
+    let mut all: Vec<[u64; 4]> = Vec::new()
+    let mut threads = Vec::new()
+    for _ in 0..8 {
+        threads.push(std::thread::spawn(fn() -> [u64; 4] { pkg::random() }))
+    }
+    for thread in threads {
+        all.push(thread.join().unwrap())
+    }
+    for _ in 0..8 {
+        all.push(pkg::random())
+    }
+    all.sort()
+    all.dedup()
+    assert_eq(all.len(), 16)
+}
+
+#[test]
+fn long_and_short_fills_leave_no_gap() {
+    for len in [0, 1, 3, 511, 512, 513, 1023, 1024, 70000] {
+        let mut bytes = vec![0u8; len]
+        pkg::fill(&mut bytes)
+        // Sixteen zeros in a row are no chance.
+        for part in bytes.chunks_exact(16) {
+            assert(part != [0; 16], &format("{len}"))
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "c" {
+    fn fork() -> i32
+    fn pipe(ends: *mut i32) -> i32
+    fn read(fd: i32, buffer: *mut u8, length: usize) -> isize
+    fn write(fd: i32, buffer: *const u8, length: usize) -> isize
+    fn _exit(code: i32) -> !
+}
+
+/// Also one that C code makes.
+#[test]
+#[cfg(unix)]
+fn a_forked_child_has_numbers_of_its_own() {
+    let mut rng = pkg::rng()
+    let _: u8 = rng.random()
+    let mut ends = [0i32; 2]
+    let mut theirs = 0u64
+    unsafe {
+        assert_eq(pipe(ends.as_mut_ptr()), 0)
+        if fork() == 0 {
+            let first = rng.next_u64()
+            let _ = write(ends[1], &first as *const u64 as *const u8, 8)
+            _exit(0)
+        }
+        assert_eq(read(ends[0], &mut theirs as *mut u64 as *mut u8, 8), 8)
+    }
+    assert(theirs != rng.next_u64() && theirs != 0)
+}

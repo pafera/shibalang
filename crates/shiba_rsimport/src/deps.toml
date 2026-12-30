@@ -83,7 +83,7 @@ package = "http"
 advice = "its `ws` module"
 
 [rand]
-differs = "`rand`: every draw reads the operating system's random source, so it is slower; a seeded `StdRng` gives the numbers of `rand` 0.9 and 0.10, not those of 0.8"
+differs = "`rand`: a seeded `StdRng` gives the numbers of `rand` 0.9 and 0.10, not those of 0.8"
 advice = "`std::random`: free functions, integer ranges"
 api = ["std::random"]
 

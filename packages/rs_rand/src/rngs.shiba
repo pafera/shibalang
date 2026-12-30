@@ -6,7 +6,14 @@ use pkg::RngCore
 use pkg::SeedableRng
 use pkg::chacha::ChaCha12
 
-/// What `rng()` gives. It holds no state: each draw asks the OS.
+extern "c" {
+    /// Fill `length` bytes at `buffer` from this thread's generator: 0, or `-errno`.
+    fn shiba_rt_random_thread(buffer: *mut u8, length: usize) -> i32
+}
+
+/// What `rng()` gives: this thread's generator, ChaCha with 12 rounds. The system's random
+/// source seeds it, again after 64 KiB and in a forked child. A number that was given out is no
+/// longer in its memory. It panics (P0007) if the system's source fails.
 #[derive(Clone, Debug)]
 pub struct ThreadRng { unused: () }
 
@@ -16,15 +23,28 @@ impl ThreadRng {
     }
 }
 
+fn draw(buffer: *mut u8, length: usize) {
+    let code = unsafe {
+        shiba_rt_random_thread(buffer, length)
+    }
+    if code != 0 {
+        panic(&format("the system's random source failed: {}", std::io::Error::from_code(code)))
+    }
+}
+
 impl RngCore for ThreadRng {
     fn next_u32(&mut self) -> u32 {
-        std::random::u32()
+        let mut value = 0u32
+        draw(&mut value as *mut u32 as *mut u8, 4)
+        value
     }
     fn next_u64(&mut self) -> u64 {
-        std::random::u64()
+        let mut value = 0u64
+        draw(&mut value as *mut u64 as *mut u8, 8)
+        value
     }
     fn fill_bytes(&mut self, dst: &mut [u8]) {
-        std::random::fill(dst)
+        draw(dst.as_mut_ptr(), dst.len())
     }
 }
 

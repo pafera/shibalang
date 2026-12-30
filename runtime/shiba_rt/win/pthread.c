@@ -289,6 +289,23 @@ int pthread_once(pthread_once_t *once, void (*init)(void)) {
   return 0;
 }
 
+// Fiber-local storage calls `end` at a thread's end, for a value that is not
+// NULL; without fibers it is the thread's. x64 has one calling convention.
+int pthread_key_create(pthread_key_t *key, void (*end)(void *)) {
+  DWORD index = FlsAlloc((PFLS_CALLBACK_FUNCTION)end);
+  if (index == FLS_OUT_OF_INDEXES) {
+    return EAGAIN;
+  }
+  *key = index;
+  return 0;
+}
+
+int pthread_setspecific(pthread_key_t key, const void *value) {
+  return FlsSetValue(key, (void *)value) ? 0 : ENOMEM;
+}
+
+void *pthread_getspecific(pthread_key_t key) { return FlsGetValue(key); }
+
 // ---- scheduling, clocks, sleeping --------------------------------------------
 
 int sched_yield(void) {
