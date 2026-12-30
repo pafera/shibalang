@@ -53,3 +53,19 @@ fn a_crypto_provider_is_installed_once() {
         include_str!("import_fixtures/crates/provider.txt"),
     );
 }
+
+/// Whoever asked for FIPS must read that nothing here gives it.
+#[test]
+fn a_crypto_provider_is_said_to_do_nothing() {
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+                    rustls = { version = \"0.23\", features = [\"fips\"] }\n";
+    let source = "fn main() {\n    rustls::crypto::aws_lc_rs::default_provider().install_default().unwrap();\n}\n";
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", source)]);
+    let _ = import(&dir);
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).unwrap();
+    assert!(
+        port.contains("provider that is installed has no effect"),
+        "{port}"
+    );
+}
