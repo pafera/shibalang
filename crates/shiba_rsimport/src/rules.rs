@@ -18,7 +18,7 @@ use crate::scopes::Here;
 use crate::{
     absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, deps, elses, errors,
     foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects,
-    serdes, specta, spells, sqlx, stds, tauri, threads, tracing, tree, turns, views,
+    serdes, shown, specta, spells, sqlx, stds, tauri, threads, tracing, tree, turns, views,
 };
 
 /// How often each rule was used.
@@ -1430,7 +1430,10 @@ impl Names<'_> {
             self.count("R3 attributes");
             self.out.differ.push((
                 attribute.span().start().line,
-                format!("the test `{name}` is empty where it is ignored (`{there}`)"),
+                format!(
+                    "the test `{name}` is empty where it is ignored (`{}`)",
+                    shown(there)
+                ),
             ));
         }
     }

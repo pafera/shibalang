@@ -7,10 +7,10 @@ use std::ops::Range;
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 
-use crate::deps;
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{count, range, Rewritten};
+use crate::{deps, shown};
 
 const RULE: &str = "R31 crates of tests";
 
@@ -97,8 +97,9 @@ impl Tests<'_> {
         self.out.findings.push((
             signature.ident.span().start().line,
             format!(
-                "`{}` is only for tests and needs `{package}`: it panics here",
-                signature.ident
+                "`{}` is only for tests and needs `{}`: it panics here",
+                signature.ident,
+                shown(&package)
             ),
         ));
     }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::cargo::{CargoPackage, Dep, Turn};
 use crate::expand::Expanded;
-use crate::{deps, layout, tree, Finding, Kind};
+use crate::{deps, layout, shown, tree, Finding, Kind};
 
 /// A package's index and its feature.
 type Feature = (usize, String);
@@ -197,10 +197,11 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
                 // Else the feature that lists it was said to be off.
                 if package.features["default"].contains(&feature) {
                     let text = format!(
-                        "`default` no longer turns on `{feature}`: the crate `{}` has no shiba \
+                        "`default` no longer turns on `{on}`: the crate `{}` has no shiba \
                          package; once there is one, add it to `[dependencies]` as optional and \
-                         `{feature}` to `default` in `shiba.toml`",
-                        dep.package
+                         `{on}` to `default` in `shiba.toml`",
+                        shown(&dep.package),
+                        on = shown(&feature)
                     );
                     let file = package.dir.join("Cargo.toml");
                     findings.push(Finding::new(Kind::NotConverted, &file, 0, text));
@@ -220,20 +221,25 @@ pub fn turn_off(packages: &mut [CargoPackage], bundled: &[PathBuf], findings: &m
             if feature.contains('/') && !package.features["default"].contains(&feature) {
                 continue;
             }
-            let names: Vec<String> = crates.iter().map(|name| format!("`{name}`")).collect();
+            let names: Vec<String> = crates
+                .iter()
+                .map(|name| format!("`{}`", shown(name)))
+                .collect();
             let (these, have) = match names.len() {
                 1 => ("the crate", "has"),
                 _ => ("the crates", "have"),
             };
             let names = names.join(", ");
+            let on = shown(&feature);
             let text = match asks(packages, at, &feature) {
                 Some(by) => format!(
-                    "the feature `{feature}` is on, since `{by}` asks for it, but {these} {names} \
-                     {have} no shiba package"
+                    "the feature `{on}` is on, since `{}` asks for it, but {these} {names} \
+                     {have} no shiba package",
+                    shown(by)
                 ),
                 None => format!(
-                    "the default feature `{feature}` is off: {these} {names} {have} no shiba \
-                     package; once there is one, add `{feature}` to `default` in `shiba.toml` again"
+                    "the default feature `{on}` is off: {these} {names} {have} no shiba \
+                     package; once there is one, add `{on}` to `default` in `shiba.toml` again"
                 ),
             };
             let file = package.dir.join("Cargo.toml");
@@ -325,8 +331,10 @@ pub fn gate_tests(
                         &package.dir.join("Cargo.toml"),
                         0,
                         format!(
-                            "the test `{}` needs `{name}`: here it is there whenever `{dep}` is on",
-                            test.name
+                            "the test `{}` needs `{}`: here it is there whenever `{}` is on",
+                            shown(&test.name),
+                            shown(name),
+                            shown(dep)
                         ),
                     ));
                 }

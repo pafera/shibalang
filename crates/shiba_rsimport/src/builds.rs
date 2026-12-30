@@ -16,7 +16,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::range;
-use crate::{paths, tree, Finding, Kind};
+use crate::{paths, shown, tree, Finding, Kind};
 
 /// A build script to run.
 #[derive(Debug)]
@@ -133,9 +133,10 @@ pub fn run(
                                 tell(
                                     Kind::NotConverted,
                                     format!(
-                                        "`{name}` is written by `{}`: `shibac import --run-macros` \
+                                        "`{}` is written by `{}`: `shibac import --run-macros` \
                                          runs it, and puts what it writes here",
-                                        script.display()
+                                        shown(name),
+                                        shown(&script.display().to_string())
                                     ),
                                 );
                                 continue;
@@ -153,14 +154,15 @@ pub fn run(
                                     features: package.defaults_on().0,
                                 })
                             });
-                            let script_name = script.display();
+                            let script_name = shown(&script.display().to_string());
                             match made.as_ref().map(|made| (made, made.files.get(name))) {
                                 Ok((made, Some(_))) if made.gone.contains(name) => {
                                     tell(
                                         Kind::NotConverted,
                                         format!(
-                                            "`{script_name}` writes in `{name}` the path of a directory that \
-                                             was there for the import only, as `OUT_DIR` is"
+                                            "`{script_name}` writes in `{}` the path of a directory that \
+                                             was there for the import only, as `OUT_DIR` is",
+                                            shown(name)
                                         ),
                                     );
                                     continue;
@@ -185,11 +187,11 @@ pub fn run(
                                 other => {
                                     let why = match other {
                                         Err(why) => why.clone(),
-                                        Ok(_) => format!("it wrote no text file `{name}`"),
+                                        Ok(_) => format!("it wrote no text file `{}`", shown(name)),
                                     };
                                     tell(
                                         Kind::NotConverted,
-                                        format!("`{}` was run in vain: {why}", script.display()),
+                                        format!("`{script_name}` was run in vain: {why}"),
                                     );
                                     continue;
                                 }

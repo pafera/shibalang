@@ -13,7 +13,7 @@ use syn::visit::{self, Visit};
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf, Use, Written};
 use crate::rules::{range, Rewritten};
-use crate::{comments, serdes, tree, zones};
+use crate::{comments, serdes, shown, tree, zones};
 
 /// What a crate becomes. The fields are explained in `deps.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -738,7 +738,7 @@ impl Rule<'_> {
                 _ => None,
             };
             if name == "CARGO_MANIFEST_DIR" && word == "env" {
-                let text = format!("`CARGO_MANIFEST_DIR` is `{here}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files: where a string names one, compare it");
+                let text = format!("`CARGO_MANIFEST_DIR` is `{}` now: right only for a program started in the package's directory, not for the directories above the project, and the `.rs` files there are `.shiba` files: where a string names one, compare it", shown(&here));
                 self.out.differ.push((word.span().start().line, text));
             }
             match value {
@@ -760,7 +760,10 @@ impl Rule<'_> {
                 }
                 _ => self.out.findings.push((
                     word.span().start().line,
-                    format!("`{word}!(\"{name}\")`: Cargo sets it, shibac does not"),
+                    format!(
+                        "`{word}!(\"{}\")`: Cargo sets it, shibac does not",
+                        shown(&name)
+                    ),
                 )),
             }
         }
@@ -1142,7 +1145,10 @@ impl Externs<'_, '_> {
             let kept = kept.join(", ");
             self.0.out.findings.push((
                 attribute.pound_token.spans[0].start().line,
-                format!("`#[serde({kept})]` has no counterpart: write that impl by hand"),
+                format!(
+                    "`#[serde({})]` has no counterpart: write that impl by hand",
+                    shown(&kept)
+                ),
             ));
             out.push(format!("#[serde({kept})]"));
         }

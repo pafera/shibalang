@@ -8,7 +8,7 @@ use shiba_pkg::Manifest;
 use shiba_span::SourceMap;
 use toml::{Table, Value};
 
-use crate::{Finding, Kind};
+use crate::{shown, Finding, Kind};
 
 /// What one `shiba.toml` says.
 pub struct ManifestOut<'a> {
@@ -270,26 +270,28 @@ pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
             let place = format!("{name}.package.{}", quoted(package));
             (place, own.as_table().unwrap_or(&empty))
         });
-        let mut shown = 0;
+        let mut told = 0;
         for (place, own) in std::iter::once((name.clone(), table)).chain(packages) {
             for (key, value) in own {
                 let same = parent.and_then(|parent| parent.get(key)) == Some(value);
                 if key == "package" || BUILD_ONLY.contains(&key.as_str()) || same {
                     continue;
                 }
-                shown += 1;
+                told += 1;
                 find(match (place.as_str(), key.as_str()) {
                     ("test", "overflow-checks") => format!(
-                        "`{key} = {value}` of `[profile.test]` holds for the tests of a library; \
-                         those of a program have what `[profile.debug]` says"
+                        "`{} = {}` of `[profile.test]` holds for the tests of a library; \
+                         those of a program have what `[profile.debug]` says",
+                        shown(key),
+                        shown(&value.to_string())
                     ),
                     _ => lost(key, value, &place),
                 });
             }
         }
         let mut keys = table.keys().filter(|key| *key != "inherits");
-        if shown == 0 || keys.any(|key| BUILD_ONLY.contains(&key.as_str())) {
-            quiet.push(format!("`[profile.{name}]`"));
+        if told == 0 || keys.any(|key| BUILD_ONLY.contains(&key.as_str())) {
+            quiet.push(format!("`[profile.{}]`", shown(name)));
         }
     }
     if !quiet.is_empty() {
@@ -313,5 +315,10 @@ fn lost(key: &str, value: &Value, profile: &str) -> String {
         }
         _ => "it has no counterpart",
     };
-    format!("`{key} = {value}` of `[profile.{profile}]`: {why}")
+    format!(
+        "`{} = {}` of `[profile.{}]`: {why}",
+        shown(key),
+        shown(&value.to_string()),
+        shown(profile)
+    )
 }
