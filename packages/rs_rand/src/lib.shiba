@@ -117,18 +117,20 @@ pub trait SeedableRng: Sized {
         rng.fill_bytes(seed.as_mut())
         Self::from_seed(seed)
     }
-    /// A generator whose seed is the system's.
+    /// A generator whose seed is read from the system's random source.
     fn from_os_rng() -> Self {
-        Self::from_rng(&mut rng())
+        let mut seed: Self::Seed = Default::default()
+        std::random::fill(seed.as_mut())
+        Self::from_seed(seed)
     }
 }
 
-/// A generator whose seed is the system's.
+/// A generator whose seed is read from the system's random source.
 pub fn make_rng<R>() -> R where R: SeedableRng {
     R::from_os_rng()
 }
 
-/// The generator of this thread; here every one reads the OS source.
+/// The generator of this thread, which the system's random source seeds.
 pub fn rng() -> ThreadRng {
     ThreadRng::new()
 }

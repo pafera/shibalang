@@ -90,4 +90,8 @@ int pthread_cond_broadcast(pthread_cond_t *cond);
 
 int pthread_once(pthread_once_t *once, void (*init)(void));
 
+int pthread_key_create(pthread_key_t *key, void (*end)(void *));
+int pthread_setspecific(pthread_key_t key, const void *value);
+void *pthread_getspecific(pthread_key_t key);
+
 #endif

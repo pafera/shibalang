@@ -11,14 +11,20 @@ fn main() {
     let net = manifest.join("../../runtime/shiba_rt/net.c");
     let watch = manifest.join("../../runtime/shiba_rt/watch.c");
     let heap = manifest.join("../../runtime/shiba_rt/heap.c");
+    let random = manifest.join("../../runtime/shiba_rt/random.c");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     // Package-relative, so a seeded `target/` reruns for this tree's sources.
-    for name in ["rt.c", "entry.c", "thread.c", "net.c", "watch.c", "heap.c"] {
+    for name in [
+        "rt.c", "entry.c", "thread.c", "net.c", "watch.c", "heap.c", "random.c",
+    ] {
         println!("cargo:rerun-if-changed=../../runtime/shiba_rt/{name}");
     }
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        windows(&out, [&source, &entry, &thread, &net, &watch, &heap]);
+        windows(
+            &out,
+            [&source, &entry, &thread, &net, &watch, &heap, &random],
+        );
         return;
     }
     cc::Build::new()
@@ -28,6 +34,7 @@ fn main() {
         .file(&net)
         .file(&watch)
         .file(&heap)
+        .file(&random)
         .opt_level(2)
         // A panic walks the frame-pointer chain through these frames.
         .flag("-fno-omit-frame-pointer")
@@ -41,6 +48,7 @@ fn main() {
         .file(&net)
         .file(&watch)
         .file(&heap)
+        .file(&random)
         .opt_level(1)
         .debug(true)
         .flag("-fsanitize=address,undefined")
@@ -69,7 +77,7 @@ fn main() {
 /// docs/windows.md: the runtime for `x86_64-pc-windows-msvc`, compiled
 /// by clang (GNU C extensions, MSVC ABI) against the dynamic UCRT. There is
 /// no sanitizer variant yet, so both archive variables name the one archive.
-fn windows(out: &std::path::Path, sources: [&PathBuf; 6]) {
+fn windows(out: &std::path::Path, sources: [&PathBuf; 7]) {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let win = manifest.join("../../runtime/shiba_rt/win");
     println!("cargo:rerun-if-changed=../../runtime/shiba_rt/win");
