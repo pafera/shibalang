@@ -304,11 +304,18 @@ fn body_source(keys: &Keys, package: &Package, def: DefId, key: Option<Key>) -> 
 }
 
 /// The keys of the body `def` is written in.
+///
+/// A constructor has no body, and is its type's text.
 fn owner_key(keys: &Keys, package: &Package, def: DefId) -> incremental::BodyKey {
-    keys.bodies
-        .get(&incremental::owner(package, def))
-        .copied()
-        .unwrap_or_default()
+    let owner = incremental::owner(package, def);
+    keys.bodies.get(&owner).copied().unwrap_or_else(|| {
+        let item = known_item(keys, package, owner);
+        incremental::BodyKey {
+            check: item,
+            object: item,
+            ..Default::default()
+        }
+    })
 }
 
 /// The symbol, unit and key sources of `instance`.
@@ -372,15 +379,12 @@ pub(crate) fn source_keys(keys: &Keys, package: &Package, sources: &[Src]) -> Ve
     let mut found = Vec::with_capacity(sources.len());
     for source in sources {
         match source {
-            Src::Body(def) | Src::Opaque(def) => found.push(
-                keys.bodies
-                    .get(def)
-                    .map(|key| key.object)
-                    .unwrap_or_default(),
-            ),
+            Src::Body(def) | Src::Opaque(def) => {
+                found.push(owner_key(keys, package, *def).object);
+            }
             Src::Closure(def, key) => found.push(closure_source(keys, package, *def, *key)),
             Src::ClosureBody(def, key) => found.push(body_source(keys, package, *def, *key)),
-            Src::Item(def) => found.push(item_key(keys, package, *def).unwrap_or_default()),
+            Src::Item(def) => found.push(known_item(keys, package, *def)),
             Src::Types(key) => found.push(key.unwrap_or_else(incremental::fresh)),
         }
     }
@@ -396,6 +400,18 @@ fn item_key(keys: &Keys, package: &Package, def: DefId) -> Option<Key> {
     } else {
         keys.bodies.get(&owner).map(|key| key.check)
     }
+}
+
+/// [`item_key`], where one that is not known is as if it had changed. Std's items have none: the
+/// structure holds them.
+fn known_item(keys: &Keys, package: &Package, def: DefId) -> Key {
+    item_key(keys, package, def).unwrap_or_else(|| {
+        if keys.deps.std(package.def(def).span.file) {
+            Key::default()
+        } else {
+            incremental::fresh()
+        }
+    })
 }
 
 /// An instance's key for the LLVM backend: its symbol and its sources' keys.
@@ -864,11 +880,7 @@ fn node_of(
         }
         node.def = (!closure).then(|| defs.intern(ctxt, *def));
         node.owner = Some(defs.intern(ctxt, owner));
-        node.check = keys
-            .bodies
-            .get(&owner)
-            .map(|key| key.check)
-            .unwrap_or_default();
+        node.check = owner_key(keys, package, owner).check;
     }
     match instance {
         Instance::DropGlue(ty) => node.shape = encode(ctxt, defs, *ty).map(Shape::Glue),
@@ -990,32 +1002,19 @@ pub(crate) fn reach_keys(
         let def = DefId::new(PkgId(*pkg), *index);
         package.contains(def).then_some(def)
     };
-    // Std's items have no key of their own: the structure holds them.
-    let item = |at: u32| {
-        def_of(at)
-            .and_then(|def| {
-                item_key(keys, package, def)
-                    .or_else(|| (keys.deps.std(package.def(def).span.file)).then(Key::default))
-            })
-            .unwrap_or_else(incremental::fresh)
-    };
-    // A constructor has no body, and is its type's text.
+    let item =
+        |at: u32| def_of(at).map_or_else(incremental::fresh, |def| known_item(keys, package, def));
     let check = |at: u32| {
-        def_of(at)
-            .and_then(|def| keys.bodies.get(&def))
-            .map_or_else(|| item(at), |key| key.check)
-    };
-    let closure = |at: u32| {
-        def_of(at)
-            .and_then(|def| keys.bodies.get(&incremental::owner(package, def)))
-            .map_or_else(incremental::fresh, |key| key.check)
+        def_of(at).map_or_else(incremental::fresh, |def| {
+            owner_key(keys, package, def).check
+        })
     };
     let own = parallel_map(threads, &graph.nodes, |node| {
         let mut parts = vec![incremental::content_key(node.symbol.as_bytes()), node.check];
         for source in &node.sources {
             parts.push(match *source {
                 Source::Body(def) | Source::Opaque(def) => check(def),
-                Source::Closure(def, ..) | Source::ClosureBody(def, ..) => closure(def),
+                Source::Closure(def, ..) | Source::ClosureBody(def, ..) => check(def),
                 Source::Item(def) => item(def),
                 Source::Types(key) => key.unwrap_or_else(incremental::fresh),
             });
@@ -1214,8 +1213,8 @@ impl Session {
             .iter()
             .filter_map(|node| {
                 let owner = node.owner?;
-                let now = keys.bodies.get(&defs[owner as usize]).map(|key| key.check);
-                (now != Some(node.check)).then_some(owner)
+                let now = owner_key(keys, package, defs[owner as usize]).check;
+                (now != node.check).then_some(owner)
             })
             .collect();
         // A body behind a `-> impl Trait` decides types its users hold.
@@ -1232,7 +1231,9 @@ impl Session {
         // What an instance uses comes from the types it names too: their fields, and whether they
         // have a `Drop`. A std body at a user's type never changes itself, and glue has no body.
         let retyped: FxHashSet<u32> = (graph.items.iter())
-            .filter(|(at, key)| item_key(keys, package, defs[*at as usize]) != *key)
+            .filter(|(at, key)| {
+                known_item(keys, package, defs[*at as usize]) != key.unwrap_or_default()
+            })
             .map(|(at, _)| *at)
             .collect();
         // What a closure takes or returns is not in its name.
