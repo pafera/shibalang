@@ -35,7 +35,7 @@ Every diagnostic has the shape:
 }
 ```
 
-- `--diag short` (the default when stdout is not a terminal) prints `path:line:col: error[CODE]: message`, then its notes and fix, set in by two spaces: `fix:` is one that `shibac fix` applies, `maybe:` a guess. Diagnostics that say the same are one, with `also at` and up to ten more places. Paths are relative to the package. `--diag json` prints one JSON object per line and `--diag human` text like rustc's. `SHIBA_DIAG` sets the format where the flag is absent. `run` and `test` print on stderr.
+- `--diag short` (the default when stdout is not a terminal) prints `path:line:col: error[CODE]: message`, then its notes and fix, set in by two spaces: `fix:` is one that `shibac fix` applies, `maybe:` a guess. Diagnostics that say the same are one, with `also at` and up to ten more places. Paths are relative to the package, or else to the current directory. `--diag json` prints one JSON object per line and `--diag human` text like rustc's. `SHIBA_DIAG` sets the format where the flag is absent. `run` and `test` print on stderr.
 - A `fix` (or an edit of `fixes`) in another file than `spans[0]` names it in `file`; `at` is an offset there.
 - Every error code is stable across versions and has an `explain` page.
 - `docs/json.schema.json` is the schema for this object. A test in `crates/shiba_diag/src/schema.rs` checks that the schema declares every key the compiler adds.

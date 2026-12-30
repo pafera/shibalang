@@ -40,7 +40,7 @@ fi
 echo "port: fmt --check"
 shibac fmt --check
 echo "port: check"
-SHIBA_DAEMON=0 shibac check >"$work/check.out" 2>&1 || { cat "$work/check.out"; exit 1; }
+SHIBA_DAEMON=0 shibac check --diag json >"$work/check.out" 2>&1 || { cat "$work/check.out"; exit 1; }
 if grep -q '"code"' "$work/check.out"; then
   echo "port: diagnostics remain after fix" >&2
   head -20 "$work/check.out" >&2

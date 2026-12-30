@@ -229,6 +229,7 @@ pub fn forward(cli: &Cli) -> Option<u8> {
         "root": root.to_str()?,
         "env": env_subset(),
         "target_dir": cli.globals.target_dir.as_ref().and_then(|dir| dir.to_str()),
+        "diag": std::env::var("SHIBA_DIAG").unwrap_or_default(),
         "stdout_tty": std::io::IsTerminal::is_terminal(&std::io::stdout()),
     });
     // Tests run with the client's whole environment, and `env("N")` reads it.
@@ -894,7 +895,8 @@ fn env_subset() -> BTreeMap<String, String> {
                 || key == "SHIBA_TIME_PASSES"
                 || key == "SHIBA_CLIENT_TIMINGS"
                 // The client draws the progress line, not the daemon.
-                || key == "SHIBA_PROGRESS";
+                || key == "SHIBA_PROGRESS"
+                || key == "SHIBA_DIAG";
             let kept = (key.starts_with("SHIBA_") && !own) || PASSED.contains(&key.as_str());
             kept.then(|| (key, value.to_string_lossy().into_owned()))
         })
@@ -1821,6 +1823,7 @@ impl Server {
         }
         let root = found;
         globals.stdout_tty = request["stdout_tty"].as_bool();
+        globals.diag_env = request["diag"].as_str().map(String::from);
         // The client's effective dir (flag, env, resolved); never the daemon's own env.
         globals.target_dir = request["target_dir"].as_str().map(PathBuf::from);
         // `check` reports what is under `--only` (or the file), past the

@@ -1602,7 +1602,7 @@ fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
     Section {
         title: "Causes",
         intro: "Errors by cause. `shibac explain E0715` explains a code; `shibac check \
-                --error-limit 0 | grep E0715` shows the rest of them."
+                --error-limit 0 --diag json | grep E0715` shows the rest of them."
             .to_string(),
         lines,
         limit: usize::MAX,

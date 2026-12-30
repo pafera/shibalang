@@ -2558,7 +2558,7 @@ impl Session {
             match self.options.diag_format {
                 DiagFormat::Human => out.push_str(&render_human(diag, &self.sources)),
                 DiagFormat::Short => {
-                    out.push_str(&shiba_diag::render_short(&[diag], &self.sources, None));
+                    out.push_str(&shiba_diag::render_short(&[diag], &self.sources, &[]));
                 }
                 DiagFormat::Json => {
                     let value = render_json(diag, &self.sources);

@@ -711,7 +711,9 @@ pub fn only_under(
         kept.push(diag);
     }
     report.diagnostics = kept;
+    let bases = report.bases();
     for (file, count) in more {
+        let file = shiba_diag::relative(Path::new(&file), &bases).display();
         report
             .note
             .push_str(&format!("{count} more error(s) in {file}\n"));
