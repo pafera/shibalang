@@ -10,6 +10,7 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::{ReturnType, Token, Type};
 
+use crate::apart::MARK;
 use crate::edits::Edits;
 use crate::names::Crate;
 use crate::rules::{conditions, count, range, Rewritten};
@@ -322,7 +323,7 @@ impl Commands<'_, '_> {
         self.edits.after(
             range(item).end,
             format!(
-                "\n\n{attributes}{vis}fn {second}() -> {head}::Command {{\n    \
+                "\n\n{attributes}{MARK}{vis}fn {second}() -> {head}::Command {{\n    \
                  fn {own}({request}: &{head}::Invoke) -> Result<{value}, {value}> {{\n        {body}\n    }}\n    \
                  {head}::Command::{new}({known:?}, {own})\n}}"
             ),

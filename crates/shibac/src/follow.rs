@@ -330,9 +330,12 @@ fn leave_benches(
         let files: BTreeSet<PathBuf> = bad.difference(&good).cloned().collect();
         for file in &files {
             let path = dest.join(file);
-            let lines = std::fs::read_to_string(&path)?.lines().count();
-            package.lines = package.lines.saturating_sub(lines);
-            package.files = package.files.saturating_sub(1);
+            let is_own = |one: &Source| one.out == *file && one.generated;
+            if !package.sources.iter().any(is_own) {
+                let lines = std::fs::read_to_string(&path)?.lines().count();
+                package.lines = package.lines.saturating_sub(lines);
+                package.files = package.files.saturating_sub(1);
+            }
             std::fs::remove_file(&path)?;
         }
         for file in &files {
@@ -351,7 +354,8 @@ fn leave_benches(
     let mut times: BTreeMap<&PathBuf, usize> = BTreeMap::new();
     for package in &imported.packages {
         // What is said of a build script says so.
-        for source in (package.sources.iter()).filter(|one| !port::is_script(package, one)) {
+        let own = |one: &&Source| !port::is_script(package, one) && !one.generated;
+        for source in package.sources.iter().filter(own) {
             *times.entry(&source.rust).or_default() += 1;
         }
     }

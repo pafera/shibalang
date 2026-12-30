@@ -701,6 +701,46 @@ fn a_module_of_a_bench_goes_with_it() {
     }
 }
 
+/// So does the file of what the importer wrote for its commands.
+#[test]
+fn the_bindings_of_a_bench_go_with_it() {
+    let rest = "[dependencies]\ntauri = \"2\"\n[dev-dependencies]\ncriterion = \"0.5\"\n\
+                no_such_package = \"1\"\n";
+    for (body, stays) in [("1", true), ("no_such_package::twice(1)", false)] {
+        let bench = "use criterion::{criterion_group, criterion_main, Criterion};\nmod data;\n\n\
+                     fn work(c: &mut Criterion) {\n    c.bench_function(\"a\", |b| b.iter(|| data::one()));\n}\n\n\
+                     criterion_group!(benches, work);\ncriterion_main!(benches);\n";
+        let data = format!("#[tauri::command]\npub fn one() -> u64 {{\n    {body}\n}}\n");
+        let dir = tree(&[
+            ("rs/Cargo.toml", &manifest("app", rest)),
+            LIB,
+            ("rs/benches/b1.rs", bench),
+            ("rs/benches/data/mod.rs", &data),
+        ]);
+        let (data, files) = import(&dir);
+        assert_eq!(data["errors"], 0, "{data:#}");
+        let of = |end: &str| files.keys().filter(|name| name.ends_with(end)).count();
+        assert_eq!(
+            of("bindings.shiba"),
+            usize::from(stays),
+            "{:?}",
+            files.keys()
+        );
+        assert_eq!(
+            of("data/mod.shiba"),
+            usize::from(stays),
+            "{:?}",
+            files.keys()
+        );
+        // What the importer wrote is no file of the project.
+        assert_eq!(
+            data["packages"][0]["files"],
+            if stays { 3 } else { 1 },
+            "{data:#}"
+        );
+    }
+}
+
 #[test]
 fn what_a_profile_only_changes_for_a_build_is_one_line() {
     let rest = "default-run = \"side\"\n\

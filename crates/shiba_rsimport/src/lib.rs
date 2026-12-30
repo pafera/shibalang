@@ -3,6 +3,7 @@
 
 mod absent;
 mod anyhow;
+mod apart;
 mod aspaths;
 mod axum;
 mod behaviour;
@@ -239,6 +240,8 @@ pub struct Source {
     /// Its shiba file; an inlined module has its parent's.
     pub out: PathBuf,
     pub inlined: bool,
+    /// It holds only what the importer wrote for the file, whose other `Source` has the rest.
+    pub generated: bool,
     /// Its crate root, a Rust file.
     pub root: PathBuf,
     /// The root of every crate that has it as a module: tests and benches may share one. That of
@@ -588,7 +591,8 @@ fn hide(findings: &mut Vec<Finding>, pastes: &[(PathBuf, usize)], known: &BTreeS
 /// The `async` functions by shiba file. One in a comment is one too many, which does no harm.
 fn asyncs(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<String>> {
     let mut found: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
-    for file in packages.iter().flat_map(|package| &package.sources) {
+    let all = packages.iter().flat_map(|package| &package.sources);
+    for file in all.filter(|file| !file.generated) {
         let text = tree::read(source, &file.rust).unwrap_or_default();
         let names = found.entry(file.out.clone()).or_default();
         for (at, _) in text.match_indices("async") {

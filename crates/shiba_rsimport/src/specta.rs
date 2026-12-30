@@ -15,6 +15,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Fields, Lit, Meta, Token, Type};
 
+use crate::apart::MARK;
 use crate::calls;
 use crate::consts::Place as Home;
 use crate::deps;
@@ -774,12 +775,12 @@ impl Specta<'_, '_> {
         let of = format!("{}{own}", item.ident);
         let head = &self.head;
         Ok(format!(
-            "\n\n{cfgs}impl{params} {head}::Type for {of}{bounds} {{\n    \
+            "\n\n{cfgs}{MARK}impl{params} {head}::Type for {of}{bounds} {{\n    \
              fn inline({types}types: &mut {head}::TypeCollection, {asked}given: {head}::Generics<'_>) -> {head}::DataType {{\n        \
              {start}{inline}\n    }}\n    \
              fn reference(types: &mut {head}::TypeCollection, {linked}given: &[{head}::DataType]) -> {head}::DataType {{\n        \
              {link}\n    }}\n}}\n\n\
-             {cfgs}impl{params} {head}::NamedType for {of}{bounds} {{\n    \
+             {cfgs}{MARK}impl{params} {head}::NamedType for {of}{bounds} {{\n    \
              fn named() -> {internal}::Named {{\n        {about}\n    }}\n}}"
         ))
     }
@@ -812,7 +813,7 @@ impl Specta<'_, '_> {
         let condition = condition.map(|when| format!("#[cfg({when})]\n"));
         let name = kebab(&item.ident.to_string());
         let text = format!(
-            "\n\n{}{own}impl{} {tauri}::Event for {of}{} {{\n    \
+            "\n\n{}{own}{MARK}impl{} {tauri}::Event for {of}{} {{\n    \
              const NAME: &'static str = {name:?};\n{description}}}",
             condition.unwrap_or_default(),
             heading.params,
@@ -927,7 +928,7 @@ impl Specta<'_, '_> {
         };
         let unused = if asks { "" } else { "_" };
         Ok(format!(
-            "\n\n{}{vis}fn {}{params}({unused}types: &mut {head}::TypeCollection) -> {head}::datatype::Function{bounds} {{\n    {made}\n}}",
+            "\n\n{}{MARK}{vis}fn {}{params}({unused}types: &mut {head}::TypeCollection) -> {head}::datatype::Function{bounds} {{\n    {made}\n}}",
             self.cfgs(&item.attrs, condition),
             second(&name),
         ))

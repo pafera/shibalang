@@ -59,7 +59,11 @@ pub fn rewrite(text: &str, crates: &Crate) -> Option<Result<Rewritten, &'static 
         calls.add(&file.items, &at);
     }
     calls.outer(crates.crates.keys().cloned());
-    rewrite_in(text, crates, &Here::new(&calls, at), "app")
+    let mut new = rewrite_in(text, crates, &Here::new(&calls, at), "app");
+    if let Some(Ok(new)) = &mut new {
+        new.text = crate::apart::plain(std::mem::take(&mut new.text));
+    }
+    new
 }
 
 /// Rewrite `text`, of that module. `None` when it is not Rust; an error names the rule whose

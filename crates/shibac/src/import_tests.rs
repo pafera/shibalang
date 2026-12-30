@@ -1469,7 +1469,7 @@ fn parallel<T: Sync, R: Send>(cases: &[T], work: impl Fn(&T) -> R + Sync) -> Vec
 fn roots(package: &Package) -> impl Iterator<Item = &Source> {
     // A child is read before its parent.
     let all = package.sources.iter().rev();
-    all.filter(|source| source.rust == source.root)
+    all.filter(|source| source.rust == source.root && !source.generated)
 }
 
 /// What `shibac test` calls the Rust test `name` of the crate `root`.

@@ -25,9 +25,9 @@ use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
-    behaviour, bindings, builds, deps, elses, errors, expand, foreign, paths, rules, scripts,
-    shared, shown, sources, specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind,
-    Options, OutFile, Package, Source, Within,
+    apart, behaviour, bindings, builds, deps, elses, errors, expand, foreign, paths, rules,
+    scripts, shared, shown, sources, specta, sums, tauri, turns, Error, Extension, Finding,
+    Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -798,6 +798,28 @@ fn convert<'env>(
         .collect();
     out.findings = findings;
     Ok(out)
+}
+
+/// The record of the file `place`, with what the importer wrote for the module in `out`.
+fn generated(sources: &[Source], out: &Path, place: PathBuf) -> Option<Source> {
+    let own = sources.iter().find(|one| one.out == out && !one.inlined)?;
+    let name = place.file_stem()?.to_string_lossy().into_owned();
+    Some(Source {
+        rust: own.rust.clone(),
+        out: place,
+        inlined: false,
+        generated: true,
+        root: own.root.clone(),
+        roots: own.roots.clone(),
+        path: own.path.iter().cloned().chain([name]).collect(),
+        names: own.names.clone(),
+        uses: own
+            .uses
+            .iter()
+            .cloned()
+            .chain([out.to_path_buf()])
+            .collect(),
+    })
 }
 
 /// The words of a line, which formatting keeps.
@@ -2391,6 +2413,7 @@ impl Look<'_> {
             rust: rust.clone(),
             out: own,
             inlined: placed.module.inline.is_some(),
+            generated: false,
             root: root.clone(),
             roots: BTreeSet::from([root.clone()]),
             path: placed
@@ -2921,12 +2944,42 @@ impl<'a> Files<'a> {
             texts.insert(at, text);
         }
         let shared = self.share(plan, package, &mut texts, summary);
-        for (at, text) in texts.into_iter().rev() {
+        let mut names = (["bindings", "generated_bindings"].map(str::to_string).into_iter())
+            .chain((2..).map(|at| format!("generated_bindings{at}")));
+        let name = names.find(|name| apart::is_free(name, texts.values()));
+        let name = name.unwrap_or_default();
+        for (at, mut text) in texts.into_iter().rev() {
             let module = &plan.modules[at].module;
-            let text = self.finish(&module.rust, text, summary);
             let out = shared.moved.get(&at).map_or(&module.out, |(out, _)| out);
+            let parts = apart::split(&text, &name, &module.rust);
+            let place = parts.as_ref().and_then(|_| self.child(plan, out, &name));
+            if let Some(((own, new), place)) = parts.zip(place) {
+                text = own;
+                self.taken.insert(lower(&place));
+                rules::count(&mut summary.rules, apart::RULE, 1);
+                let new = self.finish(&module.rust, new, summary);
+                self.add(place.clone(), new.into_bytes());
+                summary
+                    .sources
+                    .extend(generated(&summary.sources, &plan.dir.join(out), place));
+            }
+            let text = self.finish(&module.rust, apart::plain(text), summary);
             self.add(plan.dir.join(out), text.into_bytes());
         }
+    }
+
+    /// The place of the child `name` of the module in `out`, if it can have one.
+    fn child(&self, plan: &Plan, out: &Path, name: &str) -> Option<PathBuf> {
+        let dir = match out.file_name()?.to_str()? {
+            "mod.shiba" => out.parent()?.to_path_buf(),
+            "lib.shiba" | "main.shiba" if out.parent()? == Path::new("src") => PathBuf::from("src"),
+            // The children of a program there are not beside it.
+            _ if out.parent()?.ends_with("src/bin") => return None,
+            _ => out.with_extension(""),
+        };
+        let place = plan.dir.join(dir).join(name).with_extension("shiba");
+        let below = lower(&place.with_extension(""));
+        (!self.taken.iter().any(|path| path.starts_with(&below))).then_some(place)
     }
 
     /// Modules that several tests have, in the texts of `plan`, by the number of their module.

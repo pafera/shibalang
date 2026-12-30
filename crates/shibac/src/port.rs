@@ -1520,7 +1520,7 @@ impl<'a> Places<'a> {
         };
         // A file that is a build script too is told of as the other.
         let (scripts, others): (Vec<_>, Vec<_>) = sources()
-            .filter(|(_, source)| wanted.contains(source.rust.as_path()))
+            .filter(|(_, source)| !source.generated && wanted.contains(source.rust.as_path()))
             .partition(|(package, source)| is_script(package, source));
         for (_, source) in others.into_iter().chain(scripts) {
             files.entry(source.rust.as_path()).or_insert(source);

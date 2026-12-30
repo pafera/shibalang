@@ -2,6 +2,7 @@
 //! `.txt` is the output of the Rust program beside it.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::import::{findings, has, import, shibac, tree};
@@ -323,7 +324,7 @@ fn a_condition_that_asks_for_debug_is_copied() {
         ),
     ]);
     let (_, files) = import(&dir);
-    let (_, text) = with(&files, "struct Own");
+    let (_, text) = with(&files, "impl specta::Type for Own");
     assert!(
         text.contains(&format!("{cfg}\nimpl specta::Type for Own")),
         "{text}"
@@ -400,16 +401,18 @@ fn what_only_tests_export_is_only_in_tests() {
     ]);
     let (_, files) = import(&dir);
     let (path, text) = with(&files, "struct Own");
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, made) = with(&files, "impl specta::Type for Own");
+    let words = [text, made].join(" ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     for wanted in [
         "#[cfg(test)] impl specta::Type for Own",
-        "#[cfg(test)] fn get__specta(",
+        "#[cfg(test)] pub(package) fn get__specta(",
         "#[cfg(test)] let commands = commands.described(",
         "#[cfg(test)] let typed = typed.typ::<near::Near>()",
     ] {
         assert!(words.contains(wanted), "no {wanted} in {text}");
     }
-    let (_, near) = with(&files, "struct Near");
+    let (_, near) = with(&files, "impl specta::Type for Near");
     assert!(near.contains("impl specta::Type for Near"), "{near}");
     assert!(!near.contains("cfg"), "{near}");
     let inner = path.strip_suffix("src/main.shiba").expect("the program");
@@ -420,6 +423,110 @@ fn what_only_tests_export_is_only_in_tests() {
         let (code, all) = built(&place, &["run"]);
         assert!(code == 0 && all.starts_with("ran\n"), "{all}");
     }
+}
+
+/// What describes types and commands is in a child of each module, which sees its private items.
+/// The module has only what a person writes, and one line for all of it.
+#[test]
+fn what_is_made_has_a_file_of_its_own() {
+    let shown = "type Shown = { of: Hidden; far: Top; all: number[] }";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        (
+            "rs/src/main.rs",
+            "mod notes;\nmod bare;\nuse tauri_specta::{collect_commands, Builder};\n\
+             /// At the top.\n#[derive(serde::Serialize, specta::Type)]\nstruct Top(bool);\n\
+             fn main() {\n    let builder = Builder::<tauri::Wry>::new()\n        \
+             .commands(collect_commands![notes::show, notes::inner::two, bare::none]);\n    \
+             println!(\"{}\", builder.export_str(specta_typescript::Typescript::default()).unwrap());\n}\n",
+        ),
+        (
+            "rs/src/notes.rs",
+            "//! Notes.\nuse std::collections::BTreeMap;\nuse serde::Serialize;\n\n\
+             #[derive(Serialize, specta::Type)]\nstruct Hidden { by: BTreeMap<String, u8> }\n\n\
+             type All = Vec<u8>;\n\n\
+             #[derive(Serialize, specta::Type)]\npub struct Shown { of: self::Hidden, far: super::Top, all: All }\n\n\
+             fn made() -> Shown {\n    Shown { of: Hidden { by: BTreeMap::new() }, far: super::Top(true), all: vec![] }\n}\n\n\
+             #[tauri::command]\n#[specta::specta]\npub(super) fn show(far: Option<super::Top>) -> Shown {\n    \
+             let _ = far;\n    made()\n}\n\n\
+             #[tauri::command]\n#[specta::specta]\npub fn count() -> usize {\n    1\n}\n\n\
+             pub mod inner {\n    #[tauri::command]\n    #[specta::specta]\n    pub fn two() -> u8 {\n        2\n    }\n}\n",
+        ),
+        (
+            "rs/src/bare.rs",
+            "#[tauri::command]\n#[specta::specta]\npub async fn none() {}\n",
+        ),
+    ]);
+    // A command reads each argument.
+    let rust = fs::read_to_string(dir.path().join("rs/src/main.rs")).expect("main.rs");
+    let rust = rust.replace(
+        "(serde::Serialize,",
+        "(serde::Serialize, serde::Deserialize,",
+    );
+    fs::write(dir.path().join("rs/src/main.rs"), rust).expect("main.rs");
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    for (module, rust) in [("main", "main"), ("notes", "notes"), ("bare", "bare")] {
+        let text = &files[&format!("src/{module}.shiba")];
+        let (own, inner) = text.split_once("mod inner").unwrap_or((text, ""));
+        for gone in [
+            "shiba_generated",
+            "specta::Type for",
+            "fn show__specta",
+            "fn show__command",
+        ] {
+            assert!(!own.contains(gone), "{gone} in {text}");
+        }
+        assert_eq!(
+            inner.contains("fn two__command"),
+            module == "notes",
+            "{text}"
+        );
+        let child = if module == "main" { "" } else { module };
+        let place = Path::new("src").join(child).join("bindings.shiba");
+        let made = &files[&place.to_string_lossy().replace('\\', "/")];
+        let first = made.lines().next().expect("a line");
+        assert!(first.contains("Generated by `shibac import`"), "{made}");
+        assert!(first.contains(&format!("src/{rust}.rs`")), "{made}");
+        // One line names all, and none is there where nothing is named.
+        let names = text
+            .lines()
+            .filter(|line| line.contains("bindings::*"))
+            .count();
+        assert_eq!(names, usize::from(module != "main"), "{text}");
+    }
+    for place in places(&dir) {
+        let (code, all) = built(&place, &["run"]);
+        assert_eq!(code, 0, "{all}");
+        let words = all.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in [
+            shown,
+            "async show(far: Top | null) : Promise<Shown>",
+            "async two()",
+            "async none()",
+        ] {
+            assert!(words.contains(wanted), "no {wanted} in {all}");
+        }
+    }
+}
+
+/// The child has another name if the project has that one.
+#[test]
+fn the_file_for_what_is_made_takes_no_name_of_the_project() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", TAURI)),
+        (
+            "rs/src/main.rs",
+            "mod bindings;\n#[tauri::command]\nfn get() -> u8 {\n    bindings::ONE\n}\n\
+             fn main() {\n    println!(\"{}\", tauri::generate_handler![get].len());\n}\n",
+        ),
+        ("rs/src/bindings.rs", "pub const ONE: u8 = 1;\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let made = &files["src/generated_bindings.shiba"];
+    assert!(made.contains("fn get__command()"), "{made}");
+    assert!(!files["src/bindings.shiba"].contains("Generated"));
 }
 
 /// Nothing describes the types of a program that exports nothing.
