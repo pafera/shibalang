@@ -1,9 +1,9 @@
 //! Looking up names and reporting unknown ones.
 
 use super::{
-    ast, codes, edit_distance, fold_name, hir, is_relative, relative_spelling, same_case_class,
-    std_modules, Ctx, DefId, DefKind, Diagnostic, Fix, FxHashMap, FxHashSet, ImplHead, ModulePath,
-    Res, Resolver, Span, Symbol,
+    ast, codes, edit_distance, fold_name, hir, is_relative, near_name, relative_spelling,
+    same_case_class, std_modules, Ctx, DefId, DefKind, Diagnostic, Fix, FxHashMap, FxHashSet,
+    ImplHead, ModulePath, Res, Resolver, Span, Symbol,
 };
 
 impl Resolver<'_> {
@@ -1797,8 +1797,7 @@ impl Resolver<'_> {
         }
         let mut candidates: Vec<(usize, Symbol)> = names
             .into_iter()
-            .map(|name| (edit_distance(ident.name.as_str(), name.as_str()), name))
-            .filter(|(distance, _)| *distance <= 2 && *distance < ident.name.as_str().len())
+            .filter_map(|name| Some((near_name(ident.name.as_str(), name.as_str())?, name)))
             .filter(|(_, name)| same_case_class(ident.name.as_str(), name.as_str()))
             .collect();
         candidates.sort_by_key(|(distance, name)| (*distance, name.as_str().to_string()));

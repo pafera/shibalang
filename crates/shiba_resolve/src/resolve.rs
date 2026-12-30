@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast as ast;
 use shiba_ast::rehome::{Move, Rehome};
 use shiba_ast::{ByRef, Mutability, NodeId, Symbol, Vis};
-use shiba_diag::{codes, edit_distance, Diagnostic, ErrorSink, Fix};
+use shiba_diag::{codes, edit_distance, near_name, Diagnostic, ErrorSink, Fix};
 use shiba_hir as hir;
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{DefId, DefKind, Fit, Headers, HirExpr, HirPat, HirType, LocalId, Package, Res};

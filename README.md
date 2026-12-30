@@ -155,7 +155,8 @@ each release, so they need no network.
 
 - `shibac primer` prints what a model needs to know before it writes shiba.
   `shibac new` writes a `CLAUDE.md` and an `AGENTS.md` that point to it.
-- `shibac check --json` reports parse, name and type errors together.
+- `shibac check` reports parse, name and type errors together, in a few words each
+  when a program reads them (`--json` gives one JSON object).
   `shibac fix` applies the certain fixes, and `shibac explain <code>` explains
   the rest.
 - `shibac api` and `shibac map` describe a package without its source.

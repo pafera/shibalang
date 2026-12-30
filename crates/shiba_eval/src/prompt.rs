@@ -222,7 +222,7 @@ fn api(shibac: &Path, cwd: &Path, package: &Path, docs: bool, timeout: Duration)
 pub enum Failure {
     /// The answer had no fenced code block.
     NoCode,
-    /// Compiler diagnostics (shiba: the JSON array; Rust: stderr).
+    /// Compiler diagnostics (shiba: the short form; Rust: stderr).
     Compile(String),
     /// Non-zero exit or timeout (`code` None).
     Runtime {

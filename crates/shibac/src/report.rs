@@ -50,6 +50,8 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// The sources the diagnostics point into.
     pub sources: SourceMap,
+    /// The package's directory, to which paths are shown.
+    pub base: Option<PathBuf>,
     /// The child's exit code, for `run`.
     pub exit: Option<u8>,
     /// Whether `text` is the whole of stdout, printed verbatim.
@@ -102,6 +104,7 @@ impl Report {
             diag_stderr: false,
             lead: String::new(),
             digests: Vec::new(),
+            base: None,
             names: Vec::new(),
             defaulted: Vec::new(),
             accepted: 0,
@@ -256,6 +259,7 @@ impl Report {
             let mut hidden_files: Vec<shiba_span::FileId> = Vec::new();
             // `--canonical --all-warnings` lists each spelling site.
             let list = globals.canonical && globals.all_warnings;
+            let mut short = Vec::new();
             for diag in self.diagnostics.iter().filter(|diag| shown(globals, diag)) {
                 if fold && !list && diag.code.as_str() == "W0006" {
                     // The line only where `W0006` is asked for.
@@ -293,11 +297,19 @@ impl Report {
                             }
                         }
                     }
+                    DiagFormat::Short => short.push(diag),
                     DiagFormat::Human => {
                         rendered.push(Stream::Stdout, std::mem::take(&mut out));
                         rendered.push(Stream::Stderr, render_human(diag, &self.sources));
                     }
                 }
+            }
+            let text = shiba_diag::render_short(&short, &self.sources, self.base.as_deref());
+            if own_stdout {
+                rendered.push(Stream::Stdout, std::mem::take(&mut out));
+                rendered.push(Stream::Stderr, text);
+            } else {
+                out.push_str(&text);
             }
             if spelling > 0 {
                 rendered.push(Stream::Stdout, std::mem::take(&mut out));
@@ -332,6 +344,11 @@ impl Report {
         if !globals.json && !globals.canonical && !self.spelling_files.is_empty() {
             let total: usize = self.spelling_files.iter().map(|entry| entry.1).sum();
             let (file, _, line, col) = &self.spelling_files[0];
+            let file = self
+                .base
+                .as_ref()
+                .and_then(|base| Path::new(file).strip_prefix(base).ok())
+                .map_or_else(|| file.clone(), |path| path.display().to_string());
             rendered.push(
                 Stream::Stderr,
                 format!(

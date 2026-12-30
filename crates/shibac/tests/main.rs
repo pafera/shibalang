@@ -105,6 +105,8 @@ fn mask_dir(text: &str, dir: &std::path::Path) -> String {
 fn shibac_cmd() -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_shibac"));
     command.env("SHIBA_DAEMON", "0");
+    // Most tests read the diagnostics as JSON.
+    command.env("SHIBA_DIAG", "json");
     // No shared object store unless a test names one.
     command.env("SHIBA_SHARED_CACHE", "");
     command

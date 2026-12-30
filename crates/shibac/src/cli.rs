@@ -37,7 +37,7 @@ pub struct Globals {
     /// Print one JSON result object on stdout.
     #[arg(long, global = true)]
     pub json: bool,
-    /// How diagnostics are rendered.
+    /// How diagnostics are rendered (also `SHIBA_DIAG`): `human` on a terminal, else `short`.
     #[arg(long, global = true, value_enum)]
     pub diag: Option<DiagArg>,
     /// Fail if `shiba.lock` would change.
@@ -128,6 +128,7 @@ pub struct Globals {
 pub enum DiagArg {
     Human,
     Json,
+    Short,
 }
 
 /// `--progress`.
@@ -216,19 +217,26 @@ pub enum EmitArg {
 }
 
 impl Globals {
-    /// The format diagnostics are rendered in: JSON unless a terminal is
-    /// watching, so a pipe always gets machine-readable output.
+    /// The format diagnostics are rendered in: short unless a terminal is watching.
     pub fn diag_format(&self) -> DiagFormat {
-        match self.diag {
+        // Before the terminal, as an editor's or a script's choice for all it runs.
+        let set = || match std::env::var("SHIBA_DIAG").ok()?.trim() {
+            "human" => Some(DiagArg::Human),
+            "json" => Some(DiagArg::Json),
+            "short" => Some(DiagArg::Short),
+            _ => None,
+        };
+        match self.diag.or_else(set) {
             Some(DiagArg::Human) => DiagFormat::Human,
             Some(DiagArg::Json) => DiagFormat::Json,
+            Some(DiagArg::Short) => DiagFormat::Short,
             None if self
                 .stdout_tty
                 .unwrap_or_else(|| std::io::stdout().is_terminal()) =>
             {
                 DiagFormat::Human
             }
-            None => DiagFormat::Json,
+            None => DiagFormat::Short,
         }
     }
 
