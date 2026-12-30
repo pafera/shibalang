@@ -36,7 +36,7 @@ checksum = "sha256:f9fc822b900a3c812522cb10b58a97b4fce33640a09473a7f9dba05b44b73
 name = "rs_uuid"
 version = "0.1.0"
 source = "path+../rs_uuid"
-checksum = "sha256:e32841b69e8c1a11d270ef68cef6d3a07c13c5ca174dc2140594a1977c4ab62c"
+checksum = "sha256:7501bffd02c45e35029038fa306c9cc4edeb84a5f1ccab53cc8a39535ed87784"
 dependencies = ["digest", "rs_md_5"]
 
 [[package]]

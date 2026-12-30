@@ -273,6 +273,12 @@ impl AsRef<Uuid> for Uuid {
     }
 }
 
+impl AsRef<[u8]> for Uuid {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 impl From<Uuid> for String {
     fn from(uuid: Uuid) -> String {
         uuid.to_string()
