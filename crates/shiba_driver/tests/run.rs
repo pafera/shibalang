@@ -199,8 +199,8 @@ const MIN_FIXTURES: usize = 349;
 /// `unwind_assign_partly_moved` (no catch point) the 150th.
 /// `open_types_from_impls` (networking) the 151st.
 /// `panic_in_drop_exit`, `panic_in_drop_while_unwinding` (a panic drops nothing),
-/// `panic_exit_handler_locks` and `panic_exit_file_locked` (threads, no exit handler) the
-/// 153rd-156th.
+/// `panic_exit_handler_locks` (threads, no exit handler) the 153rd-155th.
+/// `lock_leaked_and_caught` (no catch point) the 156th.
 #[cfg(feature = "llvm")]
 const MAX_WASM_SKIP: usize = 156;
 

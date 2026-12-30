@@ -5,6 +5,7 @@
 //! caught, poisoned and free
 //! in drop 1
 //! caught, poisoned false
+//! wasm: skip a panic aborts on wasm32-wasip1, which `catch_unwind` cannot catch
 // A lock that is dropped while leaked guards hold it does not change which locks a caught panic
 // releases and poisons.
 use std::panic
