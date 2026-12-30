@@ -736,9 +736,15 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         }
     }
 
-    fn pinned(&mut self, expr: &HirExpr) -> Operand {
-        let operand = self.expr(expr);
-        self.pin(operand)
+    /// The operands of a call or a literal, each with the value it has when it is evaluated.
+    fn pinned_all(&mut self, exprs: &[HirExpr]) -> Vec<Operand> {
+        (exprs.iter().enumerate())
+            .map(|(at, expr)| {
+                let operand = self.expr(expr);
+                let operand = self.settle(operand, &exprs[at + 1..]);
+                self.pin(operand)
+            })
+            .collect()
     }
 
     fn is_copy(&self, ty: Ty) -> bool {

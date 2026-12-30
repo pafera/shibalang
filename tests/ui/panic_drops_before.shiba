@@ -35,7 +35,6 @@ fn work() -> i32 {
     1
 }
 
-fn both(reads: Reads<'_>, n: i32) {}
 
 fn put<'a>(into: &mut Vec<Reads<'a>>, one: Reads<'a>) {
     into.push(one)
@@ -69,13 +68,6 @@ fn in_a_loop() {
         work()
     }
     drop(x)
-}
-
-fn in_an_argument() {
-    let x
-    let text = make()
-    x = Reads { text: &text }
-    both(x, work())
 }
 
 fn in_a_field() {
@@ -159,16 +151,15 @@ fn moved_in_one_branch(stop: bool) {
 }
 
 fn main() {}
-//~ E0805 47:23
-//~ E0805 58:27
-//~ E0805 68:32
-//~ E0805 77:23
-//~ E0805 84:37
-//~ E0805 92:33
-//~ E0805 99:23
-//~ E0804 109:9
-//~ E0804 119:21
-//~ E0805 130:23
-//~ E0804 137:5
-//~ E0804 148:5
-//~ E0804 158:5
+//~ E0805 122:23
+//~ E0805 91:23
+//~ E0805 84:33
+//~ E0805 76:37
+//~ E0805 67:32
+//~ E0805 57:27
+//~ E0805 46:23
+//~ E0804 150:5
+//~ E0804 140:5
+//~ E0804 129:5
+//~ E0804 111:21
+//~ E0804 101:9

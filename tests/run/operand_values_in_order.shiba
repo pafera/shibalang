@@ -1,0 +1,285 @@
+//! stdout:
+//! 3 5
+//! false false
+//! 3..4
+//! (1, 2) 5
+//! 8 2
+//! 2
+//! 2
+//! 3 5
+//! [3, 2, 3] 1
+//! [1, 2, 3]
+//! [Meter(13), Meter(2)] Meter(34)
+//! old+new
+//! first new last
+//! ["", "last"]
+//! 8 3
+//! 2 1
+//! 2 3 6
+//! drop a, drop b, drop c, drop a, drop b, end
+// As in Rust, an operand has the value it has when it is evaluated, whatever a later one does.
+use std::cell::Cell
+
+#[derive(Clone, Copy, Debug)]
+struct Meter(i64)
+
+impl std::ops::Add for Meter {
+    type Output = Meter
+    fn add(self, other: Meter) -> Meter {
+        Meter(self.0 * 10 + other.0)
+    }
+}
+
+impl std::ops::AddAssign for Meter {
+    fn add_assign(&mut self, other: Meter) {
+        self.0 = self.0 * 10 + other.0
+    }
+}
+
+struct Lexer { at: i64 }
+
+impl Lexer {
+    fn step(&mut self) -> i64 {
+        self.at += 1
+        self.at
+    }
+    fn span(&mut self) -> (i64, i64) {
+        (self.at, self.step())
+    }
+    fn sum(&mut self) -> i64 {
+        self.at + self.step()
+    }
+}
+
+struct Pair {
+    a: String
+    b: String
+}
+
+#[derive(Clone)]
+struct Step { run: fn(i64) -> i64 }
+
+/// Another thread, a hash or a comparison may write to it.
+static mut COUNT: i64 = 0
+
+struct Counted(i64)
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Counted) -> bool {
+        unsafe {
+            COUNT = 100
+        }
+        self.0 == other.0
+    }
+}
+
+impl std::fmt::Display for Counted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) {
+        unsafe {
+            COUNT = 100
+        }
+        f.write_str("1")
+    }
+}
+
+struct Noisy(&'static str)
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        print("drop {}, ", self.0)
+    }
+}
+
+fn both(_a: Noisy, _b: Noisy) {}
+
+fn leave_early(early: bool) {
+    let a = Noisy("a")
+    let _b = Noisy("b")
+    both(
+        a,
+        {
+            if early {
+                return
+            }
+            Noisy("c")
+        },
+    )
+}
+
+fn join(a: String, b: String) -> String {
+    a + &b
+}
+
+fn main() {
+    let mut i = 2
+    println(
+        "{} {i}",
+        i +
+            {
+                i = 5
+                1
+            },
+    )
+    println(
+        "{} {}",
+        i == {
+            i = 6
+            6
+        },
+        i < {
+            i = 3
+            6
+        },
+    )
+    println(
+        "{:?}",
+        i..{
+            i = 9
+            4
+        },
+    )
+    let mut lexer = Lexer { at: 1 }
+    println("{:?} {}", lexer.span(), lexer.sum())
+    let (big, small) = (vec![7; 100000], [1, 2])
+    let mut slice: &[i64] = &big
+    println(
+        "{} {}",
+        slice[99999] +
+            {
+                slice = &small
+                1
+            },
+        slice.len(),
+    )
+    let mut target = 1
+    let at = &mut target
+    println(
+        "{}",
+        *at +
+            {
+                *at = 8
+                1
+            },
+    )
+    let mut n = 1
+    println(
+        "{}",
+        n +
+            {
+                let mut set = fn() { n = 7 }
+                set()
+                1
+            },
+    )
+    // `get` is a call, and keeps its place.
+    let cell = Cell::new(2)
+    println(
+        "{} {}",
+        cell.get() +
+            {
+                cell.set(5)
+                1
+            },
+        cell.get(),
+    )
+    // A number is evaluated before the place it is added to; with an `add_assign` of its own a
+    // type's place comes first.
+    let mut numbers = [1, 2, 3]
+    i = 2
+    numbers[{
+        i = 1
+        0
+    }] += i
+    println("{numbers:?} {i}")
+    numbers[{
+        i = 7
+        0
+    }] = i
+    println("{numbers:?}")
+    let mut meters = [Meter(1), Meter(2)]
+    let mut m = Meter(2)
+    meters[{
+        m = Meter(3)
+        0
+    }] += m
+    println(
+        "{meters:?} {:?}",
+        m +
+            {
+                m = Meter(4)
+                m
+            },
+    )
+    let mut s = "old".to_string()
+    println(
+        "{}",
+        join(
+            s,
+            {
+                s = "new".to_string()
+                "+".to_string()
+            },
+        ) +
+            &s,
+    )
+    let pair = Pair {
+        b: s,
+        a: {
+            s = "last".to_string()
+            "first".to_string()
+        },
+    }
+    println("{} {} {s}", pair.a, pair.b)
+    let mut list = [String::new(), String::new()]
+    list[{
+        s = "later".to_string()
+        1
+    }] = s
+    println("{list:?}")
+    // What a closure that runs once has captured changes in it as well.
+    let small: &'static [i64] = vec![1].leak()
+    let mut slice: &'static [i64] = vec![7; 100000].leak()
+    let mut n = 2
+    let once = move fn() {
+        drop(list)
+        let first = slice[99999] +
+            {
+                slice = small
+                1
+            }
+        let second = n +
+            {
+                n = 50
+                1
+            }
+        println("{first} {second}")
+    }
+    once()
+    let steps = vec![Step { run: fn(n) { n + 1 } }; 1000]
+    let few = [Step { run: fn(n) { n + 1000 } }]
+    let mut all: &[Step] = &steps
+    println(
+        "{} {}",
+        all[999].run(
+            {
+                all = &few
+                1
+            },
+        ),
+        all.len(),
+    )
+    // Comparing, printing or `Cell::replace` can write to what was read.
+    let (one, same) = (Counted(1), Counted(1))
+    let cell = Cell::new(3)
+    let at = cell.as_ptr()
+    unsafe {
+        COUNT = 1
+        let compared = COUNT + (one == same) as i64
+        COUNT = 2
+        let printed = COUNT + one.to_string().len() as i64
+        println("{compared} {printed} {}", *at + cell.replace(50))
+    }
+    leave_early(true)
+    leave_early(false)
+    println("end")
+}

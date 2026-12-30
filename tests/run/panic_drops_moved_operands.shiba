@@ -1,0 +1,416 @@
+//! panic: unwind
+//! stdout:
+//! a:
+//! a
+//! b
+//! a2:
+//! a
+//! b
+//! b:
+//! a
+//! b
+//! c:
+//! l
+//! b
+//! r
+//! d:
+//! c
+//! a
+//! b
+//! e:
+//! a
+//! b
+//! f:
+//! a
+//! b
+//! g:
+//! a
+//! b
+//! h:
+//! a
+//! t
+//! b
+//! second
+//! reads second
+//! gone second
+//! third
+//! reads third
+//! gone third
+//! fourth
+//! reads fourth
+//! gone fourth
+//! stored
+//! reads stored
+//! gone stored
+//! stored3
+//! reads stored3
+//! gone stored3
+//! closure
+//! gone closure
+//! closureheld
+//! reads closureheld
+//! gone closureheld
+//! boxed
+//! reads boxed
+//! gone boxed
+//! temp
+//! reads temp
+//! gone temp
+//! method
+//! reads method
+//! gone method
+//! option
+//! reads option
+//! gone option
+//! vec
+//! reads vec
+//! gone vec
+//! tuple
+//! reads tuple
+//! gone tuple
+//! array
+//! reads array
+//! gone array
+//! lit
+//! reads lit
+//! gone lit
+//! loop_
+//! reads loop_
+//! gone loop_
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+// An operand is moved out of its variable when it is read. A panic in a later one drops it first,
+// before the variables of the frame, as in Rust: so a borrower goes before what it borrows.
+use std::panic
+
+struct X(&'static str)
+
+impl Drop for X {
+    fn drop(&mut self) {
+        println("{}", self.0)
+    }
+}
+
+struct P {
+    l: X
+    r: X
+}
+
+fn stop() -> i32 {
+    panic("w")
+}
+
+fn both(_r: X, _n: i32) {}
+
+fn pair(_r: X, _s: X, _n: i32) {}
+
+impl X {
+    fn m(self, _n: i32) {}
+}
+
+fn a() {
+    let a = X("a")
+    let _b = X("b")
+    both(a, stop())
+}
+
+fn a2() {
+    let a = X("a")
+    let _b = X("b")
+    both(a, stop())
+}
+
+fn b() {
+    let a = X("a")
+    let _b = X("b")
+    a.m(stop())
+}
+
+fn c() {
+    let p = P { l: X("l"), r: X("r") }
+    let _b = X("b")
+    both(p.l, stop())
+}
+
+fn d() {
+    let a = X("a")
+    let _b = X("b")
+    let c = X("c")
+    pair(a, c, stop())
+}
+
+fn e() {
+    let a = X("a")
+    let _b = X("b")
+    let _t = (a, stop())
+}
+
+fn f() {
+    let a = X("a")
+    let _b = X("b")
+    let _t = [
+        a,
+        {
+            stop()
+            X("z")
+        },
+    ]
+}
+
+fn g() {
+    let a = X("a")
+    let _b = X("b")
+    let q = fn(x: X, _n: i32) {
+        let _ = x
+    }
+    q(a, stop())
+}
+
+fn h() {
+    let a = X("a")
+    let _b = X("b")
+    pair(X("t"), a, stop())
+}
+
+fn moved() {
+    for (n, k) in [
+        ("a", a as fn()),
+        ("a2", a2),
+        ("b", b),
+        ("c", c),
+        ("d", d),
+        ("e", e),
+        ("f", f),
+        ("g", g),
+        ("h", h),
+    ] {
+        println("{n}:")
+        let _ = panic::catch_unwind(k)
+    }
+}
+
+struct Text { s: String }
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        println("gone {}", self.s)
+        self.s.clear()
+        self.s.push_str("read after its drop")
+    }
+}
+
+struct Reads<'a> { text: &'a Text }
+
+impl<'a> Drop for Reads<'a> {
+    fn drop(&mut self) {
+        println("reads {}", self.text.s)
+    }
+}
+
+struct Holds<'a> {
+    n: i32
+    r: Reads<'a>
+}
+
+fn make(s: &str) -> Text {
+    Text { s: s.to_string() }
+}
+
+fn work() -> i32 {
+    panic("w")
+}
+
+fn one() -> i32 {
+    1
+}
+
+fn two(_r: Reads<'_>, _a: i32) {}
+
+fn three(_r: Reads<'_>, _a: i32, _b: i32) {}
+
+fn four(_r: Reads<'_>, _a: i32, _b: i32, _c: i32) {}
+
+fn holds(_r: Holds<'_>, _a: i32, _b: i32) {}
+
+fn call(_f: impl FnOnce(), _a: i32, _b: i32) {}
+
+fn boxed(_f: Box<dyn FnOnce() + '_>, _a: i32) {}
+
+fn opt(_f: Option<Reads<'_>>, _a: i32) {}
+
+fn list(_f: Vec<Reads<'_>>, _a: i32) {}
+
+impl<'a> Reads<'a> {
+    fn go(self, _a: i32, _b: i32) {}
+}
+
+fn two2(_r: Reads<'_>) -> i32 {
+    panic("i")
+}
+
+fn second() {
+    let x
+    let text = make("second")
+    x = Reads { text: &text }
+    two(x, work())
+}
+
+fn third() {
+    let x
+    let text = make("third")
+    x = Reads { text: &text }
+    three(x, one(), work())
+}
+
+fn fourth() {
+    let x
+    let text = make("fourth")
+    x = Reads { text: &text }
+    four(x, one(), one(), work())
+}
+
+fn stored() {
+    let x
+    let text = make("stored")
+    x = Holds { n: 1, r: Reads { text: &text } }
+    holds(x, work(), one())
+}
+
+fn stored3() {
+    let x
+    let text = make("stored3")
+    x = Holds { n: 1, r: Reads { text: &text } }
+    holds(x, one(), work())
+}
+
+fn closure() {
+    let x
+    let text = make("closure")
+    x = move fn() {
+        let _r = Reads { text: &text }
+    }
+    call(x, one(), work())
+}
+
+fn closureheld() {
+    let y
+    let text = make("closureheld")
+    y = Reads { text: &text }
+    let x = move fn() {
+        let _k = &y
+    }
+    call(x, one(), work())
+}
+
+fn boxed1() {
+    let y
+    let text = make("boxed")
+    y = Reads { text: &text }
+    let x: Box<dyn FnOnce() + '_> = Box::new(
+        move fn() {
+            let _k = &y
+        },
+    )
+    boxed(x, work())
+}
+
+fn temp() {
+    let text = make("temp")
+    two(Reads { text: &text }, work())
+}
+
+fn method() {
+    let x
+    let text = make("method")
+    x = Reads { text: &text }
+    x.go(one(), work())
+}
+
+fn option() {
+    let x
+    let text = make("option")
+    x = Some(Reads { text: &text })
+    opt(x, work())
+}
+
+fn vec() {
+    let x
+    let text = make("vec")
+    x = vec![Reads { text: &text }]
+    list(x, work())
+}
+
+fn tuple() {
+    let x
+    let text = make("tuple")
+    x = Reads { text: &text }
+    let _t = (x, one(), work())
+}
+
+fn array() {
+    let x
+    let text = make("array")
+    x = Reads { text: &text }
+    let _t = [
+        x,
+        {
+            work()
+            Reads { text: &text }
+        },
+    ]
+}
+
+fn lit() {
+    let x
+    let text = make("lit")
+    x = Reads { text: &text }
+    let _t = Holds { r: x, n: work() }
+}
+
+fn loop_() {
+    let x
+    let text = make("loop_")
+    x = Reads { text: &text }
+    loop {
+        break two(x, work())
+    }
+}
+
+fn borrowed() {
+    println("second")
+    let _ = panic::catch_unwind(second)
+    println("third")
+    let _ = panic::catch_unwind(third)
+    println("fourth")
+    let _ = panic::catch_unwind(fourth)
+    println("stored")
+    let _ = panic::catch_unwind(stored)
+    println("stored3")
+    let _ = panic::catch_unwind(stored3)
+    println("closure")
+    let _ = panic::catch_unwind(closure)
+    println("closureheld")
+    let _ = panic::catch_unwind(closureheld)
+    println("boxed")
+    let _ = panic::catch_unwind(boxed1)
+    println("temp")
+    let _ = panic::catch_unwind(temp)
+    println("method")
+    let _ = panic::catch_unwind(method)
+    println("option")
+    let _ = panic::catch_unwind(option)
+    println("vec")
+    let _ = panic::catch_unwind(vec)
+    println("tuple")
+    let _ = panic::catch_unwind(tuple)
+    println("array")
+    let _ = panic::catch_unwind(array)
+    println("lit")
+    let _ = panic::catch_unwind(lit)
+    println("loop_")
+    let _ = panic::catch_unwind(loop_)
+}
+
+fn main() {
+    moved()
+    borrowed()
+}

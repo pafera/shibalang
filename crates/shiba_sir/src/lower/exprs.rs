@@ -377,8 +377,10 @@ impl Lowerer<'_, '_> {
                 let func = self.callee(expr, callee);
                 let args: Vec<Operand> = args
                     .iter()
-                    .map(|arg| {
+                    .enumerate()
+                    .map(|(at, arg)| {
                         let operand = self.arg(arg);
+                        let operand = self.settle(operand, &args[at + 1..]);
                         self.pin(operand)
                     })
                     .collect();
@@ -436,11 +438,11 @@ impl Lowerer<'_, '_> {
             ExprKind::Cast(inner, _) => self.cast_into(expr, inner, dest),
             ExprKind::Ref(mutability, inner) => self.ref_into(expr, *mutability, inner, dest),
             ExprKind::Tuple(items) => {
-                let operands = items.iter().map(|item| self.pinned(item)).collect();
+                let operands = self.pinned_all(items);
                 self.assign(dest, Rvalue::Aggregate(AggKind::Tuple, operands));
             }
             ExprKind::Array(items) => {
-                let operands = items.iter().map(|item| self.pinned(item)).collect();
+                let operands = self.pinned_all(items);
                 self.assign(dest, Rvalue::Aggregate(AggKind::Array, operands));
             }
             ExprKind::ArrayRepeat(value, _) => self.repeat_into(expr, value, dest),

@@ -61,7 +61,7 @@ impl Lowerer<'_, '_> {
         let Some((adt, substs)) = self.adt_of(self.ty_of(expr)) else {
             return false;
         };
-        let operands: Vec<Operand> = args.iter().map(|arg| self.pinned(arg)).collect();
+        let operands = self.pinned_all(args);
         let aggregate = AggKind::Adt(adt, variant, substs);
         self.assign(dest.clone(), Rvalue::Aggregate(aggregate, operands));
         true
@@ -897,7 +897,8 @@ impl Lowerer<'_, '_> {
             {
                 let base = self.base_place(receiver);
                 let func = Operand::Copy(self.field_place(base, name.name));
-                let args: Vec<Operand> = args.iter().map(|arg| self.pinned(arg)).collect();
+                let func = self.pin(func);
+                let args = self.pinned_all(args);
                 self.call(func, args, dest);
                 return;
             }
@@ -908,12 +909,14 @@ impl Lowerer<'_, '_> {
             return;
         };
         let first = self.receiver(receiver, &resolution);
+        let first = self.settle(first, args);
         let mut operands = vec![self.pin(first)];
-        for arg in args {
+        for (at, arg) in args.iter().enumerate() {
             // An atomic's `Ordering` is not passed.
             let key = HirId::new(self.hir_owner, arg.id);
             if !self.results.dropped_args.contains(&key) {
                 let operand = self.expr(arg);
+                let operand = self.settle(operand, &args[at + 1..]);
                 operands.push(self.pin(operand));
             }
         }

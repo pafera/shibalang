@@ -78,7 +78,8 @@ fn live_borrow() {
 // A move of a field is not a copy: `b` is partly moved at the borrow.
 fn moved_field() {
     let mut b = buf()
-    take(b.name, &mut b) //~ E0804 81:5
+    take(b.name, &mut b)
+//~ E0801 81:18
 }
 
 // The block's `&mut` is not two-phase.
@@ -86,7 +87,7 @@ fn block_arg() {
     let mut b = buf()
     b.two(b.area.w, {
         b.set(1)
-//~ E0802 88:9
+//~ E0802 89:9
         2
     })
 }
