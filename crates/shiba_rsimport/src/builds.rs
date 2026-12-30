@@ -1,6 +1,7 @@
 //! R48: an `include!` of code, from the project or written by a build script
 //! that the caller allows to run, is replaced by that code.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -39,11 +40,33 @@ pub struct BuildScript<'a> {
 pub struct Built {
     /// The text of each file, by its path in `OUT_DIR`.
     pub files: BTreeMap<String, String>,
+    /// Those that are no text.
+    pub bytes: BTreeMap<String, Vec<u8>>,
     /// Those that name the directory it ran in, or `OUT_DIR`, which are gone.
     pub gone: BTreeSet<String>,
     /// Whether the project's `.git` was not there.
     pub git: bool,
 }
+
+impl Built {
+    /// What stands for an include of the file `name`: its text, or its name.
+    fn code(&self, name: &str, shape: Shape) -> Option<Cow<'_, str>> {
+        if matches!(shape, Shape::Bytes) {
+            let is_there = self.files.contains_key(name) || self.bytes.contains_key(name);
+            return is_there.then(|| Cow::Owned(format!("{WRITTEN}{name}")));
+        }
+        self.files
+            .get(name)
+            .map(|text| Cow::Borrowed(text.as_str()))
+    }
+}
+
+/// Files that a build script wrote and the code includes as bytes, by the package's directory
+/// and the name in `OUT_DIR`.
+pub type Made = BTreeMap<(PathBuf, String), Vec<u8>>;
+
+/// What the name of such a file starts with in an `include_bytes!`. No path of the project does.
+pub const WRITTEN: &str = "OUT_DIR:/";
 
 /// Runs a build script.
 pub type Builder = fn(&BuildScript<'_>) -> Result<Built, String>;
@@ -65,7 +88,8 @@ pub fn run(
     builder: Option<Builder>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
-) {
+) -> Made {
+    let mut all = Made::new();
     for package in packages {
         let mut made: Option<Result<Built, String>> = None;
         for file in files_of(source, &package.dir) {
@@ -154,7 +178,22 @@ pub fn run(
                                 })
                             });
                             let script_name = script.display();
-                            match made.as_ref().map(|made| (made, made.files.get(name))) {
+                            // The file goes beside the code, and this names it.
+                            if matches!(include.shape, Shape::Bytes) {
+                                let bytes = made.as_ref().ok().and_then(|made| {
+                                    let text = made.files.get(name).map(String::as_bytes);
+                                    text.or(made.bytes.get(name).map(Vec::as_slice))
+                                        .filter(|_| !made.gone.contains(name))
+                                });
+                                if let Some(bytes) = bytes {
+                                    let key = (package.dir.clone(), name.clone());
+                                    all.insert(key, bytes.to_vec());
+                                }
+                            }
+                            match made
+                                .as_ref()
+                                .map(|made| (made, made.code(name, include.shape)))
+                            {
                                 Ok((made, Some(_))) if made.gone.contains(name) => {
                                     tell(
                                         Kind::NotConverted,
@@ -180,11 +219,14 @@ pub fn run(
                                     );
                                     // No path of the project starts so.
                                     let name = Path::new("OUT_DIR:").join(name);
-                                    (code.clone(), None, name)
+                                    (code.into_owned(), None, name)
                                 }
                                 other => {
                                     let why = match other {
                                         Err(why) => why.clone(),
+                                        Ok(_) if matches!(include.shape, Shape::Bytes) => {
+                                            format!("it wrote no file `{name}`")
+                                        }
                                         Ok(_) => format!("it wrote no text file `{name}`"),
                                     };
                                     tell(
@@ -241,6 +283,7 @@ pub fn run(
             }
         }
     }
+    all
 }
 
 /// `open` after each of `new` is in its place, with a length and a file, and those too.
@@ -275,6 +318,7 @@ enum Shape {
     Items,
     Value,
     Text,
+    Bytes,
 }
 
 struct Include {
@@ -349,6 +393,8 @@ impl Include {
                 Ok(format!("({}\n)", code.trim()))
             }
             Shape::Text => Ok(format!("{code:?}")),
+            // It is the name.
+            Shape::Bytes => Ok(format!("include_bytes!({code:?})")),
         }
     }
 }
@@ -494,13 +540,15 @@ impl Includes<'_> {
             }
         } else if call.path.is_ident("include_str") {
             Shape::Text
+        } else if call.path.is_ident("include_bytes") {
+            Shape::Bytes
         } else {
             return;
         };
         let from = match (tree::below("OUT_DIR", &call.tokens), shape) {
             (Some((name, _)), _) => From::Script(name),
             // The file of an `include_str!` is copied.
-            (None, Shape::Text) => return,
+            (None, Shape::Text | Shape::Bytes) => return,
             (None, _) => match tree::one_literal(&call.tokens) {
                 Some((path, _)) => From::Project(path),
                 None => return,

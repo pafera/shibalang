@@ -353,7 +353,6 @@ fn import_copies_only_reachable_files() {
     has(&found, "`named.rs`, which is missing");
     has(&found, "`inner/leaf.rs`, now shiba source");
     has(&found, "`far` is at `../far`, outside the project");
-    has(&found, "build.rs:0 build script, 1 lines");
     has(&found, "examples/ex.rs:0 example");
     has(&found, "benches/speed.rs:0 bench");
 }
@@ -585,24 +584,30 @@ fn import_member_keeps_its_own_findings() {
             "#[cfg_attr(windows, path = \"w.rs\")]\nmod sys;\n",
         ),
         ("rs/a/src/sys.rs", ""),
-        ("rs/a/build.rs", "fn main() {}\n"),
+        (
+            "rs/a/build.rs",
+            "fn main() { std::fs::write(\"a.txt\", \"\").unwrap(); }\n",
+        ),
         ("rs/a/examples/ex.rs", "fn main() {}\n"),
         (
             "rs/x/b/Cargo.toml",
             "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
         ),
         ("rs/x/b/src/lib.rs", ""),
-        ("rs/x/b/build.rs", "fn main() {}\n"),
+        (
+            "rs/x/b/build.rs",
+            "fn main() { std::fs::write(\"b.txt\", \"\").unwrap(); }\n",
+        ),
     ]);
     let (data, _) = import(&dir);
-    has(&findings(&data), "x/b/build.rs:0 build script");
+    has(&findings(&data), "x/b/build.rs:1 build script, 1 lines");
     let (code, json, all) = shibac(
         dir.path(),
         &["import", "rs", "one", "--member", "a", "--json"],
     );
     assert_eq!(code, 0, "{all}");
     let found = findings(&json["data"]);
-    has(&found, "a/build.rs:0 build script, 1 lines");
+    has(&found, "a/build.rs:1 build script, 1 lines");
     has(&found, "a/examples/ex.rs:0 example");
     has(&found, "a/src/lib.rs:2 `mod sys;` has a `cfg_attr` path");
     assert_eq!(found.len(), 3, "{found:#?}");

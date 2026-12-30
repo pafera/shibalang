@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use shiba_diag::{progress, ErrorSink};
 use shiba_pkg::{physical, resolve_in, Locked, ResolveOptions};
-use shiba_rsimport::{Finding, Imported, Kind, Options, Package};
+use shiba_rsimport::{Finding, Imported, Kind, Options, OutFile, Package};
 use shiba_span::SourceMap;
 
 use crate::cli::Globals;
@@ -262,11 +262,12 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
         }
         std::os::unix::fs::symlink(to, &path).map_err(|why| failure(&path, why))?;
     }
-    // The importer makes none, so it is a file of the project under some name for it.
+    // Any other than the converted one is a file of the project under some name for it.
     for package in &imported.packages {
         let script = package.dir.join(shiba_driver::BUILD_SCRIPT);
         let path = staging.join(&script);
-        if path.is_file() {
+        let made = |file: &OutFile| file.path == script && !file.copied;
+        if path.is_file() && !imported.files.iter().any(made) {
             fs::remove_file(&path).map_err(|why| failure(&path, why))?;
             same.push(script);
         }

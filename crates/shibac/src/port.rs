@@ -299,8 +299,48 @@ fn check_one(
         out.in_tests = Some(0);
     }
     *ctx.parses.borrow_mut() = None;
+    let own = package.dir.join(shiba_driver::BUILD_SCRIPT);
+    if package.sources.iter().any(|source| source.out == own) {
+        match script(&dest.join(&own), globals) {
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => {
+                out.in_tests = None;
+                let found = found.into_iter().map(|problem| Problem {
+                    file: own.clone(),
+                    ..problem
+                });
+                all.extend(found);
+            }
+            Err(why) => out.failed = out.failed.or(Some(why)),
+        }
+    }
     out.errors = all.into_iter().collect();
     out
+}
+
+/// What is wrong in a `build.shiba`. It is a package of its own, as in a build, and is not run.
+fn script(path: &Path, globals: &Globals) -> Result<BTreeSet<Problem>, String> {
+    let show = |why: std::io::Error| format!("`{}`: {why}", path.display());
+    let text = std::fs::read(path).map_err(show)?;
+    let above = globals
+        .target_dir
+        .clone()
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = above.join("build_script");
+    std::fs::create_dir_all(dir.join("src")).map_err(show)?;
+    let manifest = "[package]\nname = \"build_script\"\nversion = \"0.0.0\"\n";
+    std::fs::write(dir.join("shiba.toml"), manifest).map_err(show)?;
+    std::fs::write(dir.join("src/main.shiba"), text).map_err(show)?;
+    let mut own = globals.clone();
+    own.target_dir = Some(dir.join("target"));
+    let failed = |report: Report| first_message(report).failed.unwrap_or_default();
+    let ctx = Context::load_at(own, dir.clone()).map_err(failed)?;
+    let report = ctx.compile(Emit::Check);
+    let found = problems(&dir, &ctx, &report);
+    if found.is_empty() && report.has_errors() {
+        return Err(failed(report));
+    }
+    Ok(found)
 }
 
 /// The path before the `!` at or after `at`, whichever part of it `at` is in.

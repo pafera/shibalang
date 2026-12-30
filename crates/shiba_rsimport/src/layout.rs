@@ -23,9 +23,9 @@ use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
-    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, sources,
-    specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind, Options, OutFile,
-    Package, Source, Within,
+    behaviour, bindings, builds, deps, elses, errors, expand, foreign, paths, rules, scripts,
+    shared, sources, specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind,
+    Options, OutFile, Package, Source, Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -148,6 +148,14 @@ struct Plan {
     bins: Vec<String>,
     modules: Vec<Placed>,
     deps: Vec<DepOut>,
+    /// The plans of the packages whose build script this is.
+    script_of: Vec<usize>,
+}
+
+impl Plan {
+    fn is_script(&self) -> bool {
+        !self.script_of.is_empty()
+    }
 }
 
 /// The package's directory `dir` from inside it, through the project's: `../a`.
@@ -464,6 +472,10 @@ pub fn build(
         layout.library(index, package, parts);
     }
     for (index, (package, parts)) in project.packages.iter().zip(parts).enumerate() {
+        if package.is_script {
+            layout.script(index, package, &project.packages);
+            continue;
+        }
         layout.programs(index, package, parts);
         layout.tests(index, package);
     }
@@ -512,7 +524,13 @@ fn convert<'env>(
     let profiles = manifest::profiles(&project.profiles, &mut findings);
     let tests = manifest::library_profiles(&project.profiles);
     let mut out = Imported::default();
-    let mut files = Files::new(source, &project.packages, plans, &mut findings);
+    let mut files = Files::new(
+        source,
+        &project.packages,
+        plans,
+        &project.made,
+        &mut findings,
+    );
     let mut seen = BTreeSet::new();
     files.words = (plans.iter().flat_map(|plan| &plan.modules))
         .filter_map(|placed| tree::read(source, &placed.module.rust).ok())
@@ -568,7 +586,7 @@ fn convert<'env>(
             externs: BTreeMap::new(),
             sources: Vec::new(),
         };
-        if seen.insert(plan.cargo) {
+        if !plan.is_script() && seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
         }
         crates.asyncs = items.asyncs.clone().into();
@@ -612,6 +630,25 @@ fn convert<'env>(
         };
         let before = files.findings.len();
         files.modules((plan, package), &names, pool, &mut summary);
+        if plan.is_script() {
+            files.differences(package, &summary);
+            files.scripts(plan, plans);
+            let user = &mut out.packages[plan.script_of[0]];
+            user.files += summary.files;
+            user.lines += summary.lines;
+            user.compared += summary.compared;
+            user.skipped += summary.skipped;
+            user.formatted += summary.formatted;
+            user.sources.append(&mut summary.sources);
+            for (rule, times) in summary.rules {
+                *user.rules.entry(rule).or_default() += times;
+            }
+            *user.rules.entry(scripts::RULE).or_default() += 1;
+            continue;
+        }
+        if plan.library || package.lib.is_none() {
+            files.needed(plan, package);
+        }
         // Its `main` may be another file's, brought in by a `use`.
         let is_program = !plan.library || !plan.bins.is_empty();
         if is_program
@@ -689,6 +726,11 @@ fn convert<'env>(
             license: package.license.as_deref(),
             shibac: &options.shibac,
             deps,
+            c: if plan.library || package.lib.is_none() {
+                &package.left.c
+            } else {
+                &[]
+            },
             features,
             bins: plan.bins.clone(),
             profiles: if plan.library { &tests } else { &profiles },
@@ -1204,6 +1246,7 @@ impl Layout<'_> {
                 rust: bin.path.clone(),
                 out: PathBuf::from("root"),
                 children: PathBuf::new(),
+                whole: false,
             };
             let alone = tree::walk(self.source, &root, &mut Vec::new()).len() == 1;
             // Its package has other features on by default than that of the others.
@@ -1245,6 +1288,7 @@ impl Layout<'_> {
             rust: lib.path.clone(),
             out: PathBuf::from("src/lib.shiba"),
             children: PathBuf::from("src"),
+            whole: false,
         };
         let modules = self.walk(&root, None, 0);
         self.plans.push(Plan {
@@ -1255,6 +1299,7 @@ impl Layout<'_> {
             bins: Vec::new(),
             modules,
             deps: Vec::new(),
+            script_of: Vec::new(),
         });
     }
 
@@ -1337,6 +1382,7 @@ impl Layout<'_> {
                 rust: bin.path.clone(),
                 out,
                 children: PathBuf::from("src"),
+                whole: false,
             };
             let walk = modules.len();
             modules.extend(self.walk(&root, None, walk));
@@ -1349,6 +1395,41 @@ impl Layout<'_> {
             bins,
             modules,
             deps: Vec::new(),
+            script_of: Vec::new(),
+        });
+    }
+
+    /// The build script of the package's library, or else of each of its programs: what it
+    /// asks the linker for reaches those that use the library.
+    fn script(&mut self, cargo: usize, package: &CargoPackage, packages: &[CargoPackage]) {
+        let Some(script) = &package.script else {
+            return;
+        };
+        let own: Vec<usize> = (self.plans.iter().enumerate())
+            .filter(|(_, plan)| packages[plan.cargo].dir == package.dir)
+            .map(|(at, _)| at)
+            .collect();
+        let library = own.iter().find(|at| self.plans[**at].library);
+        let users = library.map_or(own.clone(), |at| vec![*at]);
+        let Some(first) = users.first() else {
+            return;
+        };
+        let root = Root {
+            rust: script.clone(),
+            out: PathBuf::from(BUILD_SCRIPT),
+            children: PathBuf::new(),
+            whole: true,
+        };
+        let modules = self.walk(&root, None, 0);
+        self.plans.push(Plan {
+            cargo,
+            name: self.plans[*first].name.clone(),
+            dir: self.plans[*first].dir.clone(),
+            library: false,
+            bins: Vec::new(),
+            modules,
+            deps: Vec::new(),
+            script_of: users,
         });
     }
 
@@ -1394,6 +1475,7 @@ impl Layout<'_> {
                 rust: test.path.clone(),
                 out: children(&name).with_extension("shiba"),
                 children: children(&name),
+                whole: false,
             };
             let walk = self.plans[at].modules.len();
             let modules = self.walk(&root, Some(&name), walk);
@@ -1451,6 +1533,9 @@ impl Layout<'_> {
         let mut found: Vec<(usize, usize, &Dep)> = Vec::new();
         for (at, plan) in self.plans.iter().enumerate() {
             let package = &packages[plan.cargo];
+            if plan.is_script() {
+                continue;
+            }
             if let Some(own) = library.get(package.dir.as_path()).filter(|own| **own != at) {
                 edges[at].insert(*own);
             }
@@ -1477,6 +1562,9 @@ impl Layout<'_> {
         // Normal dependencies first, so a dev one never displaces one.
         found.sort_by_key(|(at, _, dep)| (*at, dep.dev));
         for at in 0..self.plans.len() {
+            if self.plans[at].is_script() {
+                continue;
+            }
             let package = &packages[self.plans[at].cargo];
             let own = library.get(package.dir.as_path()).filter(|own| **own != at);
             if let (Some(own), Some(lib)) = (own, &package.lib) {
@@ -1930,7 +2018,7 @@ fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
 }
 
 /// What a build of a package runs: no file of the project may take its place.
-const BUILD_SCRIPT: &str = "build.shiba";
+const BUILD_SCRIPT: &str = scripts::OUT;
 
 fn lower(path: &Path) -> String {
     // A Mac's file system takes `ſ` for an `s` too.
@@ -1980,6 +2068,8 @@ struct Files<'a> {
     assets: HashMap<PathBuf, PathBuf>,
     /// What strings name, by the package they are in: it is copied.
     named: BTreeSet<(PathBuf, PathBuf)>,
+    /// What build scripts wrote.
+    made: &'a builds::Made,
     /// Each Cargo package's `shiba.toml`, by its `Cargo.toml`; the library's before a program's.
     manifests: BTreeMap<PathBuf, PathBuf>,
     /// What [`Files::kept`] found.
@@ -2129,7 +2219,7 @@ impl Look<'_> {
         let mut sums = Vec::new();
         if let Ok(file) = tree::parse(&text, syn::parse_file) {
             sums = sums::find(&file, crates, self.checked);
-            if placed.module.path.is_empty() && self.unwinds {
+            if placed.module.path.is_empty() && self.unwinds && !plan.is_script() {
                 let main = file.items.iter().find_map(|item| match item {
                     syn::Item::Fn(item) if item.sig.ident == "main" => Some(&item.sig.ident),
                     _ => None,
@@ -2238,6 +2328,7 @@ impl<'a> Files<'a> {
         source: &'a Path,
         packages: &[CargoPackage],
         plans: &[Plan],
+        made: &'a builds::Made,
         findings: &'a mut Vec<Finding>,
     ) -> Files<'a> {
         let mut converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>> = HashMap::new();
@@ -2279,6 +2370,7 @@ impl<'a> Files<'a> {
             copied: BTreeSet::new(),
             assets: HashMap::new(),
             named: BTreeSet::new(),
+            made,
             manifests,
             below: RefCell::default(),
             dirs: OnceCell::new(),
@@ -2783,6 +2875,27 @@ impl<'a> Files<'a> {
         shared
     }
 
+    /// Copy the files that the entries for C and the build script of `package` name.
+    fn needed(&mut self, plan: &Plan, package: &CargoPackage) {
+        let Some(script) = &package.script else {
+            return;
+        };
+        for (line, file) in &package.left.files {
+            self.named(plan, package, script, *line, file);
+        }
+    }
+
+    /// Give a script to the other programs of its package that have no library to have it for
+    /// them.
+    fn scripts(&mut self, plan: &Plan, plans: &[Plan]) {
+        let Some(text) = self.out.get(&plan.dir.join(BUILD_SCRIPT)).cloned() else {
+            return;
+        };
+        for at in plan.script_of.iter().skip(1) {
+            self.add(plans[*at].dir.join(BUILD_SCRIPT), text.clone());
+        }
+    }
+
     /// Report the files that are in the output more than once.
     fn copies(&mut self) {
         let mut twice: Vec<(&PathBuf, usize)> = (self.converted.iter())
@@ -3101,6 +3214,12 @@ impl<'a> Files<'a> {
                 );
                 continue;
             };
+            if let Some(name) = value.strip_prefix(builds::WRITTEN) {
+                if let Some(path) = self.written(plan, package, &out, name) {
+                    edits.replace(range, format!("{path:?}"));
+                }
+                continue;
+            }
             let value = if include.below_package {
                 let dir = rust.parent().unwrap_or(Path::new(""));
                 paths::relative(dir, &package.dir.join(value))
@@ -3157,6 +3276,29 @@ impl<'a> Files<'a> {
             lines,
             lexes: true,
         }
+    }
+
+    /// The name in `out` of a file that the build script wrote, which goes to `generated`.
+    fn written(
+        &mut self,
+        plan: &Plan,
+        package: &CargoPackage,
+        out: &Path,
+        name: &str,
+    ) -> Option<String> {
+        let key = (package.dir.clone(), name.to_string());
+        let bytes = self.made.get(&key)?.clone();
+        let place = paths::normalize(&plan.dir.join("generated").join(name))?;
+        if self.out.get(&place).is_none_or(|there| *there != bytes) {
+            if !self.taken.insert(lower(&place)) {
+                return None;
+            }
+            self.add(place.clone(), bytes);
+        }
+        Some(paths::relative(
+            out.parent().unwrap_or(Path::new("")),
+            &place,
+        ))
     }
 
     /// What to name for a file outside the project that `rust` includes.

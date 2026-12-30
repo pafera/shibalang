@@ -41,6 +41,8 @@ pub struct Root {
     pub out: PathBuf,
     /// Where the output puts the root's child modules.
     pub children: PathBuf,
+    /// Whether all its modules go into it.
+    pub whole: bool,
 }
 
 /// Text as the importer reads it: no BOM, no shebang line, and `\r\n` as
@@ -86,6 +88,7 @@ pub fn walk(source: &Path, root: &Root, findings: &mut Vec<Finding>) -> Vec<Modu
         modules: Vec::new(),
         taken: HashSet::new(),
         open: Vec::new(),
+        whole: root.whole,
     };
     let dir = root.rust.parent().unwrap_or(Path::new("")).to_path_buf();
     walk.file(
@@ -106,6 +109,7 @@ struct Walk<'a> {
     taken: HashSet<PathBuf>,
     /// The files being walked, outermost first.
     open: Vec<PathBuf>,
+    whole: bool,
 }
 
 /// A `mod name;`: its line, `#[path]` and enclosing inline modules.
@@ -259,7 +263,8 @@ impl Walk<'_> {
         let held = self.modules[inline.parent].inline.is_some();
         // shiba finds no parent for a file under `mod outer { mod name; }`.
         let nested = !child.inline.is_empty();
-        if (child.cfg || nested || held || self.has_cfg(&file)) && self.is_rust(&file) {
+        if (self.whole || child.cfg || nested || held || self.has_cfg(&file)) && self.is_rust(&file)
+        {
             let out = self.modules[inline.parent].out.clone();
             self.file(
                 &file,

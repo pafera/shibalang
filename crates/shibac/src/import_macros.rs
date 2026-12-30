@@ -274,8 +274,8 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
         let why = text.lines().map(str::trim).find(|line| !line.is_empty());
         return Err(format!("it failed: {}", why.unwrap_or("it says no more")));
     }
-    let mut files = BTreeMap::new();
-    texts(&out, "", &mut files)?;
+    let (mut files, mut bytes) = (BTreeMap::new(), BTreeMap::new());
+    written(&out, "", &mut files, &mut bytes)?;
     let real = whole(Path::new(""))?;
     let canonical = |path: &Path| shiba_pkg::physical(path).map_err(|why| show(path, why));
     // The whole one first, as it may end in the other.
@@ -298,7 +298,19 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
         }
         built.files.insert(name, text);
     }
+    // No path in one can be told from other bytes and replaced.
+    for (name, bytes) in &bytes {
+        let mut dirs = gone.iter().chain(&roots);
+        if dirs.any(|dir| holds(bytes, dir.to_string_lossy().as_bytes())) {
+            built.gone.insert(name.clone());
+        }
+    }
+    built.bytes = bytes;
     Ok(built)
+}
+
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|here| here == part)
 }
 
 /// `path` as it is, and as in a string of Rust, which is longer or the same.
@@ -360,16 +372,24 @@ fn variables(command: &mut Command, given: &BuildScript<'_>, own: &Path) -> Resu
     Ok(())
 }
 
-/// The text files below `dir`, by path.
-fn texts(dir: &Path, below: &str, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+/// The files below `dir`, by path: those of text, and the others.
+fn written(
+    dir: &Path,
+    below: &str,
+    files: &mut BTreeMap<String, String>,
+    others: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
     let show = |why: std::io::Error| format!("`{}`: {why}", dir.display());
     for entry in fs::read_dir(dir).map_err(show)? {
         let entry = entry.map_err(show)?;
         let name = format!("{below}{}", entry.file_name().to_string_lossy());
         if entry.file_type().map_err(show)?.is_dir() {
-            texts(&entry.path(), &format!("{name}/"), files)?;
-        } else if let Ok(text) = fs::read_to_string(entry.path()) {
-            files.insert(name, text);
+            written(&entry.path(), &format!("{name}/"), files, others)?;
+        } else if let Ok(bytes) = fs::read(entry.path()) {
+            match String::from_utf8(bytes) {
+                Ok(text) => files.insert(name, text).is_some(),
+                Err(bytes) => others.insert(name, bytes.into_bytes()).is_some(),
+            };
         }
     }
     Ok(())

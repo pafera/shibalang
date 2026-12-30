@@ -47,6 +47,7 @@ mod reach;
 mod rules;
 mod rusqlite;
 mod scopes;
+mod scripts;
 mod selects;
 mod serdes;
 mod shared;
@@ -299,7 +300,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     if options.builds.is_some() || options.macros.is_some() {
         progress::step(RUNNING, "", 0, 0);
     }
-    builds::run(
+    project.made = builds::run(
         source,
         &project.packages,
         options.builds,
@@ -321,6 +322,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut findings,
     );
+    let scripts = scripts::run(source, &mut project.packages, &mut expanded);
     let _overlay = expand::Overlay::new(expanded);
     // Each has its old line, which is looked up below.
     for mut finding in built {
@@ -347,6 +349,8 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     (imported.extensions.iter_mut())
         .map(|extension| &mut extension.finding)
         .for_each(line);
+    // These have the lines of the files already.
+    imported.findings.extend(scripts);
     Ok(imported)
 }
 

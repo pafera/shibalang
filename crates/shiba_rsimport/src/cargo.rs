@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::builds::Made;
+use crate::scripts::Left;
 use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
@@ -21,6 +23,8 @@ pub struct Project {
     pub editions: (bool, bool),
     /// The directories to name to read the path dependencies that were left out.
     pub left: Vec<PathBuf>,
+    /// What build scripts wrote for `include_bytes!`.
+    pub made: Made,
 }
 
 #[derive(Debug)]
@@ -44,6 +48,12 @@ pub struct CargoPackage {
     pub tests: Vec<Target>,
     /// Its build script.
     pub script: Option<PathBuf>,
+    /// Its build dependencies.
+    pub build: Vec<Dep>,
+    /// What is left of the script, once it was read.
+    pub left: Left,
+    /// Whether this stands for the script of the package of the same directory.
+    pub is_script: bool,
     pub deps: Vec<Dep>,
     /// As Cargo reads them, so with those that optional dependencies are.
     pub features: BTreeMap<String, Vec<String>>,
@@ -125,6 +135,32 @@ impl CargoPackage {
             }
         }
         (features, deps)
+    }
+
+    /// The package that its build script is by itself, with these dependencies.
+    pub fn for_script(&self, deps: Vec<Dep>) -> CargoPackage {
+        CargoPackage {
+            dir: self.dir.clone(),
+            workspace: self.workspace.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            description: None,
+            edition: self.edition,
+            editions: Vec::new(),
+            license: None,
+            lib: None,
+            macros: false,
+            bins: Vec::new(),
+            tests: Vec::new(),
+            script: self.script.clone(),
+            build: Vec::new(),
+            left: Left::default(),
+            is_script: true,
+            deps,
+            features: self.features.clone(),
+            implicit: BTreeSet::new(),
+            defaults: None,
+        }
     }
 
     /// What is on by default.
@@ -278,6 +314,7 @@ pub fn read(
         .unwrap_or_default();
     let mut editions = packages.iter().flat_map(|package| &package.editions);
     Ok(Project {
+        made: Made::new(),
         editions: (
             editions.clone().any(|&edition| edition < 2024),
             editions.any(|&edition| edition >= 2024),
@@ -681,7 +718,7 @@ impl Reader<'_> {
             _ => Some(dir.join("build.rs")),
         };
         let script = script.filter(|script| self.source.join(script).is_file());
-        self.left_out(dir, script.as_deref(), &table, findings);
+        self.left_out(dir, &table, findings);
         let edition = text("edition")?
             .and_then(|text| text.parse().ok())
             .unwrap_or(2015);
@@ -706,6 +743,9 @@ impl Reader<'_> {
             bins,
             tests: self.found(dir, &table, "test", "tests"),
             script,
+            build: self.build_dependencies(dir, &table, &place),
+            left: Left::default(),
+            is_script: false,
             deps,
             features,
             implicit,
@@ -862,24 +902,10 @@ impl Reader<'_> {
     }
 
     /// Findings for the targets an import does not convert.
-    fn left_out(
-        &self,
-        dir: &Path,
-        script: Option<&Path>,
-        table: &Table,
-        findings: &mut Vec<Finding>,
-    ) {
+    fn left_out(&self, dir: &Path, table: &Table, findings: &mut Vec<Finding>) {
         let mut left = |path: PathBuf, text: String| {
             findings.push(Finding::new(Kind::NotConverted, &path, 0, text));
         };
-        if let Some(script) = script {
-            if let Ok(text) = std::fs::read_to_string(self.source.join(script)) {
-                left(
-                    script.to_path_buf(),
-                    format!("build script, {} lines", text.lines().count()),
-                );
-            }
-        }
         for (kind, folder) in [("example", "examples"), ("bench", "benches")] {
             for target in self.found(dir, table, kind, folder) {
                 left(target.path, kind.to_string());
@@ -915,17 +941,24 @@ impl Reader<'_> {
                     });
                 }
             }
-            for key in table
-                .get("build-dependencies")
-                .and_then(Value::as_table)
-                .into_iter()
-                .flat_map(Table::keys)
-            {
-                findings.push(note(dir, format!("build dependency `{key}` was left out")));
-            }
         }
         let (features, implicit) = features(dir, table, &deps, findings);
         Ok((deps, features, implicit))
+    }
+
+    /// Those of every system. `scripts.rs` tells which are left out.
+    fn build_dependencies(&self, dir: &Path, table: &Table, place: &str) -> Vec<Dep> {
+        let targets = table.get("target").and_then(Value::as_table);
+        let targets = targets.into_iter().flat_map(Table::values);
+        std::iter::once(table)
+            .chain(targets.filter_map(Value::as_table))
+            .filter_map(|table| table.get("build-dependencies")?.as_table())
+            .flatten()
+            .filter_map(|(key, value)| {
+                self.dependency(dir, key, value, place, &mut Vec::new())
+                    .ok()
+            })
+            .collect()
     }
 
     fn dependency(
