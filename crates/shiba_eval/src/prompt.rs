@@ -565,7 +565,7 @@ mod tests {
         // Every eval prompt carries this text, so it may grow only on purpose:
         // when it does, set the limit just above the new size.
         assert!(
-            lean.len() < 58_600 && lean.len() < full.len(),
+            lean.len() < 59_000 && lean.len() < full.len(),
             "{}",
             lean.len()
         );

@@ -1,6 +1,6 @@
 //! The checks a derived impl needs beyond its body: `Copy` requires every
 //! field to be `Copy` (E0502), a type parameter by the impl's where-clause,
-//! and `Clone`, its supertrait, implemented too (E0504).
+//! and `Clone`, its supertrait, implemented too (E0504). `SoA` refuses a `Drop` (E0505).
 
 use shiba_diag::{codes, Diagnostic, ErrorSink, Fix};
 use shiba_hir::{DefId, DefKind};
@@ -66,6 +66,37 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
                     ),
                 ));
             }
+        }
+    }
+}
+
+/// `E0505`: `Drop` for a struct with `#[derive(SoA)]`, whose fields are moved apart.
+pub(crate) fn check_soa(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
+    let Some(drop) = ctxt.lang_item("Drop") else {
+        return;
+    };
+    for &impl_ in ctxt.impls_of_trait(drop) {
+        let Some(trait_ref) = ctxt.impl_trait_ref(impl_) else {
+            continue;
+        };
+        let TyKind::Adt(def, _) = ctxt.tcx().kind(trait_ref.self_ty) else {
+            continue;
+        };
+        let data = ctxt.pkg().def(def);
+        let derived = (data.attrs.iter())
+            .filter(|attr| attr.name.name.as_str() == "derive")
+            .flat_map(|attr| &attr.args)
+            .find(|arg| arg.name.name.as_str() == "SoA");
+        if let Some(arg) = derived {
+            let message = format!(
+                "cannot derive `SoA` for `{}`: it implements `Drop`, so its fields cannot be moved \
+                 apart",
+                data.name.as_str()
+            );
+            sink.emit(
+                Diagnostic::error(codes::E0505, arg.span, message)
+                    .with_span(ctxt.pkg().def(impl_).span, "`Drop` is implemented here"),
+            );
         }
     }
 }

@@ -20,7 +20,7 @@ use serde::Serialize
 Closed set:
 
 ```
-#[derive(Trait, ...)]
+#[derive(Trait, ...)]              // and `SoA`, see below
 #[repr(c)] or #[repr(C)]  #[repr(u8)] #[repr(transparent)] #[repr(packed)]
 #[inline] #[inline(never)] #[cold]
 #[test] #[bench] #[ignore(reason = "...")]
@@ -117,6 +117,19 @@ Two idioms (`W0008`) find hand-written JSON code:
   - Writing: an `Object` built by `Object::new()` and two or more `o.insert("k", …)` (or `Object::from([…])`) of one struct value's fields (`s.f`, `s.f.to_json()`, `Value::from(s.f)`, a `json_value` constructor). The hint names `#[derive(Serialize)]` and its options. Under `if let Some(x) = &s.f` a field is `skip_if_none`. Under another `if c` it is `skip_if`, with no likely fix.
   - The likely fixes for writing are the derive, and `s.to_json()` for the `Value::Object(o)` that follows. They come only when every field is inserted once and nothing else is. If the order differs from the declared one, they also reorder the struct's fields, because the derive writes declaration order. For a `repr(c)` struct, or one that derives `PartialOrd`/`Ord`, the hint names a `view` instead.
   - Each other obstacle is a clause of the hint. A build of a subset of the fields (or of a derived struct's fields in another order) names `view(<name>(…))` and `.to_json_<name>()`. A field written by a helper fn names `with`. A field written through a local enum's `as_str`-shaped fn (a `match self` of unit variants to distinct literals), or read through its inverse, names `#[derive(Serialize, Deserialize)]` on the enum with `rename_all` or per-variant `rename`, and `other` and `#[default]` (with `Default` in the derive) on the variant that the inverse's `_` arm reads.
+
+### `#[derive(SoA)]`
+
+`#[derive(SoA)]` on `struct P` makes the types `PVec`, `PRef`, `PRefMut` and the iterators of `PVec`, as visible as `P`.
+
+- `P` has named fields, no generic parameters and no `Drop` (`E0505`).
+- `PVec` has a `Vec` for each field, with its name and visibility. Its methods are `new with_capacity len is_empty reserve push pop insert remove swap_remove truncate clear get get_mut iter iter_mut into_iter sort_by_key`, and it has `Extend<P>`, `FromIterator<P>`, `From<Vec<P>>` and `Default`.
+- `get` and `iter` give `PRef<'_>`, which is `Copy` and has `&T` for each field; `get_mut` and `iter_mut` give `PRefMut<'_>` with `&mut T`. Both have `to_owned() -> P` when `P` derives `Clone`.
+- `PVec` also derives what `P` derives of `Clone`, `Debug` and `PartialEq`; `PRef` and `PRefMut` derive the last two.
+- The columns have one length after every method, also when a clone, a drop, an allocation or the key of `sort_by_key` panics.
+- Code may change the length of one column alone. Then `len` is the shortest one's, `get` and the iterators stop there, and `push`, `pop`, `insert`, `remove`, `swap_remove`, `sort_by_key`, `extend` and `into_iter` by value panic before they change anything.
+
+It pays for loops over few of many fields: with eight `f64` fields, a loop over `all.x` took a third of the time of one over a `Vec<P>`. It does not pay where code mostly handles whole rows: there `push` took five times as long and `sort_by_key` twice as long. In a dev build, loop over the columns themselves: `iter` is much slower there.
 
 ## 8. Foreign Function Interface
 

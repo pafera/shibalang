@@ -1094,6 +1094,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             self.types.insert(item, self.tcx.error());
         }
         crate::derives::check(self, sink);
+        crate::derives::check_soa(self, sink);
         crate::export::check(self, scope, sink);
         crate::export::plain_names(self, sink);
         crate::solve::coherence(self, scope, sink);

@@ -1,0 +1,42 @@
+// `SoA` needs a struct with named fields, without parameters.
+
+//~ E0505 11:10
+//~ E0505 13:10
+//~ E0505 15:10
+//~ E0505 17:10
+//~ E0505 21:10
+//~ E0505 25:10
+//~ E0404 29:15
+//~ E0715 41:17
+#[derive(SoA)]
+struct Unit
+#[derive(SoA)]
+struct Tuple(i32)
+#[derive(SoA)]
+struct Empty {}
+#[derive(SoA)]
+struct Generic<T> {
+    x: T
+}
+#[derive(SoA)]
+struct Lends<'a> {
+    x: &'a str
+}
+#[derive(SoA)]
+enum Many {
+    A
+}
+#[derive(SoA, SoA)]
+struct Twice {
+    x: i32
+}
+struct Hard
+#[derive(SoA)]
+struct NotClone {
+    x: Hard
+}
+
+fn main() {
+    let all = NotCloneVec::new()
+    let _ = all.clone()
+}

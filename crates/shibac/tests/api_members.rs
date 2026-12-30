@@ -248,3 +248,31 @@ fn api_keeps_the_impls_of_a_pub_type_that_shares_a_private_ones_name() {
     assert!(text.contains("public_one"), "{text}");
     assert!(!text.contains("private_one"), "{text}");
 }
+
+#[test]
+fn doc_shows_the_types_a_derive_makes() {
+    let lib = "#[derive(Clone, SoA, Serialize)]\n#[json(view(short(x)))]\npub struct P {\n    pub x: f32\n    y: i32\n}\n\n#[derive(SoA)]\nstruct Own {\n    z: i32\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("src")).expect("src");
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    fs::write(dir.path().join("shiba.toml"), manifest).expect("manifest");
+    fs::write(dir.path().join("src/lib.shiba"), lib).expect("lib");
+    let (code, text) = shibac(dir.path(), &["doc"]);
+    assert_eq!(code, 0, "{text}");
+    let md = fs::read_to_string(dir.path().join("target/doc/app.md")).expect("doc");
+    let (code, api) = shibac(dir.path(), &["api"]);
+    assert_eq!(code, 0, "{api}");
+    for text in [&md, &api] {
+        assert!(
+            text.contains("pub field PVec::x: std::vec::Vec<f32>"),
+            "{text}"
+        );
+        assert!(text.contains("PVec::push(&mut self, value: P)"), "{text}");
+        for not in ["PVec::y", "Own", "__"] {
+            assert!(!text.contains(not), "{not}\n{text}");
+        }
+    }
+    // The views of the JSON derive are for `api` only.
+    assert!(!md.contains("to_json_short"), "{md}");
+    assert!(api.contains("to_json_short"), "{api}");
+}

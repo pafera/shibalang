@@ -15,6 +15,7 @@ use shiba_parser::parse_file;
 use shiba_span::{FileId, Span};
 
 mod respan;
+mod soa;
 
 /// What a `#[json(...)]` attribute asks for.
 #[derive(Default, Clone)]
@@ -492,6 +493,7 @@ const DERIVABLE: &[&str] = &[
     "PartialEq",
     "PartialOrd",
     "Serialize",
+    "SoA",
 ];
 
 /// The traits each derivable trait needs derived beside it (its supertraits).
@@ -611,15 +613,20 @@ fn is_option(ty: &Type) -> bool {
 /// blocks' types became module items.
 pub fn expand(file: &mut File, id: FileId, sink: &mut ErrorSink) {
     crate::blocks::hoist(file);
-    expand_items(&mut file.items, id, sink);
+    expand_items(&mut file.items, id, false, sink);
+}
+
+/// Append the types that derives make, and no impl of a derived trait.
+pub fn expand_types(file: &mut File, id: FileId) {
+    expand_items(&mut file.items, id, true, &mut ErrorSink::new());
 }
 
 /// [`expand`] for the items of one module, inline modules included.
-fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
+fn expand_items(items: &mut Vec<Item>, id: FileId, types: bool, sink: &mut ErrorSink) {
     let mut added = Vec::new();
     for item in items.iter_mut() {
         if let ItemKind::Mod(decl) = &mut item.kind {
-            expand_items(&mut decl.items, id, sink);
+            expand_items(&mut decl.items, id, types, sink);
         }
     }
     for item in items.iter() {
@@ -649,7 +656,34 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
         if !check_views(&target, &names, sink) {
             target.json.views.clear();
         }
+        let mut apart = false;
         for &(trait_, span) in &traits {
+            if types && trait_ != "SoA" {
+                continue;
+            }
+            if trait_ == "SoA" && std::mem::replace(&mut apart, true) {
+                let message = format!("`SoA` is derived twice for `{}`", target.name);
+                sink.emit(Diagnostic::error(codes::E0404, span, message));
+                continue;
+            }
+            if trait_ == "SoA" {
+                match soa::fields(item) {
+                    Ok(fields) => {
+                        let source = soa::source(&target.name, item, fields, &names);
+                        let mut made = parsed(id, &source);
+                        for one in &mut made {
+                            respan::item(one, span);
+                            soa::put_types(one, fields);
+                            one.span = item.span;
+                        }
+                        // The derives of the new types.
+                        expand_items(&mut made, id, types, sink);
+                        added.extend(made);
+                    }
+                    Err(message) => sink.emit(Diagnostic::error(codes::E0505, span, message)),
+                }
+                continue;
+            }
             if let Some((code, message)) = refusal(&target, trait_, &names) {
                 // `E0503` keeps its place at the declaration.
                 let at = if code == codes::E0503 {
@@ -660,16 +694,7 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
                 sink.emit(Diagnostic::error(code, at, message));
                 continue;
             }
-            let source = generate(&target, trait_);
-            let mut generated_sink = ErrorSink::new();
-            let tokens = tokenize(id, &source, &mut generated_sink);
-            let mut generated = parse_file(id, &source, &tokens, &mut generated_sink);
-            // The declaration has already reported a name with the wrong case.
-            debug_assert!(
-                (generated_sink.diagnostics().iter())
-                    .all(|found| found.code == codes::E0001 || found.severity != Severity::Error),
-                "derived source: {source}"
-            );
+            let mut generated = parsed(id, &generate(&target, trait_));
             let with: Vec<(String, Span)> = target
                 .variants
                 .iter()
@@ -682,7 +707,7 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
                 ItemKind::Enum(decl) => (&decl.where_, &decl.generics.outlives),
                 _ => (&Vec::new(), &Vec::new()),
             };
-            for generated_item in &mut generated.items {
+            for generated_item in &mut generated {
                 respan::item(generated_item, span);
                 respan::with_paths(generated_item, &with);
                 if let ItemKind::Impl(decl) = &mut generated_item.kind {
@@ -693,10 +718,25 @@ fn expand_items(items: &mut Vec<Item>, id: FileId, sink: &mut ErrorSink) {
                 // The impl itself is reported at the declaration.
                 generated_item.span = item.span;
             }
-            added.extend(generated.items);
+            added.extend(generated);
         }
     }
     items.extend(added);
+}
+
+/// The items of a derive's `source`.
+fn parsed(id: FileId, source: &str) -> Vec<Item> {
+    let mut sink = ErrorSink::new();
+    let tokens = tokenize(id, source, &mut sink);
+    let file = parse_file(id, source, &tokens, &mut sink);
+    // The declaration has already reported a name with the wrong case.
+    debug_assert!(
+        (sink.diagnostics().iter())
+            .all(|found| found.code == codes::E0001 || found.severity != Severity::Error),
+        "derived source: {source}\n{:#?}",
+        sink.diagnostics()
+    );
+    file.items
 }
 
 /// The derive names `item` asks for, each with the span to report it at.

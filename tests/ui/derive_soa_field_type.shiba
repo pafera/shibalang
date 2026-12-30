@@ -1,0 +1,17 @@
+// What is wrong with a field's type is said once, not for each type that `SoA` makes.
+
+//~ E0409 9:8
+//~ E0409 10:13
+//~ E0702 11:8
+//~ E0701 12:8
+#[derive(Clone, SoA)]
+struct P {
+    a: Nope
+    b: [u8; M]
+    c: Vec<i32, i32, i32>
+    d: _
+}
+
+fn main() {
+    println("{}", PVec::new().len())
+}

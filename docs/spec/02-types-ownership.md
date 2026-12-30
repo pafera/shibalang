@@ -121,6 +121,10 @@ impl Area for Shape {
 
 Derivable traits: `Debug Clone Copy PartialEq Eq PartialOrd Ord Hash Default`. They derive, and std implements them, as in Rust (std's tuples: up to 12 items). `Default` on an enum needs a `#[default]` variant (§7). `#[derive(...)]` is the language's only attribute-driven code generation.
 
+`#[derive(SoA)]` on `struct P` makes `PVec`, with a `Vec` for each field: a loop over `all.x` reads only that field. It has `Vec`'s
+`push pop insert remove swap_remove truncate clear get get_mut iter iter_mut sort_by_key`; rows are `PRef` and `PRefMut`, with a reference for each field.
+What moves whole rows panics when code gave the columns different lengths (§7).
+
 ### 3.7 Generics
 
 ```

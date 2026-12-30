@@ -1280,8 +1280,15 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         match pkg.item(id) {
             Some(ItemKind::Struct(def)) => {
                 let mut fields = Vec::with_capacity(def.fields.len());
+                let reported = self.sink.len();
                 for field in &def.fields {
                     fields.push(self.field(id, field));
+                }
+                // `#[derive(SoA)]` made it, with the types of a struct that has the errors.
+                let made = |field: &HirField| pkg.def(field.def_id).span == field.ty.span;
+                if def.kind == shiba_hir::StructKind::Named && def.fields.first().is_some_and(made)
+                {
+                    self.sink.drop_repeats(reported);
                 }
                 let kind = match def.kind {
                     shiba_hir::StructKind::Named => VariantKind::Struct,

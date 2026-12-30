@@ -535,6 +535,7 @@ impl Resolver<'_> {
         self.pending_bounds.clone_from(&where_);
         let ids = self.child_ids(id, DefKind::Field);
         let mut fields = Vec::new();
+        let reported = self.sink.len();
         let kind = match &decl.kind {
             ast::StructKind::Named(declared) => {
                 for (field, &def_id) in declared.iter().zip(ids.iter()) {
@@ -544,6 +545,10 @@ impl Resolver<'_> {
                         ty: self.ty(&inner, &field.ty),
                         vis: field.vis,
                     });
+                }
+                // `#[derive(SoA)]` made it, with the types of a struct that has the errors.
+                if (declared.first()).is_some_and(|field| field.span == field.ty.span) {
+                    self.sink.drop_repeats(reported);
                 }
                 hir::StructKind::Named
             }

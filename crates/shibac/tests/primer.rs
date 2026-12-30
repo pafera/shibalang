@@ -40,7 +40,7 @@ fn the_primer_is_small_and_states_every_rule() {
     assert_eq!(code, 0, "{stderr}");
     // A model reads the primer on every task, so it may grow only on purpose:
     // when it does, set the budget to the new size.
-    const PRIMER_BUDGET: usize = 14_275;
+    const PRIMER_BUDGET: usize = 14_350;
     assert!(
         text.len() <= PRIMER_BUDGET,
         "the primer is {} bytes, over the budget of {PRIMER_BUDGET} by {} (crates/shibac/tests/primer.rs:PRIMER_BUDGET); raise it if the growth is intended",

@@ -2214,7 +2214,8 @@ pub fn doc(ctx: &Context) -> Report {
         };
         let id = sources.add_file(&file.path, source_text);
         let tokens = tokenize(id, sources.text(id), &mut sink);
-        let parsed = parse_file(id, sources.text(id), &tokens, &mut sink);
+        let mut parsed = parse_file(id, sources.text(id), &tokens, &mut sink);
+        shiba_resolve::expand_types(&mut parsed, id);
         let module = file
             .module
             .0
@@ -2584,7 +2585,9 @@ fn hidden_in(source: &PackageSource) -> std::collections::HashMap<PathBuf, Vec<S
         };
         let mut sink = ErrorSink::new();
         let tokens = tokenize(FileId(0), &text, &mut sink);
-        let ast = parse_file(FileId(0), &text, &tokens, &mut sink);
+        let mut ast = parse_file(FileId(0), &text, &tokens, &mut sink);
+        // For the types that `#[derive(SoA)]` makes.
+        shiba_resolve::expand_types(&mut ast, FileId(0));
         let module: Vec<String> = file
             .module
             .0
