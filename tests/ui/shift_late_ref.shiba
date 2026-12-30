@@ -1,0 +1,17 @@
+// The value that is shifted may not turn out to be a `&` late: the result has its type. A count
+// may: tests/ui/shift_count_ref.shiba.
+fn main() {
+    let k = 5u64
+    let f = fn(x) { x << 2u32 }
+//~ E0710 5:21
+    let g = fn(x) {
+        let mut y = x
+        y <<= 2u32
+//~ E0710 9:9
+        y
+    }
+    let h = fn(x, n) { x >> n }
+//~ W0006 13:29
+//~ E0710 13:24
+    println("{} {} {}", f(&k), g(&k), h(&k, &3i8))
+}

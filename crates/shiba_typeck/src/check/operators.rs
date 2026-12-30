@@ -376,8 +376,8 @@ impl Checker<'_, '_> {
         if shift {
             // A count may be any integer type; SIR converts it to the
             // operand's, so `1u8 << 3u32` needs no cast in the source.
-            self.shift_operand(left, binop_text(op), lhs);
-            self.shift_operand(right, binop_text(op), rhs);
+            self.shift_operand(left, binop_text(op), lhs, false);
+            self.shift_operand(right, binop_text(op), rhs, true);
             return self.infcx.resolve(left);
         }
         let resolved = self.infcx.resolve(left);
@@ -396,15 +396,15 @@ impl Checker<'_, '_> {
         self.infcx.resolve(left)
     }
 
-    /// Report `expr`, an operand of the shift `op`, unless `ty` is an integer, or look at it
-    /// again once its type is known.
-    fn shift_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr) {
+    /// Report `expr`, an operand of the shift `op` and its `count` or not, unless `ty` is an
+    /// integer, or look at it again once its type is known.
+    fn shift_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr, count: bool) {
         if !self.integer_like(ty) {
             self.not_shifted(ty, op, expr.span);
         } else if !matches!(self.infcx.var_kind_of(ty), None | Some(VarKind::Int)) {
             // No certain fix: `*` may not be written where the type is not known.
             let read = ReadThrough::new(op, expr, false);
-            self.shifted.push((ty, read));
+            self.shifted.push((ty, count, read));
         }
     }
 
@@ -417,11 +417,12 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The operands `shift_operand` left for the end of the body.
+    /// The operands `shift_operand` left for the end of the body. Only a count may be a `&`
+    /// there: the type of the other operand is already that of the result.
     pub(super) fn check_shifts(&mut self) {
-        for (ty, read) in std::mem::take(&mut self.shifted) {
+        for (ty, count, read) in std::mem::take(&mut self.shifted) {
             match self.tcx().kind(self.infcx.resolve(ty)) {
-                TyKind::Ref(_, Mutability::Not, inner) if self.integer_like(inner) => {
+                TyKind::Ref(_, Mutability::Not, inner) if count && self.integer_like(inner) => {
                     self.report_read_through(&read, inner);
                 }
                 _ if !self.integer_like(ty) => self.not_shifted(ty, read.op, read.at),
@@ -907,8 +908,8 @@ impl Checker<'_, '_> {
             };
             // As in `a << b`, a count may be any integer type.
             if let Some(op) = shift {
-                self.shift_operand(left, op, lhs);
-                self.shift_operand(right, op, rhs);
+                self.shift_operand(left, op, lhs, false);
+                self.shift_operand(right, op, rhs, true);
                 return self.unit();
             }
             self.unify_expect(left, right, rhs.span);
