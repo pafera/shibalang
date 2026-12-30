@@ -26,6 +26,5 @@ for `#[json(with = "rs_uuid::serde::simple")]`.
 - `encode_lower` and `encode_upper` return `&str`, not `&mut str`.
 - `as_fields` and `to_fields_le` return the last field as an array, not a reference.
 - `as_hyphenated`, `as_simple`, `as_urn` and `as_braced` return a copy.
-- `as_ref()` gives only a `&Uuid`: use `as_bytes()` for the bytes.
 - `try_parse` and `Builder::from_unix_timestamp_millis` are not `const`.
 - There is no `uuid!`, no `from_bytes_ref` and no `serde::bytes`.

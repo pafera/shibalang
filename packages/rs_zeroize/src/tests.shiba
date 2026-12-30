@@ -114,3 +114,12 @@ fn zeroizing_wipes_when_dropped() {
     assert(json::from_str::<Zeroizing<String>>(&text).unwrap() == secret, "from JSON")
     assert(json::from_str::<Zeroizing<Login>>("{\"name\":\"a\",\"name\":\"b\"}").is_err(), "twice")
 }
+
+#[test]
+fn a_secret_is_what_its_value_is() {
+    fn count<T>(from: &T) -> usize where T: AsRef<[u8]> {
+        from.as_ref().len()
+    }
+    assert_eq(count(&Zeroizing::new(vec![1u8, 2, 3])), 3)
+    assert_eq(count(&Zeroizing::new([1u8; 32])), 32)
+}
