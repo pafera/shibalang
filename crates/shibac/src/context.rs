@@ -982,7 +982,11 @@ impl Context {
             session.keep_bodies();
         }
         if let Some((project, known)) = &*self.names.borrow() {
-            session.enable_own_index(project, known);
+            // C headers are written there as shiba, and know no JSON.
+            let out = self.build_dir();
+            let headers = [out.join("cimport"), out.join("check-test/cimport")];
+            let known: Vec<PathBuf> = known.iter().cloned().chain(headers).collect();
+            session.enable_own_index(project, &known);
         }
         shiba_driver::mark("session (manifest read)");
         let mut report = Report::new();
