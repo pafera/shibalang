@@ -17,6 +17,7 @@ use shiba_span::FileId;
 use crate::cli::Globals;
 use crate::context::Context;
 use crate::import_tests::Results;
+use crate::integers;
 use crate::report::Report;
 use crate::settle::{self, Calls};
 use crate::{commands, tools};
@@ -54,7 +55,9 @@ pub struct Checked {
     /// How many of the errors are in test code, if it was checked too.
     pub in_tests: Option<usize>,
     pub calls: Calls,
-    /// The lines of the new files with an integer that is `i64` for want of a type.
+    pub integers: integers::Known,
+    /// The lines of the new files with an integer that is `i64` for want of a type, where that
+    /// may matter.
     pub defaulted: BTreeSet<(PathBuf, usize)>,
     /// Where `into_inner` is called, and whether that is of a lock.
     pub inner: settle::Inner,
@@ -66,6 +69,16 @@ pub struct Checked {
 pub const FIXING: &str = "rewriting in shiba's idioms";
 pub const CHECKING: &str = "checking";
 
+/// Where the checks keep what they know, so that the second one is fast.
+fn target() -> PathBuf {
+    std::env::temp_dir().join(format!("shibac-import-{}", std::process::id()))
+}
+
+/// Remove it after the last check.
+pub fn clean() {
+    let _ = std::fs::remove_dir_all(target());
+}
+
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
 pub fn check(
     dest: &Path,
@@ -74,7 +87,7 @@ pub fn check(
     fix: bool,
     again: bool,
 ) -> Vec<Checked> {
-    let target = std::env::temp_dir().join(format!("shibac-import-{}", std::process::id()));
+    let target = target();
     let mut own = globals.clone();
     own.stdout_tty = Some(false);
     own.in_process = true;
@@ -141,7 +154,6 @@ pub fn check(
             }
         }
     });
-    let _ = std::fs::remove_dir_all(target);
     let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     (0..imported.packages.len())
         .map(|at| {

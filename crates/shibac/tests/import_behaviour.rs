@@ -274,7 +274,7 @@ fn temporary() -> u8 {
     *made().get()
 }
 fn main() {
-    let a = 1;
+    let a = (|| 1)();
     let n = std::env::args().count();
     let b = n + 1;
     println!(\"{a} {b} {}\", 1u64 << n);

@@ -91,7 +91,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `specta.rs` | writes what `specta` and `tauri-specta` tell of types and commands (R54) |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check, `integers.rs` gives integers their type and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -237,7 +237,7 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - `join!`, `select!`, `spawn` and `timeout`
 - integer overflow panics in release builds too, unless `Cargo.toml` says what `overflow-checks` is
 - a shift by the type's width or more does not panic
-- an integer literal with no other type is `i64`, not `i32`: the check says which ones are
+- an integer literal with no other type is `i64`, not `i32`. The check says which ones are, and `integers.rs` follows each through its function. Where the type shows, by an overflow, a shift, the digits of a negative number, a method such as `count_ones` or a generic function of `std` or the project, it writes `i32` on one literal: `let mut n = 0i32`. Where only the value counts, it says nothing. `PORT.md` lists those it cannot follow
 - a panic of a program exits with 134, not 101, unless panics abort in Rust too
 - before the 2024 edition, temporaries in a tail expression drop at a different time; this line stays wherever a drop may have an effect, as the places named are only those that the import finds
 - a value in a `json!` object may be dropped after the whole object where R30 does not see that this shows, in every edition; the line stays wherever the project uses `json!` and a drop may have an effect

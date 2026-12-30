@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use shiba_rsimport::{code_only, words as words_of, Finding, Imported, APART, CERTAIN, UNSURE};
 
+use crate::integers;
 use crate::port::{Checked, Places};
 use crate::report::Report;
 
@@ -114,16 +115,14 @@ pub fn calls(
 /// By shiba file and line, the calls of `into_inner` there: whether each is of a lock.
 pub type Inner = BTreeMap<(PathBuf, usize), BTreeMap<usize, bool>>;
 
-/// What the check behind `report` knows of numbers without a type and of `into_inner`.
+/// What the check behind `report` knows of integers without a type and of `into_inner`.
 pub fn values(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Checked) {
     let place = |span: &shiba_span::Span| {
         let path = report.sources.path(span.file).strip_prefix(dest).ok()?;
         let at = report.sources.lookup(*span);
         Some((path.to_path_buf(), at.line as usize, at.col as usize))
     };
-    for (file, line, _) in report.defaulted.iter().filter_map(place) {
-        into.defaulted.insert((file, line));
-    }
+    integers::facts(dest, std, report, &mut into.integers);
     for (span, def) in &report.names {
         if report.sources.snippet(*span) != "into_inner" {
             continue;
