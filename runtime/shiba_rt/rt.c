@@ -50,6 +50,8 @@
 #include <mach-o/dyld.h>
 #include <copyfile.h>
 #include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <sys/clonefile.h>
 #endif
 #ifdef __linux__
@@ -1430,6 +1432,18 @@ static inline size_t huge_home(uintptr_t at) {
   return (size_t)(((at >> 14) * 0x9E3779B97F4A7C15ull) >> 52);
 }
 
+/// Put a block in the table, which has room. The caller holds `huge_lock`.
+static void huge_enter_locked(void *block, size_t len, size_t used) {
+  size_t h = huge_home((uintptr_t)block);
+  while (huge_table[h].at != 0) {
+    h = (h + 1) & (HUGE_TABLE - 1);
+  }
+  huge_table[h].at = (uintptr_t)block;
+  huge_table[h].len = len;
+  huge_table[h].used = used;
+  __atomic_store_n(&huge_count, huge_count + 1, __ATOMIC_RELAXED);
+}
+
 /// `size` fresh bytes of the runtime's own, zeroed when `zeroed`, or NULL.
 __attribute__((noinline)) static void *huge_alloc(size_t size, int zeroed) {
   pthread_once(&slot_once, slot_init);
@@ -1473,14 +1487,7 @@ __attribute__((noinline)) static void *huge_alloc(size_t size, int zeroed) {
     munmap(block, len);
     return NULL;
   }
-  size_t h = huge_home((uintptr_t)block);
-  while (huge_table[h].at != 0) {
-    h = (h + 1) & (HUGE_TABLE - 1);
-  }
-  huge_table[h].at = (uintptr_t)block;
-  huge_table[h].len = len;
-  huge_table[h].used = size;
-  __atomic_store_n(&huge_count, huge_count + 1, __ATOMIC_RELAXED);
+  huge_enter_locked(block, len, size);
   pthread_mutex_unlock(&huge_lock);
   if (reused && zeroed) {
     // Its pages still hold what the last owner wrote.
@@ -1511,7 +1518,8 @@ static inline size_t huge_len(void *ptr, size_t grow, size_t *used) {
   return len;
 }
 
-static void huge_free(void *ptr, size_t len) {
+/// Take `ptr` out of the table; its pages stay mapped.
+static void huge_forget(void *ptr) {
   pthread_mutex_lock(&huge_lock);
   size_t h = huge_home((uintptr_t)ptr);
   while (huge_table[h].at != (uintptr_t)ptr) {
@@ -1529,9 +1537,62 @@ static void huge_free(void *ptr, size_t len) {
   huge_table[h].at = 0;
   __atomic_store_n(&huge_count, huge_count - 1, __ATOMIC_RELAXED);
   pthread_mutex_unlock(&huge_lock);
+}
+
+static void huge_free(void *ptr, size_t len) {
+  huge_forget(ptr);
   if (!huge_keep(ptr, len)) {
     munmap(ptr, len);
   }
+}
+
+/// The huge block `ptr` of `len` mapped bytes, `used` of them in use, in a
+/// new place with room for `size`: its pages move, nothing is copied. NULL,
+/// with `ptr` as it was, when the system cannot.
+static void *huge_grow(void *ptr, size_t size, size_t used, size_t len) {
+#ifdef __linux__
+  size_t page = (size_t)getpagesize();
+  size_t exact, room;
+  if (size > (size_t)PTRDIFF_MAX || __builtin_add_overflow(size, page - 1, &exact)) {
+    return NULL;
+  }
+  exact &= ~(page - 1);
+  if (__builtin_mul_overflow(exact, (size_t)4, &room) || room > (size_t)PTRDIFF_MAX) {
+    room = exact;
+  }
+  // Out of the table first: once moved, another thread may map the old address.
+  huge_forget(ptr);
+  void *moved = mremap(ptr, len, room, MREMAP_MAYMOVE);
+  if (moved == MAP_FAILED && room != exact) {
+    room = exact;
+    moved = mremap(ptr, len, room, MREMAP_MAYMOVE);
+  }
+  int failed = moved == MAP_FAILED;
+  pthread_mutex_lock(&huge_lock);
+  huge_enter_locked(failed ? ptr : moved, failed ? len : room, failed ? used : size);
+  pthread_mutex_unlock(&huge_lock);
+  return failed ? NULL : moved;
+#elif defined(__APPLE__)
+  void *moved = huge_alloc(size, 0);
+  if (moved == NULL) {
+    return NULL;
+  }
+  size_t page = (size_t)getpagesize();
+  mach_vm_address_t at = (mach_vm_address_t)(uintptr_t)moved;
+  vm_prot_t now, most;
+  if (mach_vm_remap(mach_task_self(), &at, (used + page - 1) & ~(page - 1), 0,
+                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                    (mach_vm_address_t)(uintptr_t)ptr, FALSE, &now, &most,
+                    VM_INHERIT_COPY) != KERN_SUCCESS) {
+    memcpy(moved, ptr, used);
+  }
+  huge_forget(ptr);
+  munmap(ptr, len);
+  return moved;
+#else
+  (void)ptr, (void)size, (void)used, (void)len;
+  return NULL;
+#endif
 }
 
 static void large_release(void) {
@@ -1667,7 +1728,11 @@ void *shiba_rt_realloc(void *ptr, size_t old_size, size_t size, size_t align) {
       if (size <= len && size > SLOT && COMMIT(ptr, size)) {
         return ptr;
       }
-      void *moved = shiba_rt_alloc(size, align);
+      void *moved = size > len ? huge_grow(ptr, size, used, len) : NULL;
+      if (moved != NULL) {
+        return moved;
+      }
+      moved = shiba_rt_alloc(size, align);
       if (moved != NULL) {
         memcpy(moved, ptr, used < size ? used : size);
         huge_free(ptr, len);
