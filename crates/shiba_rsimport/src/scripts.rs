@@ -27,28 +27,41 @@ type Refused = (usize, String);
 /// A `rerun-if-changed`: its line, the path if it is a literal, the statement and the literal.
 type Again = (usize, Option<String>, Range<usize>, Range<usize>);
 
+/// The paths in `files` of new scripts whose own is another file's too, and that.
+pub type Renamed = HashMap<PathBuf, PathBuf>;
+
 /// Reads each package's build script. One that is to be `build.shiba` is a package of its own
 /// at the end of `packages`, with the new text in `files`.
 pub fn run(
     source: &Path,
     packages: &mut Vec<CargoPackage>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
-) -> Vec<Finding> {
-    let mut findings = Vec::new();
+) -> (Vec<Finding>, Renamed) {
+    let mut findings: Vec<Finding> = Vec::new();
     let mut scripts = Vec::new();
+    let mut renamed = Renamed::new();
     // Files that several packages have, each with another script or none.
     let mut owners: HashMap<PathBuf, usize> = HashMap::new();
+    // Scripts that are something else too: a module, or the script of another package.
+    let mut taken: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut known: BTreeSet<&PathBuf> = BTreeSet::new();
+    let mut texts = Vec::new();
     for package in packages.iter() {
-        for file in modules_of(source, package) {
-            *owners.entry(file).or_default() += 1;
+        let modules = modules_of(source, package);
+        for file in modules.union(&files_of(source, &package.dir).into_iter().collect()) {
+            *owners.entry(file.clone()).or_default() += 1;
         }
+        taken.extend(modules);
+        // Before any of them changes.
+        let script = package.script.as_ref();
+        taken.extend(script.filter(|script| !known.insert(script)).cloned());
+        let read = script.filter(|script| paths::inside(source, script));
+        texts.push(read.and_then(|script| features::read(source, &source.join(script), files)));
     }
-    for package in packages.iter_mut() {
+    for (package, read) in packages.iter_mut().zip(texts) {
         let manifest = package.dir.join("Cargo.toml");
         let script = package.script.clone();
         let is_inside = (script.as_ref()).is_some_and(|script| paths::inside(source, script));
-        let read = script.as_ref().filter(|_| is_inside);
-        let read = read.and_then(|script| features::read(source, &source.join(script), files));
         let mut done = Done::default();
         let mut has_more = false;
         if let (Some(script), false) = (&script, is_inside) {
@@ -57,6 +70,8 @@ pub fn run(
             findings.push(Finding::new(Kind::NotConverted, &manifest, 0, text));
             has_more = true;
         }
+        let mut all = modules_of(source, package);
+        all.extend(files_of(source, &package.dir));
         let mut named = BTreeSet::new();
         if let (Some(script), Some(text)) = (&script, read) {
             let size = text.text.lines().count();
@@ -72,10 +87,20 @@ pub fn run(
                     done.found.push((Kind::NotConverted, line, text));
                 }
             }
-            let mut seen = BTreeSet::new();
+            let given = std::mem::take(&mut done.given_at);
+            let mut texts = Vec::new();
+            for file in owners.keys().filter(|_| !given.is_empty()) {
+                if file != script || taken.contains(script) {
+                    let text = features::read(source, &source.join(file), files);
+                    texts.extend(text.map(|text| (all.contains(file), text.text)));
+                }
+            }
+            let at_run_time = values::at_run_time(&texts, given);
+            done.found.extend(at_run_time);
             for (kind, line, text) in done.found {
-                if seen.insert((line, text.clone())) {
-                    findings.push(Finding::new(kind, script, line, text));
+                let found = Finding::new(kind, script, line, text);
+                if !findings.contains(&found) {
+                    findings.push(found);
                 }
             }
         }
@@ -95,8 +120,8 @@ pub fn run(
             named,
             has_more,
         };
-        for file in modules_of(source, package) {
-            if file == script {
+        for file in all {
+            if file == script && !taken.contains(&script) {
                 continue;
             }
             let is_shared = owners.get(&file).is_some_and(|count| *count > 1);
@@ -109,17 +134,25 @@ pub fn run(
         package.left = done.left;
         if let Some(text) = done.text {
             let deps = package.build.iter().filter(|dep| is_std(dep)).cloned();
-            scripts.push(package.for_script(deps.collect()));
-            files.insert(source.join(&script), Arc::new(text));
+            let mut new = package.for_script(deps.collect());
+            let mut place = script.clone();
+            if taken.contains(&script) {
+                let name = script.file_name().unwrap_or_default().to_string_lossy();
+                place.set_file_name(format!("{name}#{}", renamed.len()));
+                renamed.insert(place.clone(), script);
+                new.script = Some(place.clone());
+            }
+            scripts.push(new);
+            files.insert(source.join(&place), Arc::new(text));
         }
     }
     packages.extend(scripts);
-    findings
+    (findings, renamed)
 }
 
-/// The Rust files in the package's directory, and those elsewhere that its modules name.
+/// The files of the package's modules.
 fn modules_of(source: &Path, package: &CargoPackage) -> BTreeSet<PathBuf> {
-    let mut all: BTreeSet<PathBuf> = files_of(source, &package.dir).into_iter().collect();
+    let mut all = BTreeSet::new();
     let roots = (package.lib.iter())
         .chain(&package.bins)
         .chain(&package.tests);
@@ -325,6 +358,8 @@ struct Done {
     found: Vec<(Kind, usize, String)>,
     /// The variables that it sets for the code.
     given: BTreeMap<String, String>,
+    /// The lines that do.
+    given_at: BTreeMap<String, usize>,
     /// The libraries that it always links.
     links: BTreeSet<String>,
     /// The files that it needs, and the line that names each.
@@ -529,14 +564,17 @@ impl Work<'_> {
         for one in std::mem::take(&mut self.plain.says) {
             let line = self.line(one.place.start);
             let value = one.value.as_str();
-            // It may be a secret.
-            let told = match value.split_once('=') {
-                Some((name, value)) if one.key == "rustc-env" && !value.contains('{') => one
-                    .text
-                    .replace(&format!("={name}={value}"), &format!("={name}=..")),
-                _ => one.text.clone(),
+            let start = if one.text.starts_with("cargo::") {
+                "cargo::"
+            } else {
+                "cargo:"
             };
-            let shown = shown(&told);
+            let name = value.split_once('=').map(|(name, _)| name);
+            // A value may be a secret.
+            let shown = match name.filter(|name| one.key == "rustc-env" && !name.contains('{')) {
+                Some(name) => shown(&format!("{start}rustc-env={name}=..")),
+                None => shown(&format!("{start}{}=..", one.key)),
+            };
             let mut new = None;
             let mut lost = |why: &str| {
                 let text = format!("`{shown}`: {why}");
@@ -560,8 +598,10 @@ impl Work<'_> {
                 "rustc-check-cfg" => {}
                 "rustc-cfg" => lost("a build script cannot set a `cfg` in shiba: make it a feature, or write the condition it stands for"),
                 "rustc-env" => {
-                    let name = value.split('=').next().unwrap_or_default();
-                    if !self.done.given.contains_key(name) {
+                    let name = name.unwrap_or_default();
+                    if self.done.given.contains_key(name) {
+                        self.done.given_at.insert(name.to_string(), line);
+                    } else {
                         lost("a build script cannot set a variable for the code in shiba, and this value is not text that `main` always prints: set the variable where `shibac` is started, and `env!` reads it");
                     }
                 }
@@ -645,6 +685,11 @@ impl Work<'_> {
             let (place, new) = match (variable(self.package, &read.name), read.asks) {
                 (Some(Variable::Named(name)), _) => (read.literal, format!("{name:?}")),
                 (Some(Variable::On(condition)), Some((place, is_there))) => {
+                    if self.acts {
+                        let text = format!("`{}`: `[env]` of a cargo configuration can set it where cargo does not, and shiba does not read that", shown(&read.name));
+                        let line = self.line(read.call.start);
+                        self.done.found.push((Kind::Check, line, text));
+                    }
                     let not = if is_there { "" } else { "!" };
                     (place, format!("{not}{condition}"))
                 }

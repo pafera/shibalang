@@ -136,6 +136,60 @@ pub fn may_set(package: &CargoPackage, text: &str) -> bool {
         || crates.any(|dep| !["cc", "tauri-build"].contains(&dep.package.as_str()))
 }
 
+/// Whether `text` may read the variable otherwise than by `env!`: it has the name as a text, or
+/// asks for all.
+fn may_read(text: &str, name: &str) -> bool {
+    if !text.contains(name) && !text.contains("vars") {
+        return false;
+    }
+    let mut found = false;
+    let mut macros: Vec<Range<usize>> = Vec::new();
+    walk(
+        text.parse().unwrap_or_default(),
+        &mut |all, at| match &all[at..] {
+            [TokenTree::Ident(word), TokenTree::Punct(_), TokenTree::Group(group), ..]
+                if word == "env" || word == "option_env" =>
+            {
+                macros.push(group.span().byte_range());
+            }
+            [TokenTree::Ident(word), TokenTree::Group(_), ..] => {
+                found |= word == "vars" || word == "vars_os";
+            }
+            [one, ..] if string(one).is_some_and(|text| text == name) => {
+                let at = one.span().byte_range().start;
+                found |= !macros.iter().any(|group| group.contains(&at));
+            }
+            _ => {}
+        },
+    );
+    found
+}
+
+/// What to say of the variables that are put into the code: cargo also sets them for the program
+/// when it starts it, which counts if the code may read them then, or does not with `env!`.
+/// `texts` are those of the project, and whether each is of the script's package.
+pub fn at_run_time(
+    texts: &[(bool, String)],
+    given: BTreeMap<String, usize>,
+) -> Vec<(Kind, usize, String)> {
+    let mut found = Vec::new();
+    for (name, line) in given {
+        let may = texts.iter().any(|(_, text)| may_read(text, &name));
+        let mut own = texts.iter().filter(|(is_own, _)| *is_own);
+        let is_used = own.any(|(_, text)| uses(text).iter().any(|one| one.name == name));
+        if may || !is_used {
+            let name = shown(&name);
+            let text = format!(
+                "`cargo:rustc-env={name}=..`: `cargo run` and `cargo test` also give `{name}` to \
+                 the program, for `std::env::var`; shiba does not: set it where the program is \
+                 started, if it reads it"
+            );
+            found.push((Kind::Check, line, text));
+        }
+    }
+    found
+}
+
 /// What is known of the variables that a script sets.
 pub struct Known {
     pub given: BTreeMap<String, String>,

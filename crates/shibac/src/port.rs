@@ -930,9 +930,13 @@ pub fn write(
     if !made.is_empty() {
         sections.push(Section {
             title: "Read before you share the project",
-            intro: "A build script ran on this computer (`--run-macros`), and what it made is in \
-                    the new project."
-                .to_string(),
+            intro: if imported.made {
+                "A build script ran on this computer (`--run-macros`), and what it made is in the \
+                 new project. Files that a script needs were copied."
+            } else {
+                "The import copied these files, as a build script needs them."
+            }
+            .to_string(),
             lines: places.lines(&made, PLACES),
             whole: places.cut(&made, PLACES),
             limit: 2048,

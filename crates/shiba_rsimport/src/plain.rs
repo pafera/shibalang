@@ -663,10 +663,7 @@ impl Check<'_> {
             return no(call, made);
         };
         if key == "rustc-link-search" || key == "rustc-link-lib" && library(value).is_none() {
-            let why = format!(
-                "it links `{}`, which may not be of the system alone",
-                shown(value)
-            );
+            let why = format!("its `{key}` may not be of the system alone");
             return no(call, why);
         }
         self.found.says.push(Say {

@@ -360,7 +360,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut findings,
     );
-    let scripts = scripts::run(source, &mut project.packages, &mut expanded);
+    let (scripts, renamed) = scripts::run(source, &mut project.packages, &mut expanded);
     let _overlay = expand::Overlay::new(expanded);
     // Each has its old line, which is looked up below.
     for mut finding in built {
@@ -388,6 +388,25 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         .map(|extension| &mut extension.finding)
         .for_each(line);
     hide(&mut imported.findings, &pastes, &known);
+    let own = |file: &mut PathBuf| {
+        if let Some(script) = renamed.get(file) {
+            file.clone_from(script);
+        }
+    };
+    for finding in &mut imported.findings {
+        own(&mut finding.file);
+    }
+    for extension in &mut imported.extensions {
+        own(&mut extension.finding.file);
+    }
+    let sources = imported
+        .packages
+        .iter_mut()
+        .flat_map(|package| &mut package.sources);
+    for file in sources {
+        own(&mut file.rust);
+        own(&mut file.root);
+    }
     imported.made = has_made || !pastes.is_empty();
     // These have the lines of the files already.
     imported.findings.extend(scripts);

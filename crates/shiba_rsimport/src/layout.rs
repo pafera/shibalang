@@ -3166,7 +3166,8 @@ impl<'a> Files<'a> {
             };
         };
         summary.tests += names.tests;
-        for (value, line) in &names.paths {
+        // What a script needs is known, and each of it told.
+        for (value, line) in names.paths.iter().filter(|_| !plan.is_script()) {
             self.named(plan, package, rust, *line, value);
         }
         let mut edits = Edits::default();
