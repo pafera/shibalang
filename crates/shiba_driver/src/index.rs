@@ -11,6 +11,17 @@ use shiba_span::{SourceMap, Span};
 use shiba_typeck::{FieldDef, GlobalCtxt, TypeckResults};
 use shiba_types::{Ty, TyKind};
 
+/// What a type is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shape {
+    /// Types of the language and of `std`, no `i64` among them.
+    Std,
+    /// The same, with an `i64`.
+    Integer,
+    /// A type of a package, a `dyn` or a type parameter too.
+    Other,
+}
+
 /// One named or typed span of the package.
 #[derive(Debug, Clone)]
 pub struct IndexEntry {
@@ -23,6 +34,7 @@ pub struct IndexEntry {
     pub def: Option<Span>,
     /// A field name that is also the value or binding: `P { x }`.
     pub shorthand: bool,
+    pub shape: Option<Shape>,
 }
 
 /// An entry before definitions are turned into spans.
@@ -32,6 +44,7 @@ pub(crate) struct Raw {
     def: Option<DefId>,
     at: Option<Span>,
     shorthand: bool,
+    shape: Option<Shape>,
 }
 
 /// The entries of one checked body.
@@ -55,6 +68,7 @@ pub(crate) fn index_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResu
         locals: &results.local_ty,
         derefs: &results.overloaded_derefs,
         out: Vec::new(),
+        shapes: FxHashMap::default(),
         aliases: FxHashMap::default(),
     };
     indexer.walk_body(body);
@@ -72,6 +86,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
         locals: &[],
         derefs: &[],
         out: raw,
+        shapes: FxHashMap::default(),
         aliases: FxHashMap::default(),
     };
     for (id, data) in package.iter_defs() {
@@ -85,6 +100,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
                 def: Some(id),
                 at: None,
                 shorthand: false,
+                shape: None,
             });
         }
     }
@@ -102,6 +118,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
                 .or(raw.at)
                 .filter(|span| valid(sources, *span)),
             shorthand: raw.shorthand,
+            shape: raw.shape,
         })
         .collect()
 }
@@ -119,6 +136,7 @@ struct Indexer<'a, 'pkg> {
     /// The user `Deref` steps the body recorded: source, target, `DerefMut`.
     derefs: &'a [(Ty, Ty, bool)],
     out: Vec<Raw>,
+    shapes: FxHashMap<Ty, Shape>,
     /// A later `|` alternative's binding, to the first one of its name.
     aliases: FxHashMap<usize, shiba_hir::LocalId>,
 }
@@ -149,7 +167,76 @@ impl Indexer<'_, '_> {
             def,
             at,
             shorthand: false,
+            shape: None,
         });
+    }
+
+    /// The last entry is of the type `ty`.
+    fn shaped(&mut self, ty: Option<Ty>) {
+        let shape = ty.map(|ty| self.shape(ty));
+        if let Some(raw) = self.out.last_mut() {
+            raw.shape = shape;
+        }
+    }
+
+    fn shape(&mut self, ty: Ty) -> Shape {
+        if let Some(known) = self.shapes.get(&ty) {
+            return *known;
+        }
+        let tcx = self.ctxt.tcx();
+        let shape = match tcx.kind(ty) {
+            TyKind::Int(shiba_types::IntTy::I64) => Shape::Integer,
+            TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Str
+            | TyKind::Unit
+            | TyKind::Never
+            | TyKind::Const(_)
+            | TyKind::FnPtr(..)
+            | TyKind::FnDef(..)
+            | TyKind::Closure(..) => Shape::Std,
+            TyKind::Adt(id, substs) if self.is_std(id) => {
+                // An error holds no integer of the code beside it.
+                let is_result = self.ctxt.pkg().is_std_item(id, "result", "Result");
+                let few = if is_result { 1 } else { usize::MAX };
+                let all: Vec<Ty> = substs.tys().take(few).collect();
+                self.most(all)
+            }
+            TyKind::Tuple(all) => self.most(all),
+            TyKind::Array(one, _)
+            | TyKind::Slice(one)
+            | TyKind::Ref(_, _, one)
+            | TyKind::Ptr(_, one) => self.shape(one),
+            TyKind::Opaque(id, _, substs) if self.is_std(id) => {
+                let all: Vec<Ty> = substs.tys().collect();
+                self.most(all).max(Shape::Integer)
+            }
+            _ => Shape::Other,
+        };
+        self.shapes.insert(ty, shape);
+        shape
+    }
+
+    fn most(&mut self, all: Vec<Ty>) -> Shape {
+        let all = all.into_iter().map(|one| self.shape(one));
+        all.max().unwrap_or(Shape::Std)
+    }
+
+    /// Whether `id` is defined in `std`.
+    fn is_std(&self, id: DefId) -> bool {
+        let package = self.ctxt.pkg();
+        let mut below = package.def(id);
+        while let Some(parent) = below.parent {
+            let parent = package.def(parent);
+            if parent.parent.is_none() {
+                return below.kind == DefKind::Mod && below.name.as_str() == "std";
+            }
+            below = parent;
+        }
+        false
     }
 
     /// A struct literal's or pattern's field name, whose value is at `value`.
@@ -221,20 +308,27 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Indexer<'_, 'pkg> {
     }
 
     fn walk_expr(&mut self, expr: &'hir HirExpr) {
-        let ty = self.types.get(&expr.id.0).and_then(|ty| self.show(*ty));
+        let own = self.types.get(&expr.id.0).copied();
+        let ty = own.and_then(|ty| self.show(ty));
         match &expr.kind {
             ExprKind::Res(Res::Local(local), _) => {
                 let (ty, at) = self.local(*local);
                 self.push(expr.span, ty, None, at);
+                self.shaped(own);
             }
-            ExprKind::Res(Res::Def(def), _) => self.push(expr.span, None, Some(*def), None),
+            ExprKind::Res(Res::Def(def), _) => {
+                self.push(expr.span, None, Some(*def), None);
+                self.shaped(own);
+            }
             ExprKind::MethodCall(_, name, _, _) => {
                 self.push(expr.span, ty, None, None);
+                self.shaped(own);
                 let method = self.methods.get(&expr.id.0).copied();
                 self.push(name.span, None, method, None);
             }
             ExprKind::Field(base, name) => {
                 self.push(expr.span, ty.clone(), None, None);
+                self.shaped(own);
                 let field = self
                     .types
                     .get(&base.id.0)
@@ -244,11 +338,15 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Indexer<'_, 'pkg> {
             }
             ExprKind::StructLit(res, _, fields, _) => {
                 self.push(expr.span, ty, None, None);
+                self.shaped(own);
                 for (name, value) in fields {
                     self.push_field(res, name.span, name.name, value.span);
                 }
             }
-            _ => self.push(expr.span, ty, None, None),
+            _ => {
+                self.push(expr.span, ty, None, None);
+                self.shaped(own);
+            }
         }
         walk::expr(self, expr);
     }
@@ -272,6 +370,7 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Indexer<'_, 'pkg> {
             PatKind::Bind(_, _, local, _) => {
                 let (ty, at) = self.local(*local);
                 self.push(pat.span, ty, None, at);
+                self.shaped(self.locals.get(local.index()).copied());
             }
             PatKind::Res(Res::Def(def)) | PatKind::TupleStruct(Res::Def(def), _) => {
                 self.push(pat.span, None, Some(*def), None);

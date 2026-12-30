@@ -32,7 +32,7 @@ mod store;
 mod tests;
 
 pub use incremental::{content_key, know_compiler, Key};
-pub use index::IndexEntry;
+pub use index::{IndexEntry, Shape};
 pub use parses::ParseCache;
 pub use resident::{Held, Resident, ResidentStats};
 pub use shared::{StdCache, StdCacheStats};

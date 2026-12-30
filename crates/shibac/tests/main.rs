@@ -41,6 +41,7 @@ mod import;
 mod import_behaviour;
 mod import_crates;
 mod import_http;
+mod import_integers;
 mod import_maud;
 mod import_port;
 mod import_rules;

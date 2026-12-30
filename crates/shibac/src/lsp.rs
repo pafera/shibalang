@@ -2282,6 +2282,7 @@ mod tests {
             sig: None,
             def: Some(def),
             shorthand: false,
+            shape: None,
         };
         let (target, body) = (span(3, 7), span(0, 100));
         let (called, local) = (span(200, 205), span(10, 11));

@@ -1,16 +1,18 @@
 //! Integers that nothing gives a type: `i32` in Rust, `i64` in shiba. The check says which ones
 //! they are. This follows each through its function: where the type can show, `i32` is written;
-//! where only the value counts, and it fits, there is nothing to say.
+//! where only the value counts, and it fits, there is nothing to say. That needs a reason, one of
+//! those below: any other use gets the type or stays reported.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use shiba_ast::visit::Visitor;
 use shiba_ast::{
-    AssignOp, BinOp, Block, ByRef, CondPart, Expr, ExprKind, Item, ItemKind, Lit, Mutability,
-    Param, PatKind, Pattern, Stmt, StmtKind, UnOp,
+    Arm, AssignOp, BinOp, Block, ByRef, CondPart, Expr, ExprKind, Item, ItemKind, Lit, Mutability,
+    Param, PatKind, Pattern, Stmt, StmtKind, Sugar, Type, TypeKind, UnOp,
 };
 use shiba_diag::ErrorSink;
+use shiba_driver::Shape;
 use shiba_span::SourceMap;
 
 use crate::follow::Edit;
@@ -24,12 +26,16 @@ pub enum Origin {
     Std,
     /// A package in which only the value of an integer counts.
     Plain,
+    /// A package whose functions fill in a template as those of `std` do.
+    Text,
     /// Another package: Rust's may give the integer a type.
     Other,
 }
 
 /// Bundled packages that write an integer they are given in digits, or count with it.
 const PLAIN: [&str; 3] = ["rs_redis", "rs_rusqlite", "rs_rust_decimal"];
+
+const TEXT: [&str; 2] = ["log", "rs_anyhow"];
 
 /// By shiba file, what the check knows of its integers.
 pub type Known = HashMap<PathBuf, Facts>;
@@ -40,6 +46,15 @@ pub struct Facts {
     literals: BTreeSet<usize>,
     /// Whose what a name stands for is, by where its last part starts.
     names: HashMap<usize, Origin>,
+    /// What the types are made of, by where an expression or a variable starts and ends.
+    types: HashMap<(usize, usize), Shape>,
+}
+
+impl Facts {
+    fn add_type(&mut self, at: (usize, usize), shape: Shape) {
+        let known = self.types.entry(at).or_insert(shape);
+        *known = shape.max(*known);
+    }
 }
 
 /// What the check behind `report` knows of the files below `dest`.
@@ -60,15 +75,16 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
         }
         let origin = *origins.entry(def.file.0).or_insert_with(|| {
             let path = report.sources.path(def.file);
+            let is_of =
+                |names: &[&str]| (path.iter()).any(|part| names.iter().any(|name| part == *name));
             if path.starts_with(dest) {
                 Origin::Own
             } else if std.is_some_and(|std| path.starts_with(std)) {
                 Origin::Std
-            } else if path
-                .iter()
-                .any(|part| PLAIN.iter().any(|name| part == *name))
-            {
+            } else if is_of(&PLAIN) {
                 Origin::Plain
+            } else if is_of(&TEXT) {
+                Origin::Text
             } else {
                 Origin::Other
             }
@@ -80,6 +96,13 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
             continue;
         };
         facts.names.insert(span.lo as usize + last, origin);
+    }
+    for (span, shape) in &report.types {
+        if files.contains(&span.file.0) {
+            if let Some(facts) = place(span.file).and_then(|path| into.get_mut(path)) {
+                facts.add_type((span.lo as usize, span.hi as usize), *shape);
+            }
+        }
     }
 }
 
@@ -98,6 +121,9 @@ fn judge(dest: &Path, checked: &[Checked]) -> Verdict {
         let known = all.entry(path).or_default();
         known.literals.extend(&facts.literals);
         known.names.extend(&facts.names);
+        for (at, shape) in &facts.types {
+            known.add_type(*at, *shape);
+        }
     }
     let mut verdict = Verdict::default();
     for (path, facts) in all {
@@ -162,6 +188,7 @@ fn judge_file(text: &str, facts: &Facts) -> (BTreeSet<usize>, Vec<usize>) {
         ends: vec![None; facts.literals.len()],
         vars: Vec::new(),
         changed: BTreeSet::new(),
+        breaks: 0,
     };
     for item in &file.items {
         flow.item(item);
@@ -194,7 +221,7 @@ struct Class {
     matters: bool,
     /// It goes where this does not follow, or Rust may have another type for it.
     unsure: bool,
-    /// It is compared with a value of a type this does not know.
+    /// It is compared with a value of a type of `std`.
     beside: bool,
 }
 
@@ -206,8 +233,10 @@ const WHOLE: Bounds = (i32::MIN as i128, i32::MAX as i128);
 /// What is known of a value.
 #[derive(Debug, Clone, PartialEq)]
 enum Value {
-    /// Nothing, and it holds none of the integers.
+    /// Nothing.
     Other,
+    /// `None` or an empty list.
+    Empty,
     /// The code does not get here.
     Never,
     /// An integer of the class.
@@ -222,14 +251,6 @@ impl Value {
         match self {
             Value::Other | Value::Never => Value::Other,
             value => Value::Of(Box::new(value)),
-        }
-    }
-
-    /// What is in it.
-    fn inner(self) -> Value {
-        match self {
-            Value::Of(value) => *value,
-            _ => Value::Other,
         }
     }
 
@@ -248,7 +269,17 @@ impl Value {
             Value::Int(class, _) => into.push(*class),
             Value::Of(value) => value.classes(into),
             Value::Tuple(all) => all.iter().for_each(|value| value.classes(into)),
-            Value::Other | Value::Never => {}
+            Value::Other | Value::Empty | Value::Never => {}
+        }
+    }
+
+    /// Whether it has a negative integer.
+    fn is_below_zero(&self) -> bool {
+        match self {
+            Value::Int(_, (low, _)) => *low < 0,
+            Value::Of(value) => value.is_below_zero(),
+            Value::Tuple(all) => all.iter().any(Value::is_below_zero),
+            Value::Other | Value::Empty | Value::Never => false,
         }
     }
 }
@@ -264,6 +295,8 @@ struct Flow<'a> {
     vars: Vec<(&'static str, Value)>,
     /// The names of the function that are given a value more than once.
     changed: BTreeSet<&'static str>,
+    /// How many `break`s with a value were met.
+    breaks: usize,
 }
 
 /// The names that a body assigns to or lends to be changed.
@@ -299,55 +332,88 @@ fn roots(expr: &Expr, names: &mut Vec<&'static str>) {
     }
 }
 
-/// The names in the holes of the template `text`, and whether each is written in digits of
-/// base 2, 8 or 16; a hole without a name has an empty one.
-fn holes(text: &str) -> Vec<(&str, bool)> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('{') {
-        rest = &rest[at + 1..];
-        if let Some(after) = rest.strip_prefix('{') {
-            rest = after;
-            continue;
-        }
-        let Some(end) = rest.find('}') else {
-            break;
-        };
-        let (name, how) = rest[..end].split_once(':').unwrap_or((&rest[..end], ""));
-        let how = how.trim_end_matches('?');
-        found.push((name.trim(), how.ends_with(['x', 'X', 'b', 'o'])));
-        rest = &rest[end + 1..];
-    }
-    found
+/// What a hole of a template is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hole<'a> {
+    Next,
+    At(usize),
+    Name(&'a str),
 }
 
-/// Whether the callee is one that fills in a template.
-fn fills(name: &str) -> bool {
+/// The holes of the template `text`, and whether each is written in digits of base 2, 8 or 16.
+/// `None` if they cannot be read.
+fn holes(text: &str) -> Option<Vec<(Hole<'_>, bool)>> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '}']) {
+        let doubled = rest.as_bytes().get(at) == rest.as_bytes().get(at + 1);
+        if doubled {
+            rest = &rest[at + 2..];
+            continue;
+        }
+        rest = rest[at..].strip_prefix('{')?;
+        let name = &rest[..rest.find([':', '}'])?];
+        rest = &rest[name.len()..];
+        let mut how = "";
+        if let Some(after) = rest.strip_prefix(':') {
+            // Any character may fill the place, a brace too.
+            let mut chars = after.char_indices().skip(1);
+            let filled = chars.next().filter(|(_, ch)| "<^>".contains(*ch));
+            let from = filled.map_or(0, |(at, _)| at);
+            let end = from + after[from..].find('}')?;
+            how = after[from..end].trim_end();
+            rest = &after[end..];
+        }
+        rest = &rest[1..];
+        if how.contains(".*") {
+            // How many digits, before the number itself.
+            found.push((Hole::Next, false));
+        }
+        let name = name.trim();
+        let hole = match name.parse() {
+            Ok(at) => Hole::At(at),
+            Err(_) if name.is_empty() => Hole::Next,
+            Err(_) => Hole::Name(name),
+        };
+        let how = how.trim_end_matches('?');
+        found.push((hole, how.ends_with(['x', 'X', 'b', 'o'])));
+    }
+    Some(found)
+}
+
+/// Where the template is among the arguments of the function `name`, if it fills in one.
+fn template_at(name: &str) -> Option<usize> {
+    match name {
+        "print" | "println" | "eprint" | "eprintln" | "format" | "format_args" | "panic"
+        | "todo" | "unreachable" | "unimplemented" | "trace" | "debug" | "info" | "warn"
+        | "error" | "bail" | "anyhow" => Some(0),
+        "write" | "writeln" | "assert" => Some(1),
+        "assert_eq" | "assert_ne" => Some(2),
+        _ => None,
+    }
+}
+
+/// What the reference `expr` is to, or `expr`.
+fn lent(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Ref(_, inner) => inner,
+        _ => expr,
+    }
+}
+
+/// Whether a cast to `ty` makes a number of a number.
+fn is_number(ty: &Type) -> bool {
+    let TypeKind::Path(path, _) = &ty.kind else {
+        return false;
+    };
+    let [name] = path.segments.as_slice() else {
+        return false;
+    };
     [
-        "print",
-        "println",
-        "eprint",
-        "eprintln",
-        "format",
-        "panic",
-        "todo",
-        "unreachable",
-        "unimplemented",
-        "write",
-        "writeln",
-        "assert",
-        "assert_eq",
-        "assert_ne",
-        "trace",
-        "debug",
-        "info",
-        "warn",
-        "error",
-        "bail",
-        "anyhow",
-        "format_args",
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+        "f32", "f64", "char",
     ]
-    .contains(&name)
+    .contains(&name.name.as_str())
 }
 
 /// The number that `value` is, for any of its values.
@@ -454,19 +520,45 @@ impl Flow<'_> {
         }
     }
 
+    fn all_matter(&mut self, value: &Value) {
+        let mut all = Vec::new();
+        value.classes(&mut all);
+        for class in all {
+            self.matters(class);
+        }
+    }
+
+    /// What the type of `expr` is made of.
+    fn shape(&self, expr: &Expr) -> Option<Shape> {
+        let at = (expr.span.lo as usize, expr.span.hi as usize);
+        self.facts.types.get(&at).copied()
+    }
+
+    /// Whether the `name` at `at` is one of `std`, or of a call that the parser made for a macro.
+    fn is_std(&self, at: usize, name: &str) -> bool {
+        let written = self.text.get(at..).unwrap_or("");
+        self.facts.names.get(&at) == Some(&Origin::Std)
+            || !written.trim_start_matches("r#").starts_with(name)
+    }
+
+    /// What is in the list or the `Option` `value`.
+    fn inner(&mut self, value: Value) -> Value {
+        match value {
+            Value::Of(value) => *value,
+            value => {
+                self.unsure(&value);
+                Value::Other
+            }
+        }
+    }
+
     /// `value` is given to the function named at `at`, which may do anything with it.
     fn given(&mut self, value: &Value, at: usize) {
         match self.facts.names.get(&at) {
             Some(Origin::Plain) => {}
             // It is generic there, or this would have a type. Rust reads the same code.
-            Some(Origin::Own | Origin::Std) => {
-                let mut all = Vec::new();
-                value.classes(&mut all);
-                for class in all {
-                    self.matters(class);
-                }
-            }
-            Some(Origin::Other) | None => self.unsure(value),
+            Some(Origin::Own | Origin::Std) => self.all_matter(value),
+            Some(Origin::Text | Origin::Other) | None => self.unsure(value),
         }
     }
 
@@ -478,13 +570,12 @@ impl Flow<'_> {
                 Value::Int(self.join(a, b), (x.0.min(y.0), x.1.max(y.1)))
             }
             (Value::Of(a), Value::Of(b)) => self.either(*a, *b).of(),
-            // `None`, `vec![]`.
-            (Value::Of(a), Value::Other) | (Value::Other, Value::Of(a)) => Value::Of(a),
+            (Value::Of(a), Value::Empty) | (Value::Empty, Value::Of(a)) => Value::Of(a),
             (Value::Tuple(a), Value::Tuple(b)) if a.len() == b.len() => {
                 let pairs = a.into_iter().zip(b);
                 Value::Tuple(pairs.map(|(a, b)| self.either(a, b)).collect())
             }
-            (Value::Other, Value::Other) => Value::Other,
+            (Value::Empty, Value::Empty) => Value::Empty,
             (a, b) => {
                 self.unsure(&a);
                 self.unsure(&b);
@@ -493,25 +584,38 @@ impl Flow<'_> {
         }
     }
 
-    /// Two values of one type are compared.
-    fn same(&mut self, a: &Value, b: &Value) {
+    /// Two values are compared, whose types are made of `shapes`.
+    fn same(&mut self, a: &Value, b: &Value, shapes: (Option<Shape>, Option<Shape>)) {
         match (a, b) {
             (Value::Int(a, _), Value::Int(b, _)) => {
                 self.join(*a, *b);
             }
-            (Value::Of(a), Value::Of(b)) => self.same(a, b),
-            (Value::Tuple(a), Value::Tuple(b)) => {
-                a.iter().zip(b).for_each(|(a, b)| self.same(a, b));
+            (Value::Of(a), Value::Of(b)) => self.same(a, b, shapes),
+            (Value::Tuple(a), Value::Tuple(b)) if a.len() == b.len() => {
+                a.iter().zip(b).for_each(|(a, b)| self.same(a, b, shapes));
             }
-            (one, Value::Other) | (Value::Other, one) => {
-                let mut all = Vec::new();
-                one.classes(&mut all);
-                for class in all {
-                    let root = self.root(class);
-                    self.classes[root].beside = true;
-                }
+            (_, Value::Empty | Value::Never) | (Value::Empty | Value::Never, _) => {}
+            (one, Value::Other) => self.beside(one, shapes.1),
+            (Value::Other, one) => self.beside(one, shapes.0),
+            (a, b) => {
+                self.unsure(a);
+                self.unsure(b);
             }
-            _ => {}
+        }
+    }
+
+    /// `value` is compared with one whose type is made of `other`.
+    fn beside(&mut self, value: &Value, other: Option<Shape>) {
+        if other != Some(Shape::Std) {
+            // An `i64` there may be one for want of a type too, and a type of a package may
+            // compare with integers of each type in another way.
+            return self.unsure(value);
+        }
+        let mut all = Vec::new();
+        value.classes(&mut all);
+        for class in all {
+            let root = self.root(class);
+            self.classes[root].beside = true;
         }
     }
 
@@ -608,7 +712,14 @@ impl Flow<'_> {
                     self.unsure(&value);
                 }
                 let name = name.name.as_str();
-                let value = if self.changed.contains(name) {
+                let at = (pattern.span.lo as usize, pattern.span.hi as usize);
+                if self.facts.types.get(&at) == Some(&Shape::Other) {
+                    // `let a: &dyn Show = &5;`
+                    self.all_matter(&value);
+                }
+                let value = if value == Value::Empty {
+                    Value::Other
+                } else if self.changed.contains(name) {
                     value.wide()
                 } else {
                     value
@@ -617,7 +728,7 @@ impl Flow<'_> {
             }
             PatKind::Lit(lit) => {
                 let one = self.literal(lit, pattern.span.lo as usize, pattern.span.hi as usize);
-                self.same(&one, &value);
+                self.same(&one, &value, (None, None));
             }
             PatKind::Range(low, high, _) => {
                 self.bind(low, value.clone());
@@ -637,7 +748,7 @@ impl Flow<'_> {
                 value => self.apart(all, &value),
             },
             PatKind::Slice(all) => {
-                let one = value.inner();
+                let one = self.inner(value);
                 for pattern in all {
                     self.bind(pattern, one.clone());
                 }
@@ -676,7 +787,6 @@ impl Flow<'_> {
             Lit::Int { value, .. } => (*value, false),
             Lit::NegInt { value, .. } => (*value, true),
             Lit::Str(_) | Lit::RawStr(_) => {
-                self.template(&self.text[from..to], &[]);
                 return Value::Other;
             }
             _ => return Value::Other,
@@ -697,37 +807,54 @@ impl Flow<'_> {
         Value::Int(at, (number, number))
     }
 
-    /// The holes of the template `text`: `given` are for those without a name.
+    /// The holes of the template `text`, in which the parser left no name that is an argument.
     fn template(&mut self, text: &str, given: &[Value]) {
-        let mut given = given.iter();
-        for (name, digits) in holes(text) {
-            let value = if name.is_empty() {
-                given.next().cloned()
-            } else {
-                let mut vars = self.vars.iter().rev();
-                vars.find(|(known, _)| *known == name)
-                    .map(|(_, value)| value.clone())
-            };
-            // A negative one has the digits of its type.
-            if let Some(Value::Int(class, (low, _))) = value {
-                if digits && low < 0 {
-                    self.matters(class);
+        let found = holes(text);
+        let mut used = vec![false; given.len()];
+        let mut next = 0;
+        for (hole, digits) in found.unwrap_or_default() {
+            let at = match hole {
+                Hole::Next => {
+                    next += 1;
+                    next - 1
                 }
-            } else if let (Some(value), true) = (value, digits) {
-                self.unsure(&value);
+                Hole::At(at) => at,
+                Hole::Name(name) => {
+                    let mut vars = self.vars.iter().rev();
+                    let value = vars.find(|(known, _)| *known == name);
+                    if let (Some((_, value)), true) = (value.cloned(), digits) {
+                        self.digits(&value);
+                    }
+                    continue;
+                }
+            };
+            if let Some(value) = given.get(at) {
+                used[at] = true;
+                if digits {
+                    self.digits(value);
+                }
             }
         }
-        // `{0:x}`, `{:>1$}`: which one that is, is not looked at.
-        let numbered = holes(text)
-            .iter()
-            .any(|(name, digits)| *digits && name.starts_with(|ch: char| ch.is_ascii_digit()));
-        if numbered || text.contains('$') {
-            given.for_each(|value| self.unsure(value));
+        for (value, used) in given.iter().zip(used) {
+            // `{:>1$}` names it otherwise.
+            if !used || text.contains('$') {
+                self.unsure(value);
+            }
+        }
+    }
+
+    /// `value` is written in digits of base 2, 8 or 16: a negative one has those of its type.
+    fn digits(&mut self, value: &Value) {
+        if value.is_below_zero() {
+            self.all_matter(value);
         }
     }
 
     fn expr(&mut self, expr: &Expr) -> Value {
         let value = self.open(expr);
+        if self.shape(expr) == Some(Shape::Other) {
+            self.all_matter(&value);
+        }
         // An `i32` cannot hold it, so Rust's is another number.
         if let Value::Int(class, bounds) = value {
             if bounds.0 < WHOLE.0 || bounds.1 > WHOLE.1 {
@@ -749,10 +876,14 @@ impl Flow<'_> {
             ExprKind::Lit(lit) => self.literal(lit, from, to),
             ExprKind::Path(path, _) => match path.segments.as_slice() {
                 [name] => {
+                    let at = name.span.lo as usize;
                     let name = name.name.as_str();
                     let mut vars = self.vars.iter().rev();
-                    (vars.find(|(known, _)| *known == name))
-                        .map_or(Value::Other, |(_, value)| value.clone())
+                    match vars.find(|(known, _)| *known == name) {
+                        Some((_, value)) => value.clone(),
+                        None if name == "None" && self.is_std(at, name) => Value::Empty,
+                        None => Value::Other,
+                    }
                 }
                 _ => Value::Other,
             },
@@ -766,14 +897,16 @@ impl Flow<'_> {
             },
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b),
             ExprKind::Assign(op, place, value) => {
+                let shape = self.shape(place);
                 let place = self.expr(place);
                 let value = self.expr(value);
-                self.assign(*op, &place, &value);
+                self.assign(*op, &place, &value, shape);
                 Value::Other
             }
             ExprKind::Call(callee, args) => self.call(callee, args),
             ExprKind::MethodCall(receiver, name, _, args) => {
-                self.method(receiver, name.name.as_str(), name.span.lo as usize, args)
+                let at = name.span.lo as usize;
+                self.method(receiver, name.name.as_str(), at, args, self.shape(expr))
             }
             ExprKind::Field(base, _) => {
                 let base = self.expr(base);
@@ -793,9 +926,18 @@ impl Flow<'_> {
                 let base = self.expr(base);
                 let at = self.expr(at);
                 self.unsure(&at);
-                base.inner()
+                self.inner(base)
             }
-            ExprKind::Try(inner) => self.expr(inner).inner(),
+            ExprKind::Try(inner) => {
+                let value = self.expr(inner);
+                self.inner(value)
+            }
+            ExprKind::Cast(inner, ty) if !is_number(ty) => {
+                // `5 as Box<dyn Any>`
+                let value = self.expr(inner);
+                self.all_matter(&value);
+                Value::Other
+            }
             ExprKind::Cast(inner, _) => {
                 // Rust gives a number that is cast at once the type it is cast to. Either way
                 // the bits are the same.
@@ -826,10 +968,12 @@ impl Flow<'_> {
                 }
                 Value::Tuple(all)
             }
+            ExprKind::Array(all) if all.is_empty() => Value::Empty,
             ExprKind::Array(all) => self.list(all).of(),
             ExprKind::ArrayRepeat(one, count) => {
                 let one = self.expr(one);
-                self.expr(count);
+                let count = self.expr(count);
+                self.unsure(&count);
                 one.of()
             }
             ExprKind::StructLit(_, _, fields, rest) => {
@@ -838,7 +982,8 @@ impl Flow<'_> {
                     self.unsure(&value);
                 }
                 if let Some(rest) = rest {
-                    self.expr(rest);
+                    let rest = self.expr(rest);
+                    self.unsure(&rest);
                 }
                 Value::Other
             }
@@ -856,7 +1001,29 @@ impl Flow<'_> {
                 self.otherwise(then, other.as_deref())
             }
             ExprKind::Match(value, arms) => {
-                let value = self.expr(value);
+                let pair = match &value.kind {
+                    // The parser gives all it made of an `assert_eq` one place.
+                    ExprKind::Tuple(pair)
+                        if matches!(
+                            arms[..],
+                            [Arm {
+                                sugar: Sugar::Assert { .. },
+                                ..
+                            }]
+                        ) =>
+                    {
+                        pair
+                    }
+                    _ => &vec![],
+                };
+                let value = if let [a, b] = pair.as_slice() {
+                    let (a, b) = (lent(a), lent(b));
+                    let (left, right) = (self.expr(a), self.expr(b));
+                    self.same(&left, &right, (self.shape(a), self.shape(b)));
+                    Value::Other
+                } else {
+                    self.expr(value)
+                };
                 let mut made = Value::Never;
                 for arm in arms {
                     let one = self.within(|flow| {
@@ -871,8 +1038,13 @@ impl Flow<'_> {
                 made
             }
             ExprKind::Loop(_, body) => {
+                let before = self.breaks;
                 self.block(body);
-                Value::Never
+                if self.breaks > before {
+                    Value::Other
+                } else {
+                    Value::Never
+                }
             }
             ExprKind::While(_, test, body) => {
                 self.expr(test);
@@ -886,8 +1058,9 @@ impl Flow<'_> {
             }),
             ExprKind::For(_, pattern, list, body) => {
                 let list = self.expr(list);
+                let one = self.inner(list);
                 self.within(|flow| {
-                    flow.bind(pattern, list.inner());
+                    flow.bind(pattern, one);
                     flow.block(body);
                 });
                 Value::Other
@@ -899,6 +1072,7 @@ impl Flow<'_> {
             }
             ExprKind::Return(value) | ExprKind::Break(_, value) => {
                 if let Some(value) = value {
+                    self.breaks += 1;
                     let value = self.expr(value);
                     self.unsure(&value);
                 }
@@ -990,15 +1164,15 @@ impl Flow<'_> {
         })
     }
 
-    fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr) -> Value {
-        let (a, b) = (self.expr(a), self.expr(b));
+    fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr) -> Value {
+        let (a, b) = (self.expr(left), self.expr(right));
         match op {
             BinOp::And | BinOp::Or => Value::Other,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                self.same(&a, &b);
+                self.same(&a, &b, (self.shape(left), self.shape(right)));
                 Value::Other
             }
-            BinOp::Shl | BinOp::Shr => self.shift(op, &a, &b),
+            BinOp::Shl | BinOp::Shr => self.shift(op, &a, &b, self.shape(left)),
             _ => {
                 if let (Value::Int(x, one), Value::Int(y, two)) = (&a, &b) {
                     let class = self.join(*x, *y);
@@ -1011,9 +1185,13 @@ impl Flow<'_> {
         }
     }
 
-    /// How far a value is shifted has a type of its own, which does not show.
-    fn shift(&mut self, op: BinOp, value: &Value, by: &Value) -> Value {
+    /// How far an integer, whose type is made of `shape`, is shifted has a type of its own, which
+    /// does not show.
+    fn shift(&mut self, op: BinOp, value: &Value, by: &Value, shape: Option<Shape>) -> Value {
         let Value::Int(class, (low, high)) = *value else {
+            if !matches!(shape, Some(Shape::Std | Shape::Integer)) {
+                self.unsure(by);
+            }
             return Value::Other;
         };
         let (least, most) = match *by {
@@ -1031,17 +1209,23 @@ impl Flow<'_> {
         Value::Int(class, bounds)
     }
 
-    fn assign(&mut self, op: AssignOp, place: &Value, value: &Value) {
+    fn assign(&mut self, op: AssignOp, place: &Value, value: &Value, shape: Option<Shape>) {
         let op = match op {
             AssignOp::Assign => {
-                match (place, value) {
-                    (Value::Other, value) | (value, Value::Other) => self.unsure(value),
-                    (place, value) => self.same(place, value),
+                self.same(place, value, (None, None));
+                return;
+            }
+            AssignOp::ShlAssign | AssignOp::ShrAssign => {
+                let op = if op == AssignOp::ShlAssign {
+                    BinOp::Shl
+                } else {
+                    BinOp::Shr
+                };
+                if let Value::Int(class, made) = self.shift(op, place, value, shape) {
+                    self.fits(class, made);
                 }
                 return;
             }
-            AssignOp::ShlAssign => return drop(self.shift(BinOp::Shl, place, value)),
-            AssignOp::ShrAssign => return drop(self.shift(BinOp::Shr, place, value)),
             AssignOp::AddAssign => BinOp::Add,
             AssignOp::SubAssign => BinOp::Sub,
             AssignOp::MulAssign => BinOp::Mul,
@@ -1057,7 +1241,10 @@ impl Flow<'_> {
             return;
         };
         let class = self.join(*a, *b);
-        let made = result(op, *one, *two);
+        self.fits(class, result(op, *one, *two));
+    }
+
+    fn fits(&mut self, class: usize, made: Bounds) {
         if made.0 < WHOLE.0 || made.1 > WHOLE.1 {
             self.matters(class);
         }
@@ -1078,39 +1265,46 @@ impl Flow<'_> {
         let name = parts.last().copied().unwrap_or("");
         let of = parts.len().checked_sub(2).map_or("", |at| parts[at]);
         let at = path.last().map_or(0, |name| name.span.lo as usize);
-        let is_std = self.facts.names.get(&at) != Some(&Origin::Own);
-        if is_std && fills(name) {
-            let mut values: Vec<Value> = args.iter().map(|arg| self.expr(arg)).collect();
-            if let ("assert_eq" | "assert_ne", [a, b, ..]) = (name, &*values) {
-                self.same(&a.clone(), &b.clone());
+        let values: Vec<Value> = args.iter().map(|arg| self.expr(arg)).collect();
+        let is_std = self.is_std(at, name);
+        // What the language itself has is defined nowhere.
+        let fills = is_std || matches!(self.facts.names.get(&at), None | Some(Origin::Text));
+        if let Some(first) = template_at(name).filter(|_| fills) {
+            let first = first.min(args.len());
+            match (name, &values[..first]) {
+                ("assert_eq" | "assert_ne", [a, b]) => {
+                    self.same(a, b, (self.shape(&args[0]), self.shape(&args[1])));
+                }
+                (_, before) => before.iter().for_each(|one| self.given(one, at)),
             }
-            let is_text =
-                |arg: &Expr| matches!(arg.kind, ExprKind::Lit(Lit::Str(_) | Lit::RawStr(_)));
-            if let Some(template) = args.iter().position(is_text) {
-                let span = args[template].span;
-                let text = &self.text[span.lo as usize..span.hi as usize];
-                self.template(text, &values.split_off(template + 1));
+            // The parser has made an argument of each name in it.
+            match args.get(first).map(|arg| &arg.kind) {
+                Some(ExprKind::Lit(Lit::Str(text) | Lit::RawStr(text))) => {
+                    self.template(text, &values[first + 1..]);
+                }
+                _ => values[first..].iter().for_each(|one| self.unsure(one)),
             }
             let ends = ["panic", "todo", "unreachable", "unimplemented"].contains(&name);
             return if ends { Value::Never } else { Value::Other };
         }
-        let values: Vec<Value> = args.iter().map(|arg| self.expr(arg)).collect();
         match (of, name, values.as_slice()) {
-            ("", "Some" | "Ok", [one]) => one.clone().of(),
+            ("", "Some" | "Ok", [one]) if is_std => one.clone().of(),
             ("", "Err", [one]) => {
                 self.unsure(one);
                 Value::Other
             }
             ("Box" | "Arc" | "Rc", "new", [one]) if is_std => one.clone(),
-            ("Vec", "from", [one]) => one.clone(),
-            ("Vec", "from_elem", [one, _]) => one.clone().of(),
+            ("Vec", "from", [one]) if is_std => one.clone(),
+            ("Vec", "from_elem", [one, _]) if is_std => one.clone().of(),
+            ("Vec", "new", []) if is_std => Value::Empty,
             // The value counts, and it fits.
             (
                 "Value" | "Decimal" | "Number" | "f64" | "f32" | "i64" | "i128",
                 "from",
                 [Value::Int(..)],
             ) if is_std => Value::Other,
-            ("process", "exit", _) => Value::Never,
+            ("process", "exit", []) if is_std => Value::Never,
+            ("process", "exit", [Value::Other]) if is_std => Value::Never,
             _ => {
                 for value in &values {
                     self.given(value, at);
@@ -1120,19 +1314,27 @@ impl Flow<'_> {
         }
     }
 
-    fn method(&mut self, receiver: &Expr, name: &str, at: usize, args: &[Expr]) -> Value {
+    /// `made`: what the type of the result is made of.
+    fn method(
+        &mut self,
+        receiver: &Expr,
+        name: &str,
+        at: usize,
+        args: &[Expr],
+        made: Option<Shape>,
+    ) -> Value {
         let value = self.expr(receiver);
-        let own = matches!(self.facts.names.get(&at), Some(Origin::Own | Origin::Other));
+        let is_std = self.is_std(at, name);
         match &value {
-            Value::Int(class, bounds) if !own => {
+            Value::Int(class, bounds) if is_std => {
                 let (class, bounds) = (*class, *bounds);
-                self.of_number(class, bounds, name, args)
+                self.of_number(class, bounds, name, args, made)
             }
-            Value::Of(inner) if !own => {
+            Value::Of(inner) if is_std => {
                 let inner = (**inner).clone();
                 self.of_list(inner, name, at, args)
             }
-            _ if name == "clone" && args.is_empty() => value,
+            _ if name == "clone" && args.is_empty() && is_std => value,
             _ => {
                 self.given(&value, at);
                 let mut made = Value::Other;
@@ -1144,8 +1346,8 @@ impl Flow<'_> {
                         self.expr(arg)
                     };
                     match name {
-                        "map" | "then" | "then_some" if !own => made = one.of(),
-                        "and_then" | "filter_map" if !own => made = one,
+                        "map" | "then" | "then_some" if is_std => made = one.of(),
+                        "and_then" | "filter_map" if is_std => made = one,
                         // What it gives, not the closure, is given on.
                         _ => self.given(&one, at),
                     }
@@ -1155,8 +1357,15 @@ impl Flow<'_> {
         }
     }
 
-    /// A method of an integer.
-    fn of_number(&mut self, class: usize, bounds: Bounds, name: &str, args: &[Expr]) -> Value {
+    /// A method of an integer, with a result of `made`.
+    fn of_number(
+        &mut self,
+        class: usize,
+        bounds: Bounds,
+        name: &str,
+        args: &[Expr],
+        made: Option<Shape>,
+    ) -> Value {
         let values: Vec<Value> = args.iter().map(|arg| self.expr(arg)).collect();
         let number = |value: &Value| match value {
             Value::Int(class, bounds) => Some((*class, *bounds)),
@@ -1168,18 +1377,27 @@ impl Flow<'_> {
             self.join(class, *other);
         }
         match (name, numbers.as_slice()) {
+            _ if !whole && !shows_type(name) => {
+                self.unsure(&Value::Int(class, bounds));
+                for value in &values {
+                    self.unsure(value);
+                }
+                Value::Other
+            }
             ("clone" | "to_owned", []) => Value::Int(class, bounds),
             ("max", [(_, by)]) => Value::Int(class, (bounds.0.max(by.0), bounds.1.max(by.1))),
             ("min", [(_, by)]) => Value::Int(class, (bounds.0.min(by.0), bounds.1.min(by.1))),
             ("clamp", [(_, low), (_, high)]) => Value::Int(class, (low.0, high.1.max(low.0))),
-            ("to_string" | "to_json" | "into" | "cmp" | "partial_cmp" | "eq" | "ne", _)
-                if whole =>
-            {
+            ("to_string" | "to_json", []) => Value::Other,
+            ("cmp" | "partial_cmp" | "eq" | "ne", [_]) => Value::Other,
+            // A type of `std` that takes both has the same value from both.
+            ("into", []) if matches!(made, Some(Shape::Std | Shape::Integer)) => Value::Other,
+            ("into", []) if made == Some(Shape::Other) => {
+                self.matters(class);
                 Value::Other
             }
             _ if shows_type(name) => {
                 self.matters(class);
-
                 let made = Value::Int(class, WHOLE);
                 match name.split('_').next() {
                     Some("checked") => made.of(),
@@ -1210,7 +1428,8 @@ impl Flow<'_> {
             ) => inner.of(),
             ("max" | "min", []) => inner.of(),
             ("skip" | "take" | "step_by" | "nth" | "chunks" | "windows" | "expect", [one]) => {
-                self.expr(one);
+                let one = self.expr(one);
+                self.unsure(&one);
                 match name {
                     "expect" => inner,
                     "chunks" | "windows" => inner.of().of(),
@@ -1228,8 +1447,10 @@ impl Flow<'_> {
                 [],
             ) => Value::Other,
             ("contains", [one]) => {
+                let shape = self.shape(one);
                 let one = self.expr(one);
-                self.same(&inner, &one);
+                // The list itself has integers, of whichever type.
+                self.same(&inner, &one, (None, shape));
                 Value::Other
             }
             ("map", [work]) => self.closure(work, given).of(),
@@ -1245,11 +1466,13 @@ impl Flow<'_> {
             }
             ("enumerate", []) => Value::Tuple(vec![Value::Other, inner]).of(),
             ("zip", [other]) => {
-                let other = self.expr(other).inner();
+                let other = self.expr(other);
+                let other = self.inner(other);
                 Value::Tuple(vec![inner, other]).of()
             }
             ("chain", [other]) => {
-                let other = self.expr(other).inner();
+                let other = self.expr(other);
+                let other = self.inner(other);
                 self.either(inner, other).of()
             }
             ("fold", [first, work]) => {
@@ -1281,31 +1504,49 @@ impl Flow<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{judge_file, BTreeSet, Facts, HashMap, Origin};
+    use super::{holes, judge_file, BTreeSet, Facts, Hole, Origin, Shape};
 
     /// `text` after the pass, each `@` before a literal that has no type and each `#`, `~` or
-    /// `$` before a name that is the project's, a plain package's or another's; and the lines
-    /// that stay unsure.
+    /// `$` before a name that is the project's, a plain package's or another's, the others being
+    /// of `std`; a type between `«` and `»` is of `std`, and between `‹` and `›` of a package. And
+    /// the lines that stay unsure.
     fn after(marked: &str) -> (String, Vec<usize>) {
         let mut text = String::new();
-        let (mut literals, mut names) = (BTreeSet::new(), HashMap::new());
+        let mut facts = Facts::default();
+        let mut open = Vec::new();
+        let mut in_name = false;
         for ch in marked.chars() {
             let origin = match ch {
                 '@' => {
-                    literals.insert(text.len());
+                    facts.literals.insert(text.len());
+                    continue;
+                }
+                '«' | '‹' => {
+                    open.push(text.len());
+                    continue;
+                }
+                '»' | '›' => {
+                    let shape = if ch == '»' { Shape::Std } else { Shape::Other };
+                    let from = open.pop().expect("an open one");
+                    facts.types.insert((from, text.len()), shape);
                     continue;
                 }
                 '#' => Origin::Own,
                 '~' => Origin::Plain,
                 '$' => Origin::Other,
                 _ => {
+                    let part = ch.is_alphanumeric() || ch == '_';
+                    if part && !in_name {
+                        facts.names.entry(text.len()).or_insert(Origin::Std);
+                    }
+                    in_name = part;
                     text.push(ch);
                     continue;
                 }
             };
-            names.insert(text.len(), origin);
+            facts.names.insert(text.len(), origin);
         }
-        let (writes, unsure) = judge_file(&text, &Facts { literals, names });
+        let (writes, unsure) = judge_file(&text, &facts);
         let line = |at: usize| text[..at].matches('\n').count() + 1;
         (
             typed(&text, &writes),
@@ -1322,7 +1563,10 @@ mod tests {
     }
 
     fn stays(marked: &str) {
-        let wanted: String = marked.chars().filter(|ch| !"@#~$".contains(*ch)).collect();
+        let wanted: String = marked
+            .chars()
+            .filter(|ch| !"@#~$«»‹›".contains(*ch))
+            .collect();
         changes(marked, &wanted);
     }
 
@@ -1377,7 +1621,69 @@ mod tests {
         );
         stays("println(\"{:x} {}\", @255, -@1)");
         stays("let n = -@2\n    println(\"{n} {{n:x}}\")");
-        unsure("println(\"{1:x} {0}\", -@1, -@2)");
+        changes(
+            "println(\"{1:x} {0}\", -@1, -@2)",
+            "println(\"{1:x} {0}\", -1, -2i32)",
+        );
+        // Each with its own argument, whatever is before it.
+        for text in [
+            "println(\"{v} {:x}\", -@1)",
+            "println(\"{v} {:x?}\", [-@1, @2])",
+            "println(\"{x:x}\", x = -@1)",
+            "println(\"{:.*} {:x}\", 2, 1.5, -@4)",
+            "println(\"{:x>5} {:}<5} {:x}\", v, v, -@4)",
+        ] {
+            let wanted = text.replacen("-@1", "-1i32", 1).replacen("-@4", "-4i32", 1);
+            changes(text, &wanted.replace('@', ""));
+        }
+    }
+
+    #[test]
+    fn the_holes_of_a_template() {
+        assert_eq!(
+            holes("{{{a:>5}{:{<3x}{:?} {1:#X} {:.*}}}"),
+            Some(vec![
+                (Hole::Name("a"), false),
+                (Hole::Next, true),
+                (Hole::Next, false),
+                (Hole::At(1), true),
+                (Hole::Next, false),
+                (Hole::Next, false),
+            ])
+        );
+        assert_eq!(holes("{a"), None);
+        assert_eq!(holes("a}"), None);
+    }
+
+    #[test]
+    fn a_type_of_another_kind_may_show_the_integers() {
+        changes("let t: T = ‹@5.into()›", "let t: T = 5i32.into()");
+        changes("let b = @5 as Box<dyn Any>", "let b = 5i32 as Box<dyn Any>");
+        changes("let ‹b›: &dyn Show = &@5", "let b: &dyn Show = &5i32");
+        changes(
+            "println(\"{}\", ‹(@0..@5).collect::<Set>()›)",
+            "println(\"{}\", (0i32..5).collect::<Set>())",
+        );
+        changes(
+            "let mut n = @1\n    n <<= @31",
+            "let mut n = 1i32\n    n <<= 31",
+        );
+        for text in [
+            "let a = @5.into()",
+            "let a = ‹v› == @5",
+            "let a = @5 < ‹v›",
+            "let a = v == @5",
+            "let a = ‹v› + @5",
+            "‹v› += @1",
+            "let a = ‹v› << @1",
+            "assert_eq(‹v›, @1)",
+            "let n = loop {\n        break $make()\n    }\n    let a = n == @5",
+            "let a = if b { Some(@1) } else { $make() }",
+            "let a = (@512..=@600).contains(&n)",
+            "#error(\"{}\", @5)".replace('#', "$").as_str(),
+        ] {
+            unsure(text);
+        }
     }
 
     #[test]
@@ -1397,12 +1703,15 @@ mod tests {
     #[test]
     fn where_only_the_value_counts_nothing_changes() {
         for text in [
-            "let a = x << @8 | y >> @3",
+            "let a = «x» << @8\n    let b = «y» >> @3",
             "for _ in @0..@8 {\n        g()\n    }",
             "for i in @0..@600 {\n        println(\"{i} {}\", i + @1)\n    }",
             "let a = json!({\"a\": @1, \"b\": [@2, -@3]})",
             "let a = Value::from(@0)",
-            "assert_eq(a[\"n\"], @3, \"n is {}\", @4)",
+            "assert_eq(«a[\"n\"]», @3, \"n is {}\", @4)",
+            "let a = if b { vec![@1] } else { vec![] }",
+            "let v: Value = «@5.into()»",
+            "let a = Some(@5) == None",
             "let a = (@0..@1536).map(fn(i) { ((i * @7 % @13) as f32 - 6.0) / 40.0 }).collect()",
             "let rows = [(\"a\", @100), (\"b\", @200)]\n    for (k, n) in rows {\n        \
              println(\"{k} {n}\")\n    }",
@@ -1410,7 +1719,6 @@ mod tests {
              _ => return,\n    }",
             "let a = @0xFFFF_FFFF as u32",
             "let a = (@1 << @20) as u64",
-            "let a = !(@512..=@1 << @20).contains(&n)",
             "let mut n = @0\n    if a {\n        n = @5\n    }\n    println(\"{n}\")",
         ] {
             stays(text);
@@ -1424,7 +1732,6 @@ mod tests {
             "let a = other + @1",
             "let a = Err(@1)",
             "let mut n = @1\n    $change(&mut n)",
-            "let g = fn(a) { a }\n    g(@1)",
             "let a = @3_000_000_000",
         ] {
             unsure(text);
