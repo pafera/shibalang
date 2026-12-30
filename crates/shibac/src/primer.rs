@@ -216,7 +216,7 @@ pub const LEAN_OMIT: &[&str] = &[
     "fn unread",
     "fn read_flat",
     "fn keys_through",
-    "fn variants_through",
+    "fn read_tagged",
     "fn read_adjacent",
     "fn unknown_field",
     "struct Reader<",

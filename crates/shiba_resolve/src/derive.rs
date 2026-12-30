@@ -2160,21 +2160,20 @@ fn quoted(names: &[String]) -> String {
 fn keys_method(out: &mut Out, target: &Target) {
     const HEADER: &str =
         "fn __json_keys() -> std::option::Option<(std::vec::Vec<std::string::String>, bool)> {";
-    const VARIANTS: &str =
-        "fn __json_variants() -> std::option::Option<std::vec::Vec<std::string::String>> {";
+    const OWN: &str = "fn __json_own(__json_own: &std::json::Value, __json_taken: &mut usize) -> \
+        std::result::Result<Self, std::json::JsonError> {";
     let mut one = false;
     let keys = if let (true, Some(tag), Some(content)) =
         (target.is_enum, &target.json.tag, &target.json.content)
     {
-        out.line(VARIANTS);
-        out.line("let mut names: std::vec::Vec<std::string::String> = std::vec::Vec::new()");
-        for variant in &target.variants {
-            let name = target.variant_name(variant);
-            out.line(&format!(
-                "names.push(std::string::String::from(\"{name}\"))"
-            ));
-        }
-        out.line(&format!("return {SOME}(names)"));
+        let names: Vec<String> = (target.variants.iter())
+            .map(|variant| target.variant_name(variant))
+            .collect();
+        out.line(OWN);
+        out.line(&format!(
+            "return std::json::read_tagged(__json_own, \"{tag}\", &[{}], __json_taken)",
+            quoted(&names)
+        ));
         out.line("}");
         vec![tag.clone(), content.clone()]
     } else if target.is_enum {
@@ -2189,10 +2188,14 @@ fn keys_method(out: &mut Out, target: &Target) {
             .collect()
     } else if target.variants[0].shape == Shape::Named {
         let first = &target.variants[0];
-        if flattens(first) {
+        let read = members_read(target, first);
+        if flattens(first) || read.is_empty() {
             return;
         }
-        members_read(target, first)
+        out.line(OWN);
+        read_own(out, target, first);
+        out.line("}");
+        read
     } else if target.variants[0].shape == Shape::Tuple {
         out.line(HEADER);
         out.line(&format!(
@@ -2200,12 +2203,15 @@ fn keys_method(out: &mut Out, target: &Target) {
             target.self_ty, target.name
         ));
         out.line("}");
-        out.line(VARIANTS);
-        out.line(&format!(
-            "return std::json::variants_through::<_, {}>({})",
-            target.self_ty, target.name
-        ));
-        out.line("}");
+        // A lenient one makes a default of what does not read, in `from_json`.
+        if !target.variants[0].fields[0].json.lenient {
+            out.line(OWN);
+            out.line(&format!(
+                "return std::result::Result::Ok({}(std::json::Deserialize::__json_own(__json_own, __json_taken)?))",
+                target.name
+            ));
+            out.line("}");
+        }
         return;
     } else {
         return;
@@ -2224,6 +2230,88 @@ fn keys_method(out: &mut Out, target: &Target) {
     }
     out.line(&format!("return {SOME}((keys, {one}))"));
     out.line("}");
+}
+
+/// The body of a plain struct's `__json_own`: as serde, the members are read once, in the order
+/// of the document, up to one that does not read or that its field already has.
+fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
+    let read = |index: &usize| !variant.fields[*index].json.unread();
+    let all = 0..variant.fields.len();
+    default_binding(out, target);
+    for index in all.clone().filter(read) {
+        out.line(&format!("let mut __json_seen{index} = false"));
+        out.line(&format!(
+            "let mut __json_f{index} = std::option::Option::None"
+        ));
+    }
+    out.line("let mut __json_at = 0usize");
+    out.line("if let std::option::Option::Some(members) = __json_own.as_object() {");
+    out.line("for (__json_key, __json_member) in members.iter() {");
+    out.line("__json_at += 1");
+    let refuse = |out: &mut Out| {
+        out.line("*__json_taken = __json_at");
+        out.line("return std::result::Result::Err(std::json::JsonError::of(\"no value\"))");
+    };
+    for index in all.clone().filter(read) {
+        let field = &variant.fields[index];
+        let tests: Vec<String> = std::iter::once(&target.field_name(field))
+            .chain(&field.json.aliases)
+            .map(|name| format!("__json_key.as_str() == \"{name}\""))
+            .collect();
+        out.line(&format!("if {} {{", tests.join(" || ")));
+        out.line(&format!("if __json_seen{index} {{"));
+        refuse(out);
+        out.line("}");
+        out.line(&format!("__json_seen{index} = true"));
+        let from = match &field.json.with {
+            Some((module, _)) => format!("{module}::from_json"),
+            None => "std::json::from_value".to_string(),
+        };
+        out.line(&format!("match {from}(__json_member) {{"));
+        out.line(&format!("std::result::Result::Ok(f{index}) => {{"));
+        if let Some(path) = &field.json.check {
+            out.line(&format!(
+                "if let std::result::Result::Err(_) = {path}(&f{index}) {{"
+            ));
+            refuse(out);
+            out.line("}");
+        }
+        out.line(&format!("__json_f{index} = {SOME}(f{index})"));
+        out.line("}");
+        out.line("std::result::Result::Err(_) => {");
+        // A `lenient` field becomes what it is when missing.
+        if !field.json.lenient {
+            refuse(out);
+        }
+        out.line("}");
+        out.line("}");
+        out.line("continue");
+        out.line("}");
+    }
+    out.line("}");
+    out.line("}");
+    out.line("let __json_none = std::json::Value::Null");
+    let mut values = Vec::new();
+    for index in all {
+        if read(&index) {
+            out.line(&format!("let f{index} = match __json_f{index} {{"));
+            out.line("std::option::Option::Some(found) => {");
+            out.line("found");
+            out.line("}");
+            out.line("std::option::Option::None => {");
+            field_read(out, target, variant, index, "&__json_none");
+            out.line(&format!("f{index}"));
+            out.line("}");
+            out.line("}");
+        } else {
+            field_read(out, target, variant, index, "&__json_none");
+        }
+        values.push(format!("f{index}"));
+    }
+    out.line(&format!(
+        "return std::result::Result::Ok({})",
+        construct(target, variant, &values)
+    ));
 }
 
 /// The `__json_read` override: from the text, with no `Value` of the whole. What needs

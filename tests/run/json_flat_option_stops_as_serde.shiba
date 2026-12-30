@@ -1,0 +1,173 @@
+//! stdout:
+//! true 
+//! false b
+//! false b c
+//! false b
+//! false a
+//! false a.b c
+//! false c
+//! Two { first: None, second: None, rest: {"c": Number(1)} }
+//! false a c
+//! false kept y`z
+//! false any unread
+//! false any x[0]
+//! false c
+//! true 
+//! false a
+//! false
+//! true
+//! false
+//! true 
+//! exit: 0
+// What a flattened `Option` of a struct leaves to the next field, as serde: the members after
+// the one that stopped the read, in the order of the document.
+use std::collections::BTreeMap
+use std::json
+
+#[derive(Debug, Deserialize)]
+struct P {
+    #[json(alias = "aa", rename = "a.b")]
+    a: i32
+    b: i32
+}
+
+#[derive(Debug, Deserialize)]
+struct Q {
+    a: i32
+    b: i32
+}
+
+#[derive(Debug, Deserialize)]
+struct Odd {
+    #[json(rename = "x[0]")]
+    x: Vec<i32>
+    #[json(rename = "y`z")]
+    y: Q
+    #[json(lenient)]
+    any: i32
+    #[json(with = "text")]
+    kept: i32
+    #[json(skip)]
+    unread: i32
+}
+
+mod text {
+    use std::json::{JsonError, Value}
+    pub fn from_json(value: &Value) -> Result<i32, JsonError> {
+        value.as_str().and_then(fn(text) { text.parse().ok() }).ok_or(JsonError::of("no number"))
+    }
+    pub fn to_json(value: &i32) -> Value {
+        Value::from(value.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct New(Box<Q>)
+
+#[derive(Debug, Deserialize)]
+struct Of<T> {
+    #[json(flatten)]
+    first: Option<T>
+    #[json(flatten)]
+    rest: BTreeMap<String, json::Value>
+}
+
+fn left<T>(text: &str) where T: json::Deserialize {
+    let read: Of<T> = json::from_str(text).unwrap()
+    let names: Vec<String> = read.rest.into_keys().collect()
+    println("{} {}", read.first.is_some(), names.join(" "))
+}
+
+#[derive(Debug, Deserialize)]
+struct Late {
+    b: i32
+    c: i32
+}
+
+#[derive(Debug, Deserialize)]
+struct Two {
+    #[json(flatten)]
+    first: Option<Q>
+    #[json(flatten)]
+    second: Option<Late>
+    #[json(flatten)]
+    rest: BTreeMap<String, json::Value>
+}
+
+// `Late` stops at the `b` that `Q` left, which is still before `c`.
+fn in_order(text: &str) {
+    println("{:?}", json::from_str::<Two>(text).unwrap())
+}
+
+#[derive(Debug, Deserialize)]
+struct Node {
+    #[json(flatten)]
+    body: Option<Body>
+}
+
+#[derive(Debug, Deserialize)]
+struct Body {
+    child: Option<Box<Node>>
+    z: i32
+}
+
+// Each member is read once: twice a level would never end here.
+fn nested(tail: &str) {
+    let text = "{\"child\":".repeat(60) + "{}" + &tail.repeat(60)
+    println("{}", json::from_str::<Node>(&text).unwrap().body.is_some())
+}
+
+mod plain {
+    use std::json::Value
+    pub fn from_json(value: &Value) -> Result<i32, String> {
+        value.as_str().and_then(fn(text) { text.parse().ok() }).ok_or("no number".to_string())
+    }
+}
+
+fn above_zero(value: &i32) -> Result<(), String> {
+    if *value > 0 {
+        Ok(())
+    } else {
+        Err("too low".to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Checked {
+    #[json(with = "plain", error = "no a")]
+    a: i32
+    #[json(check = "above_zero", lenient)]
+    b: i32
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Pair {
+    a: i32
+    b: i32
+}
+
+#[derive(Debug, Deserialize)]
+#[json(lenient)]
+struct Soft(Pair)
+
+fn main() {
+    left::<P>("{\"a.b\":1,\"b\":1}")
+    left::<P>("{\"a.b\":\"no\",\"b\":1}")
+    left::<P>("{\"aa\":\"no\",\"b\":1,\"c\":1}")
+    left::<P>("{\"aa\":1,\"a.b\":1,\"b\":\"no\"}")
+    left::<Q>("{\"b\":\"no\",\"a\":\"x\"}")
+    left::<Q>("{\"a\":1,\"a.b\":\"no\",\"c\":1}")
+    left::<Q>("{\"b\":1,\"c\":1}")
+    in_order("{\"a\":\"no\",\"b\":\"no\",\"c\":1}")
+    left::<Option<New>>("{\"c\":1,\"b\":\"no\",\"a\":1}")
+    left::<Odd>("{\"any\":\"no\",\"x[0]\":[1,\"no\"],\"y`z\":1,\"kept\":\"1\"}")
+    left::<Odd>("{\"y`z\":{\"a\":1},\"unread\":1,\"any\":1}")
+    left::<Odd>("{\"kept\":1,\"any\":2,\"x[0]\":[]}")
+    left::<P>("{\"b\":1,\"aa\":1,\"a.b\":1,\"c\":1}")
+    left::<Checked>("{\"a\":\"1\",\"b\":1}")
+    left::<Checked>("{\"b\":-1,\"a\":\"1\"}")
+    nested("}")
+    nested(",\"z\":1}")
+    nested(",\"z\":\"\"}")
+    left::<Soft>("{\"a\":\"x\",\"b\":1}")
+}

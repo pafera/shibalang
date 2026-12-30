@@ -5271,8 +5271,9 @@ impl Session {
                     self.warned.insert(def, Arc::new(stored));
                 }
             }
-            // A derived `__json_read` repeats what is wrong with `from_json`.
-            let repeats = package.def(def).name.as_str() == "__json_read";
+            // A derived `__json_read` or `__json_own` repeats what is wrong with `from_json`.
+            let name = package.def(def).name.as_str();
+            let repeats = matches!(name, "__json_read" | "__json_own");
             for (sink, outside) in checked.sinks {
                 let sink = if repeats {
                     self.without_repeats(sink)
