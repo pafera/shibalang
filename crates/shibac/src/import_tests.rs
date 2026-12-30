@@ -1022,7 +1022,15 @@ impl Run<'_> {
             .env("PWD", &dir)
             .env("SHIBA_TEST_TIMEOUT_SECS", self.limit.as_secs().to_string());
         if let Some(std) = self.std {
+            // It runs in another folder.
+            let std = std::path::absolute(std).map_err(|why| why.to_string())?;
             command.arg("--std-path").arg(std);
+        }
+        for name in PLACES {
+            let place = std::env::var_os(name).filter(|place| !place.is_empty());
+            if let Some(place) = place.and_then(|place| std::path::absolute(place).ok()) {
+                command.env(name, place);
+            }
         }
         if self.bare_scripts {
             command.arg("--allow-unsandboxed-build");
@@ -1252,6 +1260,11 @@ impl Run<'_> {
              {both} fail in both, {ignored} ignored",
             count(cases.len(), "test")
         );
+        // Zeros alone read like a success.
+        let none = cases.is_empty() && !notes.is_empty();
+        if none {
+            summary = "no test was compared".to_string();
+        }
         if extra > 0 {
             summary.push_str(&format!("; {extra} more only shiba has"));
             if !failing.is_empty() {
@@ -1262,7 +1275,11 @@ impl Run<'_> {
         all.extend(notes.iter().map(|note| format!("- {note}.")));
         all.extend(lines);
         if !notes.is_empty() {
-            summary.push_str("; not all could be compared in full");
+            summary.push_str(if none {
+                "; see `PORT.md`"
+            } else {
+                "; not all could be compared in full"
+            });
         }
         Results {
             data: json!({
@@ -1548,6 +1565,9 @@ pub fn cargo_home() -> Option<PathBuf> {
     let home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
     home.or_else(|| Some(std::env::home_dir()?.join(".cargo")))
 }
+
+/// The variables of `shibac` that name a place.
+const PLACES: [&str; 3] = ["SHIBA_HOME", "SHIBA_RT_ARCHIVE", "SHIBA_RT_SAN_ARCHIVE"];
 
 /// Where git looks for no repository, nor above.
 const CEILING: &str = "GIT_CEILING_DIRECTORIES";

@@ -871,7 +871,7 @@ fn a_script_without_a_sandbox_needs_the_users_option() {
     for (out, more) in [("a", &[][..]), ("b", &["--run-macros"])] {
         let (text, port) = import(out, more);
         assert!(text.contains(not_run), "{text}");
-        assert!(text.contains("0 tests compared"), "{text}");
+        assert!(text.contains("no test was compared"), "{text}");
         assert!(
             port.contains("did not run the `build.shiba` of `app`"),
             "{port}"

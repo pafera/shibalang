@@ -2431,6 +2431,40 @@ fn second_time() {
     assert!(port.contains("`app`: `second_time` passes alone"), "{port}");
 }
 
+/// A test may start its own program again by name: a panic there exits with 101.
+/// `shibac test` runs in another folder, so relative places are made absolute.
+#[test]
+fn import_compares_a_test_that_starts_itself_again() {
+    let source = r#"
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inner() {
+        if std::env::var("INNER").is_ok() {
+            panic!("inner");
+        }
+    }
+
+    #[test]
+    fn outer() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["tests::inner", "--exact"])
+            .env("INNER", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(101));
+    }
+}
+"#;
+    let dir = tree(&[APP, ("rs/src/lib.rs", source)]);
+    let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    crate::cli::copy_tree(&std, &dir.path().join("std"));
+    let more = ["--std-path", "std"];
+    let (tests, port, all) = compare(&dir, &more, &[("SHIBA_HOME", "home")]);
+    assert_eq!(counts(&tests), [2, 2, 0, 0, 0], "{all}{port}");
+    assert!(!dir.path().join("out/home").exists(), "{all}");
+}
+
 /// What cannot be compared is a line, and the import still succeeds.
 #[test]
 fn import_says_why_the_tests_were_not_run() {
@@ -2451,6 +2485,8 @@ fn import_says_why_the_tests_were_not_run() {
         let (tests, port, all) = compare(&dir, &[], &env);
         assert_eq!(tests["compared"], 0, "{all}");
         assert!(port.contains(why), "{why}: {port}");
+        assert!(port.contains("- no test was compared."), "{port}");
+        assert!(!port.contains("0 pass in both"), "{port}");
     }
     let dir = tree(&[APP, ("rs/src/lib.rs", test)]);
     let (code, json, all) = shibac(dir.path(), &["import", "rs", "out", "--json"]);
