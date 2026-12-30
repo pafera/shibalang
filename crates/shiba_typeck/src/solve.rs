@@ -463,6 +463,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         depth: usize,
     ) -> Option<Ty> {
         let tcx = self.tcx();
+        self.searches(obligation.trait_, self_ty);
         let wanted: Vec<Ty> = obligation
             .substs
             .tys()
@@ -666,6 +667,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             // An impl that meets it may itself have such a `where`.
             let self_ty = self.normalize(self.infcx.resolve(bound.self_ty), param_env);
             let bound = TraitRef { self_ty, ..bound };
+            self.searches(bound.trait_, self_ty);
             depth == 0
                 || (self.ctxt.impls_of_trait(bound.trait_).iter())
                     .any(|&id| self.may_apply(id, &bound, self_ty, param_env, depth - 1))
@@ -1577,6 +1579,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self.select(&obligation, param_env).is_ok()
     }
 
+    /// Note that the impls of `trait_` decide for `self_ty`, if that is not known: no name in the
+    /// body says which types have one.
+    fn searches(&self, trait_: DefId, self_ty: Ty) {
+        let mut ty = self.infcx.shallow(self_ty);
+        while let TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner) = *self.tcx().kind_ref(ty) {
+            ty = self.infcx.shallow(inner);
+        }
+        let open = match self.tcx().kind_ref(ty) {
+            TyKind::Error => true,
+            TyKind::Infer(_) => self.infcx.var_kind_of(ty) == Some(VarKind::General),
+            TyKind::Projection { .. } => ty.has_infer(self.tcx()) || ty.has_error(self.tcx()),
+            _ => false,
+        };
+        if open {
+            self.infcx.searched.borrow_mut().insert(trait_);
+        }
+    }
+
     /// Try every impl of the obligation's trait.
     fn impl_candidates(
         &self,
@@ -1584,6 +1604,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self_ty: Ty,
         param_env: &[TraitRef],
     ) -> Result<ImplSource, SelectionError> {
+        self.searches(obligation.trait_, self_ty);
         let mut found: Option<ImplSource> = None;
         for &id in self.ctxt.impls_of_trait(obligation.trait_) {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
@@ -2791,6 +2812,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
+            self.searches(reference.trait_, probe);
             if probe::heads_differ(self.tcx(), reference.self_ty, probe)
                 // `Box<{integer}>` is not a `Box<str>`.
                 || self.literal_clash(reference.self_ty, probe)
@@ -2955,6 +2977,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
+            self.searches(reference.trait_, probe);
             if probe::heads_differ(self.tcx(), reference.self_ty, probe)
                 || self.literal_clash(reference.self_ty, probe)
             {

@@ -230,6 +230,7 @@ pub fn typeck_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> (TypeckResults, ErrorSi
         checker.finish_results()
     };
     ctxt.record_closures(&results);
+    ctxt.note_searched(def, &results.searched);
     record_hidden(ctxt, def, &results, &mut sink);
     if sink.error_count() == 0 {
         check_const_value(ctxt, def, &mut sink);
@@ -1520,6 +1521,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
     fn finish_results(mut self) -> TypeckResults {
         let infcx = &self.infcx;
         self.results.defaulted = infcx.defaulted();
+        self.results.searched = infcx.searched.take().into_iter().collect();
         for ty in self.results.expr_ty.values_mut() {
             *ty = infcx.resolve(*ty);
         }

@@ -3384,6 +3384,56 @@ fn an_edit_to_what_only_a_hint_reads_rechecks_its_body() {
     }
 }
 
+/// `Shape::new()` is the one type with a `Shape`, which the body does not name, nor its methods: another impl
+/// makes the choice an error, and a moved one makes it another type. An edit that leaves the impls
+/// alone checks the body no more than before.
+#[test]
+fn an_impl_elsewhere_that_decides_a_type_rechecks_its_body() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let shape = "pub trait Shape<A>: Default {\n    fn new(a: A) -> Self {\n        Self::default()\n    }\n    \
+                 fn corners(&self) -> i64\n    fn area(&self) -> i64 {\n        self.corners()\n    }\n}\n";
+    let of = |name: &str, arg: &str, id: i64| {
+        format!(
+            "use a::*\n\n#[derive(Default)]\npub struct {name} {{\n    pub side: i64\n}}\n\n\
+             impl Shape<{arg}> for {name} {{\n    fn corners(&self) -> i64 {{\n        {id}\n    }}\n}}\n"
+        )
+    };
+    let main = "mod a\nmod b\nmod c\nmod d\n\nfn main() {\n    b::run()\n}\n";
+    let body = "    let s = Shape::new(1u8)\n    println(\"{}\", s.area())\n";
+    // The same where the body names one of the types, and in a closure of a generic function.
+    let bodies = [
+        format!("use a::*\n\npub fn run() {{\n{body}}}\n"),
+        format!("use a::*\n\npub fn run() {{\n{body}    println(\"{{}}\", c::Sq::default().side)\n}}\n"),
+        format!(
+            "use a::*\n\npub fn run() {{\n    at(1)\n}}\n\nfn at<T>(t: T) {{\n    let f = || {{\n{body}    }}\n    f()\n}}\n"
+        ),
+    ];
+    let (square, circle) = (of("Sq", "u8", 1), of("Ci", "u8", 2));
+    let plain = square.split("impl").next().unwrap_or_default();
+    for b in &bodies {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let build = |c: &str, d: &str| {
+            let files = [("a", shape), ("b", b), ("c", c), ("d", d), ("main", main)];
+            let (outcome, stats) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true));
+            let out = outcome
+                .run
+                .map(|run| run.0.lines().next().map(str::to_string));
+            (out.flatten(), stats)
+        };
+        let runs = |id: &str| Some(id.to_string());
+        assert_eq!(build(&square, "").0, runs("1"), "{b}");
+        assert_eq!(build(&square, &circle).0, None, "{b}");
+        assert_eq!(build(plain, &circle).0, runs("2"), "{b}");
+        assert_eq!(build(&square, "").0, runs("1"), "{b}");
+        let (out, stats) = build(&square, "pub fn spare() -> i64 {\n    3\n}\n");
+        assert_eq!(out, runs("1"), "{b}");
+        assert_eq!(stats.invalidated, 1, "{stats:?}");
+    }
+}
+
 /// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
 /// the error type) and a `mutex_atomic` static are stored with the key: a
 /// rebuild after an edit elsewhere checks none of them, a one-fn edit one.
