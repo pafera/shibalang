@@ -584,6 +584,10 @@ impl pkg::ser::Error for Error {
 /// Reads the next value of a text, as `&mut serde_json::Deserializer`.
 impl<'a, 'b> Deserializer for &'b mut json::Deserializer<'a> {
     type Error = json::JsonError
+    /// From the text itself, which tells a member that is there twice.
+    fn __read<T>(self) -> Result<T, json::JsonError> where T: json::Deserialize {
+        self.next_as()
+    }
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, json::JsonError> where V: Visitor {
         let value = self.next_value()?
         let from: ValueDeserializer<json::JsonError> = ValueDeserializer::new(&value)

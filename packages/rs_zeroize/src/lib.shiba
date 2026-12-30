@@ -1,7 +1,7 @@
 //! Wiping secrets from memory, with the API of the Rust crate `zeroize` 1.
 use std::convert::{AsBytes, AsRef}
 use std::fmt::{Debug, Formatter}
-use std::json::{Deserialize, JsonError, Serialize, Value}
+use std::json::{Deserialize, JsonError, Reader, Serialize, Value}
 use std::marker::PhantomData
 use std::mem::size_of
 use std::ops::{Deref, DerefMut}
@@ -361,6 +361,10 @@ impl<Z> Serialize for Zeroizing<Z> where Z: Zeroize + Serialize {
 }
 
 impl<Z> Deserialize for Zeroizing<Z> where Z: Zeroize + Deserialize {
+    /// From the text, with no copy of the value that nothing wipes.
+    fn __json_read(input: &mut Reader) -> Result<Zeroizing<Z>, JsonError> {
+        Ok(Zeroizing(input.read()?))
+    }
     fn from_json(value: &Value) -> Result<Zeroizing<Z>, JsonError> {
         Ok(Zeroizing(Z::from_json(value)?))
     }

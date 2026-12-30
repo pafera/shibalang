@@ -25,6 +25,11 @@
 //! Word { c: "word" }
 //! empty
 //! Text { c: "x" }
+//! true
+//! false k
+//! true b
+//! true c
+//! false b
 //! exit: 0
 // What a flattened `Option` of a struct leaves to the next field, as serde: the members after
 // the one that stopped the read, in the order of the document.
@@ -39,7 +44,7 @@ struct P {
     b: i32
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct Q {
     a: i32
     b: i32
@@ -61,9 +66,11 @@ struct Odd {
 
 mod text {
     use std::json::{JsonError, Value}
+
     pub fn from_json(value: &Value) -> Result<i32, JsonError> {
         value.as_str().and_then(fn(text) { text.parse().ok() }).ok_or(JsonError::of("no number"))
     }
+
     pub fn to_json(value: &i32) -> Value {
         Value::from(value.to_string())
     }
@@ -127,6 +134,7 @@ fn nested(tail: &str) {
 
 mod plain {
     use std::json::Value
+
     pub fn from_json(value: &Value) -> Result<i32, String> {
         value.as_str().and_then(fn(text) { text.parse().ok() }).ok_or("no number".to_string())
     }
@@ -150,6 +158,7 @@ struct Checked {
 
 mod any_error {
     use std::json::Value
+
     pub fn from_json<E>(value: &Value) -> Result<String, E> where E: From<json::JsonError> {
         std::json::from_value::<String>(value).map_err(fn(error) { E::from(error) })
     }
@@ -180,7 +189,10 @@ struct Typed {
 
 #[derive(Debug, Deserialize)]
 enum Kind {
-    Word { #[json(default = "word", check = "not_empty")] c: String }
+    Word {
+        #[json(default = "word", check = "not_empty")]
+        c: String
+    }
     Other
 }
 
@@ -200,8 +212,61 @@ fn any<T>(_: &T) -> Result<(), String> {
 
 #[derive(Debug, Deserialize)]
 enum Lent<'a> {
-    Text { #[json(check = "any")] c: Cow<'a, str> }
+    Text {
+        #[json(check = "any")]
+        c: Cow<'a, str>
+    }
     Other
+}
+
+// The error of a member that reads a text of its own has a line, and the read stops there too.
+mod inside {
+    use std::json::{JsonError, Value}
+
+    pub fn from_json(value: &Value) -> Result<Vec<i64>, JsonError> {
+        std::json::from_str(value.as_str().unwrap_or(""))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Outer {
+    #[json(flatten)]
+    body: Option<Held>
+}
+
+#[derive(Debug, Deserialize)]
+struct Held {
+    child: Option<Box<Outer>>
+    #[json(with = "inside")]
+    z: Vec<i64>
+}
+
+#[derive(Debug, Deserialize)]
+struct Last {
+    #[json(with = "inside")]
+    z: Vec<i64>
+    k: i64
+}
+
+#[derive(Debug, Deserialize)]
+struct Deep {
+    v: json::Value
+    a: i64
+}
+
+// Deeper than a text may be.
+fn deep() {
+    let mut value = json::Value::Null
+    for _ in 0..300 {
+        value = json::Value::Array(vec![value])
+    }
+    let mut members = json::Object::new()
+    members.insert("v".to_string(), value)
+    members.insert("a".to_string(), json::Value::from(1))
+    members.insert("b".to_string(), json::Value::from(1))
+    let read: Of<Deep> = json::from_value(&json::Value::Object(members)).unwrap()
+    let names: Vec<String> = read.rest.into_keys().collect()
+    println("{} {}", read.first.is_some(), names.join(" "))
 }
 
 fn main() {
@@ -231,4 +296,10 @@ fn main() {
     println("{:?}", json::from_str::<Kind>("{\"Word\":{}}").unwrap())
     println("{}", json::from_str::<Kind>("{\"Word\":{\"c\":\"\"}}").unwrap_err())
     println("{:?}", json::from_str::<Lent>("{\"Text\":{\"c\":\"x\"}}").unwrap())
+    let text = "{\"child\":".repeat(60) + "{}" + &",\"z\":\"[1,\"}".repeat(60)
+    println("{}", json::from_str::<Outer>(&text).unwrap().body.is_none())
+    left::<Last>("{\"z\":\"q\",\"k\":1}")
+    deep()
+    left::<Cow<'static, Q>>("{\"a\":1,\"b\":1,\"c\":1}")
+    left::<Cow<'static, Q>>("{\"a\":\"no\",\"b\":1}")
 }

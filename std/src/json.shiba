@@ -2379,8 +2379,37 @@ pub trait Deserialize {
     /// This value from `own`, which holds only the members of `__json_keys`, for a flattened
     /// `Option`. An error sets `taken` to how many of them serde takes before it gives up.
     fn __json_own(own: &Value, taken: &mut usize) -> Result<Self, JsonError> where Self: Sized {
-        Self::from_json(own)
+        read_own(own, taken)
     }
+}
+
+/// [`Deserialize::__json_own`] of a type that reads its members in the order of the text: a read
+/// that fails stops in the member that it cannot take.
+fn read_own<T>(own: &Value, taken: &mut usize) -> Result<T, JsonError> where T: Deserialize {
+    let Some(members) = own.as_object() else {
+        return T::from_json(own)
+    }
+    let mut text = String::from("{")
+    let mut starts = Vec::with_capacity(members.len())
+    for (key, member) in members.iter() {
+        if !starts.is_empty() {
+            text.push(',')
+        }
+        starts.push(text.len())
+        push_quoted(&mut text, key)
+        text.push(':')
+        write_value(&mut text, member, false, 0, "  ")
+    }
+    text.push('}')
+    let mut input = Reader::new(text.as_bytes(), false)
+    // A value that was made by hand may be deeper than a text.
+    input.parser.deep = true
+    let read = T::__json_read(&mut input)
+    if read.is_err() {
+        let end = input.parser.pos
+        *taken = starts.iter().filter(fn(start) { **start < end }).count()
+    }
+    read
 }
 
 /// `value`'s members no name in `known` reads: what a derived `flatten` sees.
@@ -4925,6 +4954,12 @@ impl<'a, B> Serialize for Cow<'a, B> where B: ?Sized + ToOwned + Serialize {
 
 /// Always owned, as a parsed document does not outlive the read.
 impl<'a, B> Deserialize for Cow<'a, B> where B: ?Sized + ToOwned, B::Owned: Deserialize {
+    fn __json_keys() -> Option<(Vec<String>, bool)> {
+        B::Owned::__json_keys()
+    }
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Cow<'a, B>, JsonError> {
+        Ok(Cow::Owned(B::Owned::__json_own(own, taken)?))
+    }
     fn __json_read(input: &mut Reader) -> Result<Cow<'a, B>, JsonError> {
         Ok(Cow::Owned(input.read()?))
     }
@@ -5066,6 +5101,47 @@ pub fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, JsonError> 
     }
 }
 
+/// For derived code: [`member_opt`], where an array has the member as its element `at`.
+pub fn member_at<'a>(value: &'a Value, names: &[&str], at: usize) -> Option<&'a Value> {
+    if let Some(items) = value.as_array() {
+        return items.get(at)
+    }
+    member_opt(value, names)
+}
+
+/// For derived code: [`read_field`] by [`member_at`].
+pub fn read_at<T>(value: &Value, name: &str, names: &[&str], at: usize) -> Result<
+    Option<T>,
+    JsonError,
+> where T: Deserialize {
+    let Some(found) = member_at(value, names, at) else {
+        return Ok(None)
+    }
+    match T::from_json(found) {
+        Ok(inner) => Ok(Some(inner))
+        Err(error) => Err(JsonError::at(name, error))
+    }
+}
+
+/// For derived code: [`read_field_or_default`] by [`member_at`].
+pub fn read_at_or_default<T>(value: &Value, name: &str, names: &[&str], at: usize) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize + Default {
+    Ok(read_at(value, name, names, at)?.unwrap_or_default())
+}
+
+/// For derived code: [`require_field`] by [`member_at`].
+pub fn require_at<T>(value: &Value, name: &str, names: &[&str], at: usize) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    match read_at(value, name, names, at)? {
+        Some(inner) => Ok(inner)
+        None => missing_content(name)
+    }
+}
+
 /// The first of the members `names` that `value` has, when it is an object.
 pub fn member_opt<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Value> {
     let members = value.as_object()?
@@ -5083,18 +5159,7 @@ pub fn read_field<T>(value: &Value, name: &str, names: &[&str]) -> Result<
     Option<T>,
     JsonError,
 > where T: Deserialize {
-    let Some(found) = member_opt(value, names) else {
-        return Ok(None)
-    }
-    let read: Result<T, JsonError> = Deserialize::from_json(found)
-    match read {
-        Ok(inner) => {
-            Ok(Some(inner))
-        }
-        Err(error) => {
-            Err(JsonError::at(name, error))
-        }
-    }
+    read_at(value, name, names, usize::MAX)
 }
 
 /// [`read_field`], with `T::default()` when the member is missing.
@@ -5205,54 +5270,81 @@ fn variant_tag<'a>(value: &'a Value, variants: &[&str]) -> Result<&'a str, JsonE
     }
 }
 
+/// For derived code: the field `name` that was `read`, or what a missing one is.
+pub fn found<T>(read: Option<T>, name: &str) -> Result<T, JsonError> where T: Deserialize {
+    match read {
+        Some(read) => Ok(read)
+        None => missing_content(name)
+    }
+}
+
 /// For derived code: what a variant holds whose member `name` is missing.
 pub fn missing_content<T>(name: &str) -> Result<T, JsonError> where T: Deserialize {
     T::__json_missing().ok_or_else(fn() { JsonError::of(&format("missing field `{name}`")) })
 }
 
-/// For derived code: a struct or a struct variant from the array `value`, whose elements from
-/// `first` on are the fields `names`; one of `needed` must be there, and `from_json` tells that
-/// one of `told` is missing. `outer` is the name of the variant that holds them, or with `first`
-/// 1 the member that names the variant.
-pub fn read_by_position<T>(
-    value: &Value,
-    first: usize,
-    outer: Option<&str>,
-    expected: &str,
-    names: &[&str],
-    needed: &[&str],
-    told: &[&str],
-) -> Result<T, JsonError> where T: Deserialize {
-    let items = value.as_array().ok_or_else(fn() { mismatch(value, expected) })?
+/// For derived code: whether `value` is an array, whose elements from `first` on are the fields
+/// of `expected`. `kinds` has a letter for each: `n` must be there, and `t` tells itself that it
+/// is missing.
+pub fn is_placed(value: &Value, first: usize, expected: &str, kinds: &str) -> Result<
+    bool,
+    JsonError,
+> {
+    let Some(items) = value.as_array() else {
+        return Ok(false)
+    }
     let count = items.len() - first
-    if count > names.len() {
-        return Err(wrong_length(count, expected, names.len()))
+    if count > kinds.len() {
+        return Err(wrong_length(count, expected, kinds.len()))
     }
-    let mut members = Object::new()
-    if let (1, Some(tag)) = (first, outer) {
-        members.insert(String::from(tag), items[0].clone())
-    }
-    for (index, name) in names.iter().enumerate() {
-        match items.get(first + index) {
-            Some(item) => {
-                members.insert(String::from(*name), item.clone())
+    check_rest(count, expected, kinds)?
+    Ok(true)
+}
+
+/// Fail when a field that must be there is after the `count` that an array has.
+fn check_rest(count: usize, expected: &str, kinds: &str) -> Result<(), JsonError> {
+    for (index, kind) in kinds.bytes().enumerate().skip(count) {
+        match kind {
+            b'n' => {
+                return Err(wrong_length(index, expected, kinds.len()))
             }
-            None if needed.contains(name) => {
-                return Err(wrong_length(index, expected, names.len()))
-            }
-            None if told.contains(name) => {
+            b't' => {
                 break
             }
-            None => {}
+            _ => {}
         }
     }
-    let mut whole = Value::Object(members)
-    if let (0, Some(variant)) = (first, outer) {
-        let mut members = Object::new()
-        members.insert(String::from(variant), whole)
-        whole = Value::Object(members)
+    Ok(())
+}
+
+/// For derived code: the name of the variant that `value` is, in its member `tag` or in front
+/// of its fields.
+pub fn tag_of<'a>(value: &'a Value, tag: &str) -> Result<&'a str, JsonError> {
+    if let Some(name) = value.as_array().and_then(fn(items) { items.first()?.as_str() }) {
+        return Ok(name)
     }
-    T::from_json(&whole)
+    if value.as_object().is_none() {
+        return Err(JsonError::of("expected an object"))
+    }
+    member(value, tag)?.as_str().ok_or_else(
+        fn() { JsonError::of(&format("expected a string in `{tag}`")) },
+    )
+}
+
+/// For derived code: whether `value` is no array with more than the name of a variant.
+pub fn tag_alone(value: &Value) -> bool {
+    value.as_array().map_or(true, fn(items) { items.len() == 1 })
+}
+
+/// For derived code: the error of a `value` whose tag names no variant.
+pub fn no_variant(value: &Value) -> JsonError {
+    JsonError::of(
+        if value.is_array() {
+            "expected an object"
+        } else {
+            "unknown variant"
+        },
+    )
 }
 
 /// For derived code: fail when `value` has more than one of `names`, all of the field `name`.
@@ -5354,6 +5446,8 @@ pub struct Parser<'a> {
     /// a second walker would drift and report a malformed document at a
     /// different byte.
     skip: bool
+    /// Whether more than [`MAX_DEPTH`] containers may nest: the text of a value in memory.
+    deep: bool
 }
 
 fn is_digit(byte: u8) -> bool {
@@ -5369,6 +5463,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             check: true,
             skip: false,
+            deep: false,
         }
     }
     /// The bytes consumed so far.
@@ -5812,7 +5907,7 @@ impl<'a> Parser<'a> {
     }
     /// Go past the bracket that opens a container inside `depth` others.
     fn open(&mut self, depth: usize) -> Result<(), JsonError> {
-        if depth + 1 >= MAX_DEPTH {
+        if depth + 1 >= MAX_DEPTH && !self.deep {
             return Err(self.fail_peek("recursion limit exceeded"))
         }
         self.pos += 1
@@ -5843,6 +5938,14 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Value::Object(members))
+    }
+    /// The next value as a `T`, read as `from_str` does.
+    fn read_as<T>(&mut self) -> Result<T, JsonError> where T: Deserialize {
+        let mut input = Reader::new(self.bytes, self.check)
+        input.parser.pos = self.pos
+        let read = T::__json_read(&mut input)
+        self.pos = input.parser.pos
+        read
     }
     /// The value at the cursor, built.
     pub fn parse_value(&mut self) -> Result<Value, JsonError> {
@@ -5945,6 +6048,7 @@ impl<'a> Reader<'a> {
                 pos: 0,
                 check,
                 skip: false,
+                deep: false,
             },
             depth: 0,
             first: false,
@@ -6014,6 +6118,44 @@ impl<'a> Reader<'a> {
     pub fn open_array(&mut self) -> Result<bool, JsonError> {
         self.open(91)
     }
+    /// For derived code: go into the next value if it is an object, which is `None` for
+    /// [`Reader::next_field`], or an array, which is the place of its next element.
+    pub fn open_struct(&mut self) -> Result<Option<Option<usize>>, JsonError> {
+        if self.open_object()? {
+            return Ok(Some(None))
+        }
+        Ok(
+            if self.open_array()? {
+                Some(Some(0))
+            } else {
+                None
+            },
+        )
+    }
+    /// For derived code: the name of the member that comes next; for an element of an array, that
+    /// of the field at its place, as [`is_placed`] has them.
+    pub fn next_field(
+        &mut self,
+        place: &mut Option<usize>,
+        names: &[&str],
+        expected: &str,
+        kinds: &str,
+    ) -> Result<Option<String>, JsonError> {
+        let Some(at) = *place else {
+            return self.next_key()
+        }
+        if !self.next_item()? {
+            check_rest(at, expected, kinds)?
+            return Ok(None)
+        }
+        if at == names.len() {
+            self.pass_over()?
+            let found = self.count_rest(at + 1)?
+            return Err(wrong_length(found, expected, names.len()))
+        }
+        *place = Some(at + 1)
+        Ok(Some(String::from(names[at])))
+    }
     /// The next key of the open object; `None` closes it.
     pub fn next_key(&mut self) -> Result<Option<String>, JsonError> {
         self.own = false
@@ -6042,11 +6184,30 @@ impl<'a> Reader<'a> {
         error
     }
     /// The value of the member `name`.
-    pub fn field<T>(&mut self, name: &str) -> Result<T, JsonError> where T: Deserialize {
+    fn named<T>(&mut self, name: &str) -> Result<T, JsonError> where T: Deserialize {
         match T::__json_read(self) {
             Ok(read) => Ok(read)
             Err(error) => Err(self.located(name, error))
         }
+    }
+    /// For derived code: read the field `name` into `read`; one that is there already is an
+    /// error, as in serde also when it was `null`.
+    pub fn field<T>(&mut self, name: &str, read: &mut Option<T>) -> Result<
+        (),
+        JsonError,
+    > where T: Deserialize {
+        if read.is_some() {
+            return Err(duplicate_field(name))
+        }
+        *read = Some(self.named(name)?)
+        Ok(())
+    }
+    /// For derived code: the value of the field `name`, unless it was `seen` before.
+    pub fn member(&mut self, name: &str, seen: bool) -> Result<Value, JsonError> {
+        if seen {
+            return Err(duplicate_field(name))
+        }
+        self.value()
     }
     /// The value of element `index`.
     fn item<T>(&mut self, index: usize) -> Result<T, JsonError> where T: Deserialize {
@@ -6161,7 +6322,7 @@ fn read_members<V, F>(input: &mut Reader, mut put: F) -> Result<
         return Ok(false)
     }
     while let Some(key) = input.next_key()? {
-        let value: V = input.field(&key)?
+        let value: V = input.named(&key)?
         put(key, value)
     }
     Ok(true)
@@ -6184,7 +6345,7 @@ fn read_numbered<K, V, F>(input: &mut Reader, signed: bool, mut put: F) -> Resul
         let Some(number) = number else {
             return Err(mismatch(&Value::Object(Object::new()), "an integer key"))
         }
-        put(number, input.field(&key)?)
+        put(number, input.named(&key)?)
     }
     Ok(true)
 }
@@ -6252,6 +6413,7 @@ fn parse_bytes(bytes: &[u8], check: bool) -> Result<Value, JsonError> {
         pos: 0,
         check,
         skip: false,
+        deep: false,
     }
     let value = parser.value(0)?
     parser.skip_space()
@@ -6287,6 +6449,7 @@ impl<'a> Deserializer<'a> {
             pos: 0,
             check: false,
             skip: false,
+            deep: false,
         } }
     }
     pub fn from_slice(bytes: &'a [u8]) -> Deserializer<'a> {
@@ -6295,6 +6458,10 @@ impl<'a> Deserializer<'a> {
     /// The next value; what follows it stays.
     pub fn next_value(&mut self) -> Result<Value, JsonError> {
         self.parser.parse_value()
+    }
+    /// The next value as a `T`; what follows it stays.
+    pub fn next_as<T>(&mut self) -> Result<T, JsonError> where T: Deserialize {
+        self.parser.read_as()
     }
     /// An error unless only spaces are left.
     pub fn end(&mut self) -> Result<(), JsonError> {
@@ -6344,16 +6511,11 @@ impl<'a, T> Iterator for StreamDeserializer<'a, T> where T: Deserialize {
         }
         let first = self.parser.peek()
         self.offset = self.parser.pos
-        let value = match self.parser.parse_value() {
-            Ok(value) => value
-            Err(error) => {
-                self.failed = true
-                return Some(Err(error))
-            }
-        }
-        self.offset = self.parser.pos
-        let read = T::from_json(&value)
+        let read: Result<T, JsonError> = self.parser.read_as()
         self.failed = read.is_err()
+        if read.is_ok() {
+            self.offset = self.parser.pos
+        }
         // `1x` is no number: only a bracket or a quote ends a value by itself.
         let closed = first == b'"' || first == b'[' || first == b'{'
         if read.is_ok() && !closed && !self.parser.at_end() {
