@@ -204,8 +204,9 @@ void shiba_rt_locks_release(void);
 _Noreturn void shiba_rt_exit(int code);
 
 /// Put every raw terminal back: the panic and exit paths call it, so a
-/// program that dies does not leave the user's terminal in raw mode.
-void shiba_rt_tty_restore_all(void);
+/// program that dies does not leave the user's terminal in raw mode. `drain`:
+/// first wait until what was written to it is read, which may never happen.
+void shiba_rt_tty_restore_all(int drain);
 
 /// End the process at once: `abort()`, or on WASI (no signals) flush and exit
 /// 134, the status a native abort gives.
@@ -214,7 +215,7 @@ static _Noreturn void shiba_rt_die(void) {
   fflush(NULL);
   _Exit(134);
 #else
-  shiba_rt_tty_restore_all();
+  shiba_rt_tty_restore_all(0);
   abort();
 #endif
 }
@@ -929,13 +930,35 @@ int shiba_rt_tty_restore(int fd) {
   return tcsetattr(fd, TCSAFLUSH, &shiba_tty_saved[fd]) == 0 ? 0 : -errno;
 }
 
-/// Put every raw descriptor back: the panic and signal paths.
-void shiba_rt_tty_restore_all(void) {
+/// Put every raw descriptor back: the panic, abort and exit paths. A signal
+/// handler may run it, so it calls only what is safe there.
+void shiba_rt_tty_restore_all(int drain) {
+  // The kernel stops a background process that sets its terminal, unless it
+  // blocks SIGTTOU.
+  sigset_t stop, before;
+  sigemptyset(&stop);
+  sigaddset(&stop, SIGTTOU);
+  pthread_sigmask(SIG_BLOCK, &stop, &before);
   for (int fd = 0; fd < SHIBA_TTY_SLOTS; fd++) {
-    if (shiba_tty_raw_now[fd]) {
+    if (!shiba_tty_raw_now[fd]) {
+      continue;
+    }
+    // In the background the settings are those of the program in front. A
+    // terminal that is not the process's own has no group in front (-1).
+    pid_t front = tcgetpgrp(fd);
+    if (front > 0 && front != getpgrp()) {
+      continue;
+    }
+    if (drain) {
       (void)shiba_rt_tty_restore(fd);
+    } else {
+      shiba_tty_raw_now[fd] = 0;
+      (void)tcsetattr(fd, TCSANOW, &shiba_tty_saved[fd]);
+      // What was typed for the program is not left for the shell.
+      (void)tcflush(fd, TCIFLUSH);
     }
   }
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
 }
 /// The terminal's size into `*rows` and `*cols`. Returns 0, or `-errno`.
 int shiba_rt_tty_size(int fd, int *rows, int *cols) {
@@ -967,7 +990,8 @@ int shiba_rt_tty_raw(int fd) {
 int shiba_rt_tty_restore(int fd) {
   return shiba_win_tty_restore(fd) == 0 ? 0 : -errno;
 }
-void shiba_rt_tty_restore_all(void) {
+void shiba_rt_tty_restore_all(int drain) {
+  (void)drain; // A console holds nothing back.
   shiba_win_tty_restore_all();
 }
 int shiba_rt_tty_size(int fd, int *rows, int *cols) {
@@ -988,7 +1012,7 @@ int shiba_rt_tty_restore(int fd) {
   (void)fd;
   return 0;
 }
-void shiba_rt_tty_restore_all(void) {}
+void shiba_rt_tty_restore_all(int drain) { (void)drain; }
 int shiba_rt_tty_size(int fd, int *rows, int *cols) {
 #ifdef _WIN32
   // Unreachable: the _WIN32 branch above.
@@ -1034,7 +1058,7 @@ int shiba_rt_read_timeout(int fd, void *buffer, size_t length, int timeout_ms) {
 /// Stop the program with `code`.
 _Noreturn void shiba_rt_exit(int code) {
   shiba_rt_program_ends();
-  shiba_rt_tty_restore_all();
+  shiba_rt_tty_restore_all(1);
   // This flushes C's files. `fflush(NULL)` would wait for a thread that reads one.
   exit(code);
 }
