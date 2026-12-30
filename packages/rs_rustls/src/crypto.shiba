@@ -9,7 +9,7 @@ static INSTALLED: OnceLock<Arc<CryptoProvider>> = OnceLock::new()
 pub struct CryptoProvider { name: &'static str }
 
 impl CryptoProvider {
-    /// Make this the provider of the process, or give back the one that is there.
+    /// Make this the provider of the process. It comes back when there is one already.
     pub fn install_default(self) -> Result<(), Arc<CryptoProvider>> {
         INSTALLED.set(Arc::new(self))
     }
