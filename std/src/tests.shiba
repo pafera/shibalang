@@ -8874,6 +8874,20 @@ fn arrays_and_slices_convert_to_slices() {
 }
 
 #[test]
+fn a_vec_converts_to_a_slice_and_tells_its_type() {
+    fn total<S, T>(texts: T) -> usize where S: AsRef<str>, T: AsRef<[S]> {
+        texts.as_ref().iter().map(fn(text) { text.as_ref().len() }).sum()
+    }
+    let texts = vec!["ab", "c"]
+    assert_eq(total(&texts), 3)
+    assert_eq(total(vec!["abcd".to_string()]), 4)
+    // Without a stated type, and with another `AsRef` of what is in it.
+    assert_eq(texts.as_ref().len(), 2)
+    assert_eq(vec!["a".to_string()].as_ref()[0], "a")
+    assert_eq(total(texts), 3)
+}
+
+#[test]
 fn a_process_lock_is_read_by_many_and_held_by_one() {
     // Of this process alone: a writer of another test run between the two reads would
     // wait for the first and keep out the second.
