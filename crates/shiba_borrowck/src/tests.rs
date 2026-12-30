@@ -1055,7 +1055,8 @@ struct G<'a> { x: std::Ref<'a, i32> }
     assert_eq!(lifetime_variance(ctxt, "C"), Var::Contra);
     assert_eq!(lifetime_variance(ctxt, "D"), Var::Co);
     assert_eq!(type_variance(ctxt, "L"), Var::Co);
-    assert_eq!(lifetime_variance(ctxt, "F"), Var::Co);
+    // The lifetimes of a std type are judged as its type parameters: rustc has `F` covariant.
+    assert_eq!(lifetime_variance(ctxt, "F"), Var::Inv);
     assert_eq!(type_variance(ctxt, "F"), Var::Inv);
     assert_eq!(lifetime_variance(ctxt, "G"), Var::Co);
 }

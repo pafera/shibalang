@@ -1,0 +1,8 @@
+//! rust: E0308
+//! known: accepted: an associated type's `fn(fn(Self))` loses the lifetime of `Self` in a body
+trait Tr { type Out; }
+impl Tr for &str { type Out = fn(fn(Self)); }
+fn run(f: fn(&str)) { let s = "bbbb".repeat(10); f(&s); }
+struct S;
+fn m() -> <&'static str as Tr>::Out { run }
+fn main() {}

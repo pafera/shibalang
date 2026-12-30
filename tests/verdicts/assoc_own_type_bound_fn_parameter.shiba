@@ -1,0 +1,11 @@
+//! rust: E0310
+//! known: accepted: `T: 'static` that the impl's own types ask for is taken as given
+trait Show { fn show(&self) -> String; }
+impl Show for String { fn show(&self) -> String { self.clone() } }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait M { fn m<'x, T: Show>(&self, f: Option<fn(&'x T)>, x: T) -> Box<dyn Show>; }
+impl M for K { fn m<'x, T: Show>(&self, f: Option<fn(&'static T)>, x: T) -> Box<dyn Show> { Box::new(x) } }
+fn go<Q: M>(q: Q) -> Box<dyn Show> { let s = String::from("hello hello hello hello hell"); q.m(None, s.as_str()) }
+fn main() { let b = go(K); churn(); println!("{}", b.show()); }

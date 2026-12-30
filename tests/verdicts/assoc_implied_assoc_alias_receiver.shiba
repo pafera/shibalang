@@ -1,0 +1,11 @@
+//! rust: E0477
+struct Decl<'a, T: 'a>(Option<T>, &'a u8);
+type Al<T> = Decl<'static, T>;
+struct Hold<T>(Option<T>);
+trait Oth<'b> { type Y; }
+struct U;
+impl<'b> Oth<'b> for U { type Y = Al<&'b str>; }
+trait Tr<'b> { fn g(&self, x: &'b str) -> &'static str; }
+impl<'b> Tr<'b> for Hold<<U as Oth<'b>>::Y> { fn g(&self, x: &'static str) -> &'static str { x } }
+fn go<'b, Q: Tr<'b>>(q: Q, x: &'b str) -> &'static str { q.g(x) }
+fn main() {}

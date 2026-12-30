@@ -1,0 +1,9 @@
+//! rust: error
+//! known: accepted: a closure's parameter type is taken to hold what it implies
+trait Show { fn show(&self) -> String; }
+impl Show for String { fn show(&self) -> String { self.clone() } }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+fn f<'b>(x: &'b str) -> &'static str { let c = |r: Option<&'static &'b str>, y: &'b str| -> &'static str { y }; c(None, x) }
+fn main() { let b = { let s = String::from("hello hello hello hello hell"); f(s.as_str()) }; churn(); println!("{}", b); }

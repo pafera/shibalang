@@ -1,0 +1,14 @@
+//! rust: E0308
+use std::sync::Mutex;
+static KEEP: Mutex<&'static str> = Mutex::new("none");
+fn keep(s: &'static str) { *KEEP.lock().unwrap() = s; }
+fn keepr(s: &&'static str) { *KEEP.lock().unwrap() = *s; }
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait Oth { type Y; }
+struct W<X>(X);
+trait Sup { type Out; }
+trait M: Sup { fn m(self, f: Self::Out); }
+impl<X> Sup for X { type Out = fn(X); }
+impl M for &str { fn m(self, f: fn(&str)) { let s = String::from("hello hello hello hello hell"); f(s.as_str()); } }
+fn go<T: M<Out = fn(T)>>(t: T, cb: fn(T)) { t.m(cb); }
+fn main() { go::<&'static str>("x", keep); churn(); println!("{}", *KEEP.lock().unwrap()); }

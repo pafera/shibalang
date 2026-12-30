@@ -48,27 +48,42 @@ pub type Variances = Arc<(Vec<Var>, Vec<Var>)>;
 /// reached.
 pub type Guess = FxHashMap<DefId, (Vec<Var>, Vec<Var>)>;
 
+/// How the lifetimes of a std type are judged. One that holds a raw pointer does not tell by
+/// its fields.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum OfStd {
+    /// As its type parameters, all alike: what the borrow checker goes by.
+    Alike,
+    /// Each by its own use, `'a` of `IterMut<'a, T>` as in Rust: only to say which of an
+    /// impl's signatures, all accepted by the other rule, is refused.
+    Each,
+}
+
 /// The variances of the lifetime and type parameters of `def`.
 ///
 /// Memoized in `GlobalCtxt`, not a thread-local: a daemon or a test binary
 /// reuses the thread across packages, where `DefId`s collide, and a wrong
 /// variance is unsound.
 pub fn variances(ctxt: &GlobalCtxt<'_>, def: DefId) -> Variances {
-    if let Some(found) = ctxt.variances(def) {
+    variances_by(ctxt, OfStd::Alike, def)
+}
+
+pub(crate) fn variances_by(ctxt: &GlobalCtxt<'_>, of_std: OfStd, def: DefId) -> Variances {
+    if let Some(found) = ctxt.variances(of_std, def) {
         return found;
     }
     let mut guess: FxHashMap<DefId, (Vec<Var>, Vec<Var>)> = FxHashMap::default();
     loop {
         let before = guess.clone();
         let mut seen = FxHashSet::default();
-        variance_of(ctxt, def, &mut guess, &mut seen);
+        variance_of(ctxt, of_std, def, &mut guess, &mut seen);
         if guess == before {
             break;
         }
     }
     // Not kept when a type it reaches is not lowered yet.
     if guess.keys().all(|&id| ctxt.adt_def(id).is_some()) {
-        ctxt.store_variances(&guess);
+        ctxt.store_variances(of_std, &guess);
     }
     Arc::new(guess.remove(&def).unwrap_or_else(|| {
         let generics = ctxt.generics_of(def);
@@ -82,6 +97,7 @@ fn all_of(var: Var, (lifetimes, params): (usize, usize)) -> (Vec<Var>, Vec<Var>)
 
 fn variance_of(
     ctxt: &GlobalCtxt<'_>,
+    of_std: OfStd,
     def: DefId,
     guess: &mut FxHashMap<DefId, (Vec<Var>, Vec<Var>)>,
     seen: &mut FxHashSet<DefId>,
@@ -103,9 +119,9 @@ fn variance_of(
             Var::Co
         }
     });
-    if let Some(all) =
-        std.filter(|_| lifetimes == 0 || ctxt.tcx().def_name(def).as_str() == "Scope")
-    {
+    let alike =
+        of_std == OfStd::Alike || lifetimes == 0 || ctxt.tcx().def_name(def).as_str() == "Scope";
+    if let Some(all) = std.filter(|_| alike) {
         guess.insert(def, all_of(all, (lifetimes, params)));
         return;
     }
@@ -117,7 +133,7 @@ fn variance_of(
     for variant in &adt.variants {
         for field in &variant.fields {
             let mut uses = (vec![Var::Bi; lifetimes], vec![Var::Bi; params]);
-            variance_in(ctxt, field.ty, Var::Co, &mut uses, guess, seen);
+            variance_in(ctxt, of_std, field.ty, Var::Co, &mut uses, guess, seen);
             let own = guess.get_mut(&def).unwrap_or_else(|| unreachable!());
             for (a, b) in own.0.iter_mut().zip(uses.0) {
                 *a = a.join(b);
@@ -133,6 +149,7 @@ fn variance_of(
 
 fn variance_in(
     ctxt: &GlobalCtxt<'_>,
+    of_std: OfStd,
     ty: Ty,
     at: Var,
     uses: &mut (Vec<Var>, Vec<Var>),
@@ -156,17 +173,17 @@ fn variance_in(
         TyKind::Ref(r, m, inner) => {
             region(r, at, uses);
             let at = if m.is_mut() { Var::Inv } else { at };
-            variance_in(ctxt, inner, at, uses, guess, seen);
+            variance_in(ctxt, of_std, inner, at, uses, guess, seen);
         }
         TyKind::Ptr(m, inner) => {
             let at = if m.is_mut() { Var::Inv } else { at };
-            variance_in(ctxt, inner, at, uses, guess, seen);
+            variance_in(ctxt, of_std, inner, at, uses, guess, seen);
         }
         TyKind::Adt(id, substs) => {
-            let (regions, tys) = if let Some(found) = ctxt.variances(id) {
+            let (regions, tys) = if let Some(found) = ctxt.variances(of_std, id) {
                 (*found).clone()
             } else {
-                variance_of(ctxt, id, guess, seen);
+                variance_of(ctxt, of_std, id, guess, seen);
                 guess.get(&id).cloned().unwrap_or_default()
             };
             let (mut r, mut t) = (0, 0);
@@ -182,7 +199,7 @@ fn variance_in(
                     }
                     GenericArg::Ty(own) => {
                         let at = at.then(tys.get(t).copied().unwrap_or(Var::Inv));
-                        variance_in(ctxt, *own, at, uses, guess, seen);
+                        variance_in(ctxt, of_std, *own, at, uses, guess, seen);
                         t += 1;
                     }
                 }
@@ -190,17 +207,17 @@ fn variance_in(
         }
         TyKind::Tuple(items) => {
             for item in items {
-                variance_in(ctxt, item, at, uses, guess, seen);
+                variance_in(ctxt, of_std, item, at, uses, guess, seen);
             }
         }
         TyKind::Array(item, _) | TyKind::Slice(item) => {
-            variance_in(ctxt, item, at, uses, guess, seen);
+            variance_in(ctxt, of_std, item, at, uses, guess, seen);
         }
         TyKind::FnPtr(inputs, output) => {
             for input in inputs {
-                variance_in(ctxt, input, at.then(Var::Contra), uses, guess, seen);
+                variance_in(ctxt, of_std, input, at.then(Var::Contra), uses, guess, seen);
             }
-            variance_in(ctxt, output, at, uses, guess, seen);
+            variance_in(ctxt, of_std, output, at, uses, guess, seen);
         }
         // `dyn Tr<..> + 'r`: covariant in `'r`, invariant in the rest.
         TyKind::Dyn(refs, _, own) => {
@@ -211,12 +228,12 @@ fn variance_in(
                 }
             }
             for part in ty.walk(tcx) {
-                variance_in(ctxt, part, Var::Inv, uses, guess, seen);
+                variance_in(ctxt, of_std, part, Var::Inv, uses, guess, seen);
             }
         }
         _ => {
             for part in ty.walk(tcx) {
-                variance_in(ctxt, part, Var::Inv, uses, guess, seen);
+                variance_in(ctxt, of_std, part, Var::Inv, uses, guess, seen);
             }
             let mut found = Vec::new();
             regions_of(tcx, ty, &mut found);

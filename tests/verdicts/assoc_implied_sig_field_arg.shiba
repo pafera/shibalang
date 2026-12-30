@@ -1,0 +1,7 @@
+//! rust: error
+struct Decl<T: 'static>(&'static T);
+struct K;
+trait Tr<'b> { fn g(&self, _i: Option<Decl<&'b str>>, x: &'b str) -> &'static str; }
+impl<'b> Tr<'b> for K { fn g(&self, _i: Option<Decl<&'b str>>, x: &'static str) -> &'static str { x } }
+fn go<'b, Q: Tr<'b>>(q: Q, x: &'b str) -> &'static str { q.g(None, x) }
+fn main() {}

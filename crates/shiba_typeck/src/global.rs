@@ -23,7 +23,7 @@ use shiba_types::{
 use crate::binding::Binding;
 use crate::infer::{ClosureKind, TypeckResults};
 use crate::lower::{int_ty, uint_ty, Lowerer};
-use crate::variances::{Guess, Variances};
+use crate::variances::{Guess, OfStd, Variances};
 
 /// What a struct or enum is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,7 +398,7 @@ pub struct GlobalCtxt<'pkg> {
     /// The target's pointer width in bytes.
     pointer_size: u64,
     /// The variances of each definition's lifetime and type parameters.
-    variances: Mutex<FxHashMap<DefId, Variances>>,
+    variances: Mutex<FxHashMap<(OfStd, DefId), Variances>>,
     /// Whether each type names every borrow it can hold ([`Self::names_borrows`]).
     names_borrows: Mutex<FxHashMap<DefId, bool>>,
     /// What [`crate::method_regions::invariant`] found of each type.
@@ -1513,25 +1513,24 @@ impl<'pkg> GlobalCtxt<'pkg> {
         None
     }
 
-    /// The variances of `def`'s lifetime and type parameters, if the
-    /// region checker has computed them.
+    /// The variances of `def`'s lifetime and type parameters, if they were computed.
     #[must_use]
-    pub fn variances(&self, def: DefId) -> Option<Variances> {
+    pub(crate) fn variances(&self, of_std: OfStd, def: DefId) -> Option<Variances> {
         self.variances
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&def)
+            .get(&(of_std, def))
             .cloned()
     }
 
     /// Remember the variances computed for every definition in a round.
-    pub fn store_variances(&self, found: &Guess) {
+    pub(crate) fn store_variances(&self, of_std: OfStd, found: &Guess) {
         let mut memo = self
             .variances
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for (&id, (regions, tys)) in found {
-            memo.entry(id)
+            memo.entry((of_std, id))
                 .or_insert_with(|| Arc::new((regions.clone(), tys.clone())));
         }
     }

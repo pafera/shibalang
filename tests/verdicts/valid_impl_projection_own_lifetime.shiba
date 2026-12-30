@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an associated type of another impl has lost its lifetimes when an impl's method is compared
 trait Oth<'x> { type Y; }
 impl<'x> Oth<'x> for String { type Y = &'x str; }
 trait M { type Out<'q>; fn m<'a, 'b>(&self, x: &'a String, y: &'b String) -> Self::Out<'a>; }

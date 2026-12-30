@@ -1,0 +1,13 @@
+//! rust: E0309
+//! known: accepted: a bound on another impl's associated type is not asked
+trait Show { fn show(&self) -> String; }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+struct W<T>(T);
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait Bl<'a> { fn b(self) -> Box<dyn Show + 'a>; }
+impl<'a, T: Show + 'a> Bl<'a> for W<T> { fn b(self) -> Box<dyn Show + 'a> { Box::new(self.0) } }
+trait M<'a> { fn m<T: Show>(&self, t: T) -> Box<dyn Show + 'a>; }
+impl<'a> M<'a> for K { fn m<T: Show>(&self, t: T) -> Box<dyn Show + 'a> where W<T>: Bl<'a> { W(t).b() } }
+fn go<T: Show, Q: M<'static>>(q: Q, t: T) -> Box<dyn Show> { q.m(t) }
+fn main() { let b = { let s = String::from("hello hello hello hello hell"); go(K, s.as_str()) }; churn(); println!("{}", b.show()); }

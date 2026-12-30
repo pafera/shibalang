@@ -1,0 +1,5 @@
+//! rust: ok
+struct Nn(i32);
+impl std::ops::Add for &Nn { type Output = Nn; fn add(self, o: Self) -> Nn { Nn(self.0 + o.0) } }
+impl std::ops::Sub for &Nn { type Output = <Self as std::ops::Add>::Output; fn sub(self, o: Self) -> Self::Output { self + o } }
+fn main() {}

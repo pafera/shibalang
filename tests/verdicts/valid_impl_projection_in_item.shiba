@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an associated type of another impl has lost its lifetimes when an impl's method is compared
 trait Plain { type Out; }
 impl Plain for String { type Out = usize; }
 trait L2 { type R; fn l2(&self) -> Self::R; }

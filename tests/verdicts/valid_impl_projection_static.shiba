@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an associated type of another impl has lost its lifetimes when an impl's method is compared
 trait Oth<'x> { type Y; }
 struct W<'w>(&'w str);
 impl<'x, 'w> Oth<'x> for W<'w> { type Y = &'w str; }

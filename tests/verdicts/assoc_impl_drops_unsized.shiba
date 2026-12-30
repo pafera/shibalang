@@ -1,0 +1,11 @@
+//! rust: E0276
+//! known: accepted: an impl's method may ask `Sized` where the trait's does not
+trait Show { fn show(&self) -> String; }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+struct W<T>(T);
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait M { fn m<T: ?Sized>(&self, t: &T) -> usize; }
+impl M for K { fn m<T>(&self, t: &T) -> usize { std::mem::size_of::<T>() } }
+fn go<Q: M>(q: Q) -> usize { q.m::<str>("abc") }
+fn main() { println!("{}", go(K)); }

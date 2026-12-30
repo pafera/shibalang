@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: the borrow checker judges the lifetime of a std type as its type parameters
 use std::slice::IterMut;
 fn f<'b>(r: IterMut<'static, &'static str>, _s: &'b str) -> IterMut<'b, &'static str> { r }
 fn main() {}

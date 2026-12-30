@@ -15,6 +15,7 @@ use shiba_types::{
 
 use crate::binding::Binding;
 use crate::global::{AdtDef, AdtKind, FieldDef, FnSig, GlobalCtxt, OpaqueBounds, Repr, VariantDef};
+use crate::impl_outlives::FRESH;
 use crate::probe;
 
 /// The signed integer type a HIR type names.
@@ -212,6 +213,9 @@ pub(crate) struct Lowerer<'a, 'pkg> {
     slots: Option<Slots>,
     /// Inside `declared_bound`, whose own lookup would not end.
     declaring: bool,
+    /// An impl, and its trait reference with a name for each lifetime that the header
+    /// leaves out: what `Self` is there.
+    named: Option<(DefId, TraitRef)>,
 }
 
 /// The opaque types of one return type, in the order they are written.
@@ -252,7 +256,20 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             in_fn: false,
             slots: None,
             declaring: false,
+            named: None,
         }
+    }
+
+    /// Lowers what is written in the impl `id` with the `Self` of `reference`.
+    pub(crate) fn with_self(mut self, id: DefId, reference: &TraitRef) -> Lowerer<'a, 'pkg> {
+        self.named = Some((id, reference.clone()));
+        self
+    }
+
+    fn named(&self, id: DefId) -> Option<&TraitRef> {
+        (self.named.as_ref())
+            .filter(|named| named.0 == id)
+            .map(|named| &named.1)
     }
 
     // ---- types ------------------------------------------------------------
@@ -753,6 +770,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
 
     /// The trait of the impl `imp`, read from its header where that is not lowered yet.
     fn impl_trait(&mut self, imp: DefId) -> Option<TraitRef> {
+        if let Some(named) = self.named(imp) {
+            return Some(named.clone());
+        }
         if let Some(own) = self.ctxt.impl_trait_ref(imp) {
             return Some(own.clone());
         }
@@ -809,9 +829,12 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             return Some(tcx.error());
         }
         let own = self.item_regions(owner, assoc, args, span);
-        if let Some(ty) = (self.assoc_of_impl(bound, name, &own))
-            .or_else(|| self.assoc_of_where(imp, bound, assoc))
-        {
+        // The other impl's own `Self` has no names here: that is left to the solver.
+        let of_impl = match self.named(imp) {
+            Some(_) => None,
+            None => self.assoc_of_impl(bound, name, &own),
+        };
+        if let Some(ty) = of_impl.or_else(|| self.assoc_of_where(imp, bound, assoc)) {
             return Some(ty);
         }
         let mut args = vec![GenericArg::Ty(bound.self_ty)];
@@ -1090,6 +1113,9 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         while let Some(id) = current {
             match self.ctxt.pkg().item(id) {
                 Some(ItemKind::Impl(def)) => {
+                    if let Some(named) = self.named(id) {
+                        return Some(named.self_ty);
+                    }
                     if self.stack.contains(&id) {
                         return None;
                     }
@@ -1633,6 +1659,61 @@ fn lifetime_count(args: &[HirType]) -> usize {
         .count()
 }
 
+/// The type that the impl `id` gives its associated type `name`, or its trait's default,
+/// with the `Self` of `reference`.
+pub(crate) fn assoc_named(
+    ctxt: &GlobalCtxt<'_>,
+    id: DefId,
+    name: Symbol,
+    reference: &TraitRef,
+) -> Option<Ty> {
+    let pkg = ctxt.pkg();
+    let of = |owner: DefId| {
+        (pkg.children(owner).iter().copied())
+            .find(|&item| pkg.def(item).kind == DefKind::AssocType && pkg.def(item).name == name)
+    };
+    let Some(item) = of(id) else {
+        let default = ctxt.type_of(of(reference.trait_)?)?;
+        return Some(crate::check::trait_substs(ctxt, reference).subst(ctxt.tcx(), default));
+    };
+    let Some(ItemKind::TypeAlias(alias)) = pkg.item(item) else {
+        return None;
+    };
+    // Its errors are reported where it is lowered.
+    let mut sink = ErrorSink::new();
+    let mut lower = Lowerer::new(ctxt, &mut sink).with_self(id, reference);
+    lower.stack.push(item);
+    let ty = lower.ty(item, alias.ty.as_ref()?);
+    (!ty.has_error(ctxt.tcx())).then_some(ty)
+}
+
+/// The trait reference of the impl `id` as it is written, with the `Self` of `reference`.
+pub(crate) fn header_named(
+    ctxt: &GlobalCtxt<'_>,
+    id: DefId,
+    reference: &TraitRef,
+) -> Option<TraitRef> {
+    let Some(ItemKind::Impl(def)) = ctxt.pkg().item(id) else {
+        return None;
+    };
+    let mut sink = ErrorSink::new();
+    let mut lower = Lowerer::new(ctxt, &mut sink).with_self(id, reference);
+    let named = lower.trait_ref(id, def.trait_ref.as_ref()?, reference.self_ty);
+    (!named.is_broken(ctxt.tcx())).then_some(named)
+}
+
+/// The signature of the method `method` of the impl `id`, with the `Self` of `reference`.
+pub(crate) fn sig_named(
+    ctxt: &GlobalCtxt<'_>,
+    (id, method): (DefId, DefId),
+    reference: &TraitRef,
+) -> Option<FnSig> {
+    let written = ctxt.pkg().fn_sig(method)?;
+    let mut sink = ErrorSink::new();
+    let mut lower = Lowerer::new(ctxt, &mut sink).with_self(id, reference);
+    Some(lower.sig(method, written).0)
+}
+
 /// Puts `regions` in place of the lifetimes an impl's `type Item<'x> = ..` declares.
 pub(crate) struct OwnLifetimes {
     pub(crate) above: u32,
@@ -1642,7 +1723,8 @@ pub(crate) struct OwnLifetimes {
 impl Folder for OwnLifetimes {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
-            Region::Param(index) if index >= self.above => {
+            // Those that a header's have as a name stay.
+            Region::Param(index) if (self.above..FRESH).contains(&index) => {
                 match self.regions.get((index - self.above) as usize) {
                     Some(GenericArg::Region(own)) => *own,
                     _ => Region::Erased,

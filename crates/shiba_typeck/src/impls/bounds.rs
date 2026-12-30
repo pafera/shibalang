@@ -126,6 +126,7 @@ pub(super) fn check<'pkg>(
     let known = crate::check::bindings_of_env(ctxt, &env, known, true);
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
+    super::solved();
     let own_env = crate::check::param_env(ctxt, method);
     let own_bindings = crate::check::body_bindings(ctxt, method);
     let own = Solver::new(ctxt, &infcx, &closures).with_bindings(&own_bindings);
@@ -172,14 +173,24 @@ pub(super) fn check<'pkg>(
         ctxt,
         solver: theirs,
         erased: env.iter().map(|bound| erased(tcx, bound)).collect(),
-        env,
+        env: env.clone(),
         known: &known,
         regions,
         held: FxHashSet::default(),
         steps: 0,
     };
+    // `I::Item: Tr` is `u8: Tr` where the trait says `I: Iterator<Item = u8>`.
+    let by_trait = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
+    let by_trait = |ty: Ty| Named::put(ctxt, &by_trait, &env, ty);
     for written in have.iter().filter(|bound| !is_static(bound)) {
         let bound = map(written, &mut put);
+        let named = map(&bound, &mut |arg| match arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(by_trait(ty)),
+            region @ GenericArg::Region(_) => region,
+        });
+        if named != bound && !bounds.lacks(&named) && bounds.holds(&named, 0) {
+            continue;
+        }
         // `check_where` leaves this one.
         if projects(tcx, written) && bounds.lacks(&bound) {
             let message = format!(
@@ -238,7 +249,11 @@ pub(super) fn check<'pkg>(
     outlive.sort_by_key(|&(ty, _)| parts(tcx, ty).0.is_empty());
     for (ty, lifetime) in outlive {
         let put = Named::put(ctxt, &own, &own_env, ty);
-        if !outlives(tcx, &facts, bounds.regions, put, lifetime) {
+        let named = by_trait(put);
+        let regions = &mut *bounds.regions;
+        if !outlives(tcx, &facts, regions, put, lifetime)
+            && (named == put || !outlives(tcx, &facts, regions, named, lifetime))
+        {
             let lifetime = match lifetime {
                 Region::Param(index) => ctxt.lifetime_name(method, index),
                 _ => Some(Symbol::intern("static")),

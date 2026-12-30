@@ -12,6 +12,7 @@ use shiba_types::{
 
 use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
+use crate::impl_outlives::Renumber;
 use crate::impls::alike;
 use crate::infer::{ClosureKind, InferCtxt, VarKind};
 use crate::probe;
@@ -2100,27 +2101,59 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
         let value = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
-        // `impl Tr for &str { type Out = fn(Self); }` names no lifetime that `regions`
-        // could give, and one without a name in a `fn` type is any.
-        let header = substs.subst(self.tcx(), header.self_ty);
-        if self.keeps_self
-            && self.tcx().flags(header).intersects(TyFlags::ERASED)
-            && self.says_self(id, name)
-        {
-            let mut put = Replace(header, reference.self_ty);
-            return Some(put.fold_ty(self.tcx(), value));
+        if self.keeps_self {
+            return Some(
+                (self.assoc_type_named(id, reference, name, own, &types)).unwrap_or(value),
+            );
         }
         Some(value)
     }
 
-    /// Whether the associated type `name` of the impl `id` is written with `Self`.
-    fn says_self(&self, id: DefId, name: Symbol) -> bool {
-        let pkg = self.ctxt.pkg();
-        pkg.children(id).iter().any(|&item| {
-            pkg.def(item).name == name
-                && matches!(pkg.item(item), Some(ItemKind::TypeAlias(alias))
-                    if alias.ty.as_ref().is_some_and(crate::method_regions::has_self))
-        })
+    /// The associated type `name` that the impl `id` gives `reference`, where the impl's
+    /// header leaves lifetimes out: `impl Tr for &str { type Out = fn(Self); }`.
+    fn assoc_type_named(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+        name: Symbol,
+        own: &[GenericArg],
+        types: &[Option<Ty>],
+    ) -> Option<Ty> {
+        let ctxt = self.ctxt;
+        let header = ctxt.impl_trait_ref(id)?;
+        // After the impl's own lifetimes and those of `type Out<'x>`.
+        let above = ctxt.generics_of(id).lifetimes.len();
+        let count = ctxt.item_lifetimes(header.trait_, name);
+        let named = crate::impl_outlives::numbered(ctxt, id, header);
+        if named == *header {
+            return None;
+        }
+        let mut renumber = Renumber((above + count) as u32, 0);
+        let value = crate::lower::assoc_named(ctxt, id, name, &named)?;
+        let value = renumber.fold_ty(self.tcx(), value);
+        let header = renumber.fold_trait_ref(self.tcx(), named);
+        let mut regions = vec![None; above + count + renumber.1 as usize];
+        let headers = std::iter::once(header.self_ty).chain(header.substs.tys());
+        let given = std::iter::once(reference.self_ty).chain(reference.substs.tys());
+        for (pattern, actual) in headers.zip(given) {
+            probe::match_regions(ctxt, pattern, actual, &mut regions);
+        }
+        for index in 0..ctxt.generics_of(header.trait_).lifetimes.len() {
+            if let Some(Region::Param(own)) = header.substs.region(index) {
+                if let Some(slot @ None) = regions.get_mut(own as usize) {
+                    *slot = reference.substs.region(index);
+                }
+            }
+        }
+        for (slot, arg) in regions[above..].iter_mut().zip(own).take(count) {
+            if let GenericArg::Region(region) = arg {
+                *slot = Some(*region);
+            }
+        }
+        let mut substs = self.substs_with(id, types, &regions);
+        let rest = regions[above..].iter();
+        (substs.0).extend(rest.map(|region| GenericArg::Region(region.unwrap_or(Region::Erased))));
+        Some(substs.subst(self.tcx(), value))
     }
 
     /// The arguments of the impl `id` where it gives `reference`, with `regions` for its
@@ -4518,18 +4551,6 @@ pub(crate) fn endless_bound(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> String {
         bound.self_ty.display(ctxt.tcx()),
         bound.display(ctxt.tcx())
     )
-}
-
-/// Puts the second type in the place of the first.
-struct Replace(Ty, Ty);
-
-impl Folder for Replace {
-    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        if ty == self.0 {
-            return self.1;
-        }
-        shiba_types::fold_ty(self, tcx, ty)
-    }
 }
 
 /// What `reference`'s type has for an associated type that a supertrait binds

@@ -183,10 +183,18 @@ impl Facts {
 
 /// The associated types in `ty`, those in the arguments of another left out.
 pub(crate) fn aliases(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Ty>) {
-    match tcx.kind_ref(ty) {
-        TyKind::Projection { .. } => out.push(ty),
-        TyKind::Opaque(..) | TyKind::Closure(..) => {}
-        _ => ty.walk(tcx).for_each(|part| aliases(tcx, part, out)),
+    // A type that has a part many times is long to look through.
+    let mut seen = FxHashSet::default();
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        match tcx.kind_ref(ty) {
+            TyKind::Projection { .. } => out.push(ty),
+            TyKind::Opaque(..) | TyKind::Closure(..) => {}
+            _ => stack.extend(ty.walk(tcx)),
+        }
     }
 }
 
@@ -239,7 +247,7 @@ struct Fresh<'c, 'pkg> {
 }
 
 /// The first index [`Fresh`] gives.
-const FRESH: u32 = 1 << 29;
+pub(crate) const FRESH: u32 = 1 << 29;
 
 impl Fresh<'_, '_> {
     /// Whether `ty` binds the lifetimes elided in it.
@@ -275,6 +283,21 @@ impl Folder for Fresh<'_, '_> {
     }
 }
 
+/// Numbers the lifetimes of [`Fresh`] from here on instead, and counts them.
+pub(crate) struct Renumber(pub(crate) u32, pub(crate) u32);
+
+impl Folder for Renumber {
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Param(index) if index >= FRESH => {
+                self.1 = self.1.max(index - FRESH + 1);
+                Region::Param(self.0 + index - FRESH)
+            }
+            _ => region,
+        }
+    }
+}
+
 /// An impl's associated type with [`Fresh`] lifetimes: `Self` has the header's, and one that
 /// another impl's elided is known by nothing.
 struct OfImpl<'c, 'pkg> {
@@ -302,19 +325,24 @@ impl Folder for OfImpl<'_, '_> {
     }
 }
 
-/// An impl's trait reference with [`Fresh`] lifetimes.
-fn numbered(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> TraitRef {
+/// The trait reference of the impl `id` with [`Fresh`] lifetimes.
+pub(crate) fn numbered(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef) -> TraitRef {
     let tcx = ctxt.tcx();
     let mut fresh = Fresh {
         ctxt,
         next: FRESH,
         bound: false,
     };
-    TraitRef {
-        trait_: reference.trait_,
+    let mut named = TraitRef {
         self_ty: fresh.fold_ty(tcx, reference.self_ty),
-        substs: fresh.fold_substs(tcx, reference.substs.clone()),
+        ..reference.clone()
+    };
+    // `impl Add for V<'_>` adds a `Self`, `impl Add<V<'_>> for V<'_>` a type of its own.
+    if named.self_ty != reference.self_ty && named.substs.tys().next().is_some() {
+        named = crate::lower::header_named(ctxt, id, &named).unwrap_or(named);
     }
+    named.substs = fresh.fold_substs(tcx, named.substs);
+    named
 }
 
 /// `E0744` unless the impl `id`'s `type Name` outlives each lifetime that the trait's,
@@ -333,7 +361,7 @@ pub(crate) fn check_item(
         return;
     }
     let written = reference.self_ty;
-    let reference = numbered(ctxt, reference);
+    let reference = numbered(ctxt, id, reference);
     let mut of_impl = OfImpl {
         fresh: Fresh {
             ctxt,
@@ -441,7 +469,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, id: DefId, sink: &mut ErrorSink) {
     if reference.self_ty.has_error(tcx) {
         return;
     }
-    let reference = numbered(ctxt, reference);
+    let reference = numbered(ctxt, id, reference);
     let mut wanted = Vec::new();
     for bound in crate::check::elaborate(ctxt, vec![reference.clone()]) {
         for index in ctxt.trait_self_outlives(bound.trait_) {

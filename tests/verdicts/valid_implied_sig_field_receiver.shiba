@@ -1,0 +1,8 @@
+//! rust: ok
+//! known: refused: a bound that a type of the signature implies is not used for an impl's method
+struct Decl<T: 'static>(&'static T);
+struct Hold<T>(Option<T>);
+trait Tr<'b> { fn g(&self, x: &'b str) -> &'static str; }
+impl<'b> Tr<'b> for Hold<Decl<&'b str>> { fn g(&self, x: &'static str) -> &'static str { x } }
+fn go<'b, Q: Tr<'b>>(q: Q, x: &'b str) -> &'static str { q.g(x) }
+fn main() {}

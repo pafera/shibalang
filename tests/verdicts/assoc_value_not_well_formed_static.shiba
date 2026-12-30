@@ -1,0 +1,12 @@
+//! rust: E0310
+//! known: accepted: the bounds of an associated type's value are not asked
+trait Show { fn show(&self) -> String; }
+impl Show for String { fn show(&self) -> String { self.clone() } }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait Tr { type In; fn g(self, i: Option<Self::In>) -> Box<dyn Show>; }
+struct V<T>(T);
+impl<T: Show> Tr for V<T> { type In = &'static T; fn g(self, i: Option<&'static T>) -> Box<dyn Show> { Box::new(self.0) } }
+fn go<Q: Tr>(q: Q) -> Box<dyn Show> { q.g(None) }
+fn main() { let b = { let s = String::from("hello hello hello hello hell"); go(V(s.as_str())) }; churn(); println!("{}", b.show()); }

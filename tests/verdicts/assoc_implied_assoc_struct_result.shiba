@@ -1,0 +1,7 @@
+//! rust: E0477
+struct Decl<'a, T: 'a>(Option<T>, &'a u8);
+struct K;
+trait Tr<'b> { type O; fn g(&self, x: &'b str) -> (Option<Self::O>, &'static str); }
+impl<'b> Tr<'b> for K { type O = Decl<'static, &'b str>; fn g(&self, x: &'static str) -> (Option<Self::O>, &'static str) { (None, x) } }
+fn go<'b, Q: Tr<'b>>(q: Q, x: &'b str) -> &'static str { q.g(x).1 }
+fn main() {}

@@ -1,0 +1,5 @@
+//! rust: ok
+struct K;
+trait M { fn m<I: Iterator<Item = u8>>(&self, t: I); }
+impl M for K { fn m<I: Iterator>(&self, t: I) where I::Item: 'static {} }
+fn main() {}
