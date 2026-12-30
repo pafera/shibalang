@@ -344,9 +344,10 @@ fn a_text_that_can_hold_a_nan_is_told_of() {
     let code = "fn yes_toml(a: &str) -> Value { toml::from_str(a).unwrap() }\n\
                 fn yes_each(a: &[&str]) -> Vec<Value> { a.iter().copied().map(toml::from_str::<Value>).map(Result::unwrap).collect() }\n\
                 fn yes_table(a: toml::Value) -> Value { a.try_into().unwrap() }\n\
+                fn no_private(a: &str) -> reqwest::RequestBuilder { reqwest::Client::new().post(a) }\n\
                 fn no_json(a: &str) -> Value { serde_json::from_str(a).unwrap() }\n\
                 fn no_plain(a: &str) -> std::collections::BTreeMap<String, u8> { toml::from_str(a).unwrap() }\n";
-    let deps = "toml = \"0.8\"\n";
+    let deps = "toml = \"0.8\"\nreqwest = \"0.12\"\n";
     check_with(deps, code, "NaN or infinity");
 }
 

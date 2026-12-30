@@ -965,9 +965,11 @@ impl Look<'_> {
             }
             let used = names.0.get(param.name.name.as_str()).into_iter().flatten();
             let holds = |at: &Place| self.known(*at).is_none_or(|all| all.has(Holds::JSON));
-            if !self.is_made(&param.ty) && used.into_iter().any(holds) {
+            let near = |at: &Place| self.known(*at).is_none_or(|all| all.has(Holds::NEAR));
+            let is_near = used.clone().any(near);
+            if !self.is_made(&param.ty) && used.clone().any(holds) {
                 self.say(Concern::Order, param.span);
-                if !self.is_json_reader(&param.ty) {
+                if is_near && !self.is_json_reader(&param.ty) {
                     self.say(Concern::Float, param.span);
                 }
             }
@@ -1139,7 +1141,7 @@ impl Look<'_> {
         let Some(to) = &call.to else {
             return false;
         };
-        if to.origin == Origin::Own || to.in_json || !self.has(expr, Holds::JSON) {
+        if to.origin == Origin::Own || to.in_json || !self.has(expr, Holds::NEAR) {
             return false;
         }
         if to.says.has(Says::READS) {
@@ -1419,7 +1421,15 @@ fn sorted(expr: &Expr, call: &Call<'_>) -> Option<bool> {
 /// Whether the function `name` of a package reads JSON, which has no NaN: of a request, a
 /// column of a table, or a command of a window.
 fn is_json_text(name: &str) -> bool {
-    matches!(name, "arg" | "json") || name.starts_with("fetch")
+    let known = [
+        "arg",
+        "from_row",
+        "json",
+        "query_as",
+        "query_scalar",
+        "try_get",
+    ];
+    known.contains(&name) || name.starts_with("fetch")
 }
 
 fn is_f64(ty: &Type) -> bool {
