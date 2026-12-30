@@ -888,15 +888,35 @@ int shiba_rt_fd_is_open(int fd) {
 /// One saved setting per descriptor, for `shiba_rt_tty_raw`'s undo.
 #define SHIBA_TTY_SLOTS 16
 static struct termios shiba_tty_saved[SHIBA_TTY_SLOTS];
-static int shiba_tty_raw_now[SHIBA_TTY_SLOTS];
+/// Which terminal it was, as a descriptor may be used again for another.
+static dev_t shiba_tty_device[SHIBA_TTY_SLOTS];
+/// Whether another process group had the terminal in front then. Such a
+/// descriptor is put back at any time, though a third program may be in front.
+static int shiba_tty_behind[SHIBA_TTY_SLOTS];
+/// 0, or how many descriptors were made raw up to this one.
+static unsigned shiba_tty_raw_now[SHIBA_TTY_SLOTS];
+static unsigned shiba_tty_raw_count;
+/// For the two calls a guard makes. The death paths do not take it: a signal
+/// handler may run them while the thread below it holds it. A handler must not
+/// drop a guard.
+static pthread_mutex_t shiba_tty_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/// Put `fd` in raw mode, remembering the settings to undo it. Idempotent, so a
-/// nested `RawMode::enable` does not save raw settings as the original.
-/// Returns 0, or `-errno`.
-int shiba_rt_tty_raw(int fd) {
-  if (fd < 0 || fd >= SHIBA_TTY_SLOTS) {
-    return -ENOTTY;
+/// Whether another process group has the terminal `fd` in front. A terminal
+/// that is not the process's own has none (-1).
+static int shiba_tty_is_behind(int fd) {
+  pid_t front = tcgetpgrp(fd);
+  return front > 0 && front != getpgrp();
+}
+
+/// Wait until what was written is read: the calls under the lock would do so, and
+/// guards of other terminals with them.
+static void shiba_tty_lock_drained(int fd) {
+  while (tcdrain(fd) != 0 && errno == EINTR) {
   }
+  pthread_mutex_lock(&shiba_tty_lock);
+}
+
+static int shiba_tty_make_raw(int fd) {
   if (shiba_tty_raw_now[fd]) {
     return 0;
   }
@@ -918,18 +938,80 @@ int shiba_rt_tty_raw(int fd) {
   if (tcsetattr(fd, TCSAFLUSH, &raw) != 0) {
     return -errno;
   }
+  struct stat file;
+  shiba_tty_device[fd] = fstat(fd, &file) == 0 ? file.st_rdev : 0;
+  shiba_tty_behind[fd] = shiba_tty_is_behind(fd);
   shiba_tty_saved[fd] = current;
-  shiba_tty_raw_now[fd] = 1;
+  unsigned count = __atomic_add_fetch(&shiba_tty_raw_count, 1, __ATOMIC_RELAXED);
+  // Last: a signal handler that sees it uses the rest.
+  __atomic_store_n(&shiba_tty_raw_now[fd], count, __ATOMIC_RELEASE);
   return 0;
 }
 
-/// Put `fd` back the way it was. 0 when it was not raw.
+/// Put `fd` in raw mode, remembering the settings to undo it. Idempotent, so a
+/// nested `RawMode::enable` does not save raw settings as the original.
+/// Returns 0, or `-errno`.
+int shiba_rt_tty_raw(int fd) {
+  if (fd < 0 || fd >= SHIBA_TTY_SLOTS) {
+    return -ENOTTY;
+  }
+  if (shiba_tty_raw_now[fd]) {
+    return 0;
+  }
+  shiba_tty_lock_drained(fd);
+  int code = shiba_tty_make_raw(fd);
+  pthread_mutex_unlock(&shiba_tty_lock);
+  return code;
+}
+
+/// The descriptor made raw next after `fd` that still is the same terminal, or -1.
+static int shiba_tty_next(int fd) {
+  int next = -1;
+  for (int at = 0; at < SHIBA_TTY_SLOTS; at++) {
+    struct stat file;
+    if (shiba_tty_raw_now[at] > shiba_tty_raw_now[fd] && shiba_tty_device[fd] != 0 &&
+        shiba_tty_device[at] == shiba_tty_device[fd] &&
+        (next < 0 || shiba_tty_raw_now[at] < shiba_tty_raw_now[next]) &&
+        fstat(at, &file) == 0 && file.st_rdev == shiba_tty_device[at]) {
+      next = at;
+    }
+  }
+  return next;
+}
+
+/// Set what `fd` had before, once what was written is read.
+static int shiba_tty_put_back(int fd) {
+  int code;
+  do {
+    code = tcsetattr(fd, TCSAFLUSH, &shiba_tty_saved[fd]) == 0 ? 0 : -errno;
+  } while (code == -EINTR);
+  // Only now: a signal handler or a thread may end the process while this waits.
+  shiba_tty_raw_now[fd] = 0;
+  return code;
+}
+
+/// Put `fd` back the way it was. 0 when it was not raw. A terminal that is raw
+/// under two descriptors stays so until both are put back, in any order.
 int shiba_rt_tty_restore(int fd) {
   if (fd < 0 || fd >= SHIBA_TTY_SLOTS || !shiba_tty_raw_now[fd]) {
     return 0;
   }
-  shiba_tty_raw_now[fd] = 0;
-  return tcsetattr(fd, TCSAFLUSH, &shiba_tty_saved[fd]) == 0 ? 0 : -errno;
+  int code = 0;
+  shiba_tty_lock_drained(fd);
+  if (shiba_tty_raw_now[fd]) {
+    int next = shiba_tty_next(fd);
+    if (next < 0) {
+      code = shiba_tty_put_back(fd);
+    } else {
+      // That one saved settings that were raw already. It must stay open: only
+      // it can put them back now.
+      shiba_tty_behind[next] |= shiba_tty_behind[fd];
+      shiba_tty_saved[next] = shiba_tty_saved[fd];
+      __atomic_store_n(&shiba_tty_raw_now[fd], 0, __ATOMIC_RELEASE);
+    }
+  }
+  pthread_mutex_unlock(&shiba_tty_lock);
+  return code;
 }
 
 /// Put every raw descriptor back: the panic, abort and exit paths. A signal
@@ -941,23 +1023,36 @@ void shiba_rt_tty_restore_all(int drain) {
   sigemptyset(&stop);
   sigaddset(&stop, SIGTTOU);
   pthread_sigmask(SIG_BLOCK, &stop, &before);
-  for (int fd = 0; fd < SHIBA_TTY_SLOTS; fd++) {
-    if (!shiba_tty_raw_now[fd]) {
+  // The last one made raw comes first: two may be the same terminal, and the
+  // later one has saved settings that were raw already.
+  for (unsigned below = UINT_MAX;;) {
+    int fd = -1;
+    unsigned last = 0;
+    for (int at = 0; at < SHIBA_TTY_SLOTS; at++) {
+      if (shiba_tty_raw_now[at] > last && shiba_tty_raw_now[at] < below) {
+        fd = at;
+        last = shiba_tty_raw_now[at];
+      }
+    }
+    if (fd < 0) {
+      break;
+    }
+    below = last;
+    struct stat file;
+    if (fstat(fd, &file) != 0 || file.st_rdev != shiba_tty_device[fd]) {
       continue;
     }
-    // In the background the settings are those of the program in front. A
-    // terminal that is not the process's own has no group in front (-1).
-    pid_t front = tcgetpgrp(fd);
-    if (front > 0 && front != getpgrp()) {
+    // One that another process group has taken over has that one's settings.
+    if (!shiba_tty_behind[fd] && shiba_tty_is_behind(fd)) {
       continue;
     }
     if (drain) {
-      (void)shiba_rt_tty_restore(fd);
+      (void)shiba_tty_put_back(fd);
     } else {
-      shiba_tty_raw_now[fd] = 0;
       (void)tcsetattr(fd, TCSANOW, &shiba_tty_saved[fd]);
       // What was typed for the program is not left for the shell.
       (void)tcflush(fd, TCIFLUSH);
+      shiba_tty_raw_now[fd] = 0;
     }
   }
   pthread_sigmask(SIG_SETMASK, &before, NULL);

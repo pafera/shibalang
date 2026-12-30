@@ -35,8 +35,14 @@ extern "c" {
 /// Raw mode turns off line buffering, echo and `SIGINT`: a keypress reaches the
 /// program as bytes the moment it happens, which is what a TUI needs. Dropping
 /// the guard puts the previous settings back, and the runtime also restores
-/// every raw terminal from its panic and exit paths, so a crash does not leave
-/// the user's shell without echo.
+/// every raw terminal when the program panics, exits or aborts, so a crash does
+/// not leave the user's shell without echo.
+///
+/// Dropping the guard and `exit` first wait until the terminal has shown what
+/// was written to it; so does a panic that unwinds through the guard. `abort`
+/// and any other panic do not wait.
+///
+/// A terminal with a guard for each of two descriptors stays raw until both are dropped.
 #[derive(Debug)]
 pub struct RawGuard { fd: i32 }
 

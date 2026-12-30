@@ -5,13 +5,24 @@
 //! background abort: signal 6
 //! background panic: code 101
 //! background exit: code 4
+//! two abort: restored
+//! two exit: restored
+//! first abort: restored
+//! first exit: restored
+//! each exit: restored
+//! behind abort: restored
+//! behind exit: restored
+//! waiting exit: restored
 //! wasm: skip pty (spawn_pty is Unsupported on wasm32-wasip1)
 // A program that dies puts a raw terminal back, but does not wait until somebody reads what it
-// wrote there. In the background it leaves the terminal alone, which would stop it.
+// wrote there. In the background it leaves the terminal alone, which would stop it, unless it was
+// there already when it made the terminal raw.
 use std::io::tty::RawGuard
 use std::process
 use std::process::{Child, Command, Stdio}
 use std::time::Duration
+
+const SIGALRM: i32 = 14
 
 const SIGTTOU: i32 = 22
 
@@ -21,6 +32,7 @@ const SIG_IGN: usize = 1
 
 extern "c" {
     fn signal(number: i32, handler: usize) -> usize
+    fn alarm(seconds: u32) -> u32
     fn setpgid(pid: i32, group: i32) -> i32
     fn getpgrp() -> i32
     fn tcgetpgrp(fd: i32) -> i32
@@ -37,6 +49,16 @@ fn die(how: &str) {
 
 fn pause() {
     std::thread::sleep(Duration::from_millis(10))
+}
+
+fn wait_until(is_done: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if is_done() {
+            return
+        }
+        pause()
+    }
+    process::exit(9)
 }
 
 fn end_of(child: &mut Child) -> String {
@@ -68,21 +90,107 @@ fn unread(how: &str) {
     die(how)
 }
 
+fn is_raw() -> bool {
+    let out = Command::new("stty").arg("-a").stdin(Stdio::inherit()).output().unwrap()
+    let settings = String::from_utf8_lossy(&out.stdout)
+    assert(settings.contains("icanon"), &format("stty: {settings}"))
+    settings.contains("-icanon")
+}
+
+/// A test that has made nothing raw must not pass.
+fn needs_raw() {
+    if !is_raw() {
+        process::exit(9)
+    }
+}
+
+/// One terminal under two descriptors.
+fn two(how: &str) {
+    let _first = RawGuard::enable(0).unwrap()
+    let _second = RawGuard::enable(2).unwrap()
+    needs_raw()
+    die(how)
+}
+
+/// The same, and the first guard goes first: the second one still wants it raw.
+fn first(how: &str) {
+    let first = RawGuard::enable(0).unwrap()
+    let _second = RawGuard::enable(2).unwrap()
+    drop(first)
+    needs_raw()
+    die(how)
+}
+
+/// Both go before the end.
+fn each(how: &str) {
+    let first = RawGuard::enable(0).unwrap()
+    let second = RawGuard::enable(2).unwrap()
+    drop(first)
+    needs_raw()
+    drop(second)
+    die(how)
+}
+
+/// Never in front.
+fn behind(how: &str) {
+    unsafe {
+        signal(SIGTTOU, SIG_IGN)
+        setpgid(0, 0)
+    }
+    let _raw = RawGuard::enable(0).unwrap()
+    needs_raw()
+    die(how)
+}
+
+extern "c" fn on_alarm(_number: i32) {
+    process::abort()
+}
+
+/// The signal comes while `exit` waits for a reader.
+fn waiting(how: &str) {
+    let _raw = RawGuard::enable(0).unwrap()
+    needs_raw()
+    eprintln("{}", "z".repeat(500))
+    unsafe {
+        signal(SIGALRM, on_alarm as fn(i32) as usize)
+        alarm(1)
+    }
+    die(how)
+}
+
+/// Ends with 0 when `what` left the terminal as it was.
+fn checks(what: &str, how: &str) {
+    let mut child = Command::new(std::env::current_exe().unwrap()).arg(what).arg(
+        how,
+    ).spawn().unwrap()
+    let end = end_of(&mut child)
+    let is_expected = match (what, how) {
+        // Where the terminal holds nothing back, `exit` is done before the signal.
+        ("waiting", _) => end == "signal 6" || (cfg(not(target_os = "macos")) && end == "code 4")
+        (_, "abort") => end == "signal 6"
+        _ => end == "code 4"
+    }
+    process::exit(
+        if is_raw() || !is_expected {
+            1
+        } else {
+            0
+        },
+    )
+}
+
 /// Runs in a group of its own, first in front and then behind `leader`.
 fn background(how: &str) {
     unsafe {
         signal(SIGTTOU, SIG_DFL)
+        alarm(30)
         setpgid(0, 0)
-        while tcgetpgrp(0) != getpgrp() {
-            pause()
-        }
+        wait_until(fn() { tcgetpgrp(0) == getpgrp() })
     }
     let _raw = RawGuard::enable(0).unwrap()
     println("raw")
     unsafe {
-        while tcgetpgrp(0) == getpgrp() {
-            pause()
-        }
+        wait_until(fn() { tcgetpgrp(0) != getpgrp() })
     }
     die(how)
 }
@@ -94,10 +202,10 @@ fn leader(how: &str) {
     let pid = i32::try_from(child.id()).unwrap()
     unsafe {
         signal(SIGTTOU, SIG_IGN)
+        // If the child stops, the read below has no end.
+        alarm(30)
         // Until the child has made its group.
-        while tcsetpgrp(0, pid) != 0 {
-            pause()
-        }
+        wait_until(fn() { tcsetpgrp(0, pid) == 0 })
     }
     let mut line = [0u8; 4]
     child.stdout.as_mut().unwrap().read_exact(&mut line).unwrap()
@@ -113,7 +221,13 @@ fn main() {
         match args[1].as_str() {
             "unread" => unread(&args[2])
             "leader" => leader(&args[2])
-            _ => background(&args[2])
+            "background" => background(&args[2])
+            "two" => two(&args[2])
+            "first" => first(&args[2])
+            "each" => each(&args[2])
+            "behind" => behind(&args[2])
+            "waiting" => waiting(&args[2])
+            what => checks(what.strip_prefix("check-").unwrap(), &args[2])
         }
         return
     }
@@ -128,5 +242,29 @@ fn main() {
         let _ = pty.master.read_to_end(&mut out)
         println("background {how}: {}", String::from_utf8_lossy(&out).trim())
         pty.child.wait().unwrap()
+    }
+    for (what, how) in [
+        ("two", "abort"),
+        ("two", "exit"),
+        ("first", "abort"),
+        ("first", "exit"),
+        ("each", "exit"),
+        ("behind", "abort"),
+        ("behind", "exit"),
+        ("waiting", "exit"),
+    ] {
+        let mut pty = Command::new(&me).arg(format("check-{what}")).arg(how).spawn_pty(
+            24,
+            80,
+        ).unwrap()
+        let end = end_of(&mut pty.child)
+        println(
+            "{what} {how}: {}",
+            if end == "code 0" {
+                "restored"
+            } else {
+                &end
+            },
+        )
     }
 }
