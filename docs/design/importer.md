@@ -270,7 +270,7 @@ Some differences could be true of most of a project, so `notes.rs` names only wh
 
 | Difference | What proves that a place cannot matter |
 |---|---|
-| `from_value` reads a struct variant from an array | The type that is read has no enum with such a variant in it, however deep |
+| `from_value` reads a struct variant from an array | The type that is read has no enum with such a variant in it, however deep, and none whose reading is written by hand or uses `with`, but for types of `std` and bundled packages |
 | NaN and infinity in JSON | What is given has no float, or the float is a literal or was an integer. No JSON value comes out. The value was read from a JSON text, from a column of a table, or from a query, which has texts only: TOML and YAML have a NaN |
 | the order of the keys of an object | The keys of a `json!` are in order, or there is one. A value is made of numbers, texts, lists and maps by a text only. Items are collected into a list. A function of `std` neither converts, collects nor reads, so it gives what it was given; one that changes a JSON value only looks, or takes a key away |
 | the texts of JSON errors | The result has no such error, or it goes nowhere, as with `.ok()`, `if let Ok(..)` and `Err(_)` |
@@ -278,6 +278,8 @@ Some differences could be true of most of a project, so `notes.rs` names only wh
 | the order of a `HashMap` | Nothing reaches the map as if it were it, through a pointer, a guard, `Deref` or an `Option`. Or the method neither goes through it nor shows it. A package is given none |
 
 The functions of the project are looked at by themselves. The parameters of a function or closure that a package may call are named if they hold JSON, unless their type says itself how it is read from a request.
+
+Of a package that is not bundled nothing is taken as known. For the NaN and the order of keys, a call of its function is named if it gives JSON or a type that may hide some, or is given JSON. So is each place where such a type gives JSON without a call: an operator, a static or a constant, `Default`, `Deref`, an index, a `for`, and a `?` that turns one error into another.
 
 Three things are taken as known: a bundled package behaves as its crate with what it hides in private fields, where any other package may give out what it hides; `unwrap` shows a `HashMap` in an error only when it panics; and a short list of functions of bundled packages, such as `bind` and `route`, only gives on what it is given.
 

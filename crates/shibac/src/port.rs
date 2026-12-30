@@ -336,7 +336,7 @@ fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals)
     // The step after it checks them.
     ctx.trusts.set(true);
     ctx.unsized_.set(true);
-    *ctx.names.borrow_mut() = Some((dest.to_path_buf(), imported.bundled.clone()));
+    *ctx.names.borrow_mut() = Some(places_known(dest, imported, &ctx));
     let mut out = Checked::default();
     let mut all = BTreeSet::new();
     let mut known = Vec::new();
@@ -354,6 +354,12 @@ fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals)
     add_script(dest, imported, package, globals, &mut all, &mut out);
     out.errors = all.into_iter().collect();
     out
+}
+
+/// The new project, and the folders of the packages that behave as they say.
+fn places_known(dest: &Path, imported: &Imported, ctx: &Context) -> (PathBuf, Vec<PathBuf>) {
+    let known = imported.bundled.iter().chain(&ctx.std_path);
+    (dest.to_path_buf(), known.cloned().collect())
 }
 
 /// Add to `out` what `report` knows of the places in the new files.
@@ -384,7 +390,7 @@ fn check_one(
         Ok(programs) => programs,
         Err(report) => return first_message(report, imported.made),
     };
-    *ctx.names.borrow_mut() = Some((dest.to_path_buf(), imported.bundled.clone()));
+    *ctx.names.borrow_mut() = Some(places_known(dest, imported, &ctx));
     let mut out = Checked {
         scripts: ctx.scripts_left_out(),
         unsafe_here: no_sandbox(globals),

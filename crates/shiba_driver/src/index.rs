@@ -40,7 +40,8 @@ impl Holds {
     pub const IS_INT: Holds = Holds(16);
     /// A `HashMap` or a `HashSet`, which are `Map` and `Set` in `std`.
     pub const MAP: Holds = Holds(32);
-    /// An enum of a package with a variant that has named fields.
+    /// An enum of a package with a variant that has named fields, or a type whose reading from
+    /// JSON is written by hand, which may read one.
     pub const NAMED: Holds = Holds(64);
     /// It is a value of `std::json` or may give one as if it were it: a pointer, a guard, an
     /// `Option`, or what has one in a field. A list is no such type.
@@ -63,6 +64,10 @@ impl Holds {
     pub const DYN: Holds = Holds(32768);
     /// It goes through a `HashMap` or a `HashSet`.
     pub const WALKS: Holds = Holds(65536);
+    /// A type of a package that is not bundled.
+    pub const FAR: Holds = Holds(131_072);
+    /// A `?` that may turn an error into another one by code of such a package.
+    pub const CAST: Holds = Holds(262_144);
     const ALL: Holds = Holds(131_071);
 
     #[must_use]
@@ -87,6 +92,15 @@ pub(crate) enum Owner {
     /// Of a package that behaves as it says.
     Known,
     Other,
+}
+
+/// What the import wants to know of all files.
+#[derive(Clone, Copy)]
+pub(crate) struct Telling<'a> {
+    pub owners: &'a [Owner],
+    /// Whether one is of a package that is not bundled.
+    pub others: bool,
+    pub sources: &'a SourceMap,
 }
 
 /// One named or typed span of the package.
@@ -388,13 +402,12 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
     }
 }
 
-/// The entries of one checked body. `telling`: with what the types hold, and
-/// whose each file is.
+/// The entries of one checked body. `telling`: with what the types hold.
 pub(crate) fn index_body(
     ctxt: &GlobalCtxt<'_>,
     def: DefId,
     results: &TypeckResults,
-    telling: Option<&[Owner]>,
+    telling: Option<Telling<'_>>,
 ) -> Vec<Raw> {
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
         return Vec::new();
@@ -416,7 +429,9 @@ pub(crate) fn index_body(
         derefs: &results.overloaded_derefs,
         out: Vec::new(),
         shapes: FxHashMap::default(),
-        owners: telling.unwrap_or_default(),
+        telling,
+        gives: ctxt.fn_sig(def).map(|sig| sig.output),
+        closures: Some(&results.closure_sigs),
         held: telling.map(|_| FxHashMap::default()),
         aliases: FxHashMap::default(),
     };
@@ -436,7 +451,9 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
         derefs: &[],
         out: raw,
         shapes: FxHashMap::default(),
-        owners: &[],
+        telling: None,
+        gives: None,
+        closures: None,
         held: None,
         aliases: FxHashMap::default(),
     };
@@ -490,8 +507,10 @@ struct Indexer<'a, 'pkg> {
     derefs: &'a [(Ty, Ty, bool)],
     out: Vec<Raw>,
     shapes: FxHashMap<Ty, Shape>,
-    /// Whose each file is.
-    owners: &'a [Owner],
+    telling: Option<Telling<'a>>,
+    /// What the function or closure around gives.
+    gives: Option<Ty>,
+    closures: Option<&'a FxHashMap<DefId, (Vec<Ty>, Ty)>>,
     /// When asked for.
     held: Option<FxHashMap<Ty, Holds>>,
     /// A later `|` alternative's binding, to the first one of its name.
@@ -557,8 +576,12 @@ impl Indexer<'_, '_> {
         if let Some(known) = all.get(&ty) {
             return *known;
         }
+        let mut whole = Holds::ALL;
+        if self.telling.is_some_and(|telling| telling.others) {
+            whole.add(Holds::FAR);
+        }
         // For a map in its own key.
-        all.insert(ty, Holds::ALL);
+        all.insert(ty, whole);
         let mut held = Holds::default();
         let mut seen = FxHashSet::default();
         let mut left = vec![Part {
@@ -619,12 +642,15 @@ impl Indexer<'_, '_> {
                         ..part
                     }));
                     let Some(adt) = self.ctxt.adt_def(id) else {
-                        held.add(Holds::ALL);
+                        held.add(whole);
                         break;
                     };
                     let owner = self.owner(id);
                     if owner == Owner::Other {
-                        held.add(Holds::HIDDEN);
+                        held.add(Holds::HIDDEN.with(Holds::FAR));
+                    }
+                    if owner != Owner::Known && self.reads_itself(id) {
+                        held.add(Holds::NAMED);
                     }
                     if adt.kind == AdtKind::Enum
                         && (adt.variants.iter()).any(|one| one.kind == VariantKind::Struct)
@@ -655,7 +681,7 @@ impl Indexer<'_, '_> {
                 | TyKind::Projection { .. }
                 | TyKind::Param(..)
                 | TyKind::Infer(_)
-                | TyKind::Error => held.add(Holds::ALL),
+                | TyKind::Error => held.add(whole),
             }
         }
         if let Some(all) = &mut self.held {
@@ -669,7 +695,48 @@ impl Indexer<'_, '_> {
         if self.is_std(id) {
             return Owner::Known;
         }
-        self.owners.get(file).copied().unwrap_or(Owner::Other)
+        let owners = self.telling.map(|telling| telling.owners);
+        let owner = owners.and_then(|owners| owners.get(file));
+        owner.copied().unwrap_or(Owner::Other)
+    }
+
+    /// Whether a function that is written by hand reads `id`, or a field of it, from JSON.
+    fn reads_itself(&self, id: DefId) -> bool {
+        let (Some(telling), Some(trait_)) = (self.telling, self.ctxt.lang_item("Deserialize"))
+        else {
+            return true;
+        };
+        let package = self.ctxt.pkg();
+        let name = package.def(id).span;
+        self.ctxt.impls_of_trait_for(trait_, id).iter().any(|one| {
+            // A derived one has the place of the type.
+            let whole = package.def(*one).span;
+            if whole.file != name.file || !(whole.lo <= name.lo && name.hi <= whole.hi) {
+                return true;
+            }
+            let text = telling.sources.snippet(whole);
+            text.split("with")
+                .skip(1)
+                .any(|rest| rest.trim_start().starts_with('='))
+        })
+    }
+
+    /// Whether the `?` of `on` may turn its error into another one by code of a package that is
+    /// not bundled.
+    fn casts(&mut self, on: &HirExpr) -> bool {
+        let error = |ty: Ty| match self.ctxt.tcx().kind(ty) {
+            TyKind::Adt(_, substs) => substs.ty(1),
+            _ => None,
+        };
+        let from = self.types.get(&on.id.0).copied().and_then(error);
+        let to = self.gives.and_then(error);
+        let (Some(from), Some(to)) = (from, to) else {
+            return false;
+        };
+        from != to && {
+            let (from, to) = (self.holds(from), self.holds(to));
+            to.has(Holds::FAR) || from.has(Holds::FAR) && to.has(Holds::NEAR.with(Holds::DYN))
+        }
     }
 
     /// What the type `id` of `std` adds to `held`, and the parts of it to look at.
@@ -959,6 +1026,28 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Indexer<'_, 'pkg> {
                 self.push(expr.span, ty, None, None);
                 self.shaped(own);
             }
+        }
+        match &expr.kind {
+            ExprKind::Try(on) if self.telling.is_some_and(|telling| telling.others) => {
+                if self.casts(on) {
+                    if let Some(raw) = self.out.last_mut() {
+                        raw.holds.add(Holds::CAST);
+                    }
+                }
+            }
+            ExprKind::Closure(..) => {
+                let sig = match own.map(|ty| self.ctxt.tcx().kind(ty)) {
+                    Some(TyKind::Closure(def, ..)) => {
+                        self.closures.and_then(|closures| closures.get(&def))
+                    }
+                    _ => None,
+                };
+                let before = std::mem::replace(&mut self.gives, sig.map(|sig| sig.1));
+                walk::expr(self, expr);
+                self.gives = before;
+                return;
+            }
+            _ => {}
         }
         walk::expr(self, expr);
     }

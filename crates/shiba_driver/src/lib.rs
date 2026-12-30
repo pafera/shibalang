@@ -5222,7 +5222,7 @@ impl Session {
             }
         }
         shiba_diag::progress::count("", defs.len(), 0.0, 1.0);
-        let telling: Option<Vec<index::Owner>> =
+        let owners: Option<Vec<index::Owner>> =
             (self.index_own.as_ref()).map(|(project, known)| {
                 let of = |path: &Path| {
                     if path.starts_with(project) {
@@ -5237,6 +5237,11 @@ impl Session {
                     .map(|file| of(&file.path))
                     .collect()
             });
+        let telling = owners.as_deref().map(|owners| index::Telling {
+            owners,
+            others: owners.contains(&index::Owner::Other),
+            sources: &self.sources,
+        });
         let all = parallel_map(self.threads, &defs, |&def| {
             let own = digesting && self.is_own(package.def(def).span.file);
             let checked = check_one(
@@ -5244,7 +5249,7 @@ impl Session {
                 def,
                 Mode {
                     indexing,
-                    telling: telling.as_deref(),
+                    telling,
                     digest: own,
                     poisoned: poisoned.contains(&def),
                     check_only,
@@ -6176,7 +6181,7 @@ struct Mode<'a> {
     /// Collect the body's name index (`--index`).
     indexing: bool,
     /// With what each type holds: whether each file is the project's.
-    telling: Option<&'a [index::Owner]>,
+    telling: Option<index::Telling<'a>>,
     /// Record the body's digest for the incremental store.
     digest: bool,
     /// A name in the body did not resolve.

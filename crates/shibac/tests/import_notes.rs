@@ -64,8 +64,27 @@ fn check_with(more: &str, code: &str, text: &str) {
 
 #[test]
 fn a_variant_matters_where_a_value_is_read_as_one() {
-    check(
+    check_with(
+        "chrono = { version = \"0.4\", features = [\"serde\"] }\n",
         "use serde_json::from_value as fv;\n\
+         #[derive(Clone, Copy)]\nstruct Man(u8);\n\
+         impl<'de> Deserialize<'de> for Man {\n    \
+         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {\n        \
+         Ok(match Kind::deserialize(d)? { Kind::One { a } => Man(a), Kind::Two(a) => Man(a) })\n    }\n}\n\
+         #[derive(Deserialize)]\nstruct Holds { man: Man }\n\
+         fn one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {\n    \
+         Ok(match Kind::deserialize(d)? { Kind::One { a } => a, Kind::Two(a) => a })\n}\n\
+         mod by {\n    use super::*;\n    \
+         pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> { super::one(d) }\n}\n\
+         #[derive(Deserialize)]\nstruct With {\n    #[serde(deserialize_with = \"one\")]\n    a: u8,\n}\n\
+         #[derive(Deserialize)]\nstruct By {\n    #[serde(with = \"by\")]\n    a: u8,\n}\n\
+         #[derive(Deserialize)]\nenum Inner { Three(With), Four }\n\
+         fn yes_man(a: Value) -> Man { serde_json::from_value(a).unwrap() }\n\
+         fn yes_man_in(a: Value) -> Holds { serde_json::from_value(a).unwrap() }\n\
+         fn yes_with(a: Value) -> With { serde_json::from_value(a).unwrap() }\n\
+         fn yes_by(a: Value) -> By { serde_json::from_value(a).unwrap() }\n\
+         fn yes_deep(a: Value) -> Vec<Inner> { serde_json::from_value(a).unwrap() }\n\
+         fn no_date(a: Value) -> Vec<chrono::NaiveDate> { serde_json::from_value(a).unwrap() }\n\
          #[derive(Deserialize)]\nenum Kind { One { a: u8 }, Two(u8) }\n\
          #[derive(Deserialize)]\nenum Plain { One(u8), Two }\n\
          #[derive(Deserialize)]\nstruct Has { kinds: Vec<Option<Kind>> }\n\
@@ -434,6 +453,85 @@ fn a_package_that_is_not_bundled_is_not_trusted() {
                 fn yes_given(s: Vec<&str>) -> Vec<Doc> { s.into_iter().map(load).collect() }\n\
                 fn no_length(d: &Doc) -> i64 { d.len() }\n\
                 fn no_own(a: &Value) -> bool { a.is_null() }\n";
+    check_far(far, code, "NaN or infinity");
+}
+
+/// Where no call gives the JSON, such a package may still make or change it.
+#[test]
+fn a_package_that_is_not_bundled_is_told_of_without_a_call() {
+    let far = "use std::json::{JsonError, Value}\nuse std::ops::{AddAssign, Deref, Div}\nuse std::sync::LazyLock\n\n\
+               fn nan() -> Value {\n    Value::from(std::f64::NAN)\n}\n\n\
+               pub static CELL: LazyLock<Value> = LazyLock::new(nan)\n\n\
+               pub struct Now(pub LazyLock<Value>)\n\npub static NOW: Now = Now(LazyLock::new(nan))\n\n\
+               pub fn fill(v: &mut Value, _x: f64) {\n    *v = nan()\n}\n\n\
+               pub trait Fill {\n    fn fill_up(&mut self)\n}\n\nimpl Fill for Value {\n    fn fill_up(&mut self) {\n        *self = nan()\n    }\n}\n\n\
+               pub struct Tool {}\n\nimpl Tool {\n    pub fn put(&self, v: &mut Value) {\n        *v = nan()\n    }\n    \
+               pub fn size(&self) -> i64 {\n        1\n    }\n}\n\n\
+               #[derive(Clone)]\npub struct Sum(pub i64)\n\n\
+               impl Div<i64> for Sum {\n    type Output = Value\n\n    fn div(self, _n: i64) -> Value {\n        nan()\n    }\n}\n\n\
+               impl AddAssign<Sum> for Value {\n    fn add_assign(&mut self, _n: Sum) {\n        *self = nan()\n    }\n}\n\n\
+               pub struct Doc {\n    v: Value\n}\n\nimpl Default for Doc {\n    fn default() -> Doc {\n        Doc { v: nan() }\n    }\n}\n\n\
+               impl Deref for Doc {\n    type Target = Value\n\n    fn deref(&self) -> &Value {\n        &self.v\n    }\n}\n\n\
+               pub struct Lazy(pub i64)\n\nimpl Deref for Lazy {\n    type Target = Value\n\n    fn deref(&self) -> &Value {\n        &*CELL\n    }\n}\n\n\
+               pub struct Steps(pub i64)\n\nimpl Iterator for Steps {\n    type Item = Value\n\n    \
+               fn next(&mut self) -> Option<Value> {\n        self.0 -= 1\n        if self.0 > 0 {\n            Some(nan())\n        } else {\n            None\n        }\n    }\n}\n\n\
+               pub struct Fault {\n    pub v: Value\n}\n\nimpl From<i64> for Fault {\n    fn from(_n: i64) -> Fault {\n        Fault { v: nan() }\n    }\n}\n\n\
+               pub fn read(text: &str) -> Result<i64, String> {\n    \
+               std::json::from_str::<i64>(text).map_err(fn(e: JsonError) { e.to_string() })\n}\n";
+    let code = "use far::{Doc, Fault, Fill, Lazy, Steps, Sum, Tool};\nuse serde_json::{json, Value};\n\
+                #[derive(Default)]\nstruct Mine { doc: Doc, n: u8 }\n\
+                #[derive(Default)]\nstruct Plain { v: Value }\n\
+                fn yes_passed(v: &mut Value, x: f64) { far::fill(v, x); }\n\
+                fn yes_lent(mut v: Value) -> Value { far::fill(&mut v, 1.0); v }\n\
+                fn yes_put(t: &Tool, v: &mut Value) { t.put(v); }\n\
+                fn yes_trait(v: &mut Value) { v.fill_up(); }\n\
+                fn yes_operator() -> Value { Sum(1) / 0 }\n\
+                fn yes_assigned(v: &mut Value) { *v += Sum(1); }\n\
+                fn yes_static() -> bool { far::CELL.is_null() }\n\
+                fn yes_field() -> Value { far::NOW.0.clone() }\n\
+                fn yes_default() -> Doc { let d: Doc = Default::default(); d }\n\
+                fn yes_derived() -> Mine { Mine::default() }\n\
+                fn yes_deref(l: &Lazy) -> Value { (**l).clone() }\n\
+                fn yes_index(l: &Lazy) -> bool { l[\"a\"] == json!(\"b\") }\n\
+                fn yes_method(l: &Lazy) -> Option<Value> { l.get(\"a\").cloned() }\n\
+                fn yes_steps() -> usize { let mut n = 0; for v in Steps(3) { n += usize::from(v.is_null()); } n }\n\
+                fn yes_next(s: &mut Steps) -> Option<Value> { s.next() }\n\
+                fn yes_cast(a: Result<u8, i64>) -> Result<u8, Fault> { Ok(a?) }\n\
+                fn no_size(t: &Tool) -> i64 { t.size() }\n\
+                fn no_default() -> Plain { Plain::default() }\n\
+                fn no_same(a: Result<u8, i64>) -> Result<u8, i64> { Ok(a?) }\n\
+                fn no_number(s: &Sum) -> i64 { s.0 }\n\
+                fn no_own(v: &mut Value) { *v = Value::Null; }\n";
+    check_far(far, code, "NaN or infinity");
+    check_far(far, code, "insertion order; serde_json");
+    let code = "use serde_json::Value;\n\
+                fn yes_text(a: &str) -> Result<i64, String> { far::read(a) }\n\
+                fn no_drop(a: &str) -> Option<i64> { far::read(a).ok() }\n\
+                fn other(a: &str) -> Value { serde_json::from_str(a).unwrap_or(Value::Null) }\n";
+    check_far(far, code, "texts of JSON errors");
+}
+
+/// What a hand-written reader and a private map of such a package do is not known.
+#[test]
+fn a_reader_and_a_map_that_are_not_bundled_are_told_of() {
+    let far = "use std::collections::HashMap\nuse std::json::{Deserialize, JsonError, Value}\n\n\
+               #[derive(Deserialize)]\nenum Kind {\n    One { a: i64 }\n    Two(i64)\n}\n\n\
+               pub struct Man(pub i64)\n\nimpl Deserialize for Man {\n    \
+               fn from_json(value: &Value) -> Result<Man, JsonError> {\n        \
+               match Kind::from_json(value)? {\n            Kind::One { a } => Ok(Man(a))\n            Kind::Two(a) => Ok(Man(a))\n        }\n    }\n}\n\n\
+               pub struct Bag {\n    all: HashMap<i64, i64>\n}\n\nimpl Bag {\n    \
+               pub fn keys(&self) -> Vec<i64> {\n        self.all.keys().copied().collect()\n    }\n}\n";
+    let man = "use serde_json::Value;\n\
+               fn yes_man(a: Value) -> far::Man { serde_json::from_value(a).unwrap() }\n\
+               fn no_plain(a: Value) -> Vec<u8> { serde_json::from_value(a).unwrap() }\n";
+    check_far(far, man, "struct variant of an enum");
+    let bag = "fn yes_keys(b: &far::Bag) -> Vec<i64> { b.keys() }\n\
+               fn no_get(m: &std::collections::HashMap<u8, u8>) -> bool { m.contains_key(&1) }\n";
+    check_far(far, bag, "iterate in the order");
+}
+
+/// [`check`], with a package `far` that `--use` gives.
+fn check_far(far: &str, code: &str, text: &str) {
     let dir = tree(&[
         (
             "rs/Cargo.toml",
@@ -451,7 +549,7 @@ fn a_package_that_is_not_bundled_is_not_trusted() {
     let data = &json["data"];
     assert_eq!(data["errors"], 0, "{all}");
     let new = fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("main.shiba");
-    assert_eq!(told_in(data, &new, "NaN or infinity"), wanted_of(code));
+    assert_eq!(told_in(data, &new, text), wanted_of(code), "{text}");
 }
 
 /// A record that something else wrote reaches neither the terminal nor what is beside the project.

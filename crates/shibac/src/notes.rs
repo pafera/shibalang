@@ -61,6 +61,10 @@ impl Named {
 struct Says(u16);
 
 impl Says {
+    /// A static or a constant.
+    const HELD: Says = Says(1);
+    /// It gives a `Result`.
+    const FAILS: Says = Says(2);
     /// It makes a value of another.
     const CONVERTS: Says = Says(4);
     /// It puts items together.
@@ -97,6 +101,8 @@ impl Says {
                 "Serialize" => Says::CONVERTS.0 | Says::SHOWS.0,
                 "Extend" | "FromIterator" => Says::COLLECTS.0,
                 "IntoIterator" => Says::GOES.0,
+                "const" | "static" => Says::HELD.0,
+                "Result" => Says::FAILS.0,
                 "Debug" => Says::SHOWS.0,
                 "Deserialize" | "DeserializeOwned" => Says::READS.0,
                 "FromStr" => Says::PARSES.0,
@@ -1024,8 +1030,7 @@ impl Look<'_> {
         let (name, given) = (call.name, &call.given[..]);
         let gives = self.has(expr, Holds::NEAR);
         let is_empty = EMPTY.contains(&name) && (given.is_empty() || name == "with_capacity");
-        let is_far = call.to.as_ref().is_some_and(|to| !to.is_known());
-        if is_empty && !is_far || name.starts_with(char::is_uppercase) {
+        if is_empty || name.starts_with(char::is_uppercase) {
             return false;
         }
         let Some(to) = &call.to else {
@@ -1062,7 +1067,7 @@ impl Look<'_> {
                             matches!(one.kind, ExprKind::Closure(..)) || self.has(one, Holds::NEAR)
                         });
                 let is_route = if is_method { ROUTES } else { VERBS }.contains(&name);
-                gives && (is_far || !is_passed && !is_route)
+                gives && !is_passed && !is_route
                     || given.iter().any(changes)
                     || is_method && to.says.has(Says::CHANGES) && self.has(given[0], Holds::IS_JSON)
             }
@@ -1077,9 +1082,6 @@ impl Look<'_> {
         };
         if to.origin == Origin::Own || to.in_json || !self.has(expr, Holds::NEAR) {
             return false;
-        }
-        if !to.is_known() {
-            return !name.starts_with(char::is_uppercase);
         }
         if to.says.has(Says::READS) {
             return !is_json_text(name);
@@ -1129,6 +1131,81 @@ impl Look<'_> {
                 !(to.is_known() && is_quiet)
                     && (self.any(on, Holds::FLOAT) || args.iter().any(|one| self.is_open(one)))
             }
+        }
+    }
+
+    /// Whether the check knows that `expr` has one of `any`, or may have.
+    fn sees(&self, expr: &Expr, any: Holds) -> bool {
+        match &expr.kind {
+            ExprKind::Ref(_, inner) => self.sees(inner, any),
+            _ => self.known(place(expr.span)).is_some_and(|all| all.has(any)),
+        }
+    }
+
+    /// Whether `expr` is JSON that comes out of `from`, a value of a package that is not bundled.
+    fn comes_out(&self, expr: &Expr, from: &[&Expr]) -> bool {
+        self.sees(expr, Holds::NEAR)
+            && !self.sees(expr, Holds::FAR)
+            && from.iter().any(|one| self.sees(one, Holds::FAR))
+    }
+
+    /// Whether a package that is not bundled may give or change JSON in `call`: its own function,
+    /// or one of `std` that calls what it wrote for a type.
+    fn leaves(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let given = &call.given[..];
+        if call.name.starts_with(char::is_uppercase) {
+            return false;
+        }
+        if call.to.as_ref().is_none_or(|to| to.is_known()) {
+            let is_far = |one: &&Expr| {
+                self.sees(one, Holds::FAR)
+                    || matches!(one.kind, ExprKind::Closure(..) | ExprKind::Path(..))
+                        && self.sees(one, Holds::HIDDEN)
+            };
+            // `lazy.get("a")`, whose type only refers to JSON.
+            let is_lent = is_method
+                && call.to.as_ref().is_some_and(|to| to.in_json)
+                && self.sees(given[0], Holds::FAR);
+            return is_lent
+                || self.comes_out(expr, given)
+                || self.sees(expr, Holds::FAR) && !given.iter().any(is_far);
+        }
+        let (on, args) = given.split_at(usize::from(is_method));
+        self.has(expr, Holds::NEAR.with(Holds::HIDDEN))
+            || self.any(args, Holds::NEAR.with(Holds::DYN))
+            || on.iter().any(|on| {
+                self.has(on, Holds::NEAR) && (call.may(Says::CHANGES) || !self.has(on, Holds::OWN))
+            })
+    }
+
+    /// The same where no call is written.
+    fn leaves_unnamed(&self, expr: &Expr) -> bool {
+        let may = Holds::NEAR.with(Holds::HIDDEN);
+        match &expr.kind {
+            ExprKind::Path(path, _) => {
+                let to = path
+                    .segments
+                    .last()
+                    .and_then(|last| self.named(last.span.lo));
+                to.is_some_and(|to| !to.is_known() && to.says.has(Says::HELD))
+                    && self.has(expr, may)
+            }
+            ExprKind::Binary(_, left, right) => {
+                self.sees(expr, may) && [left, right].iter().any(|one| self.sees(one, Holds::FAR))
+            }
+            ExprKind::Assign(op, left, right) => {
+                *op != AssignOp::Assign
+                    && self.sees(left, may)
+                    && [left, right].iter().any(|one| self.sees(one, Holds::FAR))
+            }
+            ExprKind::Unary(_, on) => self.sees(expr, may) && self.sees(on, Holds::FAR),
+            ExprKind::Deref(on)
+            | ExprKind::Index(on, _)
+            | ExprKind::Field(on, _)
+            | ExprKind::TupleField(on, _) => self.comes_out(expr, &[on]),
+            ExprKind::Try(_) => self.sees(expr, Holds::CAST),
+            ExprKind::For(_, _, all, _) => self.sees(all, Holds::FAR),
+            _ => false,
         }
     }
 
@@ -1208,6 +1285,8 @@ impl Look<'_> {
         // `request.json(&value)` writes.
         let is_reader = call.name == "from_bytes" || call.name == "json" && call.given.len() == 1;
         let is_read = match &call.to {
+            // Its text may be in one of any type.
+            Some(to) if !to.is_known() && to.says.has(Says::FAILS) => return true,
             Some(to) if to.origin == Origin::Other => to.says.has(Says::READS) || is_reader,
             Some(_) => false,
             None => is_reader,
@@ -1241,6 +1320,11 @@ impl Look<'_> {
             self.seen.extend(closures.map(|one| place(one.span)));
         }
         if call.is_of(Origin::Own) {
+            // A derived one calls that of each field.
+            if name.eq_ignore_ascii_case("default") && self.sees(expr, Holds::FAR) {
+                self.say(Concern::Float, at);
+                self.say(Concern::Order, at);
+            }
             return;
         }
         let first = given.first();
@@ -1281,6 +1365,10 @@ impl Look<'_> {
         }
         if self.goes(expr, call, is_method) {
             self.say(Concern::Hashed, at);
+        }
+        if self.leaves(expr, call, is_method) {
+            self.say(Concern::Float, at);
+            self.say(Concern::Order, at);
         }
         if self.fails(expr, call) {
             self.say(Concern::Faults, at);
@@ -1474,6 +1562,10 @@ impl<'ast> Visitor<'ast> for Look<'_> {
             {
                 self.say(Concern::Hashed, expr.span);
             }
+        }
+        if self.leaves_unnamed(expr) {
+            self.say(Concern::Float, expr.span);
+            self.say(Concern::Order, expr.span);
         }
         match &expr.kind {
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
