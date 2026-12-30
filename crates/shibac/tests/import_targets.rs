@@ -429,3 +429,81 @@ fn a_bench_that_does_more_stays_behind() {
         );
     }
 }
+
+#[test]
+fn what_a_profile_only_changes_for_a_build_is_one_line() {
+    let rest = "default-run = \"side\"\n\
+                [profile.dev]\ndebug = \"line-tables-only\"\nsplit-debuginfo = \"unpacked\"\n\
+                debug-assertions = true\n\
+                [profile.dev.package.\"*\"]\nopt-level = 2\ndebug = false\n\
+                [profile.dev.build-override]\nopt-level = 1\n\
+                [profile.release]\ncodegen-units = 1\nopt-level = 3\n\
+                [profile.dist]\ninherits = \"release\"\nlto = \"thin\"\n\
+                [profile.test]\nopt-level = 1\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", rest)),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"main\");\n}\n",
+        ),
+        (
+            "rs/src/bin/side.rs",
+            "fn main() {\n    println!(\"side\");\n}\n",
+        ),
+        LIB,
+    ]);
+    let (data, files) = import(&dir);
+    let said = every_finding(&data);
+    let said: Vec<&String> = said
+        .iter()
+        .filter(|one| one.starts_with("Cargo.toml") && !one.contains("A panic"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    holds(
+        said[0],
+        &[
+            "left out, as it changes only the time of a build",
+            "`split-debuginfo` of `[profile.dev]`",
+            "`build-override`",
+            "`codegen-units` of `[profile.release]`",
+            "`[profile.dist]`",
+            "`[profile.test]`",
+        ],
+    );
+    let program = &files["app-bin/shiba.toml"];
+    holds(program, &["[profile.debug.deps]\nopt = 2\n"]);
+    holds(&files["app/shiba.toml"], &["[profile.debug]\nopt = 1\n"]);
+    // `cargo run` starts it, so `shibac run` does.
+    let (code, _, all) = shibac(&dir.path().join("out/app-bin"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(all.starts_with("side\n"), "{all}");
+}
+
+#[test]
+fn what_a_profile_changes_for_the_program_is_told_by_itself() {
+    let rest = "default-run = \"side-one\"\n\
+                [profile.release]\ndebug-assertions = true\nrpath = true\npanic = \"abort\"\n\
+                [profile.release.package.dep]\noverflow-checks = false\n\
+                [profile.dist]\ninherits = \"release\"\npanic = \"abort\"\noverflow-checks = false\n\
+                [profile.test]\noverflow-checks = false\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", rest)),
+        ("rs/src/main.rs", "fn main() {}\n"),
+        ("rs/src/bin/side-one.rs", "fn main() {}\n"),
+    ]);
+    let (data, _) = import(&dir);
+    let said = every_finding(&data);
+    for wanted in [
+        "`default-run`: `shibac run --bin side-one` starts that program",
+        "`debug-assertions = true` of `[profile.release]`: ",
+        "`rpath = true` of `[profile.release]`: it has no counterpart",
+        "`overflow-checks = false` of `[profile.release.package.\"dep\"]`: ",
+        "`overflow-checks = false` of `[profile.dist]`: shiba has the profiles",
+        "`overflow-checks = false` of `[profile.test]` holds for the tests of a library",
+    ] {
+        has(&said, wanted);
+    }
+    // The profile it is made from says the same.
+    let said = said.join("\n");
+    lacks(&said, &["`panic = \"abort\"`", "left out, as it"]);
+}

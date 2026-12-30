@@ -40,6 +40,8 @@ pub struct CargoPackage {
     /// Whether that is a library of procedural macros.
     pub macros: bool,
     pub bins: Vec<Target>,
+    /// The program that `cargo run` starts, if it is named.
+    pub default_run: Option<String>,
     /// Integration tests: each a crate of its own.
     pub tests: Vec<Target>,
     pub examples: Vec<Target>,
@@ -658,10 +660,8 @@ impl Reader<'_> {
         let bins = self.programs(dir, &name, &table);
         let (deps, features, implicit) = self.dependencies(dir, &table, &place, findings)?;
 
-        for key in ["default-run", "links"] {
-            if package.contains_key(key) {
-                findings.push(note(dir, format!("`{key}` has no counterpart")));
-            }
+        if package.contains_key("links") {
+            findings.push(note(dir, "`links` has no counterpart".to_string()));
         }
         let mut macros = false;
         if let Some(lib) = table.get("lib").and_then(Value::as_table) {
@@ -706,6 +706,7 @@ impl Reader<'_> {
             lib,
             macros,
             bins,
+            default_run: text("default-run")?,
             tests: self.found(dir, &table, "test", "tests"),
             examples: self.examples(dir, &table, findings),
             benches: self.found(dir, &table, "bench", "benches"),
