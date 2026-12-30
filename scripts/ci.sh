@@ -57,11 +57,32 @@ case ${1:-}:${2:-} in --list:* | affected:--print-filter) ;; *) sccache_probe ;;
 ALL="fmt clippy test windows test-release sanitize differential leaks load edits probes port portspeed fuzz llvm dist bench count"
 # Jobs that run only when named: not CI's.
 LOCAL="quick affected portcheck audit"
+# A stock Windows has a `python3` that only opens the Store.
+python=python3
+python3 -c "" >/dev/null 2>&1 || python=python
+
+# On Windows, build `shibac` with the static CRT.
+static_crt() {
+  case $(uname -s) in MINGW* | MSYS* | CYGWIN*) ;; *) return 0 ;; esac
+  # The archive needs the static CRT, as install-windows.ps1 sets it: without it every LLVM
+  # build of `shibac` links and then dies with 0xC0000005 in codegen.
+  # RUSTFLAGS, when set, hides every other source; a config file may already say it.
+  crt='-C target-feature=+crt-static'
+  if [ -n "${RUSTFLAGS:-}" ]; then
+    case $RUSTFLAGS in *+crt-static*) ;; *) export RUSTFLAGS="$RUSTFLAGS $crt" ;; esac
+  elif ! grep -qs 'crt-static' "$root/.cargo/config.toml"; then
+    case ${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:-} in
+      *+crt-static*) ;;
+      *) export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:+$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS }$crt" ;;
+    esac
+  fi
+}
+
 requested=""
 if [ "${1:-}" = affected ]; then
   # Files: stdin with --print-filter, else the diff vs base plus the working tree.
   if [ "${2:-}" = --print-filter ]; then
-    exec python3 scripts/affected.py
+    exec "$python" scripts/affected.py
   fi
   base=${2:-main}
   for arg in "$@"; do
@@ -96,8 +117,9 @@ if [ "${1:-}" = affected ]; then
       exit 0
     fi
   fi
-  filter=$(printf '%s\n' "$files" | python3 scripts/affected.py)
+  filter=$(printf '%s\n' "$files" | "$python" scripts/affected.py)
   echo "ci: affected -> $filter"
+  static_crt
   cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings || exit 1
   sh scripts/markers.sh "$base" || exit 1
   export SHIBA_THREADS="${SHIBA_THREADS:-2}" # as in suite_and_probes
@@ -113,7 +135,7 @@ if [ "${1:-}" = affected ]; then
     SHIBAC=${CARGO_TARGET_DIR:-target}/debug/shibac sh scripts/differential.sh $rust || exit 1
   fi
   # New or changed run fixtures under node, and the wasm skip cap.
-  wasm=$(printf '%s\n' "$files" | python3 scripts/affected.py --wasm)
+  wasm=$(printf '%s\n' "$files" | "$python" scripts/affected.py --wasm)
   if [ -n "$wasm" ]; then
     echo "ci: affected -> wasm: $wasm"
     SHIBA_FIXTURE_CACHE=1 SHIBA_FIXTURE="$wasm" cargo nextest run --workspace --profile quick --ignore-default-filter \
@@ -205,18 +227,7 @@ use_llvm() {
   fi
   case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
-    # The archive needs the static CRT, as install-windows.ps1 sets it: without it every LLVM
-    # build of `shibac` links and then dies with 0xC0000005 in codegen.
-    # RUSTFLAGS, when set, hides every other source; a config file may already say it.
-    crt='-C target-feature=+crt-static'
-    if [ -n "${RUSTFLAGS:-}" ]; then
-      case $RUSTFLAGS in *+crt-static*) ;; *) export RUSTFLAGS="$RUSTFLAGS $crt" ;; esac
-    elif ! grep -qs 'crt-static' "$root/.cargo/config.toml"; then
-      case ${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:-} in
-        *+crt-static*) ;;
-        *) export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:+$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS }$crt" ;;
-      esac
-    fi
+    static_crt
     ;;
   *)
     LD_LIBRARY_PATH="$LLVM_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -253,6 +264,7 @@ run_job() { # run_job <job>
       ;;
     quick)
       say "quick"
+      static_crt
       cargo fmt --check &&
         cargo clippy --workspace --all-targets -- -D warnings &&
         SHIBA_FIXTURE_CACHE=1 SHIBA_THREADS="${SHIBA_THREADS:-2}" cargo nextest run --workspace --profile quick
@@ -344,9 +356,9 @@ run_job() { # run_job <job>
       say "probes"
       cargo build --release --locked -p shibac &&
         sh scripts/probes.sh &&
-        python3 tests/probes/const/run.py target/release/shibac &&
-        python3 tests/probes/idiom/run.py target/release/shibac &&
-        python3 scripts/dropgen.py --shibac target/release/shibac --modes dev,relcl &&
+        "$python" tests/probes/const/run.py target/release/shibac &&
+        "$python" tests/probes/idiom/run.py target/release/shibac &&
+        "$python" scripts/dropgen.py --shibac target/release/shibac --modes dev,relcl &&
         if git rev-parse --verify --quiet origin/main >/dev/null; then sh scripts/markers.sh origin/main; fi
       ;;
     portcheck)
