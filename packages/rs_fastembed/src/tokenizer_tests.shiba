@@ -1,0 +1,331 @@
+//! Tests of the tokenizer, with a small vocab in the form of `bert-base-uncased`.
+use std::json
+use std::json::Value
+
+use pkg::tokenizer::Files
+use pkg::tokenizer::Tokenizer
+
+const VOCAB: [&str; 34] = [
+    "[PAD]",
+    "[UNK]",
+    "[CLS]",
+    "[SEP]",
+    "[MASK]",
+    "hello",
+    "world",
+    "un",
+    "##aff",
+    "##able",
+    "!",
+    ",",
+    "cafe",
+    "a",
+    "##a",
+    "\u{4e2d}",
+    "\u{56fd}",
+    "\u{3c3}",
+    "##\u{3c3}",
+    "\u{3bf}",
+    "##\u{3bf}",
+    "x",
+    "##y",
+    "[",
+    "]",
+    "sep",
+    "\u{ff5e}",
+    "$",
+    "new",
+    "##s",
+    "-",
+    "\u{1f600}",
+    "\u{2b900}",
+    "extra",
+]
+
+/// tokenizer.json with `change` made to it.
+fn tokenizer_json(change: fn(&mut Value)) -> String {
+    let mut vocab = json::Object::new()
+    for (id, piece) in VOCAB.iter().enumerate() {
+        vocab.insert(piece.to_string(), json!(id))
+    }
+    let special: Vec<Value> = (0..5).map(
+        fn(id: usize) {
+            json!({
+                "id": id,
+                "content": VOCAB[id],
+                "single_word": false,
+                "lstrip": false,
+                "rstrip": false,
+                "normalized": false,
+                "special": true,
+            })
+        },
+    ).collect()
+    let mut value = json!({
+        "version": "1.0",
+        "truncation": null,
+        "padding": null,
+        "added_tokens": special,
+        "normalizer": {
+            "type": "BertNormalizer",
+            "clean_text": true,
+            "handle_chinese_chars": true,
+            "strip_accents": null,
+            "lowercase": true,
+        },
+        "pre_tokenizer": {"type": "BertPreTokenizer"},
+        "post_processor": {
+            "type": "TemplateProcessing",
+            "single": [
+                {"SpecialToken": {"id": "[CLS]", "type_id": 0}},
+                {"Sequence": {"id": "A", "type_id": 0}},
+                {"SpecialToken": {"id": "[SEP]", "type_id": 0}},
+            ],
+            "special_tokens": {
+                "[CLS]": {"id": "[CLS]", "ids": [2], "tokens": ["[CLS]"]},
+                "[SEP]": {"id": "[SEP]", "ids": [3], "tokens": ["[SEP]"]},
+            },
+        },
+        "model": {
+            "type": "WordPiece",
+            "unk_token": "[UNK]",
+            "continuing_subword_prefix": "##",
+            "max_input_chars_per_word": 100,
+            "vocab": Value::Object(vocab),
+        },
+    })
+    change(&mut value)
+    json::to_string(&value)
+}
+
+const CONFIG: &str = r#"{"pad_token_id": 0}"#
+
+const SPECIAL: &str = r#"{"cls_token": "[CLS]", "mask_token": {"content": "[MASK]"}}"#
+
+const SETTINGS: &str = r#"{"model_max_length": 512, "pad_token": "[PAD]"}"#
+
+fn made(tokenizer: &str, special: &str, settings: &str, max: usize) -> Result<Tokenizer, String> {
+    Tokenizer::new(
+        &Files {
+            tokenizer: tokenizer.as_bytes(),
+            config: CONFIG.as_bytes(),
+            special_tokens_map: special.as_bytes(),
+            tokenizer_config: settings.as_bytes(),
+        },
+        max,
+    ).map_err(fn(error) { error.to_string() })
+}
+
+fn plain() -> Tokenizer {
+    made(&tokenizer_json(fn(_) {}), SPECIAL, SETTINGS, 512).unwrap()
+}
+
+/// The pieces of `text` between `[CLS]` and `[SEP]`, by name.
+fn pieces(tokenizer: &Tokenizer, text: &str) -> String {
+    let ids = tokenizer.encode(text)
+    assert_eq((ids[0], ids[ids.len() - 1]), (2, 3))
+    let names: Vec<&str> = ids[1..ids.len() - 1].iter().map(
+        fn(id) { VOCAB[*id as usize] },
+    ).collect()
+    names.join(" ")
+}
+
+#[test]
+fn a_text_becomes_the_longest_pieces() {
+    let t = plain()
+    assert_eq(t.encode("Hello, unaffable world!"), vec![2, 5, 11, 7, 8, 9, 6, 10, 3])
+    assert_eq(pieces(&t, "news"), "new ##s")
+    // Only the end is not in the vocab, and the whole word is unknown.
+    assert_eq(pieces(&t, "hello unaffableq world"), "hello [UNK] world")
+    assert_eq(t.encode(""), vec![2, 3])
+    assert_eq(t.encode(" \t\n "), vec![2, 3])
+}
+
+#[test]
+fn punctuation_stands_alone() {
+    let t = plain()
+    assert_eq(pieces(&t, "new-new$x,"), "new - new $ x ,")
+    // `$` is punctuation though Unicode calls it a symbol, but `～` (U+FF5E) is a symbol only.
+    assert_eq(pieces(&t, "a\u{ff5e}"), "[UNK]")
+    assert_eq(pieces(&t, "\u{ff5e}"), "\u{ff5e}")
+    assert_eq(pieces(&t, "a\u{3002}a"), "a [UNK] a")
+}
+
+#[test]
+fn a_text_is_cleaned() {
+    let t = plain()
+    // A zero-width space, a byte order mark, a zero and U+FFFD go, and join what they part.
+    assert_eq(pieces(&t, "hel\u{200b}lo wor\u{feff}l\0d\u{fffd}"), "hello world")
+    assert_eq(pieces(&t, "hello\u{a0}world\u{3000}a\r\na"), "hello world a a")
+    // Unassigned code points stay.
+    assert_eq(pieces(&t, "hello\u{378}"), "[UNK]")
+}
+
+#[test]
+fn accents_go_and_letters_are_lowered_one_by_one() {
+    let t = plain()
+    assert_eq(pieces(&t, "Caf\u{e9} CAFE\u{301}"), "cafe cafe")
+    // Not the final form of a sigma.
+    assert_eq(pieces(&t, "\u{39f}\u{3a3}"), "\u{3bf} ##\u{3c3}")
+    // Accents stay when the file says so.
+    let keeps = tokenizer_json(fn(v) { v["normalizer"]["strip_accents"] = json!(false) })
+    let t = made(&keeps, SPECIAL, SETTINGS, 512).unwrap()
+    assert_eq(pieces(&t, "Caf\u{e9} cafe"), "[UNK] cafe")
+    // And without lower case they stay by themselves.
+    let cased = tokenizer_json(fn(v) { v["normalizer"]["lowercase"] = json!(false) })
+    let t = made(&cased, SPECIAL, SETTINGS, 512).unwrap()
+    assert_eq(pieces(&t, "Hello caf\u{e9} hello"), "[UNK] [UNK] hello")
+}
+
+#[test]
+fn chinese_letters_stand_alone() {
+    let t = plain()
+    assert_eq(pieces(&t, "a\u{4e2d}\u{56fd}a"), "a \u{4e2d} \u{56fd} a")
+    // The crate's list lacks this block.
+    assert_eq(pieces(&t, "a\u{2b900}"), "[UNK]")
+    assert_eq(pieces(&t, "\u{2b900}"), "\u{2b900}")
+}
+
+#[test]
+fn a_long_word_is_unknown() {
+    let t = plain()
+    assert_eq(t.encode(&"a".repeat(100)).len(), 102)
+    assert_eq(pieces(&t, &"a".repeat(101)), "[UNK]")
+    // It counts letters, not bytes.
+    let greek = "\u{3bf}".repeat(100)
+    assert_eq(t.encode(&greek).len(), 102)
+}
+
+#[test]
+fn special_tokens_are_found_in_the_text() {
+    let t = plain()
+    assert_eq(pieces(&t, "hello[SEP]world [MASK]"), "hello [SEP] world [MASK]")
+    // As it is written only: the text is not lowered yet.
+    assert_eq(pieces(&t, "[sep]"), "[ sep ]")
+    assert_eq(pieces(&t, "[[SEP]]"), "[ [SEP] ]")
+}
+
+#[test]
+fn a_token_that_is_only_a_name_is_looked_for_after_the_normalizer() {
+    let t = made(
+        &tokenizer_json(fn(_) {}),
+        r#"{"more": "Extra", "list": ["x"]}"#,
+        SETTINGS,
+        512,
+    ).unwrap()
+    // It is new, so it has the number after the last.
+    assert_eq(t.encode("hello EXTRA!"), vec![2, 5, 34, 10, 3])
+    assert_eq(t.encode("xextra"), vec![2, 21, 34, 3])
+}
+
+#[test]
+fn a_token_takes_the_spaces_and_borders_it_asks_for() {
+    let with = fn(flags: Value) {
+        let special = json!({"more": flags})
+        made(&tokenizer_json(fn(_) {}), &json::to_string(&special), SETTINGS, 512).unwrap()
+    }
+    let t = with(
+        json!({
+            "content": "new",
+            "single_word": true,
+            "lstrip": false,
+            "rstrip": false,
+            "normalized": false,
+        }),
+    )
+    assert_eq(pieces(&t, "new news NEW"), "new new ##s new")
+    let t = with(
+        json!({
+            "content": "<x>",
+            "single_word": false,
+            "lstrip": true,
+            "rstrip": true,
+            "normalized": false,
+        }),
+    )
+    assert_eq(t.encode("a  <x> \n a <x>"), vec![2, 13, 34, 13, 34, 3])
+    // Of two that start at one place the longer one counts.
+    let special = r#"{"a": {"content": "<", "single_word": false, "lstrip": false, "rstrip": false,
+        "normalized": false}, "b": {"content": "<<x", "single_word": false, "lstrip": false,
+        "rstrip": false, "normalized": false}}"#
+    let t = made(&tokenizer_json(fn(_) {}), special, SETTINGS, 512).unwrap()
+    assert_eq(t.encode("<<x<"), vec![2, 35, 34, 3])
+}
+
+#[test]
+fn a_text_is_cut_to_the_limit() {
+    let json = tokenizer_json(fn(_) {})
+    let t = made(&json, SPECIAL, SETTINGS, 5).unwrap()
+    assert_eq(t.encode("hello world hello world"), vec![2, 5, 6, 5, 3])
+    // In the middle of a word, too.
+    assert_eq(t.encode("hello unaffable"), vec![2, 5, 7, 8, 3])
+    assert_eq(t.encode("hello[SEP][SEP][SEP]"), vec![2, 5, 3, 3, 3])
+    // The model's own limit counts when it is the lower one; a huge one is no limit.
+    let t = made(&json, SPECIAL, r#"{"model_max_length": 4, "pad_token": "[PAD]"}"#, 512).unwrap()
+    assert_eq(t.encode("a a a a").len(), 4)
+    let huge = r#"{"model_max_length": 1000000000000000019884624838656, "pad_token": "[PAD]"}"#
+    assert_eq(made(&json, SPECIAL, huge, 6).unwrap().encode("a a a a a a a").len(), 6)
+    assert_eq(made(&json, SPECIAL, SETTINGS, 2).unwrap().encode("a"), vec![2, 3])
+    assert(made(&json, SPECIAL, SETTINGS, 1).is_err())
+}
+
+#[test]
+fn a_batch_is_filled_up_to_the_longest() {
+    let batch = plain().batch(&["hello world", "", "a"])
+    assert_eq((batch.rows, batch.columns), (3, 4))
+    assert_eq(batch.ids, vec![2, 5, 6, 3, 2, 3, 0, 0, 2, 13, 3, 0])
+    assert_eq(batch.mask, vec![1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0])
+    assert_eq(batch.types, vec![0; 12])
+    let none: Vec<String> = Vec::new()
+    assert_eq(plain().batch(&none).rows, 0)
+}
+
+#[test]
+fn both_kinds_of_post_processor_are_read() {
+    let bert = tokenizer_json(
+        fn(v) {
+            v["post_processor"] = json!({
+                "type": "BertProcessing",
+                "sep": ["[SEP]", 3],
+                "cls": ["[CLS]", 2],
+            })
+        },
+    )
+    assert_eq(made(&bert, SPECIAL, SETTINGS, 512).unwrap().encode("a"), vec![2, 13, 3])
+    let none = tokenizer_json(fn(v) { v["post_processor"] = Value::Null })
+    assert_eq(made(&none, SPECIAL, SETTINGS, 512).unwrap().encode("a"), vec![13])
+}
+
+#[test]
+fn what_is_not_supported_or_missing_is_named() {
+    let error = fn(change: fn(&mut Value)) {
+        made(&tokenizer_json(change), SPECIAL, SETTINGS, 512).err().unwrap()
+    }
+    assert_eq(
+        error(fn(v) { v["model"]["type"] = json!("Unigram") }),
+        "the model of this model's tokenizer is `Unigram`; only `WordPiece` is supported",
+    )
+    assert(
+        error(fn(v) { v["normalizer"]["type"] = json!("Precompiled") }).contains("`Precompiled`"),
+    )
+    assert(error(fn(v) { v["pre_tokenizer"] = Value::Null }).contains("pre-tokenizer"))
+    assert(error(fn(v) { v["post_processor"]["type"] = json!("Roberta") }).contains("`Roberta`"))
+    assert(error(fn(v) { v["model"]["vocab"] = json!(1) }).contains("no vocab"))
+    assert(error(fn(v) { v["model"]["unk_token"] = json!("?") }).contains("unknown token"))
+    let json = tokenizer_json(fn(_) {})
+    let settings = fn(text: &str) { made(&json, SPECIAL, text, 512).err().unwrap() }
+    assert(settings(r#"{"pad_token": "[PAD]"}"#).contains("`model_max_length`"))
+    assert(settings(r#"{"model_max_length": 512}"#).contains("`pad_token`"))
+    assert(settings("{").contains("tokenizer_config.json"))
+    assert(made("[", SPECIAL, SETTINGS, 512).err().unwrap().contains("tokenizer.json"))
+}
+
+#[test]
+fn a_long_text_takes_no_longer_than_its_length() {
+    let t = plain()
+    let start = std::time::Instant::now()
+    // Many starts of a token that is none, and one word after another past the limit.
+    assert_eq(t.encode(&"[SE".repeat(200_000)).len(), 512)
+    assert_eq(t.encode(&"hello ".repeat(200_000)).len(), 512)
+    assert(start.elapsed() < std::time::Duration::from_secs(20))
+}
