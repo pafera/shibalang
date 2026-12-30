@@ -2427,10 +2427,10 @@ pub trait Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         None
     }
-    /// The variants of an enum with `tag` and `content`, which `__json_keys` gives
-    /// in this order; `None` for any other type.
-    fn __json_variants() -> Option<Vec<String>> {
-        None
+    /// This value from `own`, which holds only the members of `__json_keys`, for a flattened
+    /// `Option`. An error sets `taken` to how many of them serde takes before it gives up.
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Self, JsonError> where Self: Sized {
+        Self::from_json(own)
     }
 }
 
@@ -2457,74 +2457,55 @@ pub fn read_flat<T>(rest: &mut Value, name: &str) -> Result<T, JsonError> where 
         }
     }
     let mut own = Object::new()
-    let mut other = Object::new()
     if let Some(members) = rest.as_object() {
         for (key, member) in members.iter() {
             if keys.contains(key) && !(one && !own.is_empty()) {
                 own.insert(key.clone(), member.clone())
-            } else {
+            }
+        }
+    }
+    let mut taken = own.len()
+    let own = Value::Object(own)
+    let read = match T::__json_missing() {
+        // An `Option` is `None` where its members do not make one, and as in serde, what comes
+        // after the member that stopped the read stays for the next field.
+        Some(none) => {
+            Ok(while_fit(None, fn() { T::__json_own(&own, &mut taken) }).unwrap_or(none))
+        }
+        None => read_as_written::<T>(&own).map_err(fn(error) { JsonError::at(name, error) })
+    }
+    if let (Some(members), Some(own)) = (rest.as_object(), own.as_object()) {
+        let taken: Vec<&String> = own.keys().take(taken).collect()
+        let mut other = Object::new()
+        for (key, member) in members.iter() {
+            if !taken.contains(&key) {
                 other.insert(key.clone(), member.clone())
             }
         }
+        *rest = Value::Object(other)
     }
-    let own = Value::Object(own)
-    let read = match read_as_written::<T>(&own) {
-        Ok(read) => Ok(read)
-        // An `Option` is `None` where its members do not make one, as in serde.
-        Err(error) => match T::__json_missing() {
-            Some(none) => {
-                let stopped = match (T::__json_variants(), keys.first()) {
-                    (Some(variants), Some(tag)) => {
-                        Some(tag.as_str()).filter(fn(tag) { is_bad_tag(&own, tag, &variants) })
-                    }
-                    _ => failed_member(&error)
-                }
-                if let Some(name) = stopped {
-                    give_back(&own, name, &mut other)
-                }
-                Ok(none)
-            }
-            None => Err(JsonError::at(name, error))
-        }
-    }
-    *rest = Value::Object(other)
     read
 }
 
-/// The member of the read type that `error` is about.
-fn failed_member(error: &JsonError) -> Option<&str> {
-    let (path, _) = error.message.strip_prefix("field `")?.split_once('`')?
-    path.split(['.', '[']).next()
-}
-
-/// Whether the member `tag` is there and names none of `variants`.
-fn is_bad_tag(own: &Value, tag: &str, variants: &[String]) -> bool {
-    let names: Vec<&str> = variants.iter().map(fn(name) { name.as_str() }).collect()
-    own.get(tag).is_some_and(fn(found) { variant_tag(found, &names).is_err() })
-}
-
-/// As serde, the members after `name`, which stopped the read, stay for the next field.
-fn give_back(own: &Value, name: &str, other: &mut Object) {
-    let Some(members) = own.as_object() else {
-        return
-    }
-    let mut stopped = false
-    for (key, member) in members.iter() {
-        if stopped {
-            other.insert(key.clone(), member.clone())
+/// The `__json_own` of an enum with `tag` and `content`, whose tag stops the read when it names
+/// none of `variants`.
+pub fn read_tagged<T>(own: &Value, tag: &str, variants: &[&str], taken: &mut usize) -> Result<
+    T,
+    JsonError,
+> where T: Deserialize {
+    if let Some(members) = own.as_object() {
+        if let Some(at) = members.keys().position(fn(key) { key == tag }) {
+            if variant_tag(&members[tag], variants).is_err() {
+                *taken = at + 1
+            }
         }
-        stopped = stopped || key == name
     }
+    T::from_json(own)
 }
 
 /// The `__json_keys` of a newtype's field, named by its constructor.
 pub fn keys_through<T, U>(make: fn(T) -> U) -> Option<(Vec<String>, bool)> where T: Deserialize {
     T::__json_keys()
-}
-
-/// The `__json_variants` of a newtype's field, named by its constructor.
-pub fn variants_through<T, U>(make: fn(T) -> U) -> Option<Vec<String>> where T: Deserialize {
-    T::__json_variants()
 }
 
 impl JsonError {
@@ -3279,8 +3260,8 @@ impl<T> Deserialize for Option<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Option<Vec<String>> {
-        T::__json_variants()
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Option<T>, JsonError> {
+        Ok(Some(T::__json_own(own, taken)?))
     }
 }
 
@@ -4604,8 +4585,8 @@ impl<T> Deserialize for Box<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Option<Vec<String>> {
-        T::__json_variants()
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Box<T>, JsonError> {
+        Ok(Box::new(T::__json_own(own, taken)?))
     }
 }
 
@@ -4697,8 +4678,8 @@ impl<T> Deserialize for Arc<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Option<Vec<String>> {
-        T::__json_variants()
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Arc<T>, JsonError> {
+        Ok(Arc::new(T::__json_own(own, taken)?))
     }
 }
 
@@ -4722,8 +4703,8 @@ impl<T> Deserialize for Rc<T> where T: Deserialize {
     fn __json_keys() -> Option<(Vec<String>, bool)> {
         T::__json_keys()
     }
-    fn __json_variants() -> Option<Vec<String>> {
-        T::__json_variants()
+    fn __json_own(own: &Value, taken: &mut usize) -> Result<Rc<T>, JsonError> {
+        Ok(Rc::new(T::__json_own(own, taken)?))
     }
 }
 
@@ -5015,9 +4996,14 @@ pub fn from_value_fitted<T>(value: &Value, fit: fn(&Value, &Wanted) -> Option<Va
 
 /// Read `value` while `fit` is the one in use.
 fn read_with<T>(fit: Option<Fit>, value: &Value) -> Result<T, JsonError> where T: Deserialize {
+    while_fit(fit, fn() { T::from_json(value) })
+}
+
+/// What `read` gives while `fit` is the one in use.
+fn while_fit<F, R>(fit: Option<Fit>, read: F) -> R where F: FnOnce() -> R {
     let before = FIT.with(fn(now) { now.replace(fit) })
     // A guard would not do: LLVM's code on Windows drops nothing when a panic unwinds.
-    let read = panic::catch_unwind(AssertUnwindSafe(fn() { T::from_json(value) }))
+    let read = panic::catch_unwind(AssertUnwindSafe(read))
     FIT.with(fn(now) { now.set(before) })
     match read {
         Ok(read) => read
