@@ -1,0 +1,24 @@
+//! stdout:
+//! true false true
+//! true false
+//! true true
+//! 8 1.5 -5 -6 2
+// A comparison whose operands turn out to be `&` compares what they point to, not the addresses.
+fn main() {
+    let (a, b, c) = (5, 4 + 1, 7)
+    let same = fn(x, y) { x == y }
+    let less = fn(x, y) { x < y }
+    println("{} {} {}", same(&a, &b), same(&a, &c), less(&a, &c))
+    let flags = fn(x, y) { x != y }
+    println("{} {}", flags(&true, &false), flags(&true, &true))
+    let most = fn(x, y) { x >= y }
+    let floats = fn(x, y) { x > y }
+    println("{} {}", most('b', 'a'), floats(&2.5, &1.5))
+    // By value they are numbers.
+    let add = fn(x, y) { x + y }
+    let half = fn(x, y) { x / y }
+    let neg = fn(x) { -x }
+    let not = fn(x) { !x }
+    let and = fn(x, y) { x & y }
+    println("{} {} {} {} {}", add(5, 3), half(3.0, 2.0), neg(5), not(5), and(6, 3))
+}

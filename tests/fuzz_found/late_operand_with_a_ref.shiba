@@ -1,0 +1,23 @@
+// An operand written with a `&` is read through once. If it turns out to be a `&&`, that would
+// give an address, so it is an error. Nor is a tuple or `()` compared by the built-in operators.
+fn main() {
+    let (five, four) = (5, std::hint::black_box(4))
+    let both = fn(x, y) { &x == &y }
+    let right = fn(x, y) { x == &y }
+    let left = fn(x, y) { &x < y }
+    println("{} {}", both(&five, &(four + 1)), right(&five, &(four + 1)))
+    println("{}", left(&five, &&(four + 1)))
+    let count = fn(n) { 1u64 << &n }
+    let mut a = 1u64
+    let mut by = fn(n) { a <<= &n }
+    by(&3u8)
+    println("{}", count(&3u8))
+    let sum = fn(x, y) { &x + &y }
+    println("{}", sum(&five, &four))
+    let pair = fn(x) { x == (1, 2) }
+    let unit = fn(x) { x == () }
+    println("{} {}", pair((1, 3)), unit(()))
+    // By value they are numbers.
+    let same = fn(x, y) { &x == &y }
+    println("{}", same(five, four))
+}

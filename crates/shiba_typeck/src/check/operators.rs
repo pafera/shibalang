@@ -39,6 +39,25 @@ impl ReadThrough {
     }
 }
 
+/// What an operand whose type was not known must turn out to be. Its operator is the built-in
+/// one, and the type of the result may be used already: so a `&` is read through only where the
+/// result has a type of its own.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Needs {
+    /// The value of a shift.
+    Integer,
+    /// The count of a shift: an integer or a `&` of one.
+    Count,
+    /// An operand of `& | ^` or `!`.
+    Bits,
+    /// An operand of `+ - * / %`.
+    Number,
+    /// The left side of a comparison: a primitive or a `&` of one.
+    Compared,
+    /// Its right side, of the same type, which the left one is reported for.
+    ComparedRight,
+}
+
 /// The trait of an arithmetic, bitwise or shift operator.
 fn operator_name(op: BinOp) -> Option<&'static str> {
     Some(match op {
@@ -49,6 +68,22 @@ fn operator_name(op: BinOp) -> Option<&'static str> {
         BinOp::Shr => "Shr",
         _ => return probe::binop_trait(op),
     })
+}
+
+fn assign_text(op: AssignOp) -> &'static str {
+    match op {
+        AssignOp::Assign => "=",
+        AssignOp::AddAssign => "+=",
+        AssignOp::SubAssign => "-=",
+        AssignOp::MulAssign => "*=",
+        AssignOp::DivAssign => "/=",
+        AssignOp::RemAssign => "%=",
+        AssignOp::BitAndAssign => "&=",
+        AssignOp::BitOrAssign => "|=",
+        AssignOp::BitXorAssign => "^=",
+        AssignOp::ShlAssign => "<<=",
+        AssignOp::ShrAssign => ">>=",
+    }
 }
 
 impl Checker<'_, '_> {
@@ -72,6 +107,7 @@ impl Checker<'_, '_> {
         let (ty, resolved) = self.unary_deref(op, inner, ty, resolved);
         match op {
             UnOp::Neg if self.is_numeric(resolved) => {
+                self.open_operand(ty, "-", inner, Needs::Number);
                 // A negated literal's range check covers an unsigned type.
                 if !matches!(inner.kind, ExprKind::Lit(Lit::Int { .. })) {
                     self.negations.push((ty, span));
@@ -79,6 +115,7 @@ impl Checker<'_, '_> {
                 ty
             }
             UnOp::Not if self.is_primitive(resolved) => {
+                self.open_operand(ty, "!", inner, Needs::Bits);
                 if matches!(self.tcx().kind_ref(resolved), TyKind::Bool) {
                     self.bool_ty()
                 } else {
@@ -245,10 +282,18 @@ impl Checker<'_, '_> {
         let foreign = self.primitive_takes(op, resolved, right);
         let resolved = self.infcx.resolve(resolved);
         if self.is_primitive(resolved) && !foreign {
+            // Before the other side gives it a type.
+            let needs = if comparison {
+                Needs::Compared
+            } else {
+                Needs::Number
+            };
+            self.open_operand(left, binop_text(op), lhs, needs);
             if !self.is_never(left) && !self.infcx.accepts(left, right) {
                 self.mismatch(left, right, rhs.span);
             }
             if comparison {
+                self.open_operand(right, binop_text(op), rhs, Needs::ComparedRight);
                 return self.bool_ty();
             }
             if !self.is_numeric(resolved) {
@@ -376,8 +421,8 @@ impl Checker<'_, '_> {
         if shift {
             // A count may be any integer type; SIR converts it to the
             // operand's, so `1u8 << 3u32` needs no cast in the source.
-            self.shift_operand(left, binop_text(op), lhs, false);
-            self.shift_operand(right, binop_text(op), rhs, true);
+            self.shift_operand(left, binop_text(op), lhs, Needs::Integer);
+            self.shift_operand(right, binop_text(op), rhs, Needs::Count);
             return self.infcx.resolve(left);
         }
         let resolved = self.infcx.resolve(left);
@@ -390,21 +435,20 @@ impl Checker<'_, '_> {
             self.emit(codes::E0710, span, message);
             return resolved;
         }
+        self.open_operand(left, binop_text(op), lhs, Needs::Bits);
         if !self.is_never(left) && !self.infcx.accepts(left, right) {
             self.mismatch(left, right, rhs.span);
         }
         self.infcx.resolve(left)
     }
 
-    /// Report `expr`, an operand of the shift `op` and its `count` or not, unless `ty` is an
-    /// integer, or look at it again once its type is known.
-    fn shift_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr, count: bool) {
-        if !self.integer_like(ty) {
+    /// Report `expr`, an operand of the shift `op`, unless `ty` is an integer, or look at it
+    /// again once its type is known.
+    fn shift_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr, needs: Needs) {
+        if self.integer_like(ty) {
+            self.open_operand(ty, op, expr, needs);
+        } else {
             self.not_shifted(ty, op, expr.span);
-        } else if !matches!(self.infcx.var_kind_of(ty), None | Some(VarKind::Int)) {
-            // No certain fix: `*` may not be written where the type is not known.
-            let read = ReadThrough::new(op, expr, false);
-            self.shifted.push((ty, count, read));
         }
     }
 
@@ -417,16 +461,58 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The operands `shift_operand` left for the end of the body. Only a count may be a `&`
-    /// there: the type of the other operand is already that of the result.
-    pub(super) fn check_shifts(&mut self) {
-        for (ty, count, read) in std::mem::take(&mut self.shifted) {
-            match self.tcx().kind(self.infcx.resolve(ty)) {
-                TyKind::Ref(_, Mutability::Not, inner) if count && self.integer_like(inner) => {
+    /// Look at `expr`, an operand of the built-in `op`, again at the end of the body if its type
+    /// is not known yet.
+    fn open_operand(&mut self, ty: Ty, op: &'static str, expr: &HirExpr, needs: Needs) {
+        let kind = self.infcx.var_kind_of(self.infcx.resolve(ty));
+        if !matches!(kind, None | Some(VarKind::Int)) {
+            // No certain fix: `*` may not be written where the type is not known.
+            let read = ReadThrough::new(op, expr, false);
+            self.open_operands.push((ty, needs, read));
+        }
+    }
+
+    /// The operands `open_operand` left for the end of the body.
+    pub(super) fn check_open_operands(&mut self) {
+        for (ty, needs, read) in std::mem::take(&mut self.open_operands) {
+            let ty = self.infcx.resolve(ty);
+            if ty.has_error(self.tcx()) || self.meets(ty, needs) {
+                continue;
+            }
+            // Of `&x` one `&` is read through already, and no operator reads through two.
+            let key = self.hir(read.expr);
+            let through = matches!(needs, Needs::Count | Needs::Compared | Needs::ComparedRight)
+                && !self.results.operator_derefs.contains(&key);
+            match self.tcx().kind(ty) {
+                TyKind::Ref(_, Mutability::Not, inner) if through && self.meets(inner, needs) => {
                     self.report_read_through(&read, inner);
                 }
-                _ if !self.integer_like(ty) => self.not_shifted(ty, read.op, read.at),
-                _ => {}
+                _ if needs == Needs::ComparedRight
+                    && !self.results.operator_derefs.contains(&key) => {}
+                _ if matches!(needs, Needs::Integer | Needs::Count) => {
+                    self.not_shifted(ty, read.op, read.at);
+                }
+                _ => {
+                    let message = format!(
+                        "`{}` is checked before this operand is known to be `{}`; write the type \
+                         where the value gets its name",
+                        read.op,
+                        self.show(ty)
+                    );
+                    self.emit(codes::E0710, read.at, message);
+                }
+            }
+        }
+    }
+
+    fn meets(&self, ty: Ty, needs: Needs) -> bool {
+        match needs {
+            Needs::Integer | Needs::Count => self.integer_like(ty),
+            Needs::Bits => self.bit_operand(ty),
+            Needs::Number => self.is_numeric(ty),
+            Needs::Compared | Needs::ComparedRight => {
+                self.is_primitive(ty)
+                    || matches!(self.tcx().kind_ref(ty), TyKind::Ptr(..) | TyKind::FnPtr(..))
             }
         }
     }
@@ -885,11 +971,6 @@ impl Checker<'_, '_> {
         let overloaded = op != AssignOp::Assign && self.overloadable(left);
         // Any other compound assignment may read its value through a `&`.
         let plain = (op == AssignOp::Assign).then_some(left);
-        let shift = match op {
-            AssignOp::ShlAssign => Some("<<="),
-            AssignOp::ShrAssign => Some(">>="),
-            _ => None,
-        };
         let right = self.check_expr(rhs, plain);
         if overloaded {
             let (left, right) = (self.infcx.resolve(left), self.infcx.resolve(right));
@@ -907,9 +988,9 @@ impl Checker<'_, '_> {
                 _ => right,
             };
             // As in `a << b`, a count may be any integer type.
-            if let Some(op) = shift {
-                self.shift_operand(left, op, lhs, false);
-                self.shift_operand(right, op, rhs, true);
+            if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                self.shift_operand(left, assign_text(op), lhs, Needs::Integer);
+                self.shift_operand(right, assign_text(op), rhs, Needs::Count);
                 return self.unit();
             }
             self.unify_expect(left, right, rhs.span);
@@ -929,7 +1010,10 @@ impl Checker<'_, '_> {
             } else {
                 self.bit_operand(resolved)
             };
-            if !ok {
+            if ok {
+                let needs = if compound { Needs::Number } else { Needs::Bits };
+                self.open_operand(left, assign_text(op), lhs, needs);
+            } else {
                 let is_string = matches!(
                     self.tcx().kind(resolved),
                     TyKind::Adt(id, _) if self.ctxt.lang_name(id) == Some("String")

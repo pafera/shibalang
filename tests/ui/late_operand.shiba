@@ -1,0 +1,31 @@
+// The built-in operators are chosen before these closures are called, so their operands must turn
+// out to be numbers. Sound neighbours: tests/run/late_compare_ref.shiba.
+struct W { n: i64 }
+
+fn main() {
+    let k = 5
+    let add = fn(x, y) { x + y }
+//~ E0710 7:26
+    let and = fn(x, y) { x & y }
+//~ E0710 9:26
+    let neg = fn(x) { -x }
+//~ E0710 11:24
+    let not = fn(x) { !x }
+//~ E0710 13:24
+    let more = fn(x, y) {
+        let mut a = x
+        a += y
+//~ E0710 17:9
+        a
+    }
+    let same = fn(x, y) { x == y }
+//~ E0710 21:27
+    let bools = fn(x, y) { x + y }
+//~ E0710 23:28
+    let chars = fn(x, y) { x | y }
+//~ E0710 25:28
+    println("{} {} {}", add(&k, &k), and(&k, &k), neg(&k))
+    println("{} {}", not(&k), more(&k, &k))
+    println("{}", same(W { n: 1 }, W { n: 2 }))
+    println("{} {}", bools(true, false), chars('a', 'b'))
+}
