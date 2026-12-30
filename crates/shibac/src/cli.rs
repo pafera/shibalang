@@ -310,6 +310,9 @@ pub enum Command {
         /// Build the project's own derive macros with cargo and run them, and the
         /// build scripts whose files the code includes. This
         /// runs code of the project, and may download what that depends on.
+        /// What such a script writes goes into the new project and may hold
+        /// values of this computer (its environment, a `.env` file, the home
+        /// folder): `PORT.md` names each file, to be read before you share it.
         #[arg(long = "run-macros")]
         run_macros: bool,
         /// Run the project's tests with cargo and the new ones with `shibac test`,

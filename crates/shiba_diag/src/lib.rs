@@ -574,6 +574,9 @@ pub struct Diagnostic {
     pub code: Code,
     pub severity: Severity,
     pub message: String,
+    /// The message in the compiler's own words, if `message` may hold what a tool or a
+    /// `build.shiba` printed. No form shows it: it is for a report that may not repeat that.
+    pub own_words: Option<String>,
     /// Primary span first, each with an optional label.
     pub spans: Vec<(Span, Option<String>)>,
     /// Code-specific fields, flattened at the top level of the JSON form.
@@ -594,6 +597,7 @@ impl Diagnostic {
             code,
             severity,
             message: message.into(),
+            own_words: None,
             spans: vec![(span, None)],
             extra: Map::new(),
             fixes: Vec::new(),
@@ -632,6 +636,12 @@ impl Diagnostic {
     #[must_use]
     pub fn with_fix(mut self, fix: Fix) -> Diagnostic {
         self.fixes.push(fix);
+        self
+    }
+
+    #[must_use]
+    pub fn with_own_words(mut self, text: impl Into<String>) -> Diagnostic {
+        self.own_words = Some(text.into());
         self
     }
 

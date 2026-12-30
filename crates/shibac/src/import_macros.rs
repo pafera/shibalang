@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
+use shiba_rsimport::{Argument, Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
 use crate::{import_tests, stopped};
@@ -121,8 +121,11 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
         let text = fs::read_to_string(out.join(number.to_string()))
             .map_err(|_| "it was not run".to_string())?;
         match text.strip_prefix(PANIC) {
-            Some(why) => Err(format!("it panicked: {why}")),
-            None if text.contains("compile_error") => Err(format!("it refuses the type: {text}")),
+            // As with cargo.
+            Some(_) => Err("it panicked: `cargo build` in the project shows why".to_string()),
+            None if text.contains("compile_error") => {
+                Err("it refuses the type: `cargo build` in the project shows why".to_string())
+            }
             None => Ok(text),
         }
     };
@@ -161,9 +164,11 @@ fn cargo(at: &Path, args: &[&str], out: Option<&Path>) -> Result<(), String> {
     if done.status.success() {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&done.stderr);
-    let line = text.lines().find(|line| line.starts_with("error"));
-    Err(line.unwrap_or("cargo failed").to_string())
+    // What it says may have a value of the machine in it, and this goes to a file.
+    Err(format!(
+        "cargo failed ({}): `cargo build` in the project may show why",
+        done.status
+    ))
 }
 
 /// Resolves and downloads what the workspace in `at` needs, and runs nothing yet.
@@ -267,12 +272,15 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     variables(&mut command, given, &copy)?;
     let done = stopped::output(&mut command).map_err(|why| why.to_string())?;
     if !done.status.success() {
-        let text = String::from_utf8_lossy(&done.stderr);
-        let why = text.lines().map(str::trim).find(|line| !line.is_empty());
-        return Err(format!("it failed: {}", why.unwrap_or("it says no more")));
+        // As with cargo.
+        let package = Argument::new(given.name).map_or(String::new(), |name| format!(" -p {name}"));
+        return Err(format!(
+            "it failed ({}): `cargo build{package}` in the project shows why",
+            done.status
+        ));
     }
-    let mut files = BTreeMap::new();
-    texts(&out, "", &mut files)?;
+    let (mut files, mut bytes) = (BTreeMap::new(), BTreeMap::new());
+    written(&out, "", &mut files, &mut bytes)?;
     let real = whole(Path::new(""))?;
     let canonical = |path: &Path| shiba_pkg::physical(path).map_err(|why| show(path, why));
     // The whole one first, as it may end in the other.
@@ -295,7 +303,19 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
         }
         built.files.insert(name, text);
     }
+    // No path in one can be told from other bytes and replaced.
+    for (name, bytes) in &bytes {
+        let mut dirs = gone.iter().chain(&roots);
+        if dirs.any(|dir| holds(bytes, dir.to_string_lossy().as_bytes())) {
+            built.gone.insert(name.clone());
+        }
+    }
+    built.bytes = bytes;
     Ok(built)
+}
+
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|here| here == part)
 }
 
 /// `path` as it is, and as in a string of Rust, which is longer or the same.
@@ -357,16 +377,24 @@ fn variables(command: &mut Command, given: &BuildScript<'_>, own: &Path) -> Resu
     Ok(())
 }
 
-/// The text files below `dir`, by path.
-fn texts(dir: &Path, below: &str, files: &mut BTreeMap<String, String>) -> Result<(), String> {
+/// The files below `dir`, by path: those of text, and the others.
+fn written(
+    dir: &Path,
+    below: &str,
+    files: &mut BTreeMap<String, String>,
+    others: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
     let show = |why: std::io::Error| format!("`{}`: {why}", dir.display());
     for entry in fs::read_dir(dir).map_err(show)? {
         let entry = entry.map_err(show)?;
         let name = format!("{below}{}", entry.file_name().to_string_lossy());
         if entry.file_type().map_err(show)?.is_dir() {
-            texts(&entry.path(), &format!("{name}/"), files)?;
-        } else if let Ok(text) = fs::read_to_string(entry.path()) {
-            files.insert(name, text);
+            written(&entry.path(), &format!("{name}/"), files, others)?;
+        } else if let Ok(bytes) = fs::read(entry.path()) {
+            match String::from_utf8(bytes) {
+                Ok(text) => files.insert(name, text).is_some(),
+                Err(bytes) => others.insert(name, bytes.into_bytes()).is_some(),
+            };
         }
     }
     Ok(())

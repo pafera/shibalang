@@ -62,6 +62,28 @@ impl Problem {
     }
 }
 
+/// The option that runs a `build.shiba` here, and why it is needed.
+const NO_SANDBOX: &str = "`--allow-unsandboxed-build`, as this machine has no sandbox for it \
+                          (`sandbox-exec` or `bwrap`)";
+
+/// Whether a `build.shiba` cannot run here, and the user did not allow it without a sandbox.
+pub fn no_sandbox(globals: &Globals) -> bool {
+    !globals.allow_unsandboxed_build && shiba_driver::sandbox().is_none()
+}
+
+/// The `build.shiba` that did not run for want of a sandbox.
+pub fn not_run(checked: &[Checked]) -> Option<String> {
+    let left = checked.iter().filter(|one| one.unsafe_here);
+    let names: BTreeSet<&String> = left.flat_map(|one| &one.scripts).collect();
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "the `build.shiba` of {} was not run: it needs {NO_SANDBOX}",
+            names.join(", ")
+        )
+    })
+}
+
 /// What `shibac check` says of one package.
 #[derive(Debug, Clone, Default)]
 pub struct Checked {
@@ -86,6 +108,8 @@ pub struct Checked {
     pub whole: bool,
     /// The texts that this is about.
     pub read: follow::Read,
+    /// Whether that is so because there is no sandbox to run them in.
+    pub unsafe_here: bool,
 }
 
 /// The steps of [`check`], as the progress line names them.
@@ -113,8 +137,14 @@ fn settings_of(globals: &Globals, private: &Path, at: usize) -> Globals {
     own
 }
 
-fn guarded(work: impl Fn() -> Checked) -> Checked {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
+/// What `work` says, with no error that may quote what a build script made.
+fn guarded(imported: &Imported, work: impl Fn() -> Checked) -> Checked {
+    let mut checked =
+        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"));
+    if imported.made {
+        checked.errors.iter_mut().for_each(hide);
+    }
+    checked
 }
 
 fn step(imported: &Imported, only: &BTreeSet<usize>, label: &str, again: bool) {
@@ -149,7 +179,7 @@ pub fn fix(
         let _item = progress::item(format_args!("`{}`", package.name), package.lines);
         // The check of it later then reads this one's cache.
         let own = settings_of(globals, private, at);
-        let checked = guarded(|| fixed(dest, imported, package, &own));
+        let checked = guarded(imported, || fixed(dest, imported, package, &own));
         done.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(at, checked);
@@ -184,7 +214,7 @@ pub fn check(
                 let package = &imported.packages[at];
                 let _item = progress::item(format_args!("`{}`", package.name), package.lines);
                 let own = settings_of(globals, private, at);
-                let checked = guarded(|| check_one(dest, imported, package, &own, false));
+                let checked = guarded(imported, || check_one(dest, imported, package, &own, false));
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(at, checked);
@@ -205,6 +235,27 @@ pub fn check(
     done
 }
 
+/// Leaves of an error only its code, what that means and its place: any may show a part of
+/// what a build script made.
+fn hide(error: &mut Problem) {
+    error.message = meaning(&error.code);
+    for part in [
+        &mut error.note,
+        &mut error.makro,
+        &mut error.word,
+        &mut error.source,
+    ] {
+        part.clear();
+    }
+}
+
+/// What `shibac explain` has as the title of `code`.
+pub fn meaning(code: &str) -> String {
+    let page = shiba_diag::explain(code);
+    let title = page.map_or_else(|| "an error".to_string(), shiba_diag::title);
+    title.trim_end_matches('.').to_string()
+}
+
 /// No package's errors are known.
 pub fn unchecked(imported: &Imported, why: &str) -> Vec<Checked> {
     imported.packages.iter().map(|_| failed(why)).collect()
@@ -218,18 +269,45 @@ fn failed(why: &str) -> Checked {
 }
 
 /// The first thing `report` says is wrong.
-fn first_message(report: Report) -> Checked {
+fn first_message(report: Report, made: bool) -> Checked {
     let found = report.diagnostics.into_iter().next();
     failed(&found.map_or_else(
         || report.text.unwrap_or_default().trim().to_string(),
-        |diag| diag.message,
+        |diag| reason(&diag, made),
     ))
+}
+
+/// What a report says of an error of the build, unless the compiler has own words for it.
+pub const STEP: &str = "a build step failed";
+const SEE: &str = "`shibac build` in the package's directory shows why";
+
+/// Whether an error with this code may hold what a tool or a `build.shiba` printed.
+pub fn is_of_build(code: &str) -> bool {
+    ["E1002", "E1010", "E1014", "E1016"].contains(&code)
+}
+
+/// The message of an error for a file that others may read: what a tool or a `build.shiba`
+/// printed may have a value of the machine in it, and so may code that a build script `made`.
+fn reason(diag: &shiba_diag::Diagnostic, made: bool) -> String {
+    let code = diag.code.as_str();
+    if !is_of_build(code) {
+        return if made {
+            format!("{code}: {}", meaning(code))
+        } else {
+            diag.message.clone()
+        };
+    }
+    build_error(diag.own_words.as_deref().unwrap_or(STEP))
+}
+
+pub fn build_error(what: &str) -> String {
+    format!("{what}: {SEE}")
 }
 
 fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals) -> Checked {
     let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
         Ok(ctx) => ctx,
-        Err(report) => return first_message(report),
+        Err(report) => return first_message(report, imported.made),
     };
     // The step after it checks them.
     ctx.trusts.set(true);
@@ -248,6 +326,8 @@ fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals)
     });
     out.whole = !known.is_empty() && !known.contains(&false);
     out.fixes = report.data["fixes"].as_u64().unwrap_or(0);
+    // As the check after it, so that nothing there is new.
+    add_script(dest, imported, package, globals, &mut all, &mut out);
     out.errors = all.into_iter().collect();
     out
 }
@@ -271,15 +351,16 @@ fn check_one(
 ) -> Checked {
     let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
         Ok(ctx) => ctx,
-        Err(report) => return first_message(report),
+        Err(report) => return first_message(report, imported.made),
     };
     let programs = match commands::programs(&ctx, None) {
         Ok(programs) => programs,
-        Err(report) => return first_message(report),
+        Err(report) => return first_message(report, imported.made),
     };
     ctx.names.set(true);
     let mut out = Checked {
         scripts: ctx.scripts_left_out(),
+        unsafe_here: no_sandbox(globals),
         ..Checked::default()
     };
     let mut all = BTreeSet::new();
@@ -314,7 +395,7 @@ fn check_one(
                     if file.is_some_and(|span| report.sources.path(span.file).starts_with(dest)) {
                         "the packages it uses have errors".to_string()
                     } else {
-                        diag.message.clone()
+                        reason(diag, imported.made)
                     }
                 });
             count = Err(elsewhere.unwrap_or_else(|| "the check failed".to_string()));
@@ -359,9 +440,68 @@ fn check_one(
         out.in_tests = Some(0);
     }
     *ctx.parses.borrow_mut() = None;
+    add_script(dest, imported, package, globals, &mut all, &mut out);
     out.whole = out.failed.is_none();
     out.errors = all.into_iter().collect();
     out
+}
+
+/// Whether `source` is a build script.
+pub fn is_script(source: &Source) -> bool {
+    (source.out.file_name()).is_some_and(|name| name == shiba_driver::BUILD_SCRIPT)
+}
+
+/// Add what is wrong in the `build.shiba` of `package`, if the import wrote one.
+fn add_script(
+    dest: &Path,
+    imported: &Imported,
+    package: &Package,
+    globals: &Globals,
+    all: &mut BTreeSet<Problem>,
+    out: &mut Checked,
+) {
+    let own = package.dir.join(shiba_driver::BUILD_SCRIPT);
+    if !package.sources.iter().any(|source| source.out == own) {
+        return;
+    }
+    match script(&dest.join(&own), globals, imported.made) {
+        Ok(found) if found.is_empty() => {}
+        Ok(found) => {
+            out.in_tests = None;
+            let found = found.into_iter().map(|problem| Problem {
+                file: own.clone(),
+                ..problem
+            });
+            all.extend(found);
+        }
+        Err(why) => out.failed = out.failed.take().or(Some(why)),
+    }
+}
+
+/// What is wrong in a `build.shiba`. It is a package of its own, as in a build, and is not run.
+/// It has no integer whose type shows: `plain.rs` leaves a script that computes.
+fn script(path: &Path, globals: &Globals, made: bool) -> Result<BTreeSet<Problem>, String> {
+    let show = |why: std::io::Error| format!("`{}`: {why}", path.display());
+    let text = std::fs::read(path).map_err(show)?;
+    let above = globals
+        .target_dir
+        .clone()
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = above.join("build_script");
+    std::fs::create_dir_all(dir.join("src")).map_err(show)?;
+    let manifest = "[package]\nname = \"build_script\"\nversion = \"0.0.0\"\n";
+    std::fs::write(dir.join("shiba.toml"), manifest).map_err(show)?;
+    std::fs::write(dir.join("src/main.shiba"), text).map_err(show)?;
+    let mut own = globals.clone();
+    own.target_dir = Some(dir.join("target"));
+    let failed = |report: Report| first_message(report, made).failed.unwrap_or_default();
+    let ctx = Context::load_at(own, dir.clone()).map_err(failed)?;
+    let report = ctx.compile(Emit::Check);
+    let found = problems(&dir, &ctx, &report);
+    if found.is_empty() && report.has_errors() {
+        return Err(failed(report));
+    }
+    Ok(found)
 }
 
 /// The path before the `!` at or after `at`, whichever part of it `at` is in.
@@ -399,11 +539,12 @@ fn problems(dest: &Path, ctx: &Context, report: &Report) -> BTreeSet<Problem> {
             line: place.line,
             col: place.col,
             code: diag.code.to_string(),
-            message: diag.message.clone(),
+            message: reason(diag, false),
             note: diag
                 .extra
                 .get("note")
                 .and_then(|note| note.as_str())
+                .filter(|_| !is_of_build(diag.code.as_str()))
                 .unwrap_or("")
                 .to_string(),
             makro: if diag.code.to_string() == "E0013" {
@@ -948,8 +1089,10 @@ pub fn write(
     let mut not = Vec::new();
     let mut searches = Vec::new();
     let mut general = Vec::new();
+    let mut made = Vec::new();
     for finding in &imported.findings {
         match finding.kind {
+            Kind::Check if finding.text.ends_with(shiba_rsimport::MAY_HOLD) => made.push(finding),
             Kind::Check if shiba_rsimport::is_general(&finding.text) => general.push(finding),
             Kind::Check => first.push(finding),
             Kind::Search => searches.push(finding),
@@ -961,6 +1104,22 @@ pub fn write(
     general.sort_by_key(|finding| in_tests(&finding.file));
     let places = Places::new(dest, imported);
     let literals = literals(dest, imported, checked);
+    if !made.is_empty() {
+        sections.push(Section {
+            title: "Read before you share the project",
+            intro: if imported.made {
+                "A build script ran on this computer (`--run-macros`), and what it made is in the \
+                 new project. Files that a script needs were copied."
+            } else {
+                "The import copied these files, as a build script needs them."
+            }
+            .to_string(),
+            lines: places.lines(&made, PLACES),
+            whole: places.cut(&made, PLACES),
+            limit: 2048,
+            ..Section::default()
+        });
+    }
     let whole = (places.cut(&general, FEW).into_iter())
         .chain(literals.iter().filter_map(|(_, whole)| whole.clone()))
         .chain(places.cut(&first, PLACES));
@@ -981,7 +1140,7 @@ pub fn write(
     sections.push(decisions(imported, checked.map(|_| &causes[..]), std));
     if let Some(checked) = checked {
         sections.push(work(imported, checked));
-        sections.push(errors(&causes));
+        sections.push(errors(&causes, imported.made));
     }
     sections.push(changed(imported, checked.unwrap_or(&[])));
     if let Some(checked) = checked {
@@ -1175,6 +1334,9 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
              `--run-macros`.",
             names.join(", ")
         );
+        if checked.is_some_and(|all| all.iter().any(|one| one.unsafe_here)) {
+            let _ = write!(intro, " Here they do so only with {NO_SANDBOX}.");
+        }
     }
     Section {
         title: "State",
@@ -1332,7 +1494,11 @@ impl<'a> Places<'a> {
                 .iter()
                 .flat_map(|package| &package.sources)
         };
-        for source in sources().filter(|source| wanted.contains(source.rust.as_path())) {
+        // A file that is a build script too is told of as the other.
+        let (scripts, others): (Vec<_>, Vec<_>) = sources()
+            .filter(|source| wanted.contains(source.rust.as_path()))
+            .partition(|source| is_script(source));
+        for source in others.into_iter().chain(scripts) {
             files.entry(source.rust.as_path()).or_insert(source);
             texts.entry(source.out.as_path()).or_insert_with(|| {
                 let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
@@ -1368,6 +1534,9 @@ impl<'a> Places<'a> {
     /// The shiba file of `found`, and the line when it is known: in the
     /// function of that name, the line that has its words.
     pub fn line(&self, found: &Finding) -> Option<(&'a Source, Option<usize>)> {
+        if found.is_apart {
+            return None;
+        }
         let source = *self.files.get(found.file.as_path())?;
         Some((source, self.place(source, found)))
     }
@@ -1805,7 +1974,10 @@ fn work(imported: &Imported, checked: &[Checked]) -> Section {
     }
 }
 
-fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
+const NOT_QUOTED: &str = " A build script made some of the code on this computer, so no error \
+                          here quotes any: `shibac check` shows the rest of each.";
+
+fn errors(causes: &[(Cause, Vec<&Problem>)], made: bool) -> Section {
     let mut lines = Vec::new();
     for (cause, problems) in causes {
         let count = problems.len();
@@ -1835,7 +2007,7 @@ fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
                     }
                 });
                 let _ = write!(line, ": {}", ranked(names.map(|name| (name, 1)), 8));
-            } else {
+            } else if !made {
                 let _ = write!(line, ", as in `{}`", code(&first.source, 90));
             }
             let _ = write!(line, "; {}", sites(problems));
@@ -1844,9 +2016,11 @@ fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
     }
     Section {
         title: "Causes",
-        intro: "Errors by cause. `shibac explain E0715` explains a code; `shibac check \
-                --error-limit 0 --diag json | grep E0715` shows the rest of them."
-            .to_string(),
+        intro: format!(
+            "Errors by cause. `shibac explain E0715` explains a code; `shibac check \
+             --error-limit 0 --diag json | grep E0715` shows the rest of them.{}",
+            if made { NOT_QUOTED } else { "" }
+        ),
         lines,
         limit: usize::MAX,
         weights: causes.iter().map(|(_, problems)| problems.len()).collect(),

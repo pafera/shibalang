@@ -356,7 +356,6 @@ fn import_copies_only_reachable_files() {
     has(&found, "`named.rs`, which is missing");
     has(&found, "`inner/leaf.rs`, now shiba source");
     has(&found, "`far` is at `../far`, outside the project");
-    has(&found, "build.rs:0 build script, 1 lines");
     has(
         &found,
         "benches/speed.rs:0 a bench: it has no `#[bench]` function",
@@ -590,24 +589,30 @@ fn import_member_keeps_its_own_findings() {
             "#[cfg_attr(windows, path = \"w.rs\")]\nmod sys;\n",
         ),
         ("rs/a/src/sys.rs", ""),
-        ("rs/a/build.rs", "fn main() {}\n"),
+        (
+            "rs/a/build.rs",
+            "fn main() { std::fs::write(\"a.txt\", \"\").unwrap(); }\n",
+        ),
         ("rs/a/examples/ex.rs", "fn main() {}\n"),
         (
             "rs/x/b/Cargo.toml",
             "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
         ),
         ("rs/x/b/src/lib.rs", ""),
-        ("rs/x/b/build.rs", "fn main() {}\n"),
+        (
+            "rs/x/b/build.rs",
+            "fn main() { std::fs::write(\"b.txt\", \"\").unwrap(); }\n",
+        ),
     ]);
     let (data, _) = import(&dir);
-    has(&findings(&data), "x/b/build.rs:0 build script");
+    has(&findings(&data), "x/b/build.rs:1 build script, 1 lines");
     let (code, json, all) = shibac(
         dir.path(),
         &["import", "rs", "one", "--member", "a", "--json"],
     );
     assert_eq!(code, 0, "{all}");
     let found = findings(&json["data"]);
-    has(&found, "a/build.rs:0 build script, 1 lines");
+    has(&found, "a/build.rs:1 build script, 1 lines");
     has(&found, "a/src/lib.rs:2 `mod sys;` has a `cfg_attr` path");
     assert_eq!(found.len(), 2, "{found:#?}");
 }
@@ -1319,7 +1324,9 @@ fn import_runs_no_script_of_a_package_it_uses() {
         );
     }
     let port = import("c", &["--run-macros"]);
-    assert!(port.contains("it ran"), "{port}");
+    // What it printed is not repeated.
+    let why = "the 'build.shiba' in 'far' failed (";
+    assert!(port.contains(why) && !port.contains("it ran"), "{port}");
     let (code, _, all) = shibac(
         &dir.path().join("a"),
         &[&["check"], crate::build_script_flag()].concat(),
@@ -1513,7 +1520,7 @@ fn import_says_why_the_tests_were_not_run() {
         (
             broken,
             None,
-            "The Rust tests of `app` were not run: cargo says `error",
+            "The Rust tests of `app` were not run: cargo failed (exit",
         ),
         (errors, None, "`app` has errors: its tests were not run (1)"),
     ] {
@@ -1955,9 +1962,63 @@ fn a_stopped_import_leaves_nothing_behind() {
     stopped(&runs, &["--no-check", "--run-macros"], &|dir| {
         dir.join("runs").is_file()
     });
+
+    // A build script that cargo built, and a `build.shiba` in the check.
+    let nap = "std::fs::write(format!(\"{}/runs\", std::env::var(\"OUT_DIR\").unwrap()), \"\")\
+               .unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(600));\n";
+    let script = format!("fn main() {{\n    {nap}}}\n");
+    let runs = tree(&[
+        APP,
+        ("rs/build.rs", &script),
+        (
+            "rs/src/main.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n\nfn main() {}\n",
+        ),
+    ]);
+    stopped(&runs, &["--no-check", "--run-macros"], &|dir| {
+        !started(dir).is_empty() && below(&dir.join("tmp"), "runs")
+    });
+    let app = format!("{}[dependencies]\nfar = {{ path = \"../far\" }}\n", APP.1);
+    let runs = tree(&[
+        ("rs/Cargo.toml", &app),
+        HELLO,
+        (
+            "far/shiba.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("far/src/lib.shiba", "pub fn one() {}\n"),
+        ("far/build.shiba", &script),
+    ]);
+    stopped(&runs, &["--run-macros", "--with", "far"], &|dir| {
+        !started(dir).is_empty() && below(&dir.join("tmp"), "runs")
+    });
 }
 
-/// Stop the import of `dir` once `now`: it leaves no folder.
+/// The processes whose command names the folder `tmp` of `dir`.
+#[cfg(unix)]
+fn started(dir: &Path) -> Vec<String> {
+    let name = dir.file_name().expect("name").to_string_lossy();
+    let part = format!("{name}/tmp/");
+    let output = std::process::Command::new("ps")
+        .args(["-Ao", "command="])
+        .output()
+        .expect("ps");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let lines = text.lines().filter(|line| line.contains(&part));
+    lines.map(str::to_string).collect()
+}
+
+/// Whether a file `name` is anywhere below `dir`.
+#[cfg(unix)]
+fn below(dir: &Path, name: &str) -> bool {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| {
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        !is_dir && entry.file_name() == name || is_dir && below(&entry.path(), name)
+    })
+}
+
+/// Stop the import of `dir` once `now`: it leaves no folder and no process.
 #[cfg(unix)]
 fn stopped(dir: &tempfile::TempDir, args: &[&str], now: &dyn Fn(&Path) -> bool) {
     let tmp = dir.path().join("tmp");
@@ -1987,10 +2048,13 @@ fn stopped(dir: &tempfile::TempDir, args: &[&str], now: &dyn Fn(&Path) -> bool) 
     assert_eq!(signal, Some(libc::SIGINT), "{args:?}");
     let left: Vec<_> = fs::read_dir(&tmp).expect("read_dir").collect();
     assert!(left.is_empty(), "{left:?}");
+    assert_eq!(started(dir.path()), Vec::<String>::new());
     let left = names(dir.path());
-    let known = ["rs", "tmp", "runs"];
+    let known = ["rs", "tmp", "runs", "far"];
     assert!(
-        left.iter().all(|name| known.contains(&name.as_str())),
+        left.iter()
+            .all(|name| known.contains(&name.as_str())
+                || name == "out" && !args.contains(&"--no-check")),
         "{left:?}"
     );
 }

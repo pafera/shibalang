@@ -19,6 +19,7 @@ mod conditions;
 mod consts;
 mod deps;
 mod derives;
+mod desktop;
 mod edits;
 mod elses;
 mod errors;
@@ -43,11 +44,13 @@ mod names;
 mod oracle;
 mod paths;
 mod pins;
+mod plain;
 mod pool;
 mod reach;
 mod rules;
 mod rusqlite;
 mod scopes;
+mod scripts;
 mod selects;
 mod serdes;
 mod shared;
@@ -63,6 +66,7 @@ mod tokios;
 mod tracing;
 mod tree;
 mod turns;
+mod values;
 mod views;
 mod writes;
 mod zones;
@@ -73,7 +77,7 @@ use std::path::{Path, PathBuf};
 use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
-pub use builds::{BuildScript, Builder, Built};
+pub use builds::{BuildScript, Builder, Built, MAY_HOLD};
 pub use rules::APART;
 
 /// Whether many places have what a finding says, so that a few of them do.
@@ -145,6 +149,9 @@ pub struct Imported {
     pub outside: Vec<PathBuf>,
     /// Whether it uses shiba packages that were there before.
     pub linked: bool,
+    /// Whether it has files that a build script made on this computer, so that no report may
+    /// quote its code.
+    pub made: bool,
     /// `shibac check` would never end.
     pub hangs: bool,
     /// The project's own macros that were not run.
@@ -211,7 +218,8 @@ pub struct Source {
     pub inlined: bool,
     /// Its crate root, a Rust file.
     pub root: PathBuf,
-    /// The root of every crate that has it as a module: tests and benches may share one.
+    /// The root of every crate that has it as a module: tests and benches may share one. That of
+    /// a build script that is another file too, or another package's, is no file of the project.
     pub roots: BTreeSet<PathBuf>,
     /// Its module path in shiba. In an integration test it starts with the test's module.
     pub path: Vec<String>,
@@ -263,6 +271,8 @@ pub struct Finding {
     pub line: usize,
     pub text: String,
     pub within: Option<Within>,
+    /// Whether it is about a build script whose file is another shiba file too, or several.
+    pub is_apart: bool,
 }
 
 /// A method of a trait of the project, on another's type.
@@ -350,6 +360,7 @@ impl Finding {
             line,
             text: visible(&text.into()),
             within: None,
+            is_apart: false,
         }
     }
 }
@@ -362,6 +373,10 @@ pub enum Error {
     /// The importer wrote something wrong.
     Internal(String),
 }
+
+/// What stands for a finding on code that a build script made.
+const OF_MADE: &str = "the import has something to say of the code that the build script made in \
+                       this file, which it does not quote: read that code beside the Rust";
 
 /// Read the Cargo project at `source`, a physical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
@@ -377,17 +392,24 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     let benches = benches::run(source, &mut project.packages, &mut expanded, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
+    // What was said before can hold nothing that a script made.
+    let mut known: BTreeSet<String> = findings.iter().map(|one| one.text.clone()).collect();
     let mut built = Vec::new();
+    let mut pastes = Vec::new();
     if options.builds.is_some() || options.macros.is_some() {
         progress::step(RUNNING, "", 0, 0);
     }
-    builds::run(
+    project.made = builds::run(
         source,
         &project.packages,
         options.builds,
         &mut expanded,
         &mut built,
+        &mut pastes,
     );
+    let has_made = !project.made.is_empty();
+    known.extend(built.iter().map(|finding| finding.text.clone()));
+    desktop::run(source, &project.packages, &mut expanded, &mut findings);
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
     let own_macros = derives::run(
         source,
@@ -403,6 +425,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut findings,
     );
+    let (scripts, renamed) = scripts::run(source, &mut project.packages, &mut expanded);
     let _overlay = expand::Overlay::new(expanded);
     // Each has its old line, which is looked up below.
     for mut finding in built {
@@ -431,7 +454,48 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     (imported.extensions.iter_mut())
         .map(|extension| &mut extension.finding)
         .for_each(line);
+    hide(&mut imported.findings, &pastes, &known);
+    let extensions = imported.extensions.iter_mut();
+    let extensions = extensions.map(|extension| &mut extension.finding);
+    for finding in imported.findings.iter_mut().chain(extensions) {
+        if let Some((script, package)) = renamed.get(&finding.file) {
+            finding.file.clone_from(script);
+            finding.is_apart = true;
+            if !is_general(&finding.text) {
+                finding.text = scripts::of(package.as_deref(), &finding.text);
+            }
+        }
+    }
+    let own = |file: &mut PathBuf| {
+        if let Some((script, _)) = renamed.get(file) {
+            file.clone_from(script);
+        }
+    };
+    let sources = imported
+        .packages
+        .iter_mut()
+        .flat_map(|package| &mut package.sources);
+    for file in sources {
+        own(&mut file.rust);
+        own(&mut file.root);
+    }
+    imported.made = has_made || !pastes.is_empty();
+    // These have the lines of the files already.
+    imported.findings.extend(scripts);
     Ok(imported)
+}
+
+/// Replaces what may quote a file that a build script made: one of no line may be on it too.
+fn hide(findings: &mut Vec<Finding>, pastes: &[(PathBuf, usize)], known: &BTreeSet<String>) {
+    for finding in &mut *findings {
+        let mut here = pastes.iter().filter(|(file, _)| *file == finding.file);
+        let is_of_made = here.any(|(_, line)| finding.line == 0 || *line == finding.line);
+        if is_of_made && !known.contains(&finding.text) {
+            finding.text = OF_MADE.to_string();
+        }
+    }
+    let mut seen = BTreeSet::new();
+    findings.retain(|one| one.text != OF_MADE || seen.insert((one.file.clone(), one.line)));
 }
 
 /// The `async` functions by shiba file. One in a comment is one too many, which does no harm.
@@ -506,4 +570,28 @@ fn outermost(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hide, Finding, Kind, OF_MADE};
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_finding_of_no_line_does_not_name_made_code() {
+        let of =
+            |file: &str, line, text: &str| Finding::new(Kind::Check, Path::new(file), line, text);
+        let mut found = vec![
+            of("a.rs", 0, "`fn made`"),
+            of("a.rs", 0, "known"),
+            of("a.rs", 2, "`fn own`"),
+            of("a.rs", 3, "`fn made`"),
+            of("b.rs", 0, "`fn own`"),
+        ];
+        let known = BTreeSet::from(["known".to_string()]);
+        hide(&mut found, &[(PathBuf::from("a.rs"), 3)], &known);
+        let texts: Vec<&str> = found.iter().map(|one| one.text.as_str()).collect();
+        assert_eq!(texts, [OF_MADE, "known", "`fn own`", OF_MADE, "`fn own`"]);
+    }
 }
