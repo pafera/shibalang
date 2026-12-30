@@ -107,6 +107,7 @@ impl LoanChecker<'_, '_> {
                 self.check_point(Location { block, stmt });
             }
         }
+        self.left_by_panic();
         // Last, for a borrow with another fault: one that must outlive a lifetime
         // counts as held by each value whose type names that lifetime.
         if !self.unwinding.is_empty() {
@@ -2127,6 +2128,58 @@ impl LoanChecker<'_, '_> {
         }
     }
 
+    /// Where no path goes on to a `return`, a panic is still a way out: what the caller
+    /// lent must hold no borrow of a local there either.
+    fn left_by_panic(&mut self) {
+        if self.loans.len() == 0 {
+            return;
+        }
+        let blocks = self.body.blocks.len();
+        let mut before: Vec<Vec<shiba_sir::BlockId>> = vec![Vec::new(); blocks];
+        let mut stack = Vec::new();
+        let mut returns = vec![false; blocks];
+        for (at, data) in self.body.blocks.iter().enumerate() {
+            let block = shiba_sir::BlockId(at as u32);
+            if matches!(data.term, Terminator::Return) {
+                returns[at] = true;
+                stack.push(block);
+            }
+            for next in self.body.successors(block) {
+                before[next.index()].push(block);
+            }
+        }
+        while let Some(block) = stack.pop() {
+            for &from in &before[block.index()] {
+                if !std::mem::replace(&mut returns[from.index()], true) {
+                    stack.push(from);
+                }
+            }
+        }
+        for block in self.body.reverse_postorder() {
+            if returns[block.index()] {
+                continue;
+            }
+            let data = self.body.block(block);
+            for stmt in 0..=data.stmts.len() {
+                let destroys = |place: &Place| {
+                    crate::drops::drop_uses(self.ctxt, place.ty(self.body, self.ctxt))
+                };
+                let panics = match data.stmts.get(stmt) {
+                    Some(Stmt::StorageDead(local)) => destroys(&Place::new(*local)),
+                    Some(Stmt::Assign(dest, _)) => destroys(dest),
+                    Some(_) => false,
+                    None => matches!(
+                        data.term,
+                        Terminator::Call { .. } | Terminator::Assert { .. }
+                    ),
+                };
+                if panics {
+                    self.escaped(Location { block, stmt });
+                }
+            }
+        }
+    }
+
     /// The loans in scope at `loc` that outlive the body, by regions.
     pub(super) fn nll_escaping(&self, loc: Location) -> BitSet {
         let mut out = BitSet::new(self.loans.len());
@@ -2175,7 +2228,19 @@ impl LoanChecker<'_, '_> {
         let mut diag = Diagnostic::error(codes::E0805, origin, message).with_label(label);
         let end = loc.span(self.body);
         if end != origin && holder.is_none() {
-            diag = diag.with_span(end, format!("{name} goes out of scope here"));
+            let data = self.body.block(loc.block);
+            let ends = match data.stmts.get(loc.stmt) {
+                Some(stmt) => matches!(stmt, Stmt::StorageDead(_)),
+                None => matches!(data.term, Terminator::Return),
+            };
+            diag = diag.with_span(
+                end,
+                if ends {
+                    format!("{name} goes out of scope here")
+                } else {
+                    format!("a panic here drops {name}")
+                },
+            );
         }
         // A loan only the region check calls escaping is one fault
         // reported twice — the fn names the borrow, its closure the use. A fn

@@ -1,0 +1,117 @@
+// A function that never returns can still be left by a panic, which drops its locals: what the
+// caller lent may hold no borrow of one there. rustc's E0597 for each.
+// tests/run/panic_drops_hidden_ok.shiba has accepted neighbours.
+use std::cell::RefCell
+use std::rc::Rc
+
+struct Text { s: String }
+
+struct Reads<'a> { text: &'a Text }
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("{}", self.text.s)
+    }
+}
+
+fn make() -> Text {
+    Text { s: "text".to_string() }
+}
+
+fn step(n: i32) -> i32 {
+    n
+}
+
+fn at_a_panic<'a>(all: &mut Vec<Reads<'a>>) {
+    let text = make()
+    all.push(Reads { text: &text })
+//~ E0805 27:28
+    panic("stop")
+}
+
+fn no_drop_reads_it<'a>(all: &mut Vec<&'a Text>) -> ! {
+    let text = make()
+    all.push(&text)
+//~ E0805 34:14
+    panic("stop")
+}
+
+fn at_an_exit<'a>(all: &mut Vec<Reads<'a>>) -> ! {
+    let text = make()
+    all.push(Reads { text: &text })
+//~ E0805 41:28
+    std::process::exit(0)
+}
+
+fn in_a_loop<'a>(shared: &RefCell<Vec<Reads<'a>>>) {
+    let text = make()
+    shared.borrow_mut().push(Reads { text: &text })
+//~ E0805 48:44
+    let mut n = 0
+    loop {
+        n += step(n)
+    }
+}
+
+fn at_an_overflow<'a>(slot: &mut Option<Reads<'a>>) -> ! {
+    let text = make()
+    *slot = Some(Reads { text: &text })
+//~ E0805 58:32
+    let mut n = 0u8
+    loop {
+        n += 1
+    }
+}
+
+fn a_parameter<'a>(all: Rc<RefCell<Vec<Reads<'a>>>>, text: Text) -> ! {
+    all.borrow_mut().push(Reads { text: &text })
+//~ E0805 67:41
+    panic("stop")
+}
+
+fn on_one_path<'a>(all: &mut Vec<Reads<'a>>, stops: bool) {
+    if stops {
+        let text = make()
+        all.push(Reads { text: &text })
+//~ E0805 75:32
+        panic("stop")
+    }
+}
+
+fn held_by_a_closure<'a>(all: Rc<RefCell<Vec<Reads<'a>>>>) {
+    let other = all.clone()
+    let _held = move fn() {
+        let _kept = &all
+    }
+    let text = make()
+    other.borrow_mut().push(Reads { text: &text })
+//~ E0805 87:43
+    panic("stop")
+}
+
+fn in_a_closure<'a>(all: &RefCell<Vec<Reads<'a>>>) {
+    let stops = fn() {
+        let text = make()
+        all.borrow_mut().push(Reads { text: &text })
+//~ E0805 95:45
+        panic("stop")
+    }
+    stops()
+}
+
+fn main() {
+    let shared = RefCell::new(Vec::new())
+    let counted = Rc::new(RefCell::new(Vec::new()))
+    let mut slot = None
+    on_one_path(&mut Vec::new(), true)
+    at_a_panic(&mut Vec::new())
+    in_a_loop(&shared)
+    in_a_closure(&shared)
+    held_by_a_closure(counted.clone())
+    match step(1) {
+        1 => a_parameter(counted, make())
+        2 => at_an_overflow(&mut slot)
+        3 => at_an_exit(&mut Vec::new())
+        _ => no_drop_reads_it(&mut Vec::new())
+    }
+}
