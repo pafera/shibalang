@@ -34,13 +34,23 @@ const SETTINGS: [&str; 10] = [
     "plot_config",
 ];
 
-/// Make each bench a file of tests, or say why it stays behind.
+/// What is left to do for a bench that stays behind, and `why` it does.
+#[must_use]
+pub fn left_behind(why: &str) -> String {
+    format!(
+        "a bench: {why}. Write it as `#[bench] fn name(b: &mut Bencher)` with \
+         `b.iter(..)` in a module of test code, which `shibac bench` runs"
+    )
+}
+
+/// Make each bench a file of tests, or say why it stays behind. The Rust files made one.
 pub fn run(
     source: &Path,
     packages: &mut [CargoPackage],
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
-) {
+) -> BTreeSet<PathBuf> {
+    let mut made = BTreeSet::new();
     for package in packages {
         let mut done = BTreeSet::new();
         for mut bench in std::mem::take(&mut package.benches) {
@@ -74,10 +84,7 @@ pub fn run(
                     }
                 }
                 Err(why) => {
-                    find(format!(
-                        "a bench: {why}. Write it as `#[bench] fn name(b: &mut Bencher)` with \
-                         `b.iter(..)` in a module of test code, which `shibac bench` runs"
-                    ));
+                    find(left_behind(&why));
                     continue;
                 }
             }
@@ -93,7 +100,9 @@ pub fn run(
         if !done.is_empty() && !files_of(source, &package.dir).iter().any(named) {
             package.deps.retain(|dep| dep.package != CRATE);
         }
+        made.extend(done);
     }
+    made
 }
 
 type Spans = Vec<(Range<usize>, String)>;
@@ -129,6 +138,7 @@ fn converted(text: &str) -> Result<Option<(Spans, bool)>, String> {
                 {
                     continue;
                 }
+                plain(&item.attrs)?;
                 let mut new = "";
                 for leaf in leaves {
                     if leaf.glob {
@@ -143,12 +153,14 @@ fn converted(text: &str) -> Result<Option<(Spans, bool)>, String> {
                 spans.push((range(item), new.to_string()));
             }
             syn::Item::Macro(item) if item.mac.path.is_ident("criterion_group") => {
+                plain(&item.attrs)?;
                 let (names, config) = group(item.mac.tokens.clone())?;
                 targets.extend(names);
                 settings |= config;
                 spans.push((range(item), String::new()));
             }
             syn::Item::Macro(item) if item.mac.path.is_ident("criterion_main") => {
+                plain(&item.attrs)?;
                 spans.push((range(item), String::new()));
             }
             _ => {}
@@ -262,6 +274,34 @@ fn is_named(expr: &syn::Expr) -> Option<String> {
     }
 }
 
+/// Nothing says when the code is there, or what else it is for.
+fn plain(attrs: &[syn::Attribute]) -> Result<(), String> {
+    let is_doc = |attr: &&syn::Attribute| !attr.path().is_ident("doc");
+    match attrs.iter().find(is_doc) {
+        None => Ok(()),
+        Some(attr) => {
+            let name = attr.path().to_token_stream().to_string().replace(' ', "");
+            Err(format!("a call of `criterion` has a `#[{name}]`"))
+        }
+    }
+}
+
+/// The names in `stmt` that are bound to be changed.
+fn changing(stmt: &syn::Stmt) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
+            if name.mutability.is_some() {
+                self.0.insert(name.ident.to_string());
+            }
+            visit::visit_pat_ident(self, name);
+        }
+    }
+    let mut names = Names(BTreeSet::new());
+    names.visit_stmt(stmt);
+    names.0
+}
+
 /// The `#[bench]` functions for one that takes a `&mut Criterion`, and whether settings are lost.
 fn function(
     text: &str,
@@ -270,18 +310,26 @@ fn function(
 ) -> Result<(String, bool), String> {
     let name = item.sig.ident.to_string();
     let first = match item.sig.inputs.first() {
-        Some(syn::FnArg::Typed(first)) if item.sig.inputs.len() == 1 => variable(&first.pat),
+        Some(syn::FnArg::Typed(first)) if item.sig.inputs.len() == 1 && first.attrs.is_empty() => {
+            variable(&first.pat)
+        }
         _ => None,
     };
-    let plain = item.sig.generics.params.is_empty()
+    let is_plain = item.sig.generics.params.is_empty()
         && item.sig.asyncness.is_none()
+        && matches!(item.sig.safety, syn::Safety::Default)
+        && item.sig.abi.is_none()
+        && (item.attrs.iter()).all(|attr| matches!(attr.style, syn::AttrStyle::Outer))
         && matches!(item.sig.output, syn::ReturnType::Default);
-    let first = first.filter(|_| plain);
+    let first = first.filter(|_| is_plain);
     let first = first.ok_or_else(|| format!("`{name}` does not only take a `Criterion`"))?;
     let mut givers = BTreeSet::from([first]);
     let mut settings = false;
     // The statements before, and by bench its name, its `Bencher` and what it does.
     let mut before = String::new();
+    // Of these, whether one is no `let`, and what they change.
+    let (mut acts, mut changed) = (false, BTreeSet::new());
+    let mut last = false;
     let mut benches: Vec<(Option<String>, String, String)> = Vec::new();
     let mut at = range(&item.block.brace_token.span.open()).end;
     for stmt in &item.block.stmts {
@@ -304,11 +352,18 @@ fn function(
             if givers.iter().any(|giver| used.contains(giver)) {
                 return Err(format!("`{name}` does more than call `bench_function`"));
             }
+            last = true;
+            acts |= !matches!(stmt, syn::Stmt::Local(_) | syn::Stmt::Item(_));
+            changed.append(&mut changing(stmt));
             before.push_str(lead);
             before.push_str(&text[place]);
             before.push('\n');
             continue;
         };
+        plain(&call.attrs)?;
+        if let syn::Stmt::Local(local) = stmt {
+            plain(&local.attrs)?;
+        }
         let method = call.method.to_string();
         let args: Vec<&syn::Expr> = call.args.iter().collect();
         match (method.as_str(), args.as_slice(), stmt) {
@@ -316,7 +371,9 @@ fn function(
                 givers.insert(variable(&local.pat).ok_or("its group has no name")?);
             }
             ("bench_function", [id, syn::Expr::Closure(work)], _) => {
+                plain(&work.attrs)?;
                 let (bencher, body) = measured(text, work)?;
+                last = false;
                 let id = match id {
                     syn::Expr::Lit(syn::ExprLit {
                         lit: syn::Lit::Str(id),
@@ -333,6 +390,17 @@ fn function(
     }
     if benches.is_empty() {
         return Err(format!("`{name}` has no `bench_function`"));
+    }
+    if last {
+        return Err(format!(
+            "`{name}` does more after its last `bench_function`"
+        ));
+    }
+    // Each has a copy of what is before it.
+    if benches.len() > 1 && (acts || !changed.is_empty()) {
+        return Err(format!(
+            "the benches of `{name}` share more than values that stay the same"
+        ));
     }
     let head = (item.attrs.last())
         .and_then(|last| text.get(range(item).start..range(last).end))

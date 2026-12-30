@@ -1440,10 +1440,7 @@ fn count(number: usize, noun: &str) -> String {
 /// `text` without control characters, and those that hide or turn text.
 fn plain(text: &str) -> String {
     text.chars()
-        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-        .filter(|ch| {
-            !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-        })
+        .filter(|ch| !shiba_rsimport::is_unseen(*ch) || matches!(ch, '\n' | '\t'))
         .collect()
 }
 

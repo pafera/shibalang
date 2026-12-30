@@ -6,7 +6,7 @@ mod anyhow;
 mod aspaths;
 mod axum;
 mod behaviour;
-mod benches;
+pub mod benches;
 mod bindings;
 mod blocks;
 mod bound;
@@ -149,6 +149,8 @@ pub struct Imported {
     pub hangs: bool,
     /// The project's own macros that were not run.
     pub own_macros: OwnMacros,
+    /// The Rust files of the benches that are test code now.
+    pub benches: BTreeSet<PathBuf>,
 }
 
 /// Macros of the project that the code still names.
@@ -284,15 +286,26 @@ pub struct Within {
     pub awaited: Vec<String>,
 }
 
+/// Whether `ch` has no look of its own: it is of the class Cc, Cf, Co, Cs, Cn, Zl or Zp, which
+/// are, with the spaces, what the standard library does not print.
+#[must_use]
+pub fn is_unseen(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_control();
+    }
+    // Not the first in its text, so that a mark on a letter stays.
+    let text = ['a', ch].iter().collect::<String>();
+    let is_space = ch.is_whitespace() && !ch.is_control();
+    text.escape_debug().nth(2).is_some() && (!is_space || matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+
 /// `text` on one line, with the characters that have no look of their own written out.
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         // Among these are the marks that turn the direction of the text.
-        let unseen = matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}' | '\u{feff}');
-        if ch.is_control() || unseen {
+        if is_unseen(ch) {
             out.extend(ch.escape_default());
         } else {
             out.push(ch);
@@ -340,7 +353,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let linked = deps.any(|dep| dep.shiba.is_some());
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
-    benches::run(source, &mut project.packages, &mut expanded, &mut findings);
+    let benches = benches::run(source, &mut project.packages, &mut expanded, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
     let mut built = Vec::new();
     if options.builds.is_some() || options.macros.is_some() {
@@ -382,6 +395,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.outside = left;
     imported.linked = linked;
     imported.own_macros = own_macros;
+    imported.benches = benches;
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {
