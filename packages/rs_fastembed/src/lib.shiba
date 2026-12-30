@@ -1,0 +1,1 @@
+//! Text embeddings with ONNX models, with the API of the Rust crate `fastembed` 5.17.
