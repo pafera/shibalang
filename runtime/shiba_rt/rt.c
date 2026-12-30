@@ -222,8 +222,8 @@ static _Noreturn void shiba_rt_die(void) {
 /// Whether this thread runs the program's `main`. A library's caller is no
 /// program of ours to end with an exit code: a panic there aborts.
 static __thread int program_main = 0;
-/// Whether this is a test's process, which aborts at a panic so that `shibac
-/// test` can tell it from a test that calls `exit(101)`.
+/// Whether `shibac test` started this process for one test. A panic then
+/// aborts, to tell it from a test that calls `exit(101)`.
 static int test_process = 0;
 /// Whether this thread has called `exit`, which must not be done twice.
 static __thread int exiting = 0;
@@ -4556,17 +4556,21 @@ static void serve(char *argv0) {
   }
 }
 
+#endif
+
 /// A generated test `main` calls this first, so only a test binary
 /// serves; any other program reads `--shiba-fork-server` as an argument.
 void shiba_rt_fork_server(void) {
-  test_process = 1;
+#if !defined(__wasi__) && !defined(_WIN32)
   if (shiba_argc == 2 && strcmp(shiba_argv[1], "--shiba-fork-server") == 0) {
     serve(shiba_argv[0]);
   }
-}
-#else
-void shiba_rt_fork_server(void) { test_process = 1; }
 #endif
+  // `shibac test` names a test by its index. Started any other way, a panic
+  // exits with 101, as in Rust's harness.
+  test_process = shiba_argc == 2 && shiba_argv[1][0] != 0 &&
+                 shiba_argv[1][strspn(shiba_argv[1], "0123456789")] == 0;
+}
 
 /// The key every word is mixed with: the seed folded with the mixer's first
 /// constant, odd so that it is never zero.

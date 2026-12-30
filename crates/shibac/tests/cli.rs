@@ -4547,7 +4547,7 @@ fn version_is_not_marked_dirty_for_a_current_build() {
 }
 
 /// Copy the tree at `from` into `to`.
-fn copy_tree(from: &Path, to: &Path) {
+pub fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("mkdir");
     for entry in fs::read_dir(from).expect("read_dir") {
         let entry = entry.expect("entry");
@@ -7151,6 +7151,69 @@ fn own_args() {
     std::fs::write(out("args"), output.stdout).unwrap()
 }
 "#;
+
+/// A panic exits with 101 in a test program that a test starts by name, as in Rust. A test
+/// that exits with 101 itself is told apart.
+#[test]
+fn a_test_program_started_by_name_exits_with_101() {
+    let dir = package(
+        r#"
+fn main() {}
+
+#[test]
+fn inner() {
+    if std::env::var("INNER").is_ok() {
+        assert(false, "inner fails")
+    }
+}
+
+#[test]
+fn outer() {
+    let exe = std::env::current_exe().unwrap()
+    let status = std::process::Command::new(exe.to_str().unwrap()).arg("inner").arg("--exact").env("INNER", "1").status().unwrap()
+    assert_eq(status.code(), Some(101))
+}
+
+#[test]
+fn exits() {
+    std::process::exit(101)
+}
+
+#[test]
+#[should_panic]
+fn exits_not_panics() {
+    std::process::exit(101)
+}
+
+#[test]
+#[should_panic]
+fn panics() {
+    assert(false, "as it should")
+}
+"#,
+    );
+    for fork in [None, Some("0"), Some("1")] {
+        let env: Vec<_> = fork
+            .map(|fork| ("SHIBA_TEST_FORK", fork))
+            .into_iter()
+            .collect();
+        let run = shibac_env(dir.path(), &["test"], &env);
+        assert_ne!(run.code, 0, "{fork:?}: {}", run.stdout);
+        for line in [
+            "test app::outer ... ok",
+            "test app::panics ... ok",
+            "app::exits: the test exited with code 101",
+            "app::exits_not_panics: the test exited with code 101",
+            "3 passed; 2 failed",
+        ] {
+            assert!(
+                run.stdout.contains(line),
+                "{fork:?}: {line}: {}",
+                run.stdout
+            );
+        }
+    }
+}
 
 /// A test program that is run by hand says so when it does not have the test.
 #[test]

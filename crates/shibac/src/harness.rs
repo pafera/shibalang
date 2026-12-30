@@ -3,7 +3,7 @@
 //!
 //! The generated entry point runs only the test whose index is its argument and
 //! prints a mark after it passes; the driver runs each test in its own process,
-//! so a panic (which aborts) fails that test alone.
+//! so a panic, which ends the process, fails that test alone.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1346,6 +1346,7 @@ fn outcome_of(
     // (docs/windows.md): there is no signal there.
     let panicked = death.as_ref().is_some_and(|(signal, _)| *signal == 6)
         || (cfg!(windows) && output.status.code() == Some(3) && aborted);
+    let exited = output.status.code().filter(|_| !panicked);
     if should_panic {
         if panicked {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1361,7 +1362,7 @@ fn outcome_of(
         return Outcome::Failed(if finished {
             String::from("the test is marked `should_panic` but returned normally")
         } else {
-            panic_message(&String::from_utf8_lossy(&output.stderr))
+            panic_message(&String::from_utf8_lossy(&output.stderr), exited)
         });
     }
     if output.status.success() && finished {
@@ -1376,7 +1377,8 @@ fn outcome_of(
     let stderr = String::from_utf8_lossy(&output.stderr);
     // It ended without a panic: one before its error was caught.
     let own = (stderr.rfind("\nError: ")).filter(|_| !panicked && !aborted);
-    Outcome::Failed(panic_message(own.map_or(&stderr, |at| &stderr[at + 1..])))
+    let said = own.map_or(&*stderr, |at| &stderr[at + 1..]);
+    Outcome::Failed(panic_message(said, exited))
 }
 
 /// Run a bench and read the numbers it printed.
@@ -1402,7 +1404,8 @@ fn run_bench(runner: &mut Runner, test: &Test) -> Outcome {
     if let Some((signal, text)) = death(&output.status).filter(|(signal, _)| *signal != 6) {
         return Outcome::Crashed(signal, text);
     }
-    Outcome::Failed(panic_message(&String::from_utf8_lossy(&output.stderr)))
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Outcome::Failed(panic_message(&stderr, output.status.code()))
 }
 
 /// Ends a test's watch when its worker leaves the iteration.
@@ -1808,8 +1811,11 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
 /// How many tests one generated group function dispatches.
 const GROUP: usize = 64;
 
-/// The panic message a failed run left on stderr.
-fn panic_message(stderr: &str) -> String {
+/// The panic message a failed run left on stderr, or else the code it `exited` with.
+fn panic_message(stderr: &str, exited: Option<i32>) -> String {
+    if let Some(code) = exited.filter(|_| stderr.trim().is_empty()) {
+        return format!("the test exited with code {code}");
+    }
     let (message, place) = panic_parts(stderr);
     message + &place
 }
