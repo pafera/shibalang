@@ -1,0 +1,469 @@
+//! The tokenizer of BERT models, read from the files that Hugging Face's `tokenizers` writes:
+//! its normalizer, its pre-tokenizer and WordPiece.
+use std::json
+use std::json::Value
+
+use rs_anyhow::Error
+
+use pkg::tables
+
+/// The four files a model's tokenizer is read from.
+pub(package) struct Files<'a> {
+    pub(package) tokenizer: &'a [u8]
+    pub(package) config: &'a [u8]
+    pub(package) special_tokens_map: &'a [u8]
+    pub(package) tokenizer_config: &'a [u8]
+}
+
+pub(package) struct Tokenizer {
+    vocab: Map<String, u32>
+    unknown: u32
+    /// What a piece inside a word starts with.
+    prefix: String
+    /// A longer word is unknown.
+    longest: usize
+    normalizer: Option<Normalizer>
+    /// Tokens found in the text as it is, then those found after the normalizer.
+    raw: Vec<Added>
+    normalized: Vec<Added>
+    before: Vec<u32>
+    after: Vec<u32>
+    pad: u32
+    /// At most so many tokens, those before and after included.
+    limit: usize
+}
+
+struct Normalizer {
+    clean: bool
+    chinese: bool
+    strip: bool
+    lowercase: bool
+}
+
+/// A token that is found in the text before it is cut into words.
+#[derive(Clone)]
+struct Added {
+    name: String
+    text: String
+    id: u32
+    single_word: bool
+    lstrip: bool
+    rstrip: bool
+}
+
+enum Part<'a> {
+    Text(&'a str)
+    Token(u32)
+}
+
+/// Texts as a model takes them: `rows` times `columns` numbers in each list.
+#[derive(Debug, PartialEq)]
+pub(package) struct Batch {
+    pub(package) rows: usize
+    pub(package) columns: usize
+    pub(package) ids: Vec<i64>
+    pub(package) mask: Vec<i64>
+    pub(package) types: Vec<i64>
+}
+
+fn in_table(table: &[(u32, u32)], c: char) -> bool {
+    let code = c as u32
+    let at = table.partition_point(fn(range) { range.1 < code })
+    table.get(at).is_some_and(fn(range) { range.0 <= code })
+}
+
+fn is_control(c: char) -> bool {
+    !match c {
+        '\t' | '\n' | '\r' => true
+        _ => false
+    } &&
+        in_table(tables::OTHER, c)
+}
+
+fn is_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation() || (!c.is_ascii() && in_table(tables::PUNCTUATION, c))
+}
+
+/// As in the crate, which leaves out U+2B820 to U+2B91F.
+fn is_chinese(c: char) -> bool {
+    match c as u32 {
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x20000..=0x2A6DF | 0x2A700..=0x2B73F | 0x2B740..=0x2B81F | 0x2B920..=0x2CEAF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F => true
+        _ => false
+    }
+}
+
+impl Normalizer {
+    fn read(from: &Value) -> Result<Option<Normalizer>, Error> {
+        if from.is_null() {
+            return Ok(None)
+        }
+        expect_kind(from, "normalizer", "BertNormalizer")?
+        let lowercase = from["lowercase"].as_bool().unwrap_or(true)
+        Ok(
+            Some(
+                Normalizer {
+                    clean: from["clean_text"].as_bool().unwrap_or(true),
+                    chinese: from["handle_chinese_chars"].as_bool().unwrap_or(true),
+                    strip: from["strip_accents"].as_bool().unwrap_or(lowercase),
+                    lowercase,
+                },
+            ),
+        )
+    }
+    fn normalize(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len())
+        for c in text.chars() {
+            if self.clean {
+                if c == '\0' || c == '\u{FFFD}' || is_control(c) {
+                    continue
+                }
+                if c.is_whitespace() {
+                    out.push(' ')
+                    continue
+                }
+            }
+            if self.chinese && is_chinese(c) {
+                out.push(' ')
+                out.push(c)
+                out.push(' ')
+            } else {
+                out.push(c)
+            }
+        }
+        if self.strip && !out.is_ascii() {
+            out = std::normalize::nfd(&out).chars().filter(
+                fn(c) { !in_table(tables::MARKS, *c) },
+            ).collect()
+        }
+        if self.lowercase {
+            // One by one: a sigma at the end of a word is as any other.
+            out = out.chars().flat_map(fn(c) { c.to_lowercase() }).collect()
+        }
+        out
+    }
+}
+
+/// Fail unless `part` of a tokenizer is a `wanted`, the only kind there is here.
+fn expect_kind(from: &Value, part: &str, wanted: &str) -> Result<(), Error> {
+    let kind = from["type"].as_str().unwrap_or("none")
+    if kind == wanted {
+        return Ok(())
+    }
+    Err(
+        Error::msg(
+            format("the {part} of this model's tokenizer is `{kind}`; only `{wanted}` is supported"),
+        ),
+    )
+}
+
+fn parse(bytes: &[u8], name: &str) -> Result<Value, Error> {
+    json::from_slice::<Value>(bytes).map_err(
+        fn(error) { Error::msg(format("cannot read {name}: {error}")) },
+    )
+}
+
+fn id_of(from: &Value) -> Option<u32> {
+    from.as_u64().and_then(fn(id) { u32::try_from(id).ok() })
+}
+
+/// The ids that a post-processor puts before and after a text.
+fn frame(from: &Value) -> Result<(Vec<u32>, Vec<u32>), Error> {
+    let broken = fn() { Error::msg(format("cannot read tokenizer.json: a broken post-processor")) }
+    if from.is_null() {
+        return Ok((Vec::new(), Vec::new()))
+    }
+    if from["type"] == "BertProcessing" {
+        let id = fn(name: &str) { id_of(&from[name][1]).ok_or_else(broken) }
+        return Ok((vec![id("cls")?], vec![id("sep")?]))
+    }
+    expect_kind(from, "post-processor", "TemplateProcessing")?
+    let mut frame = (Vec::new(), Vec::new())
+    let mut seen = false
+    for piece in from["single"].as_array().ok_or_else(broken)? {
+        if piece["Sequence"].is_object() {
+            seen = true
+            continue
+        }
+        let name = piece["SpecialToken"]["id"].as_str().ok_or_else(broken)?
+        for id in from["special_tokens"][name]["ids"].as_array().ok_or_else(broken)? {
+            let id = id_of(id).ok_or_else(broken)?
+            if seen {
+                frame.1.push(id)
+            } else {
+                frame.0.push(id)
+            }
+        }
+    }
+    if !seen {
+        return Err(broken())
+    }
+    Ok(frame)
+}
+
+impl Tokenizer {
+    /// The tokenizer that `fastembed` makes of `files`, for texts of at most `max_length` tokens.
+    pub(package) fn new(files: &Files, max_length: usize) -> Result<Tokenizer, Error> {
+        let config = parse(files.config, "config.json")?
+        let special = parse(files.special_tokens_map, "special_tokens_map.json")?
+        let settings = parse(files.tokenizer_config, "tokenizer_config.json")?
+        let from = parse(files.tokenizer, "tokenizer.json")?
+        let limit = settings["model_max_length"].as_f64().ok_or_else(
+            fn() {
+                Error::msg(
+                    format("tokenizer_config.json is missing a numeric `model_max_length` field"),
+                )
+            },
+        )?
+        // What pads is masked, so its name says nothing; the crate asks for it.
+        settings["pad_token"].as_str().ok_or_else(
+            fn() {
+                Error::msg(format("tokenizer_config.json is missing a string `pad_token` field"))
+            },
+        )?
+        let model = &from["model"]
+        expect_kind(model, "model", "WordPiece")?
+        expect_kind(&from["pre_tokenizer"], "pre-tokenizer", "BertPreTokenizer")?
+        let broken = fn(what: &str) { Error::msg(format("cannot read tokenizer.json: no {what}")) }
+        let mut vocab: Map<String, u32> = Map::new()
+        for (piece, id) in model["vocab"].as_object().ok_or_else(fn() { broken("vocab") })?.iter() {
+            vocab.insert(piece.clone(), id_of(id).ok_or_else(fn() { broken("number of a piece") })?)
+        }
+        let unknown = model["unk_token"].as_str().and_then(
+            fn(name) { vocab.get(name) },
+        ).copied().ok_or_else(fn() { broken("unknown token in the vocab") })?
+        let (before, after) = frame(&from["post_processor"])?
+        let mut made = Tokenizer {
+            unknown,
+            prefix: model["continuing_subword_prefix"].as_str().unwrap_or("##").to_string(),
+            longest: model["max_input_chars_per_word"].as_u64().unwrap_or(100).try_into().unwrap_or(
+                usize::MAX,
+            ),
+            normalizer: Normalizer::read(&from["normalizer"])?,
+            raw: Vec::new(),
+            normalized: Vec::new(),
+            before,
+            after,
+            pad: id_of(&config["pad_token_id"]).unwrap_or(0),
+            limit: max_length.min(limit as usize),
+            vocab,
+        }
+        if made.limit < made.before.len() + made.after.len() {
+            return Err(
+                Error::msg(format("a maximum length of {} leaves no room for a text", made.limit)),
+            )
+        }
+        if let Some(tokens) = from["added_tokens"].as_array() {
+            for token in tokens {
+                made.add(token, id_of(&token["id"]))
+            }
+        }
+        if let Some(tokens) = special.as_object() {
+            for token in tokens.values() {
+                match token {
+                    // The crate's default for one that is only a name is to look for it after
+                    // the normalizer.
+                    Value::String(name) => made.add(
+                        &json!({
+                            "content": name,
+                            "single_word": false,
+                            "lstrip": false,
+                            "rstrip": false,
+                            "normalized": true,
+                        }),
+                        None,
+                    )
+                    _ => made.add(token, None)
+                }
+            }
+        }
+        Ok(made)
+    }
+    /// One more token to look for in a text. One that is known already stays as it was, and one
+    /// that lacks a field is left out, as in the crate.
+    fn add(&mut self, token: &Value, id: Option<u32>) {
+        let flag = fn(name: &str) { token[name].as_bool() }
+        let (Some(text), Some(single_word), Some(lstrip), Some(rstrip), Some(normalized)) = (
+            token["content"].as_str(),
+            flag("single_word"),
+            flag("lstrip"),
+            flag("rstrip"),
+            flag("normalized"),
+        ) else {
+            return
+        }
+        let known = self.raw.iter().chain(&self.normalized)
+        if text.is_empty() || known.clone().any(fn(old) { old.name == text }) {
+            return
+        }
+        let next = known.map(fn(old) { old.id + 1 }).max().unwrap_or(0).max(
+            u32::saturating_from(self.vocab.len()),
+        )
+        let id = self.vocab.get(text).copied().or(id).unwrap_or(next)
+        let mut added = Added {
+            name: text.to_string(),
+            text: text.to_string(),
+            id,
+            single_word,
+            lstrip,
+            rstrip,
+        }
+        if !normalized {
+            self.raw.push(added)
+            return
+        }
+        if let Some(normalizer) = &self.normalizer {
+            added.text = normalizer.normalize(text)
+        }
+        if !added.text.is_empty() {
+            self.normalized.push(added)
+        }
+    }
+    /// The tokens of `text`, cut to the limit, with those before and after.
+    pub(package) fn encode(&self, text: &str) -> Vec<u32> {
+        let room = self.limit - self.before.len() - self.after.len()
+        let mut out = self.before.clone()
+        let end = out.len() + room
+        for part in split(text, &self.raw) {
+            match part {
+                Part::Token(id) => out.push(id)
+                Part::Text(text) => {
+                    let text = match &self.normalizer {
+                        Some(normalizer) => normalizer.normalize(text)
+                        None => text.to_string()
+                    }
+                    for part in split(&text, &self.normalized) {
+                        match part {
+                            Part::Token(id) => out.push(id)
+                            Part::Text(text) => self.words(text, end, &mut out)
+                        }
+                    }
+                }
+            }
+            if out.len() >= end {
+                break
+            }
+        }
+        out.truncate(end)
+        out.extend_from_slice(&self.after)
+        out
+    }
+    /// Cut `text` at white space and around each punctuation mark, until `out` has `end` tokens.
+    fn words(&self, text: &str, end: usize, out: &mut Vec<u32>) {
+        let mut start = 0
+        for (at, c) in text.char_indices() {
+            let mark = is_punctuation(c)
+            if !mark && !c.is_whitespace() {
+                continue
+            }
+            self.word(&text[start..at], out)
+            start = at + c.len_utf8()
+            if mark {
+                self.word(&text[at..start], out)
+            }
+            if out.len() >= end {
+                return
+            }
+        }
+        self.word(&text[start..], out)
+    }
+    /// WordPiece: the longest piece in the vocab from the left, again and again. A word that
+    /// cannot be made up so is unknown as a whole.
+    fn word(&self, word: &str, out: &mut Vec<u32>) {
+        if word.is_empty() {
+            return
+        }
+        let first = out.len()
+        let ends: Vec<usize> = word.char_indices().map(fn(at) { at.0 + at.1.len_utf8() }).collect()
+        if ends.len() > self.longest {
+            out.push(self.unknown)
+            return
+        }
+        let mut start = 0
+        let mut piece = String::new()
+        while start < word.len() {
+            let found = ends.iter().rev().take_while(fn(end) { **end > start }).find_map(
+                fn(end) {
+                    piece.clear()
+                    if start > 0 {
+                        piece.push_str(&self.prefix)
+                    }
+                    piece.push_str(&word[start..*end])
+                    self.vocab.get(piece.as_str()).map(fn(id) { (*id, *end) })
+                },
+            )
+            let Some((id, end)) = found else {
+                out.truncate(first)
+                out.push(self.unknown)
+                return
+            }
+            out.push(id)
+            start = end
+        }
+    }
+    /// `texts` as one batch, each filled up to the longest.
+    pub(package) fn batch<S>(&self, texts: &[S]) -> Batch where S: AsRef<str> {
+        let all: Vec<Vec<u32>> = texts.iter().map(fn(text) { self.encode(text.as_ref()) }).collect()
+        let columns = all.iter().map(fn(ids) { ids.len() }).max().unwrap_or(0)
+        let mut batch = Batch {
+            rows: all.len(),
+            columns,
+            ids: Vec::with_capacity(all.len() * columns),
+            mask: Vec::with_capacity(all.len() * columns),
+            types: vec![0; all.len() * columns],
+        }
+        for ids in &all {
+            for at in 0..columns {
+                batch.ids.push(ids.get(at).copied().unwrap_or(self.pad) as i64)
+                batch.mask.push(
+                    if at < ids.len() {
+                        1
+                    } else {
+                        0
+                    },
+                )
+            }
+        }
+        batch
+    }
+}
+
+/// `text` cut at each of `tokens` in it: the first there is, and of several there the longest.
+fn split<'a>(text: &'a str, tokens: &[Added]) -> Vec<Part<'a>> {
+    let mut parts = Vec::new()
+    let bytes = text.as_bytes()
+    let (mut done, mut at) = (0, 0)
+    while at < bytes.len() && !tokens.is_empty() {
+        let found = tokens.iter().filter(
+            fn(token) { bytes[at..].starts_with(token.text.as_bytes()) },
+        ).max_by_key(fn(token) { token.text.len() })
+        let Some(token) = found else {
+            at += 1
+            continue
+        }
+        let (mut start, mut end) = (at, at + token.text.len())
+        at = end
+        if token.single_word {
+            let in_word = fn(c: char) { c.is_alphanumeric() || c == '_' }
+            if text[..start].chars().next_back().is_some_and(in_word) ||
+                text[end..].chars().next().is_some_and(in_word) {
+                continue
+            }
+        }
+        if token.lstrip {
+            start = done + text[done..start].trim_end().len()
+        }
+        if token.rstrip {
+            end = text.len() - text[end..].trim_start().len()
+            at = end
+        }
+        if start > done {
+            parts.push(Part::Text(&text[done..start]))
+        }
+        parts.push(Part::Token(token.id))
+        done = end
+    }
+    if done < text.len() {
+        parts.push(Part::Text(&text[done..]))
+    }
+    parts
+}
