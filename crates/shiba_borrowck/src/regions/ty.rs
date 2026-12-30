@@ -267,12 +267,12 @@ pub(super) fn regions_of(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
         _ => {}
     }
     // Erased regions left are a `fn` type's own.
-    out.retain(|region| {
-        *region != Region::Erased || !matches!(tcx.kind_ref(ty), TyKind::FnPtr(..))
-    });
+    if matches!(tcx.kind_ref(ty), TyKind::FnPtr(..)) {
+        out.retain(|region| *region != Region::Erased);
+    }
 }
 
-/// About how many `regions_of` lists, without listing them.
+/// At most how many `regions_of` lists, without listing them: a `fn`'s own count too.
 pub(super) fn region_count(tcx: &TyCtxt<'_>, ty: Ty) -> usize {
     fn count(tcx: &TyCtxt<'_>, ty: Ty, known: &mut FxHashMap<Ty, usize>) -> usize {
         if !(tcx.flags(ty)).intersects(TyFlags::REGION | TyFlags::ERASED) {

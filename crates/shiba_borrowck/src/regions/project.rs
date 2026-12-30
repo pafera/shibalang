@@ -17,7 +17,7 @@ const STEP_LIMIT: u32 = 1 << 16;
 
 /// How many lifetimes a type may hold that still names an associated type: they are listed
 /// one by one, and a type that holds itself twice doubles them at each step.
-const REGION_LIMIT: usize = 1 << 14;
+const REGION_LIMIT: usize = 1 << 18;
 
 /// How often an associated type may be met inside of what it is: its lifetimes may differ
 /// a few times, but one bound to a pair of itself doubles at each step.

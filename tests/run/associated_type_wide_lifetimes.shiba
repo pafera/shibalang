@@ -1,0 +1,36 @@
+//! stdout:
+//! 1 2 3
+//! exit: 0
+// Tens of thousands of lifetimes on the way to a type that has none of them.
+trait Pow {
+    type Out
+}
+
+struct Z
+
+struct S<N>(N)
+
+struct Pair<N, A>(N, A)
+
+impl<A> Pow for Pair<Z, A> {
+    type Out = u8
+}
+
+impl<N, A> Pow for Pair<S<N>, A> where Pair<N, (A, A, A, A)>: Pow {
+    type Out = <Pair<N, (A, A, A, A)> as Pow>::Out
+}
+
+struct Held { value: <Pair<S<S<S<S<S<S<S<Z>>>>>>>, fn(&u8) -> &u8> as Pow>::Out }
+
+fn given(value: <Pair<S<S<S<S<S<S<S<Z>>>>>>>, fn(&u8) -> &u8> as Pow>::Out) -> u8 {
+    value
+}
+
+fn borrowed<'a>(value: <Pair<S<S<S<S<S<S<S<Z>>>>>>>, &'a u8> as Pow>::Out, _of: &'a u8) -> u8 {
+    value
+}
+
+fn main() {
+    let held = Held { value: 1 }
+    println("{} {} {}", held.value, given(2), borrowed(3, &4))
+}
