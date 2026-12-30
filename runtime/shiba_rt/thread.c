@@ -190,6 +190,18 @@ void *shiba_rt_mutex_new(void) {
   return m;
 }
 
+/// How many threads are in `shiba_rt_locks_release`.
+static int releasing;
+
+/// A release still works on its lock when another thread can take it already. Mostly the guard's
+/// borrow keeps the lock alive until the end. A leaked guard has none, and a panic that releases
+/// one may run just when the lock is dropped: whoever frees a lock waits for that first.
+static void wait_releases(void) {
+  while (__atomic_load_n(&releasing, __ATOMIC_SEQ_CST) != 0) {
+    sched_yield();
+  }
+}
+
 void shiba_rt_mutex_free(void *raw) {
   shiba_mutex *m = raw;
   if (m == NULL) {
@@ -201,6 +213,7 @@ void shiba_rt_mutex_free(void *raw) {
     return;
   }
   pthread_mutex_unlock(&m->mutex);
+  wait_releases();
   pthread_mutex_destroy(&m->mutex);
   free(m);
 }
@@ -358,9 +371,7 @@ static void native_unlock(native_rwlock *n) {
              __atomic_sub_fetch(&n->state, 1, __ATOMIC_SEQ_CST) != 0) {
     return;
   }
-  // `n` may be freed from here on by a thread that did not borrow it. Safe code
-  // does that only if it drops the lock at the very moment a panic elsewhere
-  // releases a leaked guard of it.
+  // From here on another thread may take `n`; see `wait_releases`.
   if (!writes && __atomic_load_n(&n->waiting, __ATOMIC_SEQ_CST) == 0) {
     return;
   }
@@ -433,6 +444,7 @@ void shiba_rt_rwlock_free(void *raw) {
     return;
   }
   native_unlock(&l->lock);
+  wait_releases();
   native_destroy(&l->lock);
   pthread_mutex_destroy(&l->gate);
   free(l);
@@ -849,6 +861,7 @@ void shiba_rt_thread_record(const char *code, size_t code_len,
 /// Release what this thread still holds after a panic, for threads and exit
 /// handlers that wait for it.
 void shiba_rt_locks_release(void) {
+  __atomic_fetch_add(&releasing, 1, __ATOMIC_SEQ_CST);
   while (held_len > held_floor) {
     shiba_held entry = held[--held_len];
     switch (entry.kind) {
@@ -877,6 +890,7 @@ void shiba_rt_locks_release(void) {
       break;
     }
   }
+  __atomic_fetch_sub(&releasing, 1, __ATOMIC_SEQ_CST);
 }
 #endif
 
