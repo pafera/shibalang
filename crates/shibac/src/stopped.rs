@@ -77,6 +77,45 @@ extern "C" fn on_signal(signal: libc::c_int) {
     unsafe { libc::write(to, std::ptr::from_ref(&byte).cast(), 1) };
 }
 
+/// Kill what this process started, and what that did.
+#[cfg(unix)]
+fn kill_all() {
+    let started = Command::new("ps")
+        .args(["-Ao", "pid=,ppid=,stat="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(ps) = started else {
+        return;
+    };
+    let mut known = vec![std::process::id()];
+    let own = ps.id();
+    let text = ps.wait_with_output().map(|done| done.stdout);
+    let text = String::from_utf8_lossy(&text.unwrap_or_default()).into_owned();
+    let all: Vec<(u32, u32)> = (text.lines())
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (id, parent) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+            let is_there = !words.next()?.starts_with('Z');
+            (is_there && id != own).then_some((id, parent))
+        })
+        .collect();
+    let mut at = 0;
+    while let Some(&parent) = known.get(at) {
+        let below = all
+            .iter()
+            .filter(|(id, of)| *of == parent && !known.contains(id));
+        let below: Vec<u32> = below.map(|(id, _)| *id).collect();
+        known.extend(below);
+        at += 1;
+    }
+    for id in &known[1..] {
+        // SAFETY: a process that was below this one a moment ago.
+        unsafe { libc::kill(*id as i32, libc::SIGKILL) };
+    }
+}
+
 /// Remove everything, and end by `signal`.
 #[cfg(unix)]
 fn stop(signal: libc::c_int) {
@@ -86,9 +125,11 @@ fn stop(signal: libc::c_int) {
         // SAFETY: a group that `output` started and has not seen end.
         unsafe { libc::kill(-(*child as i32), libc::SIGKILL) };
     }
+    // The compiler starts some too: a `build.shiba`, a linker.
     for dir in &left.dirs {
         // The check may still write into it.
         for _ in 0..50 {
+            kill_all();
             let _ = std::fs::remove_dir_all(dir);
             if !dir.exists() {
                 break;
@@ -96,6 +137,7 @@ fn stop(signal: libc::c_int) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+    kill_all();
     // SAFETY: the signal does what it does by default.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);

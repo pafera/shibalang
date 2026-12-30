@@ -106,12 +106,20 @@ fn is_worse(old: &Checked, new: &Checked) -> bool {
             error.message.clone(),
         )
     };
-    let known: BTreeSet<_> = old.errors.iter().map(key).collect();
+    // Two in one line may say the same where no code may be quoted.
+    let mut known: HashMap<_, usize> = HashMap::new();
+    for error in &old.errors {
+        *known.entry(key(error)).or_default() += 1;
+    }
+    let mut is_known = |error: &Problem| {
+        let left = known.get_mut(&key(error)).filter(|left| **left > 0);
+        left.map(|left| *left -= 1).is_some()
+    };
     // No type is larger with an `i32`, and only a whole check looks for these.
     let sizes = [codes::E1021.to_string(), codes::E0729.to_string()];
     let mut errors = new.errors.iter();
     new.failed.is_some() && old.failed.is_none()
-        || errors.any(|error| !sizes.contains(&error.code) && !known.contains(&key(error)))
+        || errors.any(|error| !sizes.contains(&error.code) && !is_known(error))
 }
 
 /// `shibac fix` the packages, if asked for, check them, and make what follows from that.
@@ -278,10 +286,16 @@ fn leave_benches(
     // One file may be in several places.
     let mut times: BTreeMap<&PathBuf, usize> = BTreeMap::new();
     for source in imported.packages.iter().flat_map(|one| &one.sources) {
-        *times.entry(&source.rust).or_default() += 1;
+        // What is said of a build script says so.
+        if !port::is_script(source) {
+            *times.entry(&source.rust).or_default() += 1;
+        }
     }
     for found in &mut imported.findings {
-        if rust.contains(&found.file) && found.text.starts_with("is a module of ") {
+        if !found.is_apart
+            && rust.contains(&found.file)
+            && found.text.starts_with("is a module of ")
+        {
             let times = times.get(&found.file).copied().unwrap_or_default();
             found.text = match times {
                 0 | 1 => String::new(),
@@ -292,7 +306,8 @@ fn leave_benches(
     // What each copy gave is one finding now.
     let mut seen: Vec<Finding> = Vec::new();
     imported.findings.retain(|found| {
-        let is_one = rust.contains(&found.file) && times.get(&found.file) == Some(&1);
+        let is_one =
+            !found.is_apart && rust.contains(&found.file) && times.get(&found.file) == Some(&1);
         let again = is_one && seen.contains(found);
         if is_one && !again {
             seen.push(found.clone());
@@ -303,7 +318,7 @@ fn leave_benches(
     imported.findings.retain(|found| !found.text.is_empty());
     imported.files.retain(|file| !gone.contains(&file.path));
     imported.asyncs.retain(|file, _| !gone.contains(file));
-    (imported.findings).retain(|found| !rust.contains(&found.file));
+    (imported.findings).retain(|found| found.is_apart || !rust.contains(&found.file));
     for (bench, why) in left {
         imported.findings.push(Finding {
             kind: Kind::NotConverted,
@@ -311,6 +326,7 @@ fn leave_benches(
             line: 0,
             text: left_behind(&why),
             within: None,
+            is_apart: false,
         });
     }
     Ok(gone)

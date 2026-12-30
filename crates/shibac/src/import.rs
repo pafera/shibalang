@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use shiba_diag::{progress, ErrorSink};
 use shiba_pkg::{physical, resolve_in, Locked, ResolveOptions};
-use shiba_rsimport::{shown, Finding, Imported, Kind, Options, Package};
+use shiba_rsimport::{shown, Finding, Imported, Kind, Options, OutFile, Package};
 use shiba_span::SourceMap;
 
 use crate::cli::Globals;
@@ -125,7 +125,8 @@ pub fn import(
     // A compiler crash from here on leaves a whole project.
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
-    own.scripts_in = (!macros).then_some(options.bundled);
+    let runs = macros && !port::no_sandbox(globals);
+    own.scripts_in = (!runs).then_some(options.bundled);
     let mut checked = match follow::check(&dest, kept.path(), &mut imported, &own, fix) {
         Ok(checked) => checked,
         Err(why) => return Report::internal(format!("the new files could not be changed: {why}")),
@@ -141,8 +142,18 @@ pub fn import(
     if tests {
         progress::step(import_tests::TESTING, "", 0, 0);
     }
-    let ran =
-        tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
+    let ran = tests.then(|| {
+        let bare = globals.allow_unsandboxed_build;
+        import_tests::run(
+            &source,
+            &dest,
+            &options.with,
+            &imported,
+            &checked,
+            std,
+            bare,
+        )
+    });
     if ran.is_some() {
         if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
             return Report::internal(lines(&why));
@@ -313,11 +324,12 @@ fn write(
         }
         std::os::unix::fs::symlink(to, &path).map_err(|why| failure(&path, why))?;
     }
-    // The importer makes none, so it is a file of the project under some name for it.
+    // Any other than the converted one is a file of the project under some name for it.
     for package in &imported.packages {
         let script = package.dir.join(shiba_driver::BUILD_SCRIPT);
         let path = staging.join(&script);
-        if path.is_file() {
+        let made = |file: &OutFile| file.path == script && !file.copied;
+        if path.is_file() && !imported.files.iter().any(made) {
             fs::remove_file(&path).map_err(|why| failure(&path, why))?;
             same.push(script);
         }
@@ -333,6 +345,7 @@ fn write(
             line: 0,
             text,
             within: None,
+            is_apart: false,
         });
     }
     for (path, why) in unread {
@@ -346,6 +359,7 @@ fn write(
             line: 0,
             text,
             within: None,
+            is_apart: false,
         });
     }
     write_port(staging, imported, None, std, None)?;
@@ -508,6 +522,7 @@ fn summary(
     }
     text.push_str(&table(&rows));
     text.push('\n');
+    unknown.extend(port::not_run(checked).map(|line| printable(&line)));
     for line in unknown {
         let _ = writeln!(text, "{line}");
     }

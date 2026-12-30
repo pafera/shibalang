@@ -796,7 +796,8 @@ impl LinkError {
             } else {
                 format!("link failed: {detail}")
             };
-            let mut diag = Diagnostic::error(codes::E1010, Span::dummy(), message);
+            let mut diag = Diagnostic::error(codes::E1010, Span::dummy(), message)
+                .with_own_words("the link failed");
             if !detail.is_empty() {
                 diag = diag.with_extra("output", self.command.clone());
             }
