@@ -107,7 +107,12 @@ differs = "`chrono`: `write!` with an invalid pattern panics instead of returnin
 differs = "`chrono-tz`: `Europe::Berlin` is `europe::BERLIN` and `Tz::Europe__Berlin` is `Tz::EuropeBerlin`; no `from_str_insensitive`"
 
 [rust_decimal]
-differs = "`rust_decimal`: no `MathematicalOps`, `dec!`, `{:e}`, `Num` or `CheckedAdd` and the like; in JSON a number is always a string"
+drop = ["dec"]
+differs = "`rust_decimal`: no `MathematicalOps`, `{:e}`, `Num` or `CheckedAdd` and the like; in JSON a number is always a string"
+
+[rust_decimal_macros]
+stands = "rs_rust_decimal"
+drop = ["dec"]
 
 [sysinfo]
 differs = "`sysinfo`: on Linux threads are not listed; on macOS `status` is `Run` for sleeping processes too, and another user's process has no memory, processor time, folder or arguments; `exe` and `cwd` are `Path` values; no memory totals, disks or networks"

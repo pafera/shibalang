@@ -15,6 +15,7 @@ mod calls;
 mod cargo;
 mod comments;
 mod consts;
+mod decimals;
 mod deps;
 mod derives;
 mod edits;
