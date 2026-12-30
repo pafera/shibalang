@@ -45,10 +45,10 @@
 //! [1] => Other(Array([Number(1)]))
 //! {"a": 1, "aa": 1} => Other(Object({"a": Number(1), "aa": Number(1)}))
 //! [1, 2, 3, 4] => Shared { a: 1, b: 2, e: 3, d: 4 }
-//! {"a": 1, "b": 2, "d": 3, "e": 4} => Shared { a: 1, b: 2, e: 4, d: 3 }
+//! {"a": 1, "b": 2, "d": 3, "e": 4} => error: duplicate field `e`
 //! {"a": 1, "c": 2, "e": 3} => Shared { a: 1, b: 2, e: 3, d: 0 }
 //! {"a": 1, "e": 3} => error: missing field `b`
-//! {"a": 1, "b": 2, "d": 3} => error: missing field `e`
+//! {"a": 1, "b": 2, "d": 3} => Shared { a: 1, b: 2, e: 3, d: 0 }
 //! ["new"] => Unknown
 //! ["new", 1] => error: expected an object
 //! ["Named", 1] => Named { a: 1 }
@@ -130,7 +130,7 @@ enum Any {
     Other(json::Value),
 }
 
-/// An alias that is the name of another field is that field's.
+/// A name that two fields have is the earlier one's.
 #[derive(Debug, Deserialize)]
 struct Shared {
     a: i32,

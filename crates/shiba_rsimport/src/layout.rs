@@ -2666,18 +2666,21 @@ impl<'a> Files<'a> {
     /// What a crate's stand-in does otherwise, once for each package.
     fn differences(&mut self, package: &CargoPackage, summary: &Package) {
         for name in summary.crates.keys() {
-            let Some(entry) = (deps::table().get(name)).filter(|entry| {
-                entry.to.is_some() && entry.beside.is_none() || summary.provided.contains_key(name)
-            }) else {
+            let provided = summary.provided.contains_key(name);
+            let entry = deps::table().get(name);
+            let Some(entry) = entry.filter(|entry| entry.to.is_some() || provided) else {
                 continue;
             };
+            // With `beside`, that is of the package.
+            let differs = entry.differs.as_ref();
+            let differs = differs.filter(|_| provided || entry.beside.is_none());
             let has = |feature: &String| {
                 (package.deps.iter())
                     .any(|dep| dep.package == *name && dep.features.contains(feature))
             };
             let whole = package.dir.join("Cargo.toml");
-            let mut found: Vec<Finding> = (entry.differs.iter())
-                .map(|text| Finding::new(Kind::Check, &whole, 0, text.clone()))
+            let mut found: Vec<Finding> = (differs.iter())
+                .map(|text| Finding::new(Kind::Check, &whole, 0, (*text).clone()))
                 .collect();
             let differ = |note: &&deps::Note| !note.without.as_ref().is_some_and(&has);
             let files = summary.crates[name]

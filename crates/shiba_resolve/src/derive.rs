@@ -1942,37 +1942,54 @@ fn own_default(field: &FieldRef) -> Option<String> {
     }
 }
 
-/// The aliases that field `index` reads: not the tag, the name of another field, nor an alias
-/// of an earlier one.
-fn aliases_of(target: &Target, variant: &VariantRef, index: usize) -> Vec<String> {
+/// The names that field `index` reads, its own first: not one that an earlier field has as its
+/// name or an alias, as in serde, nor the tag as an alias. Empty when it never reads.
+fn names_of(target: &Target, variant: &VariantRef, index: usize) -> Vec<String> {
     let mut taken: Vec<String> = Vec::new();
-    if target.json.content.is_none() {
-        taken.extend(target.json.tag.clone());
-    }
-    for (at, field) in variant.fields.iter().enumerate() {
-        if at != index && !field.json.unread() && !field.json.flatten {
+    for field in &variant.fields[..index] {
+        if !field.json.unread() && !field.json.flatten {
             taken.push(target.field_name(field));
-            if at < index {
-                taken.extend(field.json.aliases.iter().cloned());
-            }
+            taken.extend(field.json.aliases.iter().cloned());
         }
     }
-    let aliases = variant.fields[index].json.aliases.iter();
-    aliases
-        .filter(|name| !taken.contains(name))
-        .cloned()
-        .collect()
+    let field = &variant.fields[index];
+    let mut names = Vec::new();
+    let mut add = |name: String| {
+        if !taken.contains(&name) {
+            taken.push(name.clone());
+            names.push(name);
+        }
+    };
+    add(target.field_name(field));
+    let tag = target
+        .json
+        .tag
+        .as_ref()
+        .filter(|_| target.json.content.is_none());
+    for alias in &field.json.aliases {
+        if Some(alias) != tag {
+            add(alias.clone());
+        }
+    }
+    names
+}
+
+/// The member that holds field `index` when a struct is read from an array. One that no name is
+/// left for reads only there, so its member has a name that no text would use.
+fn slot_of(target: &Target, variant: &VariantRef, index: usize) -> String {
+    let first = names_of(target, variant, index).into_iter().next();
+    first.unwrap_or_else(|| format!("\\0{index}"))
 }
 
 /// Read one named field of `source` into `f<index>`, then run its `check`.
 fn field_read(out: &mut Out, target: &Target, variant: &VariantRef, index: usize, source: &str) {
     let field = &variant.fields[index];
-    let aliases = aliases_of(target, variant, index);
-    if !(aliases.is_empty() || field.json.unread() || field.json.flatten) {
+    let names = names_of(target, variant, index);
+    if names.len() > 1 && !field.json.unread() && !field.json.flatten {
         out.line(&format!(
             "std::json::check_once({source}, \"{}\", &[{}])?",
             target.field_name(field),
-            quoted(&aliases)
+            quoted(&names)
         ));
     }
     read_value(out, target, variant, index, source);
@@ -2012,14 +2029,15 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
         out.line(&format!("let {var} = {value}"));
         return;
     }
-    // `name` leads so the list is never an empty (untyped) literal.
-    let list: Vec<String> = std::iter::once(&name)
-        .chain(&aliases_of(target, variant, index))
-        .map(|name| format!("\"{name}\""))
-        .collect();
-    let args = format!("{source}, \"{name}\", &[{}]", list.join(", "));
+    let mut names = names_of(target, variant, index);
+    if names.is_empty() {
+        names.push(slot_of(target, variant, index));
+    }
+    let names = quoted(&names);
+    let args = format!("{source}, \"{name}\", &[{names}]");
+    let member = format!("std::json::member_opt({source}, &[{names}])");
     if field.json.lenient || field.json.error.is_some() {
-        lenient_read(out, field, &var, &args);
+        lenient_read(out, field, &var, &args, &member);
         return;
     }
     if let Some((module, _)) = &field.json.with {
@@ -2030,9 +2048,7 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
                 "return std::result::Result::Err(std::json::JsonError::of(\"missing field `{name}`\"))"
             ),
         };
-        out.line(&format!(
-            "let {var} = match std::json::member_opt({args}) {{"
-        ));
+        out.line(&format!("let {var} = match {member} {{"));
         out.line("std::option::Option::Some(found) => {");
         out.line(&format!("match {module}::from_json(found) {{"));
         out.line("std::result::Result::Ok(inner) => {");
@@ -2073,7 +2089,7 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
 
 /// A `lenient` or `error` field's read: a missing member gives the default or
 /// the error, a mistyped one the default (`lenient`) or the error.
-fn lenient_read(out: &mut Out, field: &FieldRef, var: &str, args: &str) {
+fn lenient_read(out: &mut Out, field: &FieldRef, var: &str, args: &str, member: &str) {
     let default = match own_default(field) {
         Some(value) => Some(value),
         _ if field.json.lenient || missing_is_default(field) => {
@@ -2097,9 +2113,7 @@ fn lenient_read(out: &mut Out, field: &FieldRef, var: &str, args: &str) {
     let mistyped = mistyped.clone().unwrap_or_default();
     let missing = default.or(refuse).unwrap_or_default();
     if let Some((module, _)) = &field.json.with {
-        out.line(&format!(
-            "let {var} = match std::json::member_opt({args}) {{"
-        ));
+        out.line(&format!("let {var} = match {member} {{"));
         out.line("std::option::Option::Some(found) => {");
         out.line(&format!("match {module}::from_json(found) {{"));
         out.line("std::result::Result::Ok(inner) => {");
@@ -2176,10 +2190,9 @@ fn flattens(variant: &VariantRef) -> bool {
 /// The member names and aliases the fields of `variant` read themselves.
 fn members_read(target: &Target, variant: &VariantRef) -> Vec<String> {
     let mut read = Vec::new();
-    for field in &variant.fields {
+    for (index, field) in variant.fields.iter().enumerate() {
         if !field.json.unread() && !field.json.flatten {
-            read.push(target.field_name(field));
-            read.extend(field.json.aliases.iter().cloned());
+            read.extend(names_of(target, variant, index));
         }
     }
     read
@@ -2194,8 +2207,9 @@ fn by_position(target: &Target, variant: &VariantRef) -> Option<String> {
         return None;
     }
     let (mut names, mut needed, mut told) = (Vec::new(), Vec::new(), Vec::new());
-    for field in variant.fields.iter().filter(|field| !field.json.unread()) {
-        let (json, name) = (&field.json, target.field_name(field));
+    let read = variant.fields.iter().enumerate();
+    for (index, field) in read.filter(|(_, field)| !field.json.unread()) {
+        let (json, name) = (&field.json, slot_of(target, variant, index));
         names.push(name.clone());
         if json.default.is_some() || json.whole || json.lenient {
             continue;
@@ -2341,10 +2355,12 @@ fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
     };
     for index in all.clone().filter(read) {
         let field = &variant.fields[index];
-        let tests: Vec<String> = std::iter::once(&target.field_name(field))
-            .chain(&aliases_of(target, variant, index))
+        let tests: Vec<String> = (names_of(target, variant, index).iter())
             .map(|name| format!("__json_key.as_str() == \"{name}\""))
             .collect();
+        if tests.is_empty() {
+            continue;
+        }
         out.line(&format!("if {} {{", tests.join(" || ")));
         out.line(&format!("if __json_seen{index} {{"));
         refuse(out);
@@ -2558,8 +2574,7 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
             let none = none_of(target, field);
             out.line(&format!("let mut __json_r{index} = {none}"));
         } else if !field.json.unread() {
-            kept.push(target.field_name(field));
-            kept.extend(field.json.aliases.iter().cloned());
+            kept.extend(names_of(target, variant, index));
         }
     }
     if !kept.is_empty() {
@@ -2569,9 +2584,13 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
         "while let {SOME}(__json_key) = __json_input.next_key()? {{"
     ));
     for (index, field) in variant.fields.iter().enumerate() {
-        if direct(field) {
+        if direct(field) && !names_of(target, variant, index).is_empty() {
             let name = target.field_name(field);
             out.line(&format!("if __json_key.as_str() == \"{name}\" {{"));
+            // As serde, also when the first one was `null`.
+            out.line(&format!("if __json_r{index}.is_some() {{"));
+            out.line("return std::result::Result::Err(std::json::duplicate_field(&__json_key))");
+            out.line("}");
             out.line(&format!("let f{index} = __json_input.field(\"{name}\")?"));
             out.line(&format!("__json_r{index} = {SOME}(f{index})"));
             if field.json.check.is_some() {
@@ -2588,6 +2607,9 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
             .map(|name| format!("__json_key.as_str() == \"{name}\""))
             .collect();
         out.line(&format!("if {} {{", tests.join(" || ")));
+        out.line("if __json_kept.contains_key(&__json_key) {");
+        out.line("return std::result::Result::Err(std::json::duplicate_field(&__json_key))");
+        out.line("}");
         out.line("let __json_member = __json_input.value()?");
         out.line("__json_kept.insert(__json_key, __json_member)");
         out.line("continue");
@@ -2670,12 +2692,13 @@ fn unknown_check(out: &mut Out, target: &Target, variant: &VariantRef) {
         return;
     }
     let mut known: Vec<String> = Vec::new();
-    for field in &variant.fields {
-        if field.json.unread() {
-            continue;
+    for (index, field) in variant.fields.iter().enumerate() {
+        if !field.json.unread() {
+            known.extend(names_of(target, variant, index));
+            if names_of(target, variant, index).is_empty() {
+                known.push(slot_of(target, variant, index));
+            }
         }
-        known.push(target.field_name(field));
-        known.extend(field.json.aliases.iter().cloned());
     }
     known.extend(target.json.allow.iter().cloned());
     if target.is_enum && target.json.content.is_none() {

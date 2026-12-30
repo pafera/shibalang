@@ -87,7 +87,7 @@ An unknown attribute is `E0501`.
 
 As in serde, a struct, and a struct variant of an externally or internally tagged enum, also reads from an array of its fields in order, without the skipped ones: `[1, "x"]`, `{"V": [1, "x"]}`, `["V", 1, "x"]`. Only fields with a `default` or `lenient` may be missing at the end, and an `Option` is not one by itself. A type with a `flatten`, and a struct marked `lenient`, read from an object only.
 
-A field that is there under both its name and an `alias`, or under two aliases, is the error ``duplicate field `name` ``, as in serde. An alias that is the name of another field, an alias of an earlier one, or the `tag` does nothing. Of two members with the same name the last one wins, where serde refuses them for a struct.
+A field that is there under both its name and an `alias`, or under two aliases, is the error ``duplicate field `name` ``, as in serde. So is a member that a struct has twice in the text. In a struct with a `flatten`, an enum with a `tag` or `untagged`, a map and a `Value`, and inside a field with `alias`, `with`, `lenient` or `error` or a struct that is written as an array, the last one wins. A name that two fields have, as their own or as an `alias`, is the earlier field's, as in serde; an `alias` that is the `tag` does nothing.
 
 A newtype struct or variant (one unnamed field) is its field's JSON, as in serde: `Id(7)` is `7`, the variant is `{"A": 1}`, and untagged it is `1`.
 
