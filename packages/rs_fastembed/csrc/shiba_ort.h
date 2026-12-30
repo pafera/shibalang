@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-// ONNX Runtime is opened by `shiba_ort_load`; nothing is linked but libdl.
+// ONNX Runtime is opened by `shiba_ort_load`; it is not linked.
 // Calls that can fail write a NUL-terminated message to `err`, of `cap` bytes.
 
 /// Open the library at `path`. A handle, or 0. It is never closed: threads of it may run.
