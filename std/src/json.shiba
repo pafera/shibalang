@@ -1932,9 +1932,14 @@ impl Debug for Value {
     }
 }
 
+/// `{}` is compact, `{:#}` indented as `to_string_pretty`.
 impl Display for Value {
     fn fmt(&self, formatter: &mut Formatter) {
-        formatter.write_str(&to_string(self))
+        if formatter.alternate() {
+            formatter.write_str(&pretty(self))
+        } else {
+            formatter.write_str(&to_string(self))
+        }
     }
 }
 
