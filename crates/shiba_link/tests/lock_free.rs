@@ -32,6 +32,9 @@ fn compiler(runtime: &Path) -> Command {
         }
     }
     clang.args(shiba_link::WINDOWS_LIBS);
+    // As in a real link: clang asks for the static CRT whatever the flag above says, and
+    // `link.exe` cannot meet the runtime's imports with that.
+    clang.args(["-Wl,-nodefaultlib:libcmt", "-Wl,-defaultlib:msvcrt"]);
     clang
 }
 
