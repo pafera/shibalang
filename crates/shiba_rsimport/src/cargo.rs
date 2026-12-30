@@ -7,7 +7,7 @@ use toml::{Table, Value};
 
 use crate::builds::Made;
 use crate::scripts::Left;
-use crate::{paths, shown, Finding, Kind};
+use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
 const MANIFEST: &str = shiba_pkg::MANIFEST;
@@ -718,15 +718,7 @@ impl Reader<'_> {
             _ => Some(dir.join("build.rs")),
         };
         let script = script.filter(|script| self.source.join(script).is_file());
-        let script = script.and_then(|script| {
-            let inside = paths::known(&script).filter(|script| paths::inside(self.source, script));
-            if inside.is_none() {
-                let name = shown(&paths::slashed(&script));
-                let text = format!("the build script `{name}` is outside the project; not read");
-                findings.push(Finding::new(Kind::NotConverted, &dir.join(CARGO), 0, text));
-            }
-            inside
-        });
+        let script = script.map(|script| paths::known(&script).unwrap_or(script));
         self.left_out(dir, &table, findings);
         let edition = text("edition")?
             .and_then(|text| text.parse().ok())

@@ -24,7 +24,6 @@ mod elses;
 mod errors;
 mod expand;
 mod features;
-mod follow;
 mod foreign;
 mod forms;
 mod futures;
@@ -44,6 +43,7 @@ mod names;
 mod oracle;
 mod paths;
 mod pins;
+mod plain;
 mod pool;
 mod reach;
 mod rules;
@@ -313,8 +313,8 @@ pub enum Error {
 }
 
 /// What stands for a finding on code that a build script made.
-const OF_MADE: &str = "the import has something to say of the code that the build script made for \
-                       this line, which it does not quote: read that code beside the Rust";
+const OF_MADE: &str = "the import has something to say of the code that the build script made in \
+                       this file, which it does not quote: read that code beside the Rust";
 
 /// Read the Cargo project at `source`, a physical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
@@ -387,20 +387,24 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     (imported.extensions.iter_mut())
         .map(|extension| &mut extension.finding)
         .for_each(line);
-    // What a script made is not quoted.
-    for finding in &mut imported.findings {
-        let place = (finding.file.clone(), finding.line);
-        if pastes.contains(&place) && !known.contains(&finding.text) {
-            finding.text = OF_MADE.to_string();
-        }
-    }
-    let mut seen = BTreeSet::new();
-    (imported.findings)
-        .retain(|one| one.text != OF_MADE || seen.insert((one.file.clone(), one.line)));
+    hide(&mut imported.findings, &pastes, &known);
     imported.made = has_made || !pastes.is_empty();
     // These have the lines of the files already.
     imported.findings.extend(scripts);
     Ok(imported)
+}
+
+/// Replaces what may quote a file that a build script made: one of no line may be on it too.
+fn hide(findings: &mut Vec<Finding>, pastes: &[(PathBuf, usize)], known: &BTreeSet<String>) {
+    for finding in &mut *findings {
+        let mut here = pastes.iter().filter(|(file, _)| *file == finding.file);
+        let is_of_made = here.any(|(_, line)| finding.line == 0 || *line == finding.line);
+        if is_of_made && !known.contains(&finding.text) {
+            finding.text = OF_MADE.to_string();
+        }
+    }
+    let mut seen = BTreeSet::new();
+    findings.retain(|one| one.text != OF_MADE || seen.insert((one.file.clone(), one.line)));
 }
 
 /// The `async` functions by shiba file. One in a comment is one too many, which does no harm.
@@ -475,4 +479,28 @@ fn outermost(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hide, Finding, Kind, OF_MADE};
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_finding_of_no_line_does_not_name_made_code() {
+        let of =
+            |file: &str, line, text: &str| Finding::new(Kind::Check, Path::new(file), line, text);
+        let mut found = vec![
+            of("a.rs", 0, "`fn made`"),
+            of("a.rs", 0, "known"),
+            of("a.rs", 2, "`fn own`"),
+            of("a.rs", 3, "`fn made`"),
+            of("b.rs", 0, "`fn own`"),
+        ];
+        let known = BTreeSet::from(["known".to_string()]);
+        hide(&mut found, &[(PathBuf::from("a.rs"), 3)], &known);
+        let texts: Vec<&str> = found.iter().map(|one| one.text.as_str()).collect();
+        assert_eq!(texts, [OF_MADE, "known", "`fn own`", OF_MADE, "`fn own`"]);
+    }
 }

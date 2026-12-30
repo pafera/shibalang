@@ -39,10 +39,6 @@ fn a_build_script_becomes_shiba() {
     let script = r#"use std::env;
 use std::path::Path;
 
-fn is_known(os: &str) -> bool {
-    ["macos", "linux", "windows"].contains(&os)
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=data/words.txt");
@@ -51,16 +47,24 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let words = std::fs::read_to_string("data/words.txt").unwrap();
     std::fs::write(Path::new(&out).join("words.out"), words.trim()).unwrap();
-    assert!(is_known(&env::var("CARGO_CFG_TARGET_OS").unwrap()));
-    assert!(env::var_os("CARGO_FEATURE_FAST_PATH").is_none());
-    assert!(env::var("CARGO_FEATURE_FAST_PATH").is_err());
-    assert_eq!(env::var("CARGO_FEATURE_FAST_PATH").unwrap_or_default(), "");
-    assert_eq!(env::var("CARGO_PKG_VERSION").unwrap(), "1.2.3");
-    assert_eq!(env::var("PROFILE").unwrap(), "debug");
-    assert!(Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("data").is_dir());
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if !(os == "macos" || os == "linux" || os == "windows") {
+        panic!("the system is {os}");
+    }
+    if env::var_os("CARGO_FEATURE_FAST_PATH").is_some() || !env::var("CARGO_FEATURE_FAST_PATH").is_err() {
+        panic!("the feature is on");
+    }
+    if env::var("CARGO_CFG_UNIX").is_ok() && env::var("CARGO_CFG_WINDOWS").is_ok() {
+        panic!("one of them");
+    }
+    if env::var("CARGO_PKG_VERSION").unwrap() != "1.2.3" || env::var("PROFILE").as_deref() != Ok("debug") {
+        panic!("the version or the profile");
+    }
+    let root = env::var("CARGO_MANIFEST_DIR").unwrap();
+    std::fs::copy(Path::new(&root).join("data").join("words.txt"), Path::new(&out).join("copy")).unwrap();
     println!("cargo:rustc-link-search=native={}", out);
-    if words.is_empty() {
-        println!("cargo::error=no words in {}", out);
+    if env::var("TARGET").unwrap().is_empty() {
+        println!("cargo::error=no target in {}", out);
     }
 }
 "#;
@@ -119,7 +123,7 @@ fn main() {
 #[test]
 fn a_build_script_is_checked_and_not_run() {
     let script = "fn main() {\n    println!(\"cargo:rustc-link-lib=z\");\n    \
-                  let text: String = 5;\n    panic!(\"it ran\");\n}\n";
+                  let text = String::from(5);\n    panic!(\"it ran\");\n}\n";
     let own = manifest("");
     let dir = tree(&[("rs/Cargo.toml", &own), ("rs/build.rs", script), MAIN]);
     let (data, files) = import(&dir);
@@ -209,17 +213,22 @@ fn a_build_script_that_needs_more_is_left() {
         (
             main(&format!("if cfg!(windows) {{ return; }}\n    {build}.compile(\"a\");")),
             cc,
-            "build.rs:3 build script, 4 lines, not converted: `cc::Build` may not be reached",
+            "build.rs:2 build script, 4 lines, not converted: it has code of a kind",
         ),
         (main("cc::Build::new().file(\"c/b.cpp\").compile(\"a\");"), cc, "`c/b.cpp` is not C"),
         (main("cc::Build::new().file(\"c/no.c\").compile(\"a\");"), cc, "`c/no.c` is not in the project"),
         (main("let f = [\"c/a.c\"];\n    cc::Build::new().files(f).compile(\"a\");"), cc, "what is computed"),
-        (main("std::fs::write(\"src/made.rs\", \"\").unwrap();"), "", "it writes `src/made.rs`"),
+        (main("std::fs::write(\"src/made.rs\", \"\").unwrap();"), "", "it writes to what is not known"),
         (main("println!(\"{}\", include_str!(\"c/a.c\"));"), "", "it has `include_str!`, which reads something when it is compiled"),
         (
             "mod sub;\nfn main() {\n    sub::tell();\n}\n".to_string(),
             "",
-            "its module `sub.rs` tells or asks cargo something",
+            "build.rs:1 build script, 4 lines, not converted: it has more than `use` and one `fn main`",
+        ),
+        (
+            "fn main() {\n    tauri_build::build();\n    std::process::exit(0);\n}\n".to_string(),
+            "tauri-build = \"2\"\n",
+            "Cargo.toml:0 build dependency `tauri-build` was left out",
         ),
     ] {
         let sub = ("rs/sub.rs", "pub fn tell() {\n    println!(\"cargo:rustc-link-lib=z\");\n}\n");
@@ -234,10 +243,7 @@ fn a_build_script_that_needs_more_is_left() {
 /// What a script says that shiba cannot, and what the code would have got from it.
 #[test]
 fn what_only_cargo_does_is_told() {
-    let script = r#"fn get(name: &str) -> String {
-    std::env::var(name).unwrap_or_default()
-}
-fn main() {
+    let script = r#"fn main() {
     println!("cargo:rustc-cfg=has_x");
     println!("cargo:rustc-env=STAMP={}", 5);
     println!("cargo:warning=take care");
@@ -246,8 +252,7 @@ fn main() {
     println!("cargo:root=/x");
     println!("cargo:rerun-if-changed=data.txt");
     println!("cargo:rerun-if-env-changed=STAGE");
-    eprintln!("{}{}", get("OPT_LEVEL"), std::env::var("HOST").is_ok());
-    eprintln!("{}", std::env::var("STAGE").is_ok());
+    eprintln!("{}", std::env::var("STAGE").unwrap_or_default());
     println!("no cargo:rustc-cfg=here");
 }
 "#;
@@ -265,15 +270,13 @@ fn main() {
     let (data, files) = import(&dir);
     let found = findings(&data);
     for wanted in [
-        "build.rs:5 `cargo:rustc-cfg=has_x`: a build script cannot set a `cfg`",
-        "build.rs:6 `cargo:rustc-env=STAMP={}`: a build script cannot set a variable",
-        "build.rs:7 `cargo:warning=take care`: shiba shows",
-        "build.rs:8 `cargo:rustc-link-lib=static=z`: the linker takes a shared library",
-        "build.rs:9 `cargo:rustc-link-lib=raw-dylib=y`: `shiba:link-lib=` takes only",
-        "build.rs:10 `cargo:root=/x`: it is for the build scripts of packages",
-        "build.rs:12 `build.shiba` runs in every build: the Rust script asks cargo to watch a variable",
-        "build.rs:13 `OPT_LEVEL`: cargo sets it",
-        "build.rs:13 `HOST`: cargo sets it",
+        "build.rs:2 `cargo:rustc-cfg=has_x`: a build script cannot set a `cfg`",
+        "build.rs:3 `cargo:rustc-env=STAMP={}`: a build script cannot set a variable",
+        "build.rs:4 `cargo:warning=take care`: shiba shows",
+        "build.rs:5 `cargo:rustc-link-lib=static=z`: the linker takes a shared library",
+        "build.rs:6 `cargo:rustc-link-lib=raw-dylib=y`: `shiba:link-lib=` takes only",
+        "build.rs:7 `cargo:root=/x`: it is for the build scripts of packages",
+        "build.rs:9 `build.shiba` runs in every build: the Rust script asks cargo to watch a variable",
         "src/main.rs:2 `option_env!(\"STAMP\")`: `build.rs` sets it when it runs",
     ] {
         has(&found, wanted);
@@ -533,42 +536,43 @@ fn out_has_script(dir: &std::path::Path, out: &str) -> bool {
 #[test]
 fn nothing_that_a_script_prints_is_written() {
     let values = ["from-the-variable", "from-the-dot-env", "from-the-home"];
-    let (exits, panics) = ("    std::process::exit(3);\n", "    panic!(\"{all}\");\n");
     let one = "include_str!(concat!(env!(\"OUT_DIR\"), \"/a.txt\"))";
-    // One that reads what is not copied is left out.
-    let vars = "std::env::var(\"SOME_NAME\").unwrap_or_default()";
-    let cases = [("", one), (exits, one), (exits, "1"), (panics, "2")];
-    for (is_left, (end, file)) in cases
-        .map(|one| (false, one))
-        .into_iter()
-        .chain([(true, cases[0])])
-    {
-        let (two, three, print) = if is_left {
-            let three = "read(std::env::var(\"SOME_HOME\").unwrap_or_default() + \"/.settings\")";
-            ("read(\".env\".to_string())", three, "println")
-        } else {
-            (vars, vars, "eprintln")
-        };
-        let script = format!(
-            r#"fn read(path: String) -> String {{
-    std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
-}}
-fn main() {{
+    let plain = |end: &str| {
+        format!(
+            r#"fn main() {{
     let one = std::env::var("SOME_NAME").unwrap_or_default();
-    let two = {two};
-    let three = {three};
-    let all = format!("{{one}}` failed: {{two}}` failed on {{one}}` printed `{{three}}`, which {{two}}");
-    println!("cargo:rustc-env=ONE={{one}}");
-    println!("cargo:rustc-env=TWO={{two}}");
-    println!("cargo:rustc-env=THREE={{three}}");
-    println!("cargo:rustc-link-lib={{all}}");
-    println!("cargo:warning={{all}}");
-    {print}!("{{all}}");
-    eprintln!("error: {{all}}");
-    std::fs::write(std::env::var("OUT_DIR").unwrap() + "/a.txt", "plain").unwrap();
+    let out = std::env::var("OUT_DIR").unwrap();
+    if cfg!(any(unix, windows)) {{
+        println!("cargo:rustc-env=TWO=2");
+    }}
+    eprintln!("error: {{one}}` failed: {{}}", one);
+    std::fs::write(std::path::Path::new(&out).join("a.txt"), "plain").unwrap();
 {end}}}
 "#
-        );
+        )
+    };
+    let left = r#"fn read(path: String) -> String {
+    std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
+}
+fn main() {
+    let one = std::env::var("SOME_NAME").unwrap_or_default();
+    let two = read(".env".to_string());
+    let three = read(std::env::var("SOME_HOME").unwrap_or_default() + "/.settings");
+    println!("cargo:rustc-env=ONE={one}");
+    println!("cargo:rustc-env=TWO={two}");
+    println!("cargo:rustc-env=THREE={three}");
+    println!("cargo:warning={one}{two}{three}");
+    println!("{one}{two}{three}");
+    std::fs::write(std::env::var("OUT_DIR").unwrap() + "/a.txt", "plain").unwrap();
+}
+"#;
+    let panics = "    panic!(\"{one}\");\n";
+    for (is_left, script, fails, file) in [
+        (false, plain(""), false, one),
+        (false, plain(panics), true, one),
+        (false, plain(panics), true, "2"),
+        (true, left.to_string(), false, one),
+    ] {
         let own = manifest("");
         let main = READS.replace("FILE", file);
         let dir = tree(&[
@@ -603,7 +607,7 @@ fn main() {{
                 &found,
                 "`option_env!(\"TWO\")`: `build.rs` sets it when it runs",
             );
-            if end.is_empty() {
+            if !fails {
                 has(&found, "this is what `build.rs` wrote");
             } else if file == one {
                 has(&found, "`build.rs` was run in vain: it failed (exit");
@@ -611,10 +615,8 @@ fn main() {{
             }
             // The check ran the new script, unless the code lacks the file.
             let why = "'shibac build' in the package's directory shows why";
-            let has_file = end.is_empty() || file != one;
-            let has_file = has_file && !is_left;
             assert_eq!(out_has_script(dir.path(), out), !is_left);
-            assert_eq!(port.contains(why), has_file, "{port}");
+            assert_eq!(port.contains(why), fails && file != one, "{port}");
             let found = holders(&dir.path().join(out), &values);
             assert_eq!(found, Vec::<String>::new(), "{port}");
             assert!(!values.iter().any(|value| text.contains(value)), "{text}");
@@ -625,43 +627,41 @@ fn main() {{
 /// What the linker says of a library that a script names stays out too.
 #[test]
 fn nothing_that_the_linker_prints_is_written() {
-    let value = "zzfromthevariable";
+    let value = "zzonlyforcargo";
     let own = manifest("");
     let dir = tree(&[
         ("rs/Cargo.toml", &own),
         (
             "rs/build.rs",
-            "fn main() {\n    if let Ok(name) = std::env::var(\"SOME_NAME\") {\n        \
-             // Cargo sets it, so only the new program does not link.\n        \
-             if std::env::var(\"OPT_LEVEL\").is_err() {\n            \
-             println!(\"cargo:rustc-link-lib={name}\");\n        }\n    }\n}\n",
+            // The import does not copy the library, so only the new program does not link.
+            "fn main() {\n    println!(\"cargo:rustc-link-search=lib\");\n    \
+             println!(\"cargo:rustc-link-lib=zzonlyforcargo\");\n}\n",
         ),
         (
             "rs/src/main.rs",
             "fn main() {}\n#[test]\nfn one() {\n    assert_eq!(1 + 1, 2);\n}\n",
         ),
     ]);
+    std::fs::create_dir(dir.path().join("rs/lib")).expect("mkdir");
+    let library = dir.path().join("rs/lib/libzzonlyforcargo.a");
+    std::fs::write(library, "!<arch>\n").expect("write");
     let args = ["--no-fix", "--run-tests", "--allow-unsandboxed-build"];
     let output = crate::shibac_cmd()
         .current_dir(dir.path())
         .args(["import", "rs", "out", "--json"])
         .args(args)
-        .env("SOME_NAME", value)
         .output()
         .expect("run shibac");
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && !text.contains(value), "{text}");
-    assert_eq!(
-        holders(&dir.path().join("out"), &[value]),
-        Vec::<String>::new()
-    );
+    let port = std::fs::read_to_string(dir.path().join("out/PORT.md")).expect("PORT.md");
+    assert!(!port.contains(value), "{port}");
     assert!(text.contains("a build step failed"), "{text}");
     // A build shows it, as the user asks to see it there.
     let build = crate::shibac_cmd()
         .current_dir(dir.path().join("out"))
         .args(["build", "--json"])
         .args(crate::build_script_flag())
-        .env("SOME_NAME", value)
         .output()
         .expect("run shibac");
     let text = String::from_utf8_lossy(&build.stdout);
@@ -898,87 +898,156 @@ fn a_script_without_a_sandbox_needs_the_users_option() {
     assert!(!port.contains("allow-unsandboxed"), "{port}");
 }
 
-/// Each does something that a `build.shiba` cannot, or that the import does not know.
+/// Only plain statements of one `main` are converted.
 #[test]
-fn a_script_that_cannot_be_followed_is_left() {
+fn a_script_that_is_not_plain_is_left() {
     let root = "    let root = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    \
                 let out = std::env::var(\"OUT_DIR\").unwrap();\n";
+    let writes = "it writes to what is not known to be a name in `OUT_DIR`";
+    let other = "it has code of a kind that the import leaves";
     for (body, why) in [
         (
-            "std::fs::write(std::path::Path::new(&root).join(\"src\").join(\"words.rs\"), \"\").unwrap();",
-            "it writes `src/words.rs`, and a `build.shiba` may write in `OUT_DIR` only",
+            "std::fs::write(std::path::Path::new(&root).join(\"a.rs\"), \"\").unwrap();",
+            writes,
         ),
-        ("std::fs::write(out + \"/../a.rs\", \"\").unwrap();", "not known to be in `OUT_DIR`"),
+        ("std::fs::write(&out, \"\").unwrap();", writes),
         (
-            "std::fs::write(std::env::var(\"PLACE\").unwrap_or(out), \"\").unwrap();",
-            "not known to be in `OUT_DIR`",
+            "std::fs::write(std::path::Path::new(&out).join(\"../a.rs\"), \"\").unwrap();",
+            "what may lead elsewhere",
         ),
-        ("std::fs::File::create(\"made.txt\").unwrap();", "it writes `made.txt`"),
         (
-            "std::process::Command::new(\"sh\").arg(\"-c\").status().unwrap();",
+            "std::fs::write(out + \"/a.rs\", \"\").unwrap();",
+            "it computes or compares",
+        ),
+        (
+            "std::fs::write(std::env::var(\"PLACE\").unwrap(), \"\").unwrap();",
+            writes,
+        ),
+        (
+            "std::process::Command::new(\"sh\").status().unwrap();",
             "it uses `std::process::Command::new`",
         ),
         (
-            "let a = std::fs::read_to_string(format!(\"{root}/assets/none.txt\")).unwrap();",
+            "std::fs::read(\"assets/none.txt\").unwrap();",
             "it reads `assets/none.txt`, which is not in the project",
         ),
-        ("std::fs::read(\"src/main.rs\").unwrap();", "it reads `src/main.rs`, which is another file"),
-        ("std::fs::read(\".hidden\").unwrap();", "it reads `.hidden`, which is hidden"),
-        ("std::fs::read(\"../far.txt\").unwrap();", "it reads `../far.txt`, which is outside"),
         (
-            "std::fs::read(std::env::var(\"SOME\").unwrap_or_default()).unwrap();",
+            "std::fs::read(\"src/main.rs\").unwrap();",
+            "it reads `src/main.rs`, which is another file",
+        ),
+        (
+            "std::fs::read(\".hidden\").unwrap();",
+            "it reads `.hidden`, which is hidden",
+        ),
+        (
+            "std::fs::read(\"../far.txt\").unwrap();",
+            "it reads `../far.txt`, which may be outside",
+        ),
+        (
+            "std::fs::read(\"tools/../words.txt\").unwrap();",
+            "`tools/../words.txt`, which may be outside",
+        ),
+        (
+            "std::fs::read(std::env::var(\"SOME\").unwrap()).unwrap();",
             "it reads a path that is not known",
         ),
-        ("std::fs::read_dir(\"assets\").unwrap();", "it uses `std::fs::read_dir`"),
-        ("assert!(std::path::Path::new(\"empty\").is_dir());", "the directory `empty`, of which nothing"),
-        ("std::env::var(\"HOST\").unwrap();", "it fails without the variable `HOST`"),
-        ("let n: u32 = std::env::var(\"NUM_JOBS\").unwrap().parse().unwrap();", "without the variable `NUM_JOBS`"),
         (
-            "let n: u32 = std::env::var(\"NUM_JOBS\").unwrap_or_default().parse().unwrap();",
-            "without the variable `NUM_JOBS`",
+            "std::env::var(\"HOST\").unwrap();",
+            "it reads `HOST`, which cargo sets",
         ),
-        ("if std::env::var(\"HOST\").is_err() { panic!(\"no\"); }", "without the variable `HOST`"),
-        ("let Ok(a) = std::env::var(\"HOST\") else { panic!(\"no\") };", "without the variable `HOST`"),
-        ("for a in std::env::vars() { drop(a); }", "it uses `std::env::vars`"),
+        (
+            "let fast = std::env::var(\"CARGO_FEATURE_FAST_PATH\");",
+            "it keeps a variable",
+        ),
+        (
+            "std::env::var(\"CARGO_FEATURE_FAST_PATH\").unwrap();",
+            "it needs a variable",
+        ),
+        (
+            "eprintln!(\"{:?}\", std::env::var(\"CARGO_FEATURE_FAST_PATH\"));",
+            "it prints what goes",
+        ),
+        (
+            "if std::env::var(\"SOME\").is_ok() { panic!(\"no\"); }",
+            "it uses `is_ok` in a way",
+        ),
         ("include!(\"more.in\");", "it has `include!`"),
-        ("println!(\"cargo:rustc-link-{}=x\", \"lib\");", "it prints what is made when it runs"),
-        ("println!(\"{}\", std::env::var(\"SOME\").unwrap_or_default());", "it prints what is made"),
-        ("print!(\"cargo:rustc-link-lib\"); println!(\"=z\");", "it prints a part of a line"),
-        ("std::process::exit(0);", "it may end with `exit`"),
-        ("twice!();", "it uses `twice!`"),
-        ("unsafe { f() }", "code that the import does not follow"),
+        (
+            "print!(\"cargo:rustc-link-lib\"); println!(\"=z\");",
+            "it uses `print!`",
+        ),
+        (
+            "println!(\"cargo:rustc-link-{}=x\", \"lib\");",
+            "it prints what is made when it runs",
+        ),
+        (
+            "println!(\"cargo:rustc-link-lib={}\", std::env::var(\"SOME\").unwrap());",
+            "it reads a variable in what goes",
+        ),
+        (
+            "println!(\"cargo:rustc-link-lib={}\", \"a\\ncargo:x=y\");",
+            "it prints what is made",
+        ),
+        (
+            "println!(\"{}\", root);",
+            "it prints what is made when it runs",
+        ),
+        (
+            "println!(\"shiba:link-lib=x\");",
+            "it prints what is made when it runs",
+        ),
+        ("#[cfg(windows)] return;", "it has the attribute `cfg`"),
+        ("'a: { if cfg!(windows) { break 'a; } }", other),
+        ("loop { break; }", other),
+        (
+            "let (mut p, n) = (1, 2); (p, _) = (n, 1);",
+            "it has a `let` that is more",
+        ),
+        ("(_, _) = (1, 2);", other),
+        (
+            "let mut dir = Some(out); if let Some(d) = dir.as_mut() { d.push('a'); }",
+            other,
+        ),
+        ("let a = 1 << 31;", "it computes or compares"),
+        ("let mut a = \"b\"; a = \"c\";", "it assigns a value"),
+        ("let root = \"b\";", "it gives the name `root` twice"),
+        (
+            "if cfg!(debug_assertions) { panic!(\"no\"); }",
+            "it asks a `cfg!`",
+        ),
+        ("fn f() {}", "it has an item in `main`"),
+        ("unsafe { f() }", other),
     ] {
-        let script = format!("fn main() {{\n{root}    {body}\n    println!(\"cargo:rustc-link-lib=z\");\n}}\n");
+        let script = format!(
+            "fn main() {{\n{root}    {body}\n    println!(\"cargo:rustc-link-lib=z\");\n}}\n"
+        );
         let more = [
-            ("rs/assets/list.txt", "a\n"),
+            ("rs/words.txt", ""),
+            ("rs/tools/a.txt", ""),
             ("rs/.hidden", ""),
             ("far.txt", ""),
             ("rs/more.in", "f();\n"),
-            ("rs/empty/.keep", ""),
         ];
         let (files, found) = built(&script, "", &more);
         assert!(!files.contains_key("build.shiba"), "{script}");
-        assert!(!files.contains_key("assets/list.txt"), "{script}");
+        assert!(!files.contains_key("words.txt"), "{script}");
         has(&found, "build.rs:4 build script, 6 lines, not converted: ");
         has(&found, why);
     }
     for (script, why) in [
         (
-            "macro_rules! a { () => {} }\nfn main() { a!(); }\n",
-            "it uses `macro_rules`",
+            "use std::env as fs;\nfn main() {}\n",
+            "it has a `use` with `*`, `as`",
         ),
         (
-            "struct A;\nimpl Drop for A { fn drop(&mut self) {} }\nfn main() { A; }\n",
-            "it uses `impl`",
+            "use std::env::var;\nfn main() {\n    let var = \"a\";\n}\n",
+            "it gives the name `var` twice",
         ),
         (
-            "mod gone;\nfn main() {}\n",
-            "its module `gone` is no file of the project",
+            "#[cfg(windows)]\nfn main() {}\n#[cfg(not(windows))]\nfn main() {\n    println!(\"cargo:rustc-link-lib=z\");\n}\n",
+            "build.rs:1 build script, 6 lines, not converted: it has the attribute `cfg`",
         ),
-        (
-            "mod inner { pub fn a() {} }\nfn main() { inner::a(); }\n",
-            "its module `inner`",
-        ),
+        ("fn a() {}\nfn main() {\n    a();\n}\n", "it has more than `use`"),
     ] {
         let (files, found) = built(script, "", &[]);
         assert!(!files.contains_key("build.shiba"), "{script}");
@@ -986,87 +1055,107 @@ fn a_script_that_cannot_be_followed_is_left() {
     }
 }
 
-/// A generator of code from files and lists, with functions, loops and a module.
+/// A script that reads what cargo's configuration sets is left out.
 #[test]
-fn a_script_that_writes_code_is_followed() {
-    let script = r#"mod words;
-use std::{env, fs, io::Write, path::{Path, PathBuf}};
-
-const NAMES: [&str; 2] = ["one", "two"];
-
-fn emit(out: &Path, name: &str, text: &str) -> std::io::Result<()> {
-    let mut file = fs::File::create(out.join(format!("{name}.out")))?;
-    writeln!(file, "{}", words::shout(text))?;
-    Ok(())
+fn a_variable_of_cargos_configuration_leaves_the_script_out() {
+    let script = "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                  let place = std::env::var(\"MY_PLACE\").unwrap();\n    \
+                  std::fs::write(std::path::Path::new(&out).join(\"a.txt\"), place).unwrap();\n}\n";
+    for (config, is_left) in [
+        ("[env]\nMY_PLACE = \"here\"\n", true),
+        ("[env]\nOTHER = \"here\"\n", false),
+    ] {
+        let (files, found) = built(script, "", &[("rs/.cargo/config.toml", config)]);
+        assert_eq!(!files.contains_key("build.shiba"), is_left, "{config}");
+        if is_left {
+            has(
+                &found,
+                "build.rs:3 build script, 5 lines, not converted: it reads `MY_PLACE`, which the project's",
+            );
+        }
+    }
 }
+
+/// The blanks around a line for cargo are not of it.
+#[test]
+fn a_value_is_written_as_cargo_takes_it() {
+    let line = |value: &str| format!("println!(\"  cargo:rustc-env=A={value}  \");");
+    let read = "fn main() {\n    println!(\"{:?}\", option_env!(\"A\"));\n}\n";
+    for (body, value) in [
+        (line("first"), Some("first")),
+        (
+            format!(
+                "{}\n    println!(\"cargo:rustc-env=A=second\");",
+                line("first")
+            ),
+            None,
+        ),
+        (
+            format!(
+                "println!(\"cargo:rustc-env=A=first\");\n    {}",
+                line("second")
+            ),
+            None,
+        ),
+        (
+            format!(
+                "{}\n    #[cfg(windows)] return;\n    {}",
+                line("first"),
+                line("second")
+            ),
+            None,
+        ),
+        (format!("if cfg!(unix) {{ {} }}", line("first")), None),
+    ] {
+        let own = manifest("");
+        let script = format!("fn main() {{\n    {body}\n}}\n");
+        let dir = tree(&[
+            ("rs/Cargo.toml", &own),
+            ("rs/build.rs", &script),
+            ("rs/src/main.rs", read),
+        ]);
+        let (_, files) = import(&dir);
+        let text = &files["src/main.shiba"];
+        match value {
+            Some(value) => assert!(text.contains(&format!("Some(\"{value}\")")), "{text}"),
+            None => assert!(
+                !text.contains("first") && !text.contains("second"),
+                "{text}"
+            ),
+        }
+    }
+}
+
+/// A file that cargo would build into the program, and the import does not run.
+#[test]
+fn a_plain_script_that_writes_is_converted() {
+    let script = r#"use std::{env, fs, path::{Path, PathBuf}};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-    let out = env::var_os("OUT_DIR").map(PathBuf::from).unwrap();
-    for name in NAMES {
-        let from = root.join("assets").join(format!("{name}.txt"));
-        println!("cargo:rerun-if-changed={}", from.display());
-        emit(&out, name, &fs::read_to_string(&from)?)?;
+    let out = env::var_os("OUT_DIR").unwrap();
+    let from = root.join("assets").join("one.txt");
+    println!("cargo:rerun-if-changed={}", from.display());
+    fs::create_dir_all(Path::new(&out).join("sub"))?;
+    fs::write(Path::new(&out).join("sub/all.txt"), fs::read_to_string(&from)?)?;
+    if env::var("CARGO_CFG_TARGET_OS")? == "none" {
+        println!("cargo:rustc-link-lib=none");
     }
-    let mut all = String::new();
-    for (at, line) in fs::read_to_string("assets/list.txt")?.lines().enumerate() {
-        if !line.is_empty() {
-            all.push_str(&format!("{at}: {line}\n"));
-        }
-    }
-    fs::create_dir_all(out.join("sub"))?;
-    fs::write(out.join("sub").join("all.txt"), all)?;
-    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("none") => println!("cargo:rustc-link-lib=none"),
-        _ => {}
-    }
-    let level = env::var("OPT_LEVEL").unwrap_or_else(|_| "0".to_string());
-    if level == "3" {
-        println!("cargo:rustc-link-lib=fast");
-    }
-    println!("cargo:rustc-link-search=native={}", out.display());
     Ok(())
 }
 "#;
-    let more = [
-        (
-            "rs/words.rs",
-            "pub fn shout(text: &str) -> String {\n    text.to_uppercase()\n}\n",
-        ),
-        ("rs/assets/one.txt", "1\n"),
-        ("rs/assets/two.txt", "2\n"),
-        ("rs/assets/list.txt", "a\nb\n"),
-        ("rs/assets/other.txt", ""),
-    ];
     let own = manifest("");
-    let dir = tree(
-        &[
-            &[
-                ("rs/Cargo.toml", own.as_str()),
-                ("rs/build.rs", script),
-                MAIN,
-            ][..],
-            &more,
-        ]
-        .concat(),
-    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        ("rs/build.rs", script),
+        ("rs/assets/one.txt", "1\n"),
+        ("rs/assets/other.txt", ""),
+        MAIN,
+    ]);
     let (data, files) = import(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
-    let found = findings(&data);
-    hasnt(&found, "not converted");
-    has(&found, "build.rs:32 `OPT_LEVEL`: cargo sets it");
-    for (name, is_there) in [
-        ("one", true),
-        ("two", true),
-        ("list", true),
-        ("other", false),
-    ] {
-        assert_eq!(
-            files.contains_key(&format!("assets/{name}.txt")),
-            is_there,
-            "{name}"
-        );
-    }
+    hasnt(&findings(&data), "not converted");
+    assert!(files.contains_key("assets/one.txt") && !files.contains_key("assets/other.txt"));
     let args = [&["run"], crate::build_script_flag()].concat();
     let (code, _, all) = shibac(&dir.path().join("out"), &args);
     assert_eq!((code, all.lines().next()), (0, Some("hi")), "{all}");
@@ -1077,6 +1166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn a_variable_that_more_than_one_line_sets_is_not_written() {
     let line = "println!(\"cargo:rustc-env=KIND=first-text\");";
     for (more, needs) in [
+        ("return;", ""),
         ("helper::emit();", "helper = { path = \"helper\" }\n"),
         ("include!(\"more.in\");", ""),
         (
@@ -1182,6 +1272,24 @@ fn a_script_outside_the_project_is_not_read() {
     assert!(!files.contains_key("build.shiba"));
     assert!(!files.values().any(|text| text.contains("from-outside")));
 
+    // Cargo runs it if it may, as before.
+    let text =
+        "// from-outside\nfn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                std::fs::write(out + \"/a.rs\", \"pub fn a() -> i32 { 7 }\").unwrap();\n}\n";
+    let main = "include!(concat!(env!(\"OUT_DIR\"), \"/a.rs\"));\nfn main() {\n    println!(\"{}\", a());\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        ("other.rs", text),
+        ("rs/src/main.rs", main),
+    ]);
+    let args = ["import", "rs", "out", "--no-fix", "--run-macros"];
+    let (code, _, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let out = dir.path().join("out");
+    let code = std::fs::read_to_string(out.join("src/main.shiba")).expect("main.shiba");
+    assert!(code.contains("pub fn a() -> i32"), "{code}");
+    assert!(holders(&out, &["from-outside"]).is_empty());
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -1198,8 +1306,8 @@ fn a_script_outside_the_project_is_not_read() {
         let own = manifest("[build-dependencies]\ncc = \"1\"\n");
         for (script, why) in [
             ("fn main() {\n    println!(\"cargo:rerun-if-changed=a.txt\");\n    println!(\"cargo:rustc-link-lib=z\");\n}\n", "runs in every build"),
-            ("fn main() {\n    std::fs::read(\"a.txt\").unwrap();\n}\n", "it reads `a.txt`, which is outside"),
-            ("fn main() {\n    cc::Build::new().file(\"a.c\").compile(\"a\");\n}\n", "it compiles `a.c`, which is outside"),
+            ("fn main() {\n    std::fs::read(\"a.txt\").unwrap();\n}\n", "it reads `a.txt`, which is or goes through a link"),
+            ("fn main() {\n    cc::Build::new().file(\"a.c\").compile(\"a\");\n}\n", "it compiles `a.c`, which is or goes through a link"),
         ] {
             let dir = tree(&[("rs/Cargo.toml", &own), ("rs/build.rs", script), ("other", "from-outside"), MAIN]);
             for name in ["a.txt", "a.c"] {
@@ -1216,40 +1324,50 @@ fn a_script_outside_the_project_is_not_read() {
 #[test]
 fn nothing_is_dropped_with_what_goes() {
     let tauri = "tauri-build = \"2\"\n";
-    let make = "fn make() -> std::path::PathBuf {\n    \
-                let out = std::path::PathBuf::from(std::env::var(\"OUT_DIR\").unwrap()).join(\"a.txt\");\n    \
-                std::fs::write(&out, \"a\").unwrap();\n    out\n}\n";
-    for body in [
-        "println!(\"cargo:rerun-if-changed={}\", make().display());",
-        "println!(\"cargo:rustc-env=A={}\", make().display());",
-        "println!(\"cargo:rustc-cfg=a{}\", make().is_file());",
-        "println!(\"cargo:rustc-cfg=a{b}\", b = make().is_file());",
-        "match 1 { 1 => println!(\"cargo:rustc-cfg=a{}\", make().is_file()), _ => {} }",
+    let write = "std::fs::write(\"a\", \"b\")";
+    for (body, needs, why) in [
+        (
+            format!("println!(\"cargo:rustc-cfg=a{{}}\", {write}.is_ok());"),
+            "",
+            "it reads or writes a file in what goes",
+        ),
+        (
+            format!("tauri_build::try_build({write}).unwrap();"),
+            tauri,
+            "it reads or writes a file in what goes",
+        ),
+        (
+            "tauri_build::try_build(std::env::var(\"SOME\").unwrap()).unwrap();".to_string(),
+            tauri,
+            "it reads a variable in what goes",
+        ),
+        (
+            "if tauri_build::try_build(a()).is_ok() { generate(); }".to_string(),
+            tauri,
+            "it calls",
+        ),
+        (
+            "let a = tauri_build::Attributes::new();\n    eprintln!(\"{a:?}\");".to_string(),
+            tauri,
+            "it prints what goes",
+        ),
+        (
+            "if let Err(e) = tauri_build::try_build(Default::default()) { panic!(\"{e}\"); }"
+                .to_string(),
+            tauri,
+            "it has code of a kind",
+        ),
     ] {
-        let (files, _) = built(&format!("fn main() {{\n    {body}\n}}\n{make}"), "", &[]);
-        let text = files
-            .get("build.shiba")
-            .unwrap_or_else(|| panic!("no script: {body}"));
-        let main = text.split("fn make").next().expect("main");
-        assert!(
-            main.contains("make()") && !text.contains("cargo:"),
-            "{text}"
-        );
+        let (files, found) = built(&format!("fn main() {{\n    {body}\n}}\n"), needs, &[]);
+        assert!(!files.contains_key("build.shiba"), "{body}");
+        has(&found, "not converted: ");
+        if !why.contains("calls") {
+            has(&found, why);
+        }
+        if needs == tauri {
+            has(&found, "build dependency `tauri-build` was left out");
+        }
     }
-
-    let script = "fn main() -> Result<(), String> {\n    if std::env::var(\"CARGO_CFG_WINDOWS\").is_ok() {\n        \
-                  return Err(\"not here\".to_string());\n    }\n    Ok(())\n}\n";
-    let (files, _) = built(script, "", &[]);
-    assert!(files["build.shiba"].contains("not here"));
-
-    let script = "fn main() {\n    #[cfg(windows)]\n    println!(\"cargo:rustc-cfg=a\");\n    \
-                  println!(\"cargo:rustc-link-lib=z\");\n}\n";
-    let (files, _) = built(script, "", &[]);
-    assert!(
-        !files["build.shiba"].contains("cfg"),
-        "{}",
-        files["build.shiba"]
-    );
 
     let (files, found) = built(
         "fn main() {\n    println!(\"cargo:warning=old\");\n}\n",
@@ -1258,26 +1376,6 @@ fn nothing_is_dropped_with_what_goes() {
     );
     assert!(!files.contains_key("build.shiba"));
     has(&found, "build.rs:2 `cargo:warning=old`: shiba shows");
-
-    for body in [
-        "match tauri_build::try_build(a()) { Ok(()) => generate(), Err(e) => panic!(\"{e}\") }",
-        "if tauri_build::try_build(a()).is_ok() { generate(); }",
-        "let mut ok = false;\n    ok = tauri_build::try_build(a()).is_ok();\n    if ok { generate(); }",
-        "match tauri_build::try_build(Default::default()) { Ok(()) => std::process::exit(0), _ => {} }",
-    ] {
-        let script = format!("fn main() {{\n    {body}\n}}\nfn generate() {{}}\n");
-        let (files, found) = built(&script, tauri, &[]);
-        assert!(!files.contains_key("build.shiba"), "{script}");
-        has(&found, "not converted: it does something else in one statement with `tauri_build`");
-    }
-    let (files, found) = built(
-        "fn main() {\n    if let Err(e) = tauri_build::try_build(Default::default()) {\n        \
-         eprintln!(\"{e}\");\n        std::process::exit(1);\n    }\n}\n",
-        tauri,
-        &[],
-    );
-    assert!(!files.contains_key("build.shiba"));
-    has(&found, "`tauri_build` is not needed");
 }
 
 /// Where a build script made some of the code, an error is told by its code and its place, in
@@ -1348,11 +1446,11 @@ fn an_error_beside_made_code_quotes_nothing() {
 #[test]
 fn text_of_a_script_stays_in_its_line() {
     let script = "fn main() {\n    println!(\"cargo:rustc-cfg=a`b\\u{1b}[1m\\r# head\");\n    \
-                  std::fs::write(\"a`\\n# head\", \"\").unwrap();\n}\n";
+                  std::fs::read(\"a`\\n# head\").unwrap();\n}\n";
     let plain = "fn main() {\n    println!(\"cargo:rustc-cfg=a`b\\u{1b}[1m\\r# head\");\n}\n";
     let dep = "[build-dependencies]\n\"a`b\" = { package = \"c`\\n# head\", version = \"1\" }\n";
     for (script, wanted) in [
-        (script, "it writes `a'\\n# head`"),
+        (script, "it reads `a'\\n# head`, which"),
         (
             plain,
             "`cargo:rustc-cfg=a'b\\u{1b}[1m\\r# head`: a build script",
@@ -1375,68 +1473,72 @@ fn text_of_a_script_stays_in_its_line() {
     }
 }
 
-/// `!cfg!(..)` has parentheses where a method is called on it.
+/// A file that git may ignore is named, and nothing starts git to find out.
+#[cfg(unix)]
 #[test]
-fn a_question_that_a_method_follows_keeps_its_meaning() {
-    let script = "fn main() {\n    \
-                  std::env::var(\"CARGO_FEATURE_FAST_PATH\").is_err().then(|| println!(\"cargo:rustc-link-lib=a\"));\n    \
-                  if std::env::var(\"CARGO_FEATURE_FAST_PATH\").is_err() {\n        println!(\"cargo:rustc-link-lib=b\");\n    }\n}\n";
-    let (files, _) = built(script, "", &[]);
-    let text = &files["build.shiba"];
-    assert!(
-        text.contains("(!cfg(feature = \"fast-path\")).then("),
-        "{text}"
-    );
-    assert!(
-        text.contains("if !cfg(feature = \"fast-path\") {"),
-        "{text}"
-    );
-}
-
-/// What git ignores is not copied, and a directory that only a script names neither.
-#[test]
-fn what_git_ignores_is_not_copied() {
+fn what_git_may_ignore_is_named() {
+    use std::os::unix::fs::PermissionsExt;
     let own = manifest("");
-    let link = "println!(\"cargo:rustc-link-lib=z\");";
-    for (body, why) in [
+    let script = "fn main() {\n    std::fs::read(\"data/own.txt\").unwrap();\n    \
+                  std::fs::read(\"data/all.txt\").unwrap();\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        ("rs/build.rs", script),
+        ("rs/.gitignore", "own.*\n"),
+        ("rs/data/own.txt", ""),
+        ("rs/data/all.txt", ""),
         (
-            "println!(\"cargo:rerun-if-changed=data\");",
-            "runs in every build",
+            "programs/git",
+            // `shibac` itself asks for the commit of the compiler, elsewhere.
+            "#!/bin/sh\ntop=$(dirname \"$(dirname \"$0\")\")\n\
+             case \"$PWD $*\" in *\"$(basename \"$top\")\"*) touch \"$top/started\" ;; esac\nexit 1\n",
         ),
-        (
-            "println!(\"cargo:rerun-if-changed=data/own.txt\");",
-            "runs in every build",
-        ),
-        (
-            "std::fs::read(\"data/own.txt\").unwrap();",
-            "it reads `data/own.txt`, which git ignores",
-        ),
-    ] {
-        let script = format!("fn main() {{\n    {body}\n    {link}\n}}\n");
-        let dir = tree(&[
-            ("rs/Cargo.toml", &own),
-            ("rs/build.rs", &script),
-            ("rs/.gitignore", "own.txt\n"),
-            ("rs/data/own.txt", "from-this-computer"),
-            MAIN,
-        ]);
-        for has_git in [false, true] {
-            if has_git {
-                let done = std::process::Command::new("git")
-                    .args(["init", "-q"])
-                    .current_dir(dir.path().join("rs"))
-                    .status();
-                assert!(done.expect("git").success());
-                std::fs::remove_dir_all(dir.path().join("out")).expect("remove");
-            }
-            let args = ["import", "rs", "out", "--no-fix", "--json"];
-            let (code, json, all) = shibac(dir.path(), &args);
-            assert_eq!(code, 0, "{all}");
-            has(&findings(&json["data"]), why);
-            let found = holders(&dir.path().join("out"), &["from-this-computer"]);
-            assert_eq!(found, Vec::<String>::new());
+        MAIN,
+    ]);
+    // A clone without all objects: git would ask this command for them.
+    let place = |name: &str| dir.path().join(name);
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(place("rs"))
+            .output();
+        assert!(done.expect("git").status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.repositoryformatversion", "1"]);
+    git(&["config", "extensions.partialClone", "origin"]);
+    git(&["config", "remote.origin.url", "ssh://example.invalid/a"]);
+    git(&["config", "remote.origin.promisor", "true"]);
+    let command = format!("touch {}; false", place("asked").display());
+    git(&["config", "core.sshCommand", &command]);
+    std::fs::write(place("rs/.git/HEAD"), format!("{}\n", "1".repeat(40))).expect("HEAD");
+
+    let programs = place("programs");
+    let run = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(programs.join("git"), run).expect("chmod");
+    let old = std::env::var_os("PATH").expect("PATH");
+    let path = std::env::join_paths([programs].into_iter().chain(std::env::split_paths(&old)));
+    let mark = path.expect("PATH");
+    for out in ["plain", "first"] {
+        let mut command = crate::shibac_cmd();
+        command
+            .current_dir(dir.path())
+            .args(["import", "rs", out, "--no-fix"]);
+        if out == "first" {
+            command.env("PATH", &mark);
         }
+        assert!(command.output().expect("run shibac").status.success());
+        let port = std::fs::read_to_string(place(out).join("PORT.md")).expect("PORT.md");
+        let share = port
+            .split("Read before you share")
+            .nth(1)
+            .expect("the section");
+        let share = share.split("\n## ").next().expect("text");
+        assert!(share.contains("`data/own.txt` is copied"), "{port}");
+        assert!(!port.contains("`data/all.txt`"), "{port}");
+        assert!(place(out).join("data/all.txt").is_file());
     }
+    assert!(!place("asked").exists() && !place("started").exists());
 }
 
 /// A library that a script links only at times keeps its `#[link]`.
@@ -1449,8 +1551,7 @@ fn a_library_under_a_condition_keeps_its_attribute() {
     for (body, is_kept) in [
         (line.to_string(), false),
         (format!("if cfg!(windows) {{ {line} }}"), true),
-        (format!("if cfg!(windows) {{ return; }}\n    {line}"), true),
-        (format!("for _ in 0..1 {{ {line} }}"), true),
+        (format!("return;\n    {line}"), true),
     ] {
         let script = format!("fn main() {{\n    {body}\n}}\n");
         let dir = tree(&[

@@ -1246,7 +1246,6 @@ impl Layout<'_> {
                 rust: bin.path.clone(),
                 out: PathBuf::from("root"),
                 children: PathBuf::new(),
-                whole: false,
             };
             let alone = tree::walk(self.source, &root, &mut Vec::new()).len() == 1;
             // Its package has other features on by default than that of the others.
@@ -1288,7 +1287,6 @@ impl Layout<'_> {
             rust: lib.path.clone(),
             out: PathBuf::from("src/lib.shiba"),
             children: PathBuf::from("src"),
-            whole: false,
         };
         let modules = self.walk(&root, None, 0);
         self.plans.push(Plan {
@@ -1382,7 +1380,6 @@ impl Layout<'_> {
                 rust: bin.path.clone(),
                 out,
                 children: PathBuf::from("src"),
-                whole: false,
             };
             let walk = modules.len();
             modules.extend(self.walk(&root, None, walk));
@@ -1418,7 +1415,6 @@ impl Layout<'_> {
             rust: script.clone(),
             out: PathBuf::from(BUILD_SCRIPT),
             children: PathBuf::new(),
-            whole: true,
         };
         let modules = self.walk(&root, None, 0);
         self.plans.push(Plan {
@@ -1475,7 +1471,6 @@ impl Layout<'_> {
                 rust: test.path.clone(),
                 out: children(&name).with_extension("shiba"),
                 children: children(&name),
-                whole: false,
             };
             let walk = self.plans[at].modules.len();
             let modules = self.walk(&root, Some(&name), walk);
