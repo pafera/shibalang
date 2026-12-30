@@ -1,0 +1,219 @@
+//! Files of a model on Hugging Face, kept in a folder laid out as `hf-hub` does it:
+//! `models--org--name` with `refs/main`, `blobs` and `snapshots/<commit>`.
+use std::fs
+use std::fs::NamedTempFile
+use std::io
+use std::io::Write
+use std::path::Path
+use std::path::PathBuf
+use std::sync::CancelToken
+
+use digest::sha256::Sha256
+use digest::to_hex
+use http::Request
+use http::v2::Client
+use http::v2::Response
+use rs_anyhow::Error
+
+pub(package) struct Repo {
+    /// As in `Qdrant/all-MiniLM-L6-v2-onnx`.
+    id: String
+    folder: PathBuf
+    endpoint: String
+    progress: bool
+}
+
+/// What the first answer tells about a file.
+struct About {
+    commit: String
+    etag: String
+}
+
+impl Repo {
+    pub(package) fn new(id: &str, cache: &Path, endpoint: &str, progress: bool) -> Repo {
+        Repo {
+            id: id.to_string(),
+            folder: cache.join(format("models--{}", id.replace("/", "--"))),
+            endpoint: endpoint.trim_end_matches('/').to_string(),
+            progress,
+        }
+    }
+    /// Where `file` lies: in the cache, or there after it was downloaded. A file in the cache
+    /// is used as it is: nothing is asked for or written.
+    pub(package) fn get(&self, file: &str) -> Result<PathBuf, Error> {
+        if let Some(found) = self.cached(file) {
+            return Ok(found)
+        }
+        self.download(file).map_err(
+            fn(why) {
+                Error::msg(
+                    format(
+                        "`{file}` of the model {} is not in {} and cannot be downloaded: {why}",
+                        self.id,
+                        self.folder.display(),
+                    ),
+                )
+            },
+        )
+    }
+    fn cached(&self, file: &str) -> Option<PathBuf> {
+        let commit = fs::read_to_string(self.folder.join("refs/main")).ok()?
+        let commit = commit.trim()
+        if !is_name(commit) {
+            return None
+        }
+        let path = self.pointer(commit, file)
+        // Through a link: one that leads nowhere is no file.
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+    fn pointer(&self, commit: &str, file: &str) -> PathBuf {
+        self.folder.join("snapshots").join(commit).join(file)
+    }
+    fn download(&self, file: &str) -> Result<PathBuf, Error> {
+        let url = format("{}/{}/resolve/main/{file}", self.endpoint, self.id)
+        let about = self.about(&url)?
+        let blobs = self.folder.join("blobs")
+        let blob = blobs.join(&about.etag)
+        let path = self.pointer(&about.commit, file)
+        if !path.is_file() {
+            if !blob.is_file() {
+                fs::create_dir_all(&blobs)?
+                self.fetch(&url, file, &about.etag, &blobs, &blob)?
+            }
+            fs::create_dir_all(path.parent().unwrap_or(&self.folder))?
+            point(&path, &blob, file)?
+        }
+        // Last, so that a commit is named only when it has a file.
+        let refs = self.folder.join("refs")
+        fs::create_dir_all(&refs)?
+        let mut name = NamedTempFile::new_in(&refs)?
+        name.file().write_all(about.commit.as_bytes())?
+        name.persist(refs.join("main"))?
+        Ok(path)
+    }
+    /// The commit and the name of a file's content. The hub tells them in its first answer,
+    /// which leads elsewhere for a large file.
+    fn about(&self, url: &str) -> Result<About, Error> {
+        let response = send(&Request::get(url).header("Range", "bytes=0-0").max_redirects(0))?
+        let header = fn(name: &str) {
+            response.header(name).map(
+                fn(text) { text.trim_start_matches("W/").trim_matches('"') },
+            ).filter(fn(text) { is_name(text) }).map(fn(text) { text.to_string() })
+        }
+        let missing = fn(name: &str) {
+            Error::msg(format("{url} answers without a usable `{name}`"))
+        }
+        Ok(
+            About {
+                commit: header("x-repo-commit").ok_or_else(fn() { missing("x-repo-commit") })?,
+                etag: header("x-linked-etag").or_else(fn() { header("etag") }).ok_or_else(
+                    fn() { missing("etag") },
+                )?,
+            },
+        )
+    }
+    /// Download into a file beside `blob`, which gets that name only when it is whole.
+    fn fetch(&self, url: &str, file: &str, etag: &str, blobs: &Path, blob: &Path) -> Result<
+        (),
+        Error,
+    > {
+        let mut response = send(&Request::get(url))?
+        if !response.ok() {
+            return Err(Error::msg(format("{url} answers {}", response.status)))
+        }
+        let size = response.body.declared_length()
+        let mut part = NamedTempFile::new_in(blobs)?
+        let mut sum = Sha256::new()
+        let mut buffer = vec![0u8; 1 << 16]
+        let mut shown = Shown { on: self.progress && io::stderr_is_terminal(), last: None }
+        let mut seen: u64 = 0
+        loop {
+            let count = response.body.read_some(&mut buffer)?
+            if count == 0 {
+                break
+            }
+            part.file().write_all(&buffer[..count])?
+            sum.update(&buffer[..count])
+            seen += count as u64
+            shown.at(file, seen, size)
+        }
+        shown.end()
+        if size.is_some_and(fn(size) { size != seen }) {
+            return Err(Error::msg(format("{url} ended after {seen} bytes")))
+        }
+        // The name of a large file is its sum; that of a small one is git's.
+        if etag.len() == 64 && to_hex(&sum.finish()) != etag {
+            return Err(Error::msg(format("what came from {url} is damaged")))
+        }
+        part.file().sync_all()?
+        part.persist(blob)?
+        Ok(())
+    }
+}
+
+/// The bar of the crate, as one line on a terminal.
+struct Shown {
+    on: bool
+    last: Option<u64>
+}
+
+impl Shown {
+    fn at(&mut self, file: &str, seen: u64, size: Option<u64>) {
+        let Some(size) = size.filter(fn(size) { *size > 0 }) else {
+            return
+        }
+        let percent = seen.min(size) * 100 / size
+        if self.on && self.last != Some(percent) {
+            self.last = Some(percent)
+            eprint("\r{file}: {percent} % of {} KiB", size.div_ceil(1024))
+        }
+    }
+    fn end(&self) {
+        if self.last.is_some() {
+            eprintln("")
+        }
+    }
+}
+
+/// Whether `text` can be a commit or the name of a file's content, and so a name in the cache.
+fn is_name(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 128 && text.chars().all(fn(c) { c.is_ascii_alphanumeric() })
+}
+
+fn send(request: &Request) -> Result<Response, Error> {
+    let client = Client::builder().proxy_from_env().decode(false).build()
+    let response = client.send(request, &CancelToken::new())?
+    if response.status >= 400 {
+        return Err(Error::msg(format("{} answers {}", request.url, response.status)))
+    }
+    Ok(response)
+}
+
+/// Make `path`, for `file`, lead to `blob`. Where there are no links, on Windows without the
+/// right to make them, the blob itself goes there, as in the crate.
+fn point(path: &Path, blob: &Path, file: &str) -> Result<(), Error> {
+    let up = "../".repeat(2 + file.matches("/").count())
+    let name = blob.file_name().map(fn(name) { name.to_string_lossy() }).unwrap_or_default()
+    let mut target = format("{up}blobs/{name}")
+    if cfg(windows) {
+        target = target.replace("/", "\\")
+    }
+    // One that leads nowhere is left from a cache that was cleared by hand.
+    if path.is_symlink() {
+        fs::remove_file(path)?
+    }
+    if fs::symlink(&target, path).is_ok() && path.is_file() {
+        return Ok(())
+    }
+    if path.is_symlink() {
+        fs::remove_file(path)?
+    }
+    if !path.is_file() {
+        fs::rename(blob, path)?
+    }
+    Ok(())
+}

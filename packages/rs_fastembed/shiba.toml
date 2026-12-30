@@ -6,3 +6,5 @@ license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 
 [dependencies]
 rs_anyhow = { path = "../rs_anyhow" }
+digest = { path = "../digest" }
+http = { path = "../http" }
