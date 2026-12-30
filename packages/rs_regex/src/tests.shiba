@@ -52,3 +52,36 @@ fn text_is_split_and_flags_apply() {
     assert(regex.is_match("x\nA\nB\ny") && regex.as_str() == "^a.b$")
     assert(Regex::new(&pkg::escape("a.b*")).unwrap().is_match("a.b*"))
 }
+
+/// Where the matches are.
+fn places(pattern: &str, text: &str) -> Vec<(usize, usize)> {
+    Regex::new(pattern).unwrap().find_iter(text).map(fn(m) { (m.start(), m.end()) }).collect()
+}
+
+#[test]
+fn empty_matches_come_between_chars_and_not_after_a_match() {
+    assert(places("", "é日") == vec![(0, 0), (2, 2), (5, 5)])
+    assert(places("a*", "baac") == vec![(0, 0), (1, 3), (4, 4)])
+    assert(places("a|$", "ba") == vec![(1, 2)])
+    let star = Regex::new("(a)*").unwrap()
+    let groups: Vec<bool> = star.captures_iter("éa").map(fn(c) { c.get(1).is_some() }).collect()
+    assert(groups == vec![false, true])
+    assert_eq(star.replace_all("éab", "-").as_ref(), "-é-b-")
+}
+
+#[test]
+fn iterators_stop_where_they_are_left() {
+    let word = Regex::new(r"\w+").unwrap()
+    let mut matches = word.find_iter("one two")
+    assert_eq(matches.next().unwrap().as_str(), "one")
+    // Another search in between changes nothing.
+    assert(word.is_match("x") && word.captures("y z").is_some())
+    assert_eq(matches.next().unwrap().as_str(), "two")
+    assert(matches.next().is_none() && matches.next().is_none())
+    let mut parts = word.split("a-b")
+    assert(parts.next() == Some("") && parts.next() == Some("-") && parts.next() == Some(""))
+    assert(parts.next() == None && parts.next() == None)
+    assert(word.splitn("a-b", 0).next() == None)
+    assert(word.splitn("a-b", 1).collect::<Vec<&str>>() == vec!["a-b"])
+    assert(word.split("").collect::<Vec<&str>>() == vec![""])
+}

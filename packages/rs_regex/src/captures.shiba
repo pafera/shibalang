@@ -3,6 +3,9 @@ use std::borrow::Cow
 use std::convert::AsRef
 use std::ops::Index
 use std::ops::Range
+use std::sync::Arc
+
+use regex::Searcher
 
 /// A part of the text that matched.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,7 +49,7 @@ impl<'h> Match<'h> {
 pub struct Captures<'h> {
     text: &'h str
     groups: Vec<Option<(usize, usize)>>
-    names: Vec<(String, usize)>
+    names: Arc<Vec<(String, usize)>>
 }
 
 impl<'h> Captures<'h> {
@@ -54,7 +57,7 @@ impl<'h> Captures<'h> {
     pub fn new(
         text: &'h str,
         groups: Vec<Option<(usize, usize)>>,
-        names: Vec<(String, usize)>,
+        names: Arc<Vec<(String, usize)>>,
     ) -> Captures<'h> {
         Captures {
             text,
@@ -146,35 +149,175 @@ impl<'h> Index<&str> for Captures<'h> {
     }
 }
 
-/// The iterator of `find_iter`.
-pub struct Matches<'h> { all: std::vec::IntoIter<Match<'h>> }
+/// The groups of what `searcher` found last.
+pub(package) fn found<'h>(
+    text: &'h str,
+    searcher: &Searcher,
+    count: usize,
+    names: &Arc<Vec<(String, usize)>>,
+) -> Captures<'h> {
+    let mut groups: Vec<Option<(usize, usize)>> = Vec::with_capacity(count)
+    for index in 0..count {
+        groups.push(searcher.group(index))
+    }
+    Captures::new(text, groups, names.clone())
+}
+
+/// Where the next search starts, and where the last match ended.
+struct Place {
+    at: usize
+    last: Option<usize>
+}
+
+impl Place {
+    /// The next match: `find` gives the first at a place or later. Rust skips
+    /// an empty one right after another match.
+    fn next<F>(&mut self, text: &str, mut find: F) -> Option<(
+        usize,
+        usize,
+    )> where F: FnMut(usize) -> Option<(usize, usize)> {
+        while self.at <= text.len() {
+            let Some((start, end)) = find(self.at) else {
+                // Do not search again.
+                self.at = text.len() + 1
+                return None
+            }
+            if start == end && self.last == Some(end) {
+                self.at += text[self.at..].chars().next().map_or(1, char::len_utf8)
+                continue
+            }
+            self.at = end
+            self.last = Some(end)
+            return Some((start, end))
+        }
+        None
+    }
+}
+
+/// The iterator of `find_iter`. Each step is one search.
+pub struct Matches<'h> {
+    searcher: Searcher
+    text: &'h str
+    place: Place
+}
 
 impl<'h> Matches<'h> {
-    pub(package) fn new(all: Vec<Match<'h>>) -> Matches<'h> {
-        Matches { all: all.into_iter() }
+    pub(package) fn new(searcher: Searcher, text: &'h str) -> Matches<'h> {
+        Matches { searcher, text, place: Place { at: 0, last: None } }
     }
 }
 
 impl<'h> Iterator for Matches<'h> {
     type Item = Match<'h>
     fn next(&mut self) -> Option<Match<'h>> {
-        self.all.next()
+        let (text, searcher) = (self.text, &mut self.searcher)
+        let (start, end) = self.place.next(
+            text,
+            fn(at) {
+                searcher.find(text.as_bytes(), at).map(fn(found) { (found.start, found.end) })
+            },
+        )?
+        Some(Match::new(text, start, end))
     }
 }
 
-/// The iterator of `captures_iter`.
-pub struct CaptureMatches<'h> { all: std::vec::IntoIter<Captures<'h>> }
+/// The iterator of `captures_iter`. Each step is one search.
+pub struct CaptureMatches<'h> {
+    searcher: Searcher
+    text: &'h str
+    place: Place
+    count: usize
+    names: Arc<Vec<(String, usize)>>
+}
 
 impl<'h> CaptureMatches<'h> {
-    pub(package) fn new(all: Vec<Captures<'h>>) -> CaptureMatches<'h> {
-        CaptureMatches { all: all.into_iter() }
+    pub(package) fn new(
+        searcher: Searcher,
+        text: &'h str,
+        count: usize,
+        names: Arc<Vec<(String, usize)>>,
+    ) -> CaptureMatches<'h> {
+        CaptureMatches { searcher, text, place: Place { at: 0, last: None }, count, names }
     }
 }
 
 impl<'h> Iterator for CaptureMatches<'h> {
     type Item = Captures<'h>
     fn next(&mut self) -> Option<Captures<'h>> {
-        self.all.next()
+        let (text, searcher) = (self.text, &mut self.searcher)
+        self.place.next(
+            text,
+            fn(at) {
+                if searcher.search(text.as_bytes(), at) {
+                    searcher.group(0)
+                } else {
+                    None
+                }
+            },
+        )?
+        Some(found(self.text, &self.searcher, self.count, &self.names))
+    }
+}
+
+/// The iterator of `split`.
+pub struct Split<'h> {
+    matches: Matches<'h>
+    text: &'h str
+    /// Where the next part starts; past the end when there is none.
+    from: usize
+}
+
+impl<'h> Split<'h> {
+    pub(package) fn new(matches: Matches<'h>, text: &'h str) -> Split<'h> {
+        Split { matches, text, from: 0 }
+    }
+    /// All that is left.
+    fn rest(&mut self) -> Option<&'h str> {
+        if self.from > self.text.len() {
+            return None
+        }
+        let part = &self.text[self.from..]
+        self.from = self.text.len() + 1
+        Some(part)
+    }
+}
+
+impl<'h> Iterator for Split<'h> {
+    type Item = &'h str
+    fn next(&mut self) -> Option<&'h str> {
+        let Some(found) = self.matches.next() else {
+            return self.rest()
+        }
+        let part = &self.text[self.from..found.start()]
+        self.from = found.end()
+        Some(part)
+    }
+}
+
+/// The iterator of `splitn`.
+pub struct SplitN<'h> {
+    parts: Split<'h>
+    /// How many more parts it may give.
+    left: usize
+}
+
+impl<'h> SplitN<'h> {
+    pub(package) fn new(parts: Split<'h>, left: usize) -> SplitN<'h> {
+        SplitN { parts, left }
+    }
+}
+
+impl<'h> Iterator for SplitN<'h> {
+    type Item = &'h str
+    fn next(&mut self) -> Option<&'h str> {
+        if self.left == 0 {
+            return None
+        }
+        self.left -= 1
+        if self.left == 0 {
+            return self.parts.rest()
+        }
+        self.parts.next()
     }
 }
 
@@ -182,11 +325,26 @@ impl<'h> Iterator for CaptureMatches<'h> {
 /// its groups.
 pub trait Replacer {
     fn replace_append(&mut self, groups: &Captures, out: &mut String)
+    /// What takes the place of every match, when that needs no groups.
+    fn no_expansion(&mut self) -> Option<Cow<'_, str>> {
+        None
+    }
+}
+
+/// A template that names no group.
+fn plain(template: &str) -> Option<Cow<'_, str>> {
+    if template.contains("$") {
+        return None
+    }
+    Some(Cow::Borrowed(template))
 }
 
 impl Replacer for &str {
     fn replace_append(&mut self, groups: &Captures, out: &mut String) {
         groups.expand(*self, out)
+    }
+    fn no_expansion(&mut self) -> Option<Cow<'_, str>> {
+        plain(*self)
     }
 }
 
@@ -194,11 +352,17 @@ impl Replacer for String {
     fn replace_append(&mut self, groups: &Captures, out: &mut String) {
         groups.expand(self, out)
     }
+    fn no_expansion(&mut self) -> Option<Cow<'_, str>> {
+        plain(self)
+    }
 }
 
 impl Replacer for &String {
     fn replace_append(&mut self, groups: &Captures, out: &mut String) {
         groups.expand(*self, out)
+    }
+    fn no_expansion(&mut self) -> Option<Cow<'_, str>> {
+        plain(*self)
     }
 }
 
@@ -208,26 +372,29 @@ impl<F, T> Replacer for F where F: FnMut(&Captures) -> T, T: AsRef<str> {
     }
 }
 
-/// `text` with the first `limit` of `all` replaced, or every one for 0.
-pub fn replaced<'h, I, R>(text: &'h str, all: I, limit: usize, with: R) -> Cow<
+/// `text` with the first `limit` of `all` replaced, or every one for 0:
+/// `whole` says where a match is, and `write` writes what takes its place.
+pub fn replaced<'h, T, I, W, F>(text: &'h str, all: I, limit: usize, whole: W, mut write: F) -> Cow<
     'h,
     str,
-> where I: Iterator<Item = Captures<'h>>, R: Replacer {
-    let mut with = with
-    let mut out = String::with_capacity(text.len())
+> where I: Iterator<Item = T>, W: Fn(&T, &'h str) -> Match<'h>, F: FnMut(&T, &mut String) {
+    let mut out = String::new()
     let mut from = 0
-    for (done, groups) in all.enumerate() {
-        if limit > 0 && done >= limit {
+    let mut any = false
+    for (done, item) in all.enumerate() {
+        let found = whole(&item, text)
+        if !any {
+            any = true
+            out.reserve(text.len())
+        }
+        out.push_str(&text[from..found.start()])
+        write(&item, &mut out)
+        from = found.end()
+        if done + 1 == limit {
             break
         }
-        let Some(whole) = groups.get(0) else {
-            continue
-        }
-        out.push_str(&text[from..whole.start()])
-        with.replace_append(&groups, &mut out)
-        from = whole.end()
     }
-    if from == 0 && out.is_empty() {
+    if !any {
         return Cow::Borrowed(text)
     }
     out.push_str(&text[from..])

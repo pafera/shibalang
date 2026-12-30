@@ -5,7 +5,9 @@
 //! step with the text. The others may try many ways, up to a limit.
 use std::borrow::Cow
 use std::fmt::Formatter
+use std::sync::Arc
 
+use engine::Memory
 use engine::Program
 pub use error::Error
 pub use error::RuntimeError
@@ -62,7 +64,7 @@ impl RegexBuilder {
         }
         let tree = parse::parse(&source)?
         let kind = if tree.fancy {
-            Kind::Fancy(Program::new(tree)?)
+            Kind::Fancy(Arc::new(Program::new(tree)?))
         } else {
             let mut builder = rs_regex::RegexBuilder::new(&source)
             if let Some(bytes) = self.size {
@@ -85,7 +87,7 @@ impl RegexBuilder {
 #[derive(Debug, Clone)]
 enum Kind {
     Plain(rs_regex::Regex)
-    Fancy(Program)
+    Fancy(Arc<Program>)
 }
 
 /// A compiled pattern.
@@ -120,7 +122,7 @@ impl Regex {
     pub fn is_match(&self, text: &str) -> Result<bool> {
         match &self.kind {
             Kind::Plain(regex) => Ok(regex.is_match(text))
-            Kind::Fancy(program) => Ok(program.search(text, 0, self.limit)?.is_some())
+            Kind::Fancy(program) => program.search(text, 0, self.limit, &mut Memory::new())
         }
     }
     /// The first match.
@@ -131,8 +133,12 @@ impl Regex {
     pub fn find_from_pos<'h>(&self, text: &'h str, from: usize) -> Result<Option<Match<'h>>> {
         match &self.kind {
             Kind::Plain(regex) => Ok(regex.find_at(text, from))
-            Kind::Fancy(_) => {
-                Ok(self.captures_from_pos(text, from)?.and_then(fn(groups) { groups.get(0) }))
+            Kind::Fancy(program) => {
+                let mut memory = Memory::new()
+                if !program.search(text, from, self.limit, &mut memory)? {
+                    return Ok(None)
+                }
+                Ok(memory.group(0).map(fn(whole) { Match::new(text, whole.0, whole.1) }))
             }
         }
     }
@@ -149,64 +155,29 @@ impl Regex {
         match &self.kind {
             Kind::Plain(regex) => Ok(regex.captures_at(text, from))
             Kind::Fancy(program) => {
-                let Some(groups) = program.search(text, from, self.limit)? else {
+                let mut memory = Memory::new()
+                if !program.search(text, from, self.limit, &mut memory)? {
                     return Ok(None)
                 }
-                Ok(Some(Captures::new(text, groups, program.names.clone())))
+                Ok(Some(found(program, &memory, text)))
             }
         }
     }
-    /// The matches, none overlapping another. After an error there are none.
-    pub fn find_iter<'h>(&self, text: &'h str) -> std::vec::IntoIter<Result<Match<'h>>> {
-        let mut out: Vec<Result<Match<'h>>> = Vec::new()
-        for found in self.captures_iter(text) {
-            match found {
-                Ok(groups) => {
-                    if let Some(whole) = groups.get(0) {
-                        out.push(Ok(whole))
-                    }
-                }
-                Err(error) => out.push(Err(error))
-            }
-        }
-        out.into_iter()
+    /// The matches, none overlapping another, each found when it is asked for.
+    /// After an error there are none.
+    pub fn find_iter<'h>(&self, text: &'h str) -> Matches<'h> {
+        Matches { kind: match &self.kind {
+            Kind::Plain(regex) => MatchesKind::Plain(regex.find_iter(text))
+            Kind::Fancy(program) => MatchesKind::Fancy(Walk::new(program, text, self.limit))
+        } }
     }
-    /// The groups of each match. After an error there are none.
-    pub fn captures_iter<'h>(&self, text: &'h str) -> std::vec::IntoIter<Result<Captures<'h>>> {
-        let mut out: Vec<Result<Captures<'h>>> = Vec::new()
-        if let Kind::Plain(regex) = &self.kind {
-            for groups in regex.captures_iter(text) {
-                out.push(Ok(groups))
-            }
-            return out.into_iter()
-        }
-        let mut from = 0
-        let mut last: Option<usize> = None
-        while from <= text.len() {
-            let groups = match self.captures_from_pos(text, from) {
-                Ok(Some(groups)) => groups
-                Ok(None) => break
-                Err(error) => {
-                    out.push(Err(error))
-                    break
-                }
-            }
-            let Some(whole) = groups.get(0) else {
-                break
-            }
-            // An empty match right after the last one is not another.
-            let again = whole.is_empty() && last == Some(whole.end())
-            if whole.is_empty() {
-                from = whole.end() + text[whole.end()..].chars().next().map_or(1, char::len_utf8)
-            } else {
-                from = whole.end()
-            }
-            last = Some(whole.end())
-            if !again {
-                out.push(Ok(groups))
-            }
-        }
-        out.into_iter()
+    /// The groups of each match, each found when it is asked for. After an
+    /// error there are none.
+    pub fn captures_iter<'h>(&self, text: &'h str) -> CaptureMatches<'h> {
+        CaptureMatches { kind: match &self.kind {
+            Kind::Plain(regex) => CapturesKind::Plain(regex.captures_iter(text))
+            Kind::Fancy(program) => CapturesKind::Fancy(Walk::new(program, text, self.limit))
+        } }
     }
     /// Replace the first match with a template (`$1`, `$name`, `${name}`) or
     /// what a closure makes of its groups. Panics when a search gives up.
@@ -223,10 +194,127 @@ impl Regex {
         'h,
         str,
     > where R: Replacer {
-        let mut all: Vec<Captures<'h>> = Vec::new()
-        for groups in self.captures_iter(text) {
-            all.push(groups.unwrap())
+        let mut with = with
+        if let Some(plain) = with.no_expansion() {
+            return rs_regex::captures::replaced(
+                text,
+                self.find_iter(text).map(fn(found) { found.unwrap() }),
+                limit,
+                fn(found, _) { *found },
+                fn(_, out) { out.push_str(&plain) },
+            )
         }
-        rs_regex::captures::replaced(text, all.into_iter(), limit, with)
+        rs_regex::captures::replaced(
+            text,
+            self.captures_iter(text).map(fn(groups) { groups.unwrap() }),
+            limit,
+            fn(groups, text) { groups.get(0).unwrap_or(Match::new(text, 0, 0)) },
+            fn(groups, out) { with.replace_append(groups, out) },
+        )
+    }
+}
+
+/// The groups of what `memory` has.
+fn found<'h>(program: &Program, memory: &Memory, text: &'h str) -> Captures<'h> {
+    let mut groups: Vec<Option<(usize, usize)>> = Vec::with_capacity(program.groups)
+    for group in 0..program.groups {
+        groups.push(memory.group(group))
+    }
+    Captures::new(text, groups, program.names.clone())
+}
+
+/// The matches of a program in turn.
+struct Walk<'h> {
+    program: Arc<Program>
+    text: &'h str
+    limit: usize
+    memory: Memory
+    /// Where the next search starts, past the end for none.
+    from: usize
+    /// Where the last match ended.
+    last: Option<usize>
+}
+
+impl<'h> Walk<'h> {
+    fn new(program: &Arc<Program>, text: &'h str, limit: usize) -> Walk<'h> {
+        Walk { program: program.clone(), text, limit, memory: Memory::new(), from: 0, last: None }
+    }
+    /// The next match, whose groups are then in `memory`.
+    fn next(&mut self) -> Option<Result<(usize, usize)>> {
+        while self.from <= self.text.len() {
+            let whole = match self.program.search(
+                self.text,
+                self.from,
+                self.limit,
+                &mut self.memory,
+            ) {
+                Ok(true) => self.memory.group(0)
+                Ok(false) => None
+                Err(error) => {
+                    self.from = usize::MAX
+                    return Some(Err(error))
+                }
+            }
+            let Some((start, end)) = whole else {
+                self.from = usize::MAX
+                return None
+            }
+            // An empty match right after the last one is not another.
+            let again = start == end && self.last == Some(end)
+            self.from = if start == end {
+                end + self.text[end..].chars().next().map_or(1, char::len_utf8)
+            } else {
+                end
+            }
+            self.last = Some(end)
+            if !again {
+                return Some(Ok((start, end)))
+            }
+        }
+        None
+    }
+}
+
+enum MatchesKind<'h> {
+    Plain(rs_regex::Matches<'h>)
+    Fancy(Walk<'h>)
+}
+
+/// The iterator of `find_iter`. Each step is one search.
+pub struct Matches<'h> { kind: MatchesKind<'h> }
+
+impl<'h> Iterator for Matches<'h> {
+    type Item = Result<Match<'h>>
+    fn next(&mut self) -> Option<Result<Match<'h>>> {
+        match &mut self.kind {
+            MatchesKind::Plain(matches) => matches.next().map(Ok)
+            MatchesKind::Fancy(walk) => {
+                let text = walk.text
+                Some(walk.next()?.map(fn(whole) { Match::new(text, whole.0, whole.1) }))
+            }
+        }
+    }
+}
+
+enum CapturesKind<'h> {
+    Plain(rs_regex::CaptureMatches<'h>)
+    Fancy(Walk<'h>)
+}
+
+/// The iterator of `captures_iter`. Each step is one search.
+pub struct CaptureMatches<'h> { kind: CapturesKind<'h> }
+
+impl<'h> Iterator for CaptureMatches<'h> {
+    type Item = Result<Captures<'h>>
+    fn next(&mut self) -> Option<Result<Captures<'h>>> {
+        match &mut self.kind {
+            CapturesKind::Plain(matches) => matches.next().map(Ok)
+            CapturesKind::Fancy(walk) => {
+                match walk.next()? {
+                    Ok(_) => Some(Ok(found(&walk.program, &walk.memory, walk.text)))
+                    Err(error) => Some(Err(error))
+                }
+            }
+        }
     }
 }

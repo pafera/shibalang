@@ -14,8 +14,6 @@ fn main() {
 
 Differences from Rust:
 
-- `find_iter`, `captures_iter` and `split` search the whole text before they give the
-  first match.
 - `Error` is one type with a message.
 
 Left out: `regex::bytes`, `RegexSet`, `CaptureLocations`, `NoExpand`, and word ends

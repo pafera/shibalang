@@ -2,12 +2,16 @@
 //! package `regex`: the time to match grows in step with the text.
 use std::borrow::Cow
 use std::fmt::Formatter
+use std::sync::Arc
 
 pub use captures::CaptureMatches
 pub use captures::Captures
 pub use captures::Match
 pub use captures::Matches
 pub use captures::Replacer
+pub use captures::Split
+pub use captures::SplitN
+use regex::Searcher
 
 /// A pattern that is not valid, or is too large.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,10 +86,17 @@ impl RegexBuilder {
         }
         match builder.build() {
             Ok(inner) => {
+                let mut names: Vec<(String, usize)> = Vec::new()
+                for name in inner.group_names() {
+                    if let Some(index) = inner.group_index(&name) {
+                        names.push((name, index))
+                    }
+                }
                 Ok(
                     Regex {
                         inner,
                         pattern: self.pattern.clone(),
+                        names: Arc::new(names),
                     },
                 )
             }
@@ -99,6 +110,7 @@ impl RegexBuilder {
 pub struct Regex {
     inner: regex::Regex
     pattern: String
+    names: Arc<Vec<(String, usize)>>
 }
 
 impl Display for Regex {
@@ -127,62 +139,43 @@ impl Regex {
         let found = self.inner.find_from(text, start)?
         Some(Match::new(text, found.start, found.end))
     }
-    /// The matches, none overlapping another.
+    /// The matches, none overlapping another, each found when it is asked for.
     pub fn find_iter<'h>(&self, text: &'h str) -> Matches<'h> {
-        let mut all: Vec<Match<'h>> = Vec::new()
-        for found in self.inner.find_iter(text) {
-            all.push(Match::new(text, found.start, found.end))
-        }
-        Matches::new(all)
+        Matches::new(self.inner.searcher(), text)
     }
-    fn capture<'h>(&self, text: &'h str, found: &regex::Captures) -> Captures<'h> {
-        let mut groups: Vec<Option<(usize, usize)>> = Vec::new()
-        for index in 0..self.inner.captures_len() {
-            groups.push(
-                match (found.start(index), found.end(index)) {
-                    (Some(start), Some(end)) => Some((start, end))
-                    _ => None
-                },
-            )
-        }
-        Captures::new(text, groups, self.names())
+    fn capture<'h>(&self, text: &'h str, searcher: &Searcher) -> Captures<'h> {
+        captures::found(text, searcher, self.inner.captures_len(), &self.names)
     }
     /// The groups of the first match.
     pub fn captures<'h>(&self, text: &'h str) -> Option<Captures<'h>> {
-        let found = self.inner.captures(text)?
-        Some(self.capture(text, &found))
+        self.captures_at(text, 0)
     }
     /// The groups of the first match that starts at `start` or later.
     pub fn captures_at<'h>(&self, text: &'h str, start: usize) -> Option<Captures<'h>> {
-        let found = self.inner.captures_from(text, start)?
-        Some(self.capture(text, &found))
-    }
-    /// The groups of each match.
-    pub fn captures_iter<'h>(&self, text: &'h str) -> CaptureMatches<'h> {
-        let mut all: Vec<Captures<'h>> = Vec::new()
-        for found in self.inner.captures_iter(text) {
-            all.push(self.capture(text, &found))
+        let mut searcher = self.inner.searcher()
+        if !searcher.search(text.as_bytes(), start) {
+            return None
         }
-        CaptureMatches::new(all)
+        Some(self.capture(text, &searcher))
+    }
+    /// The groups of each match, each found when it is asked for.
+    pub fn captures_iter<'h>(&self, text: &'h str) -> CaptureMatches<'h> {
+        CaptureMatches::new(
+            self.inner.searcher(),
+            text,
+            self.inner.captures_len(),
+            self.names.clone(),
+        )
     }
     /// How many groups there are, the whole match included.
     pub fn captures_len(&self) -> usize {
         self.inner.captures_len()
     }
-    fn names(&self) -> Vec<(String, usize)> {
-        let mut out: Vec<(String, usize)> = Vec::new()
-        for name in self.inner.group_names() {
-            if let Some(index) = self.inner.group_index(&name) {
-                out.push((name, index))
-            }
-        }
-        out
-    }
     /// Each group's name, the whole match first.
     pub fn capture_names(&self) -> std::vec::IntoIter<Option<String>> {
         let mut out: Vec<Option<String>> = vec![None; self.captures_len()]
-        for (name, index) in self.names() {
-            out[index] = Some(name)
+        for (name, index) in self.names.iter() {
+            out[*index] = Some(name.clone())
         }
         out.into_iter()
     }
@@ -200,27 +193,30 @@ impl Regex {
         'h,
         str,
     > where R: Replacer {
-        if !self.inner.is_match(text) {
-            return Cow::Borrowed(text)
+        let mut with = with
+        if let Some(plain) = with.no_expansion() {
+            return captures::replaced(
+                text,
+                self.find_iter(text),
+                limit,
+                fn(found, _) { *found },
+                fn(_, out) { out.push_str(&plain) },
+            )
         }
-        captures::replaced(text, self.captures_iter(text), limit, with)
+        captures::replaced(
+            text,
+            self.captures_iter(text),
+            limit,
+            fn(groups, text) { groups.get(0).unwrap_or(Match::new(text, 0, 0)) },
+            fn(groups, out) { with.replace_append(groups, out) },
+        )
     }
     /// The parts between matches.
-    pub fn split<'h>(&self, text: &'h str) -> std::vec::IntoIter<&'h str> {
-        self.splitn(text, 0)
+    pub fn split<'h>(&self, text: &'h str) -> Split<'h> {
+        Split::new(self.find_iter(text), text)
     }
-    /// At most `limit` parts, the last with the rest; every one for 0.
-    pub fn splitn<'h>(&self, text: &'h str, limit: usize) -> std::vec::IntoIter<&'h str> {
-        let mut out: Vec<&'h str> = Vec::new()
-        let mut from = 0
-        for found in self.find_iter(text) {
-            if limit > 0 && out.len() + 1 >= limit {
-                break
-            }
-            out.push(&text[from..found.start()])
-            from = found.end()
-        }
-        out.push(&text[from..])
-        out.into_iter()
+    /// At most `limit` parts, the last with the rest.
+    pub fn splitn<'h>(&self, text: &'h str, limit: usize) -> SplitN<'h> {
+        SplitN::new(self.split(text), limit)
     }
 }
