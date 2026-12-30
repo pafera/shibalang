@@ -272,6 +272,40 @@ pub(super) fn regions_of(tcx: &TyCtxt<'_>, ty: Ty, out: &mut Vec<Region>) {
     });
 }
 
+/// About how many `regions_of` lists, without listing them.
+pub(super) fn region_count(tcx: &TyCtxt<'_>, ty: Ty) -> usize {
+    fn count(tcx: &TyCtxt<'_>, ty: Ty, known: &mut FxHashMap<Ty, usize>) -> usize {
+        if !(tcx.flags(ty)).intersects(TyFlags::REGION | TyFlags::ERASED) {
+            return 0;
+        }
+        if let Some(&found) = known.get(&ty) {
+            return found;
+        }
+        let named = |substs: &Substs| {
+            let regions = substs.0.iter();
+            regions
+                .filter(|arg| matches!(arg, GenericArg::Region(_)))
+                .count()
+        };
+        let own = match tcx.kind_ref(ty) {
+            TyKind::Ref(..) => 1,
+            TyKind::Adt(_, substs)
+            | TyKind::FnDef(_, substs)
+            | TyKind::Closure(_, substs)
+            | TyKind::Opaque(_, _, substs)
+            | TyKind::Projection { substs, .. } => named(substs),
+            TyKind::Dyn(refs, ..) => 1 + refs.iter().map(|one| named(&one.substs)).sum::<usize>(),
+            _ => 0,
+        };
+        let all = (ty.walk(tcx)).fold(own, |sum: usize, one| {
+            sum.saturating_add(count(tcx, one, known))
+        });
+        known.insert(ty, all);
+        all
+    }
+    count(tcx, ty, &mut FxHashMap::default())
+}
+
 pub(super) fn vars_of(tcx: &TyCtxt<'_>, ty: Ty) -> Vec<u32> {
     let mut regions = Vec::new();
     regions_of(tcx, ty, &mut regions);

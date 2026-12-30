@@ -7,7 +7,7 @@ use shiba_typeck::{parts, Binding, ImplSource, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
-use super::ty::{capture, captures, erase, is_fn_trait, opaque_method};
+use super::ty::{capture, captures, erase, is_fn_trait, opaque_method, region_count};
 use super::{infer, split, Build, Gap, NoEnd, STATIC};
 
 /// How many types one call of `normalize` may look at, for an associated type whose
@@ -15,9 +15,9 @@ use super::{infer, split, Build, Gap, NoEnd, STATIC};
 /// with many `where` clauses looks at each level again and again.
 const STEP_LIMIT: u32 = 1 << 16;
 
-/// How many parts a type may have that still names an associated type: one that holds
-/// itself twice doubles at each step, and its lifetimes are listed one by one.
-const PART_LIMIT: usize = 1 << 14;
+/// How many lifetimes a type may hold that still names an associated type: they are listed
+/// one by one, and a type that holds itself twice doubles them at each step.
+const REGION_LIMIT: usize = 1 << 14;
 
 /// How often an associated type may be met inside of what it is: its lifetimes may differ
 /// a few times, but one bound to a pair of itself doubles at each step.
@@ -144,7 +144,9 @@ impl Build<'_, '_> {
                         // Each may be of a larger type than the last: typeck stops here too.
                         let far = self.expanding.len() >= DEPTH_LIMIT as usize;
                         self.endless |= tcx.flags(out).intersects(TyFlags::PROJECTION)
-                            && (met >= REPEAT_LIMIT || far || parts(tcx, out) > PART_LIMIT);
+                            && (met >= REPEAT_LIMIT
+                                || far
+                                || region_count(tcx, out) > REGION_LIMIT);
                         self.expanding.push(erased);
                         let out = self.normalize(out);
                         self.expanding.pop();
