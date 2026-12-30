@@ -17,6 +17,7 @@ mod cargo;
 mod comments;
 mod conditions;
 mod consts;
+mod decimals;
 mod deps;
 mod derives;
 mod desktop;

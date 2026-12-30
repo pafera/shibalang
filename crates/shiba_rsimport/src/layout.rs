@@ -13,6 +13,7 @@ use syn::visit::{self, Visit};
 
 use crate::cargo::{CargoPackage, Dep, Project, Target, Turn, Unmapped};
 use crate::consts::{Items, Outcome};
+use crate::decimals;
 use crate::edits::Edits;
 use crate::manifest::{self, DepOut, ManifestOut};
 use crate::maud;
@@ -2041,21 +2042,33 @@ fn stand_ins(
     bundled: &[PathBuf],
 ) -> Vec<(String, String, DepOut)> {
     let mut found = Vec::new();
-    for (name, used) in (summary.crates.iter()).filter(|(_, used)| !used.items.is_empty()) {
+    let mut names: BTreeSet<&str> = (summary.crates.iter())
+        .filter(|(_, used)| !used.items.is_empty())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    // `dec!` of the one is written as a constant of the other.
+    let [decimal, macros] = decimals::PACKAGES;
+    if names.contains(macros) {
+        names.insert(decimal);
+    }
+    for name in names {
         // Its derives are dropped.
         if name == specta::CRATE && crates.described.is_never() {
             continue;
         }
         let items = deps::table().get(name).map(|entry| &entry.items);
         let more = |item: &String| items.is_none_or(|items| !items.contains_key(item));
-        let aside = || beside(name, bundled).filter(|_| used.items.keys().any(more));
+        let used = summary.crates.get(name);
+        let aside = || {
+            beside(name, bundled).filter(|_| used.is_some_and(|used| used.items.keys().any(more)))
+        };
         let Some((own, dir)) = stand_in(name, bundled).or_else(aside) else {
             continue;
         };
         let known = offered(&dir);
         // By the name the code uses.
         let mut deps = Vec::new();
-        for dep in (package.deps.iter()).filter(|dep| dep.is_crate() && dep.package == *name) {
+        for dep in (package.deps.iter()).filter(|dep| dep.is_crate() && dep.package == name) {
             let key = head(dep);
             let key = crates.renamed.get(&key).cloned().unwrap_or(key);
             if !mounts(&key) {
@@ -2085,7 +2098,7 @@ fn stand_ins(
             put(&mut deps, link);
         }
         for dep in deps {
-            found.push((name.clone(), own.clone(), dep));
+            found.push((name.to_string(), own.clone(), dep));
         }
     }
     found

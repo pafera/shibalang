@@ -31,7 +31,9 @@ fn main() {
   `ToPrimitive::to_f64(&n)`.
 - A `Decimal` is not a key of a map in JSON.
 - `array_string` returns a `String`.
+- There is no `dec!`: `shibac import` writes `dec!(1.5)` as
+  `Decimal::from_parts(15, 0, 0, false, 1)`. One that comes by a path of the project, as
+  `crate::money::dec`, stays and is an error.
 
-Left out: `MathematicalOps` (`sqrt`, `powd`, ..), `dec!`, `{:e}`, the other traits of
-`num-traits`, such as `Num` and `CheckedAdd`, and the features for floats in JSON,
+Left out: `MathematicalOps` (`sqrt`, `powd`, ..), `{:e}`, the other traits of `num-traits`, such as `Num` and `CheckedAdd`, and the features for floats in JSON,
 databases, `rand` and `borsh`.

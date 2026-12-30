@@ -79,3 +79,50 @@ fn every_hash_of_sha2_is_the_same() {
         include_str!("import_fixtures/crates/hashes.txt"),
     );
 }
+
+/// `rust_decimal` 1.43 with `rust_decimal_macros` 1.40 made the lines.
+#[test]
+fn a_decimal_literal_is_the_same_number() {
+    same(
+        "rust_decimal = { version = \"1.43\", features = [\"macros\"] }\nrust_decimal_macros = \"1.40\"\n",
+        include_str!("import_fixtures/crates/decimals.rs"),
+        include_str!("import_fixtures/crates/decimals.txt"),
+    );
+}
+
+/// Where `dec!` comes from, and one of the project's own, which is not that of the crate.
+#[test]
+fn a_decimal_literal_by_every_way_in() {
+    let crates = "rust_decimal = { version = \"1.43\", features = [\"macros\"] }\n\
+                  rust_decimal_macros = \"1.40\"\n";
+    for way in [
+        "use rust_decimal::prelude::*;",
+        "use rust_decimal::*;",
+        "use rust_decimal::*;\nuse rust_decimal_macros::dec;",
+        "use rust_decimal_macros::*;",
+        "pub use rust_decimal::dec;",
+    ] {
+        let source = format!("{way}\nfn main() {{\n    println!(\"{{}}\", dec!(1.50));\n}}\n");
+        same(crates, &source, "1.50\n");
+    }
+    let source =
+        "mod money {\n    macro_rules! dec {\n        ($x:expr) => { $x * 2 };\n    }\n    \
+                  pub fn twice() -> i32 { dec!(21) }\n}\nfn main() {\n    \
+                  println!(\"{} {}\", money::twice(), rust_decimal::dec!(2.5));\n}\n";
+    same(crates, source, "42 2.5\n");
+}
+
+/// `use crate::money::dec` may be any macro: its calls stay, and are errors.
+#[test]
+fn a_decimal_literal_by_the_projects_own_path_stays() {
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+                    rust_decimal_macros = \"1.40\"\nrust_decimal = \"1.43\"\n";
+    let source = "mod money {\n    pub use rust_decimal_macros::dec;\n}\nmod user {\n    \
+                  use crate::money::dec;\n    pub fn show() { println!(\"{}\", dec!(1.5)); }\n}\n\
+                  fn main() { user::show(); }\n";
+    let dir = tree(&[("rs/Cargo.toml", manifest), ("rs/src/main.rs", source)]);
+    let _ = import(&dir);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["check"]);
+    assert!(code != 0 && all.contains("E0013"), "{all}");
+}
