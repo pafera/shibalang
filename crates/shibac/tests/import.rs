@@ -262,7 +262,7 @@ fn import_splits_a_library_from_its_programs() {
     );
     assert!(program.contains("opt = 3\n"), "{program}");
     assert!(program.contains("lto = \"fat\""), "{program}");
-    has(&findings(&data), "`codegen-units = 1`");
+    has(&findings(&data), "`codegen-units` of `[profile.release]`");
     let port = &files["PORT.md"];
     assert!(
         port.contains("not named in the code: `serde`, `tempfile`, `winreg`"),

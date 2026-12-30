@@ -1204,6 +1204,8 @@ impl Layout<'_> {
             apart: Vec::new(),
         };
         let on = package.defaults_on().0;
+        // What `shibac run` starts.
+        let first = package.default_run.as_ref().unwrap_or(&package.name);
         for bin in bins {
             if !self.source.join(&bin.path).is_file() || !paths::inside(self.source, &bin.path) {
                 self.findings.push(Finding::new(
@@ -1225,7 +1227,7 @@ impl Layout<'_> {
             let more = bins.len() > 1 && !bin.requires.iter().all(|name| on.contains(name));
             if more {
                 parts.apart.push(bin.clone());
-            } else if bin.name == package.name || (!alone && parts.primary.is_none()) {
+            } else if bin.name == *first || (!alone && parts.primary.is_none()) {
                 if let Some(other) = parts.primary.replace(bin.clone()) {
                     parts.apart.push(other);
                 }
@@ -1297,6 +1299,26 @@ impl Layout<'_> {
                 package_name(&bin.name)
             )));
             self.program(cargo, package, dir, Some(bin), &[]);
+        }
+        let first = package.default_run.as_ref();
+        let started = first.and_then(|first| package.bins.iter().find(|bin| bin.name == *first));
+        let asked = started.filter(|started| {
+            self.plans.iter().any(|plan| {
+                let roots = || (plan.modules.iter()).filter(|placed| placed.module.path.is_empty());
+                let mut own = roots().filter(|placed| placed.module.rust == started.path);
+                roots().count() > 1 && own.any(|placed| !placed.module.out.ends_with("main.shiba"))
+            })
+        });
+        if let Some(bin) = asked {
+            self.findings.push(Finding::new(
+                Kind::Manifest,
+                &package.dir.join("Cargo.toml"),
+                0,
+                format!(
+                    "`default-run`: `shibac run --bin {}` starts that program",
+                    bin.name
+                ),
+            ));
         }
         if package.lib.is_none() && parts.packages() == 0 {
             self.findings.push(Finding::new(

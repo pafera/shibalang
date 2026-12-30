@@ -129,13 +129,28 @@ pub fn library_profiles(cargo: &Table) -> String {
     let mut text = String::new();
     for (cargo_name, name) in [("dev", "debug"), ("release", "release")] {
         let _ = writeln!(text, "\n[profile.{name}]");
-        let table = cargo.get(cargo_name);
-        if let Some(Value::Boolean(on)) = table.and_then(|table| table.get("overflow-checks")) {
+        let of = |profile: &str, key: &str| cargo.get(profile)?.get(key);
+        let test = |key: &str| of("test", key).filter(|_| name == "debug");
+        let checks = test("overflow-checks").or_else(|| of(cargo_name, "overflow-checks"));
+        if let Some(Value::Boolean(on)) = checks {
             let _ = writeln!(text, "overflow-checks = {on}");
+        }
+        if let Some(Value::Integer(level @ 0..=3)) = test("opt-level") {
+            let _ = writeln!(text, "opt = {level}");
         }
         text.push_str("panic = \"unwind\"\n");
     }
+    text.push_str(&deps_profile(cargo));
     text
+}
+
+/// `[profile.debug.deps]`, for what `[profile.dev.package."*"]` says.
+fn deps_profile(cargo: &Table) -> String {
+    let level = (|| cargo.get("dev")?.get("package")?.get("*")?.get("opt-level"))();
+    match level {
+        Some(Value::Integer(level @ 0..=3)) => format!("\n[profile.debug.deps]\nopt = {level}\n"),
+        _ => String::new(),
+    }
 }
 
 /// Whether `[profile.<name>]` says what `key` is, for all packages.
@@ -146,29 +161,37 @@ pub fn is_set(cargo: &Table, name: &str, key: &str) -> bool {
         && !packages.is_some_and(|all| all.values().any(|own| own.get(key).is_some()))
 }
 
+/// Keys of a profile that change how fast a build is, how fast or large the program is or what
+/// a debugger knows, but not what the program does.
+const BUILD_ONLY: [&str; 9] = [
+    "build-override",
+    "codegen-units",
+    "debug",
+    "incremental",
+    "inherits",
+    "lto",
+    "opt-level",
+    "split-debuginfo",
+    "strip",
+];
+
 /// The `[profile.*]` tables of a program. Cargo unwinds unless told not to and
 /// shiba aborts, so `panic` is always written.
 pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
     let mut text = String::new();
-    let mut lost = |what: String| {
-        findings.push(Finding::new(
-            Kind::Manifest,
-            Path::new("Cargo.toml"),
-            0,
-            format!("{what} has no counterpart"),
-        ));
+    let mut find = |text: String| {
+        let place = Path::new("Cargo.toml");
+        findings.push(Finding::new(Kind::Manifest, place, 0, text));
     };
-    for name in cargo.keys() {
-        if name != "dev" && name != "release" {
-            lost(format!("`[profile.{name}]`"));
-        }
-    }
+    // What only a build shows, by profile: one line tells of all.
+    let mut quiet: Vec<String> = Vec::new();
     let empty = Table::new();
     for (cargo_name, name) in [("dev", "debug"), ("release", "release")] {
         let table = cargo.get(cargo_name).and_then(Value::as_table);
         let table = table.unwrap_or(&empty);
         let _ = writeln!(text, "\n[profile.{name}]");
         let mut panic = "unwind";
+        let mut left = Vec::new();
         for (key, value) in table {
             let line = match (key.as_str(), value) {
                 ("panic", Value::String(how)) => {
@@ -190,8 +213,32 @@ pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
                 {
                     format!("strip = {}", quoted(kind))
                 }
-                _ => {
-                    lost(format!("`{key} = {value}` of `[profile.{cargo_name}]`"));
+                // As it is in shiba.
+                ("debug-assertions", Value::Boolean(on)) if *on == (name == "debug") => continue,
+                ("package", Value::Table(packages)) => {
+                    let mut any = false;
+                    for (package, own) in packages {
+                        for (key, value) in own.as_table().unwrap_or(&empty) {
+                            if BUILD_ONLY.contains(&key.as_str()) {
+                                let all = name == "debug" && package == "*" && key == "opt-level";
+                                any |= !all || !matches!(value, Value::Integer(0..=3));
+                            } else {
+                                let place = format!("{cargo_name}.package.{}", quoted(package));
+                                find(lost(key, value, &place));
+                            }
+                        }
+                    }
+                    if any {
+                        left.push("package");
+                    }
+                    continue;
+                }
+                (key, _) if BUILD_ONLY.contains(&key) => {
+                    left.push(key);
+                    continue;
+                }
+                (key, value) => {
+                    find(lost(key, value, cargo_name));
                     continue;
                 }
             };
@@ -199,6 +246,72 @@ pub fn profiles(cargo: &Table, findings: &mut Vec<Finding>) -> String {
             text.push('\n');
         }
         let _ = writeln!(text, "panic = \"{panic}\"");
+        if !left.is_empty() {
+            let keys: Vec<String> = left.iter().map(|key| format!("`{key}`")).collect();
+            quiet.push(format!("{} of `[profile.{cargo_name}]`", keys.join(", ")));
+        }
+    }
+    text.push_str(&deps_profile(cargo));
+    for (name, table) in cargo {
+        let Some(table) = table
+            .as_table()
+            .filter(|_| name != "dev" && name != "release")
+        else {
+            continue;
+        };
+        let parent = match (name.as_str(), table.get("inherits").and_then(Value::as_str)) {
+            (_, Some(parent)) => parent,
+            ("bench", None) => "release",
+            _ => "dev",
+        };
+        let parent = cargo.get(parent).and_then(Value::as_table);
+        let packages = (table.get("package").and_then(Value::as_table)).into_iter();
+        let packages = packages.flatten().map(|(package, own)| {
+            let place = format!("{name}.package.{}", quoted(package));
+            (place, own.as_table().unwrap_or(&empty))
+        });
+        let mut shown = 0;
+        for (place, own) in std::iter::once((name.clone(), table)).chain(packages) {
+            for (key, value) in own {
+                let same = parent.and_then(|parent| parent.get(key)) == Some(value);
+                if key == "package" || BUILD_ONLY.contains(&key.as_str()) || same {
+                    continue;
+                }
+                shown += 1;
+                find(match (place.as_str(), key.as_str()) {
+                    ("test", "overflow-checks") => format!(
+                        "`{key} = {value}` of `[profile.test]` holds for the tests of a library; \
+                         those of a program have what `[profile.debug]` says"
+                    ),
+                    _ => lost(key, value, &place),
+                });
+            }
+        }
+        let mut keys = table.keys().filter(|key| *key != "inherits");
+        if shown == 0 || keys.any(|key| BUILD_ONLY.contains(&key.as_str())) {
+            quiet.push(format!("`[profile.{name}]`"));
+        }
+    }
+    if !quiet.is_empty() {
+        find(format!(
+            "left out, as it changes only the time of a build, the program's speed or size, or \
+             what a debugger knows: {}",
+            quiet.join("; ")
+        ));
     }
     text
+}
+
+/// A setting that a program can notice.
+fn lost(key: &str, value: &Value, profile: &str) -> String {
+    let why = match key {
+        "debug-assertions" => {
+            "a shiba program has `debug_assert` and `cfg(debug_assertions)` in debug builds only"
+        }
+        "panic" | "overflow-checks" if !profile.contains(".package.") => {
+            "shiba has the profiles `debug` and `release` only, so write it in the one you build with"
+        }
+        _ => "it has no counterpart",
+    };
+    format!("`{key} = {value}` of `[profile.{profile}]`: {why}")
 }
