@@ -1,0 +1,18 @@
+46 models
+AllMiniLML12V2 Xenova/all-MiniLM-L12-v2 onnx/model.onnx
+AllMiniLML12V2Q Xenova/all-MiniLM-L12-v2 onnx/model_quantized.onnx
+AllMiniLML6V2 Qdrant/all-MiniLM-L6-v2-onnx model.onnx
+AllMiniLML6V2Q Xenova/all-MiniLM-L6-v2 onnx/model_quantized.onnx
+BGESmallENV15 Xenova/bge-small-en-v1.5 onnx/model.onnx
+BGESmallENV15Q Qdrant/bge-small-en-v1.5-onnx-Q model_optimized.onnx
+MultilingualE5Small intfloat/multilingual-e5-small onnx/model.onnx
+ParaphraseMLMiniLML12V2 Xenova/paraphrase-multilingual-MiniLM-L12-v2 onnx/model.onnx
+ParaphraseMLMiniLML12V2Q Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q model_optimized.onnx
+SnowflakeArcticEmbedS snowflake/snowflake-arctic-embed-s onnx/model.onnx
+SnowflakeArcticEmbedSQ snowflake/snowflake-arctic-embed-s onnx/model_quantized.onnx
+SnowflakeArcticEmbedXS snowflake/snowflake-arctic-embed-xs onnx/model.onnx
+SnowflakeArcticEmbedXSQ snowflake/snowflake-arctic-embed-xs onnx/model_quantized.onnx
+BGESmallENV15 512
+Ok(AllMiniLML6V2)
+Err("Unknown embedding model: none")
+1024 ["onnx/model.onnx_data", "onnx/Constant_7_attr__value"]
