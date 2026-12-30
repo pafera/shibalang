@@ -409,6 +409,8 @@ pub(crate) struct FrontMeta {
     /// build order. A changed header changes them, so the front end is not
     /// reused.
     pub(crate) generated: Vec<(PathBuf, [u8; 32])>,
+    /// [`crate::PackageSource::uses`], which decides what a path names.
+    pub(crate) uses: Vec<(String, Vec<(String, String)>)>,
     /// How many definitions `collect` made.
     pub(crate) collected: usize,
     pub(crate) resolved: Resolved,

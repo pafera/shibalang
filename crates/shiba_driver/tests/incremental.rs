@@ -5551,3 +5551,235 @@ fn a_trait_a_dependency_gains_rechecks_the_calls_of_its_methods() {
         assert!(step == 0 || stats.skipped >= 20, "step {step}: {stats:?}");
     }
 }
+
+/// A dependency as (mount, text, the packages it lists as (name, mount)).
+type Dep<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+/// What a check of `app` at `root` says, or what a build of it prints. Each dependency's files stay
+/// at `root/<directory>`, whatever its mount is.
+fn with_deps(
+    root: &Path,
+    app: (&str, &[(&str, &str)]),
+    deps: &[(&str, Dep)],
+    emit: Emit,
+    kept: Option<&mut Option<Resident>>,
+) -> String {
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let write = |dir: &Path, file: &str, text: &str| {
+        let path = dir.join("src").join(file);
+        // A file no step changes keeps its stamp.
+        if fs::read_to_string(&path).is_ok_and(|old| old == text) {
+            return;
+        }
+        fs::create_dir_all(dir.join("src")).expect("create src");
+        fs::write(path, text).expect("write a file");
+    };
+    let dir = root.join("app");
+    write(&dir, "main.shiba", app.0);
+    let mut package = PackageSource::load("app", &dir).expect("load the package");
+    package.add_dependency("std", &std_path).expect("load std");
+    let list = |uses: &[(&str, &str)]| {
+        (uses.iter())
+            .map(|(name, mount)| ((*name).to_string(), (*mount).to_string()))
+            .collect()
+    };
+    for (at, (mount, text, uses)) in deps {
+        write(&root.join(at), "lib.shiba", text);
+        package
+            .add_dependency(mount, &root.join(at))
+            .expect("load a dependency");
+        package.uses.push(((*mount).to_string(), list(uses)));
+    }
+    package.uses.push(("app".to_string(), list(app.1)));
+    let options = Options {
+        root: dir.clone(),
+        out_dir: dir.join("out"),
+        emit,
+        incremental: true,
+        replay: true,
+        std_path: Some(std_path),
+        allow_unsandboxed_build: true,
+        ..Options::default()
+    };
+    let (mut session, kept) = match kept {
+        Some(kept) => (Session::with_resident(options, kept.take()), Some(kept)),
+        None => (Session::new(options), None),
+    };
+    let result = session.compile_package(&package);
+    let mut shown = session.render_diagnostics();
+    if let Some(exe) = result.ok().and_then(|artifacts| artifacts.output) {
+        let output = Command::new(exe).output().expect("run the program");
+        shown.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    if let Some(kept) = kept {
+        *kept = session.take_resident();
+    }
+    shown
+}
+
+/// What `app`, its dependencies and the result are: what the build prints, or its error.
+type Step<'a> = (
+    (&'a str, &'a [(&'a str, &'a str)]),
+    Vec<(&'a str, Dep<'a>)>,
+    &'a str,
+);
+
+/// Each step is an edit of the one before, in one place, with a resident and without.
+fn takes_no_stale_result(steps: &[Step]) {
+    for emit in [Emit::Check, Emit::Exe] {
+        for daemon in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut kept = Some(Resident::new());
+            for (step, (app, deps, want)) in steps.iter().enumerate() {
+                let kept = daemon.then_some(&mut kept);
+                let shown = with_deps(dir.path(), *app, deps, emit, kept);
+                let at = format!("step {step}, {emit:?}, daemon {daemon}");
+                if want.starts_with('E') {
+                    assert!(shown.contains(want), "{at}: {shown}");
+                } else if emit == Emit::Exe {
+                    assert_eq!(shown, *want, "{at}");
+                } else {
+                    assert!(!shown.contains("error"), "{at}: {shown}");
+                }
+            }
+        }
+    }
+}
+
+/// A trait `T` whose `f` gives `n`, for `of`.
+fn trait_t(n: i64, of: &str) -> String {
+    format!("pub trait T {{\n    fn f(&self) -> i64 {{\n        {n}\n    }}\n}}\n\nimpl T for {of} {{}}\n\n")
+}
+
+/// A dependency that exports another trait of the same name, from another module, gives the
+/// calls another method, or none.
+#[test]
+fn an_export_of_another_trait_of_the_same_name_rechecks_the_method_call() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "fn main() {\n    println(\"{}\", 1i32.f())\n}\n";
+    let app = (main, &[("mid", "mid")][..]);
+    for (of, second) in [("i32", "2\n"), ("u8", "E0715")] {
+        let dep = format!(
+            "pub mod a {{\n{}}}\n\npub mod b {{\n{}}}\n",
+            trait_t(1, "i32"),
+            trait_t(2, of)
+        );
+        for tail in ["::T", "::*"] {
+            let (a, b) = (
+                format!("pub use dep::a{tail}\n"),
+                format!("pub use dep::b{tail}\n"),
+            );
+            let step = |mid, want| {
+                let mid: Dep = ("mid", mid, &[("dep", "dep")]);
+                (
+                    app,
+                    vec![("dep", ("dep", dep.as_str(), &[][..])), ("mid", mid)],
+                    want,
+                )
+            };
+            takes_no_stale_result(&[step(&a, "1\n"), step(&b, second), step(&a, "1\n")]);
+            takes_no_stale_result(&[step(&b, second), step(&a, "1\n"), step(&b, second)]);
+        }
+    }
+}
+
+/// The name of a dependency goes to another package, by an edit of a manifest alone.
+#[test]
+fn a_dependency_name_given_to_another_package_rechecks_what_uses_it() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let go = |n: &str, ty: &str| format!("pub fn go() -> {ty} {{\n    {n}\n}}\n");
+    let one = trait_t(1, "i32") + &go("1", "i64");
+    let same = trait_t(2, "i32") + &go("2", "i64");
+    let other = trait_t(2, "u8") + &go("\"2\"", "&'static str");
+    for (two, method, path) in [(&same, "2\n", "2\n"), (&other, "E0715", "E0710")] {
+        // The root's own `x`, a method and a path through it.
+        for (text, want) in [
+            (
+                "fn main() {\n    let n: i64 = 1i32.f()\n    println(\"{n}\")\n}\n",
+                method,
+            ),
+            (
+                "use x::T\n\nfn main() {\n    let n: i64 = 1i32.f()\n    println(\"{n}\")\n}\n",
+                method,
+            ),
+            (
+                "fn main() {\n    let n: i64 = x::go()\n    println(\"{n}\")\n}\n",
+                path,
+            ),
+        ] {
+            let app = (text, &[("x", "x"), ("mid", "mid")][..]);
+            let first = vec![
+                ("p1", ("x", one.as_str(), &[][..])),
+                ("p2", ("p2", two.as_str(), &[][..])),
+                ("mid", ("mid", "", &[("p1", "x"), ("p2", "p2")][..])),
+            ];
+            let second = vec![
+                ("p1", ("p1", one.as_str(), &[][..])),
+                ("p2", ("x", two.as_str(), &[][..])),
+                ("mid", ("mid", "", &[("p1", "p1"), ("p2", "x")][..])),
+            ];
+            takes_no_stale_result(&[
+                (app, first.clone(), "1\n"),
+                (app, second, want),
+                (app, first, "1\n"),
+            ]);
+        }
+        // The `q` of a dependency, which it exports.
+        for (mid, text, want) in [
+            (
+                "pub use q\n",
+                "fn main() {\n    let n: i64 = 1i32.f()\n    println(\"{n}\")\n}\n",
+                method,
+            ),
+            (
+                "pub fn go() -> i64 {\n    q::go()\n}\n",
+                "fn main() {\n    println(\"{}\", mid::go())\n}\n",
+                path,
+            ),
+        ] {
+            let app = (text, &[("mid", "mid")][..]);
+            let step = |uses, want| {
+                let deps = vec![
+                    ("p1", ("p1", one.as_str(), &[][..])),
+                    ("p2", ("p2", two.as_str(), &[][..])),
+                    ("mid", ("mid", mid, uses)),
+                ];
+                (app, deps, want)
+            };
+            let (a, b): (&[_], &[_]) = (&[("q", "p1"), ("r", "p2")], &[("q", "p2"), ("r", "p1")]);
+            takes_no_stale_result(&[step(a, "1\n"), step(b, want), step(a, "1\n")]);
+        }
+    }
+}
+
+/// The same edit where no file has a new stamp.
+#[test]
+fn an_edit_of_a_manifest_alone_is_not_taken_for_no_edit() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let (one, two) = (trait_t(1, "i32"), trait_t(2, "i32"));
+    let app = (
+        "fn main() {\n    println(\"{}\", 1i32.f())\n}\n",
+        &[("mid", "mid")][..],
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let build = |uses: &[(&str, &str)], emit| {
+        let deps = [
+            ("p1", ("p1", one.as_str(), &[][..])),
+            ("p2", ("p2", two.as_str(), &[][..])),
+            ("mid", ("mid", "pub use q\n", uses)),
+        ];
+        with_deps(dir.path(), app, &deps, emit, None)
+    };
+    let (a, b) = ([("q", "p1"), ("r", "p2")], [("q", "p2"), ("r", "p1")]);
+    build(&a, Emit::Check);
+    age_tree(dir.path(), 60);
+    for (uses, want) in [(&a, "1\n"), (&b, "2\n"), (&a, "1\n"), (&a, "1\n")] {
+        assert_eq!(build(uses, Emit::Exe), want);
+    }
+}

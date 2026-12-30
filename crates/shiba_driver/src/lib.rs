@@ -2695,7 +2695,14 @@ impl Session {
             let tree = match &result {
                 Ok(_) if self.diagnostics().is_empty() && !foreign => {
                     let started = self.build_started;
-                    incremental::tree_stamp(&self.options, self.options.emit, &files, started)
+                    let mounts = incremental::mounts_key(pkg);
+                    incremental::tree_stamp(
+                        &self.options,
+                        self.options.emit,
+                        &files,
+                        mounts,
+                        started,
+                    )
                 }
                 _ => None,
             };
@@ -3042,7 +3049,7 @@ impl Session {
         };
         let mut collected = package.len() as usize;
         // The last build's front end, when only bodies changed since.
-        let mut front = self.reusable_front(&loaded, &package);
+        let mut front = self.reusable_front(&loaded, &package, pkg);
         let handed = self
             .resident
             .as_ref()
@@ -3313,6 +3320,7 @@ impl Session {
                 files,
                 interfaces,
                 generated: self.generated.clone(),
+                uses: pkg.uses.clone(),
                 collected,
                 resolved,
                 base_types: kept_base.unwrap_or_else(|| ctxt.tcx().count()),
@@ -4474,7 +4482,12 @@ impl Session {
     /// The front end the last build left, when this build's files are
     /// its files with only bodies changed and `collect` made the same
     /// definitions up to spans; otherwise it is buried.
-    fn reusable_front(&mut self, loaded: &[Loaded], package: &Package) -> Option<resident::Front> {
+    fn reusable_front(
+        &mut self,
+        loaded: &[Loaded],
+        package: &Package,
+        pkg: &PackageSource,
+    ) -> Option<resident::Front> {
         let front = self.front.take()?;
         let meta = &front.meta;
         // The generated files follow every source file and have no
@@ -4483,6 +4496,7 @@ impl Session {
         // module, and would otherwise serve stale bindings).
         let generated = self.generated.len();
         let same_files = meta.generated == self.generated
+            && meta.uses == pkg.uses
             && self.edited.as_ref().is_some_and(|edited| {
                 edited.len() + generated == loaded.len()
                     && meta.files.len() == loaded.len()

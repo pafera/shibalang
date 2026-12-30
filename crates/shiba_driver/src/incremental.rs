@@ -510,6 +510,10 @@ pub struct Scopes {
     paths: Vec<Key>,
     /// What a path through any module may name.
     exported: Bound,
+    /// The hash of the path of the module each file is.
+    homes: FxHashMap<FileId, Key>,
+    /// The dependencies that each package lists, and the names it has for them.
+    listed: Key,
 }
 
 impl Scopes {
@@ -525,7 +529,21 @@ impl Scopes {
         let mut own: FxHashMap<DefId, Vec<FileId>> = FxHashMap::default();
         for (file, module) in files {
             own.entry(module).or_default().push(file);
+            let home = finish(site_names(package, module));
+            scopes.homes.insert(file, home);
         }
+        let listed = package.sees.iter().map(|(&home, sees)| {
+            let deps = sees.deps.iter().map(|&(name, dep)| {
+                let mut hasher = site_names(package, dep);
+                field(&mut hasher, name.as_str().as_bytes());
+                finish(hasher)
+            });
+            chain_key([
+                finish(site_names(package, home)),
+                sorted_key(deps.collect()),
+            ])
+        });
+        scopes.listed = sorted_key(listed.collect());
         let mut found: Vec<DefId> = bound.iter().map(|bound| bound.module).collect();
         // Every module of a file: an inline one may bind nothing itself.
         let mut inner: Vec<DefId> = own.keys().copied().collect();
@@ -651,6 +669,18 @@ impl Scopes {
         let name = name_hash(b"std");
         let bound = self.modules.iter().filter_map(|table| table.get(&name));
         sorted_key(bound.map(|binding| binding.key).collect())
+    }
+
+    /// Which package each of `files`, sorted by path, is in, and what the manifests list: an
+    /// edit of a manifest alone may give a package the name of another.
+    fn wiring(&self, files: impl Iterator<Item = FileId>) -> Key {
+        let mut hasher = KeyHash::new();
+        for file in files {
+            let home = self.homes.get(&file).map_or(&[][..], |home| &home.0);
+            field(&mut hasher, home);
+        }
+        hasher.update(self.listed.0);
+        finish(hasher)
     }
 
     /// The names some module or path binds otherwise than in `old`.
@@ -1385,6 +1415,8 @@ fn components(adj: &[Vec<u32>]) -> (Vec<u32>, usize) {
 pub struct Deps {
     /// The hash of every std interface, coarse impl and `import`.
     pub structure: Key,
+    /// [`Scopes::wiring`], which the structure has too.
+    wiring: Key,
     /// The hash of every user item's own interface: what no body edit
     /// changes and any signature edit does.
     pub surface: Key,
@@ -1461,6 +1493,8 @@ impl Deps {
             }
         }
         structure.update(scopes.std().0);
+        let wiring = scopes.wiring(files.iter().map(|file| file.0));
+        structure.update(wiring.0);
         let mut base = Vec::with_capacity(files.len());
         let mut all: Vec<&ItemInterface> = Vec::new();
         // Each item's own key and what its names resolve to.
@@ -1625,6 +1659,7 @@ impl Deps {
         });
         Deps {
             structure,
+            wiring,
             surface,
             files,
             names: Arc::new(names),
@@ -1650,8 +1685,10 @@ impl Deps {
         if let Some(old) = &cache.deps {
             scopes.changed(&old.scopes, &mut cache.changed);
         }
+        let wiring = scopes.wiring(files.iter().map(|file| file.0));
         let old = cache.deps.take().filter(|deps| {
             cache.changed.is_empty()
+                && deps.wiring == wiring
                 && cache.files.len() == files.len()
                 && cache.files.iter().zip(&files).all(
                     |((path, old_id, old), (id, new_path, new))| {
@@ -2479,8 +2516,21 @@ struct Made {
     hidden: Hidden,
 }
 
-/// What of `text`, a body, may find through [`shiba_hir::Sees`]: the
-/// packages, and the traits of others that they export with a method the text has a word of.
+/// Hashes `def` with all its modules: two items of one package may have one name.
+fn hash_path(package: &Package, def: DefId, hasher: &mut FxHasher) {
+    let mut at = Some(def);
+    while let Some(id) = at {
+        let data = package.def(id);
+        hasher.write(data.name.as_str().as_bytes());
+        hasher.write_u8(0);
+        at = data.parent;
+    }
+    hasher.write_u8(1);
+}
+
+/// What of `text`, a body, may find through [`shiba_hir::Sees`] besides the dependencies, which
+/// the structure has: the packages they export, and the traits they export with a method the
+/// text has a word of.
 fn sees_key(package: &Package, owner: DefId, text: &str, hasher: &mut FxHasher) {
     if package.sees.is_empty() {
         return;
@@ -2488,19 +2538,13 @@ fn sees_key(package: &Package, owner: DefId, text: &str, hasher: &mut FxHasher) 
     let Some(sees) = package.sees.get(&package.package_of(owner)) else {
         return;
     };
-    let mut write = |id: DefId| {
-        hasher.write(package.def(id).name.as_str().as_bytes());
-        hasher.write_u8(0);
-    };
-    let packages = sees.deps.iter().map(|&(_, dep)| dep);
-    packages
-        .chain(sees.through.iter().copied())
-        .for_each(&mut write);
+    for &id in &sees.through {
+        hash_path(package, id, hasher);
+    }
     for &id in &sees.traits {
         let mut names = package.children(id).iter().map(|&id| package.def(id).name);
         if names.any(|name| text.contains(name.as_str())) {
-            write(package.package_of(id));
-            write(id);
+            hash_path(package, id, hasher);
         }
     }
 }
@@ -2516,14 +2560,7 @@ fn scoped_key(package: &Package, owner: DefId, text: &str) -> u64 {
     for (id, traits) in &body.scoped {
         hasher.write_u32(id.0);
         for &trait_ in traits {
-            // With its modules: a trait of one name may hide another.
-            let mut at = Some(trait_);
-            while let Some(id) = at {
-                let data = package.def(id);
-                hasher.write(data.name.as_str().as_bytes());
-                hasher.write_u8(0);
-                at = data.parent;
-            }
+            hash_path(package, trait_, &mut hasher);
         }
     }
     hasher.finish()
@@ -3798,21 +3835,43 @@ impl Keys {
     }
 }
 
+/// The module each file of `pkg` is and the dependencies that the manifests list: what an edit
+/// of a manifest changes with no file changed.
+pub(crate) fn mounts_key(pkg: &crate::PackageSource) -> Key {
+    let mut hasher = KeyHash::new();
+    let mut files: Vec<_> = (pkg.files.iter())
+        .map(|file| (&file.path, &file.module))
+        .collect();
+    files.sort_unstable();
+    for (path, module) in files {
+        field(&mut hasher, path.as_os_str().as_encoded_bytes());
+        for name in &module.0 {
+            field(&mut hasher, name.as_str().as_bytes());
+        }
+    }
+    let mut uses: Vec<_> = pkg.uses.iter().collect();
+    uses.sort_unstable();
+    field(&mut hasher, format!("{uses:?}").as_bytes());
+    finish(hasher)
+}
+
 /// The stamp a no-change build compares, `None` when it is unsafe to
 /// record one.
 ///
 /// It covers the global key (the options, the compiler's identity and the
-/// file paths), the emit mode and each file's stamp. One that is not
+/// file paths), the [`mounts_key`], the emit mode and each file's stamp. One that is not
 /// [`Stamp::settled`] at `started`, when the build began, may have changed
 /// since the build read it, so there is no stamp then. Off Unix there never is.
 pub(crate) fn tree_stamp(
     options: &Options,
     emit: crate::Emit,
     files: &[&Path],
+    mounts: Key,
     started: SystemTime,
 ) -> Option<Key> {
     let mut hasher = KeyHash::new();
     field(&mut hasher, &CACHE_FORMAT.to_le_bytes());
+    field(&mut hasher, mounts.0.as_slice());
     let global = GlobalKey {
         options,
         llvm: false,

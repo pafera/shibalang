@@ -44,7 +44,9 @@ impl Session {
         // The last build's tree stamp covered the files its includes read.
         files.extend(manifest.included.iter().map(PathBuf::as_path));
         let started = self.build_started;
-        let tree = incremental::tree_stamp(&self.options, self.options.emit, &files, started);
+        let mounts = incremental::mounts_key(pkg);
+        let tree =
+            incremental::tree_stamp(&self.options, self.options.emit, &files, mounts, started);
         if tree.is_none() || manifest.tree != tree {
             return None;
         }
@@ -91,7 +93,7 @@ impl Session {
             .collect()
     }
 
-    /// The compiler, the package's file list and every option but how the
+    /// The compiler, the package's file list with its [`incremental::mounts_key`] and every option but how the
     /// report is rendered, which a replay does afresh.
     pub(super) fn replay_global(&self, pkg: &PackageSource) -> incremental::Key {
         let global = incremental::GlobalKey {
@@ -106,7 +108,8 @@ impl Session {
         let headers = shiba_link::header_args(&options.target);
         // Another compiler may have other headers, and links otherwise.
         let cc = std::env::var_os(shiba_link::target_cc_env(&options.target));
-        incremental::replay_key(global, &format!("{options:?}{headers:?}{cc:?}"))
+        let mounts = incremental::mounts_key(pkg);
+        incremental::replay_key(global, &format!("{options:?}{headers:?}{cc:?}{mounts:?}"))
     }
 
     /// A build that reads the bytes the last one read reports what it

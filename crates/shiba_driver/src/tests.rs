@@ -3534,7 +3534,13 @@ fn a_file_saved_during_a_build_leaves_no_tree_stamp() {
     std::fs::write(&path, "fn main() {}\n").expect("save");
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let stamp = |started| {
-        crate::incremental::tree_stamp(&Options::default(), Emit::Check, &[path.as_path()], started)
+        crate::incremental::tree_stamp(
+            &Options::default(),
+            Emit::Check,
+            &[path.as_path()],
+            crate::incremental::Key::default(),
+            started,
+        )
     };
     assert!(stamp(started).is_none());
     assert!(stamp(std::time::SystemTime::now()).is_some());
