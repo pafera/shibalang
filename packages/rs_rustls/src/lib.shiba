@@ -1,0 +1,1 @@
+//! What a program needs of the Rust crate `rustls` for its other crates: the choice of a provider.

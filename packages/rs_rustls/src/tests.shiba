@@ -1,0 +1,12 @@
+use crypto::CryptoProvider
+use crypto::aws_lc_rs
+use crypto::ring
+
+#[test]
+fn only_the_first_provider_is_installed() {
+    assert(CryptoProvider::get_default().is_none(), "none at first")
+    ring::default_provider().install_default().unwrap()
+    assert(CryptoProvider::install_default(aws_lc_rs::default_provider()).is_err(), "one is there")
+    let kept = CryptoProvider::get_default().unwrap()
+    assert_eq(format("{kept:?}"), format("{:?}", ring::default_provider()))
+}

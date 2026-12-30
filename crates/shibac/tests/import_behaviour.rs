@@ -488,19 +488,6 @@ fn main() {}
     );
 }
 
-#[test]
-fn a_second_tls_provider() {
-    let found = check(
-        "2021",
-        "rustls = \"0.23\"\n",
-        "fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
-",
-    );
-    assert_eq!(lines(&found, "second `install_default`"), [2], "{found:#?}");
-}
-
 /// The check of the new code knows which calls are of an `async` function.
 #[test]
 fn a_guess_by_name_is_settled_by_the_check() {

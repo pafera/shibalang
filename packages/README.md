@@ -129,6 +129,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_ring`](rs_ring/README.md) | ECDSA, ECDH, HKDF and AEAD through OpenSSL, as `ring` 0.17 |
 | [`rs_rusqlite`](rs_rusqlite/README.md) | SQLite, as `rusqlite` |
 | [`rs_rust_decimal`](rs_rust_decimal/README.md) | decimal numbers, as `rust_decimal` 1.43 |
+| [`rs_rustls`](rs_rustls/README.md) | the choice of a crypto provider, as `rustls` 0.23 |
 | [`rs_scopeguard`](rs_scopeguard/README.md) | code at the end of a scope, as `scopeguard` 1 |
 | [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |
 | [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |
