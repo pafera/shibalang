@@ -1,0 +1,33 @@
+//! stdout:
+//! false true false true
+//! true true false
+//! {
+//!   "a": [
+//!     1,
+//!     {}
+//!   ]
+//! }
+//! {"a":[1,{}]}
+//! exit: 0
+// The equality and `{:#}` of JSON values are serde_json's.
+use std::json
+use std::json::Value
+
+fn main() {
+    let value = fn(text: &str) { json::from_str::<Value>(text).unwrap() }
+    println(
+        "{} {} {} {}",
+        value("1") == value("1.0"),
+        value("1") == json!(1u64),
+        value("[1]") == value("[1.0]"),
+        value("1e0") == value("1.0"),
+    )
+    println(
+        "{} {} {}",
+        value("1").as_f64() == value("1.0").as_f64(),
+        json!(1) == 1.0,
+        value("18446744073709551615") == value("18446744073709551615.0"),
+    )
+    println("{:#}", value("{\"a\": [1, {}]}"))
+    println("{}", value("{\"a\": [1, {}]}"))
+}
