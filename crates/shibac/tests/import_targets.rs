@@ -529,72 +529,132 @@ fn with_assets() -> TempDir {
 }
 
 #[test]
-fn a_folder_that_is_there_in_part_has_a_command() {
+fn a_folder_that_is_there_in_part_is_told_with_its_size() {
     let dir = with_assets();
     let (_, port) = screen(&dir, &["--no-check"]);
     holds(
         &port,
         &[
-            "Missing: 3 files, 40.0 MB, with all of `img/`, `js/`; in the new project's \
-             directory: `rsync -rt --ignore-existing ",
-            "/rs/web'/ 'web'/`, or import with `--copy-assets`",
+            "Missing: 3 files, 40.0 MB, with all of `img/`, `js/`. An import with \
+             `--copy-assets` copies them",
             "`web/img` is too much to copy",
-            "the command for `web` copies it too",
+            "It is in `web`, which is told of too",
         ],
     );
+    lacks(&port, &["rsync", "rm ", ".env"]);
 }
 
-#[cfg(unix)]
-#[test]
-fn the_command_copies_what_the_option_does() {
-    let dir = with_assets();
-    let names = |out: &str| {
-        let mut names = Vec::new();
-        let mut queue = vec![dir.path().join(out).join("web")];
-        while let Some(at) = queue.pop() {
-            for entry in std::fs::read_dir(at).expect("read_dir") {
-                let path = entry.expect("entry").path();
-                if path.is_dir() {
-                    queue.push(path);
-                } else {
-                    names.push(
-                        path.strip_prefix(dir.path().join(out))
-                            .expect("below")
-                            .to_owned(),
-                    );
-                }
+/// The files below `at`, from there.
+fn below(at: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut queue = vec![at.to_path_buf()];
+    while let Some(dir) = queue.pop() {
+        for entry in std::fs::read_dir(dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                queue.push(path);
+            } else {
+                let name = path.strip_prefix(at).expect("below").to_string_lossy();
+                names.push(name.replace('\\', "/"));
             }
         }
-        names.sort();
-        names
-    };
-    let (_, port) = screen(&dir, &["--no-check"]);
-    let start = port.find("`rsync").expect("a command") + 1;
-    let command = &port[start..start + port[start..].find('`').expect("its end")];
-    let ran = std::process::Command::new("sh")
-        .args(["-c", command])
-        .current_dir(dir.path().join("seen"))
-        .status();
-    if ran.is_ok_and(|ran| ran.success()) {
-        let wanted = [
-            "web/css/a.css",
-            "web/img/a.png",
-            "web/img/big.png",
-            "web/js/x/b.js",
-        ];
-        assert_eq!(names("seen"), wanted.map(std::path::PathBuf::from));
     }
+    names.sort();
+    names
+}
 
+/// What the import that copies all makes of `dir`, and its `PORT.md`.
+fn all_copied(dir: &TempDir) -> (std::path::PathBuf, String) {
     let args = ["import", "rs", "all", "--no-check", "--copy-assets"];
     let (code, _, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
-    let wanted = [
-        "web/css/a.css",
-        "web/img/a.png",
-        "web/img/big.png",
-        "web/js/x/b.js",
-    ];
-    assert_eq!(names("all"), wanted.map(std::path::PathBuf::from));
-    let port = std::fs::read_to_string(dir.path().join("all/PORT.md")).expect("PORT.md");
+    let out = dir.path().join("all");
+    let port = std::fs::read_to_string(out.join("PORT.md")).expect("PORT.md");
+    (out, port)
+}
+
+#[test]
+fn an_option_copies_large_folders() {
+    let dir = with_assets();
+    let (out, port) = all_copied(&dir);
+    let wanted = ["css/a.css", "img/a.png", "img/big.png", "js/x/b.js"];
+    assert_eq!(below(&out.join("web")), wanted);
     lacks(&port, &["too much to copy"]);
+}
+
+/// The option leaves out what no import copies: manifests in any case and packages.
+#[test]
+fn no_package_comes_along_with_a_large_folder() {
+    let lib = "pub fn there() -> bool {\n    std::fs::read_dir(\"web/\").is_ok() && \
+               std::fs::read_dir(\"../app-bin/\").is_ok()\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"all/app\"]\n"),
+        ("rs/all/app/Cargo.toml", &manifest("app", "")),
+        ("rs/all/app/src/lib.rs", lib),
+        (
+            "rs/all/app/src/main.rs",
+            "fn main() {\n    println!(\"{}\", app::there());\n}\n",
+        ),
+        ("rs/all/app/web/a.txt", "a"),
+        ("rs/all/app/web/Shiba.Toml", "no"),
+        ("rs/all/app/web/sub/SHIBA.LOCK", "no"),
+        ("rs/all/app/web/nested/Cargo.toml", "no"),
+        ("rs/all/app/web/nested/data.txt", "no"),
+        // The new package of the program is here.
+        ("rs/all/app-bin/b.txt", "b"),
+        (
+            "rs/all/app-bin/build.shiba",
+            "fn main() {\n    panic(\"it ran\")\n}\n",
+        ),
+        ("rs/all/app-bin/shiba.toml", "no"),
+        ("rs/all/app-bin/Cargo.lock", "no"),
+    ]);
+    for folder in ["app/web", "app-bin"] {
+        let big = std::fs::File::create(dir.path().join("rs/all").join(folder).join("big"));
+        big.and_then(|big| big.set_len(40_000_000)).expect("create");
+    }
+    let (out, port) = all_copied(&dir);
+    assert_eq!(below(&out.join("all/app/web")), ["a.txt", "big"]);
+    let names = below(&out.join("all/app-bin"));
+    let wanted = ["b.txt", "big", "shiba.toml", "src/bin/app.shiba"];
+    let names: Vec<&String> = names.iter().filter(|name| *name != "shiba.lock").collect();
+    assert_eq!(names, wanted);
+    holds(
+        &port,
+        &["`all/app-bin/build.shiba` was not copied: a build runs"],
+    );
+    let (code, _, all) = shibac(&out.join("all/app-bin"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    lacks(&all, &["it ran"]);
+}
+
+/// `PORT.md` has the names in one line, and no command that a shell could misread.
+#[cfg(unix)]
+#[test]
+fn odd_names_of_folders_break_no_line() {
+    let main = "fn main() {\n    let one = include_str!(\"../web/there/a\");\n    \
+                println!(\"{one} {}\", std::fs::read_dir(\"web/\").is_ok());\n}\n";
+    let odd = ["host:dir", "-rf", "a b", "it's", "two\nlines", "tick`s"];
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", "")),
+        ("rs/src/main.rs", main),
+        ("rs/web/there/a", "a"),
+    ]);
+    for name in odd {
+        let folder = dir.path().join("rs/web").join(name);
+        std::fs::create_dir(&folder).expect("mkdir");
+        let big = std::fs::File::create(folder.join("big"));
+        big.and_then(|big| big.set_len(20_000_000)).expect("create");
+    }
+    let (_, port) = screen(&dir, &["--no-check"]);
+    holds(
+        &port,
+        &["with all of `-rf/`, `a b/`, `host:dir/`, `it's/`, `tick's/`, `two?lines/`. An import"],
+    );
+    lacks(&port, &["rsync", "mkdir", "rm "]);
+    let (out, _) = all_copied(&dir);
+    for name in odd {
+        let size = std::fs::metadata(out.join("web").join(name).join("big"));
+        assert_eq!(size.map(|file| file.len()).ok(), Some(20_000_000), "{name}");
+    }
 }
