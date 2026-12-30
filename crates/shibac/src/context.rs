@@ -888,8 +888,8 @@ impl Context {
     /// Add to `report` the diagnostics only a `cfg(test)` check gives — a
     /// `*_tests.shiba` file's, and a `#[cfg(test)]` body's — so `fix` reaches a
     /// package's test code too, whatever the rest of the package
-    /// reports.
-    pub fn add_test_diagnostics(&self, report: &mut Report) {
+    /// reports. What that check knows of names, if it was asked.
+    pub fn add_test_diagnostics(&self, report: &mut Report) -> Option<Report> {
         use shiba_diag::Severity;
         let mut tests = self.compile_cfg(Emit::Check, usize::MAX, false, true);
         // A `#[cfg(test)]` body's digest comes from this check only.
@@ -901,6 +901,13 @@ impl Context {
                 report.digests.push(digest);
             }
         }
+        let known = self.names.get().then(|| {
+            let mut known = Report::new();
+            known.sources = tests.sources.clone();
+            known.names = std::mem::take(&mut tests.names);
+            known.defaulted = std::mem::take(&mut tests.defaulted);
+            known
+        });
         merge_test_diagnostics(report, tests);
         if report
             .diagnostics
@@ -909,6 +916,7 @@ impl Context {
         {
             report.status = crate::report::Status::Errors;
         }
+        known
     }
 
     /// One check with `cfg(test)` on, which also has all other code: right for a

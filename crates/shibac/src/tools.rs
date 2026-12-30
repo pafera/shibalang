@@ -176,7 +176,7 @@ fn first_hunk(stale: &[(PathBuf, String)]) -> (String, usize) {
 /// `likely` names the idioms whose likely fixes apply too.
 pub fn fix(ctx: &Context, only: &[PathBuf], test: Option<&str>, likely: &[String]) -> Report {
     let snapshot = test.map(|_| snapshot_sources(ctx)).unwrap_or_default();
-    let report = fix_all(ctx, only, likely, false);
+    let report = fix_all(ctx, only, likely, false, &mut |_, _| ());
     let Some(command) = test else {
         return report;
     };
@@ -251,11 +251,18 @@ fn run_command(root: &Path, command: &str) -> Result<(), String> {
 }
 
 /// [`fix`] in one pass, with only the idioms that keep behaviour: `x as i64` stays.
-pub fn fix_import(ctx: &Context) -> Report {
-    fix_all(ctx, &[], &[], true)
+pub fn fix_import(ctx: &Context, seen: &mut dyn FnMut(&Report, Option<&Report>)) -> Report {
+    fix_all(ctx, &[], &[], true, seen)
 }
 
-fn fix_all(ctx: &Context, only: &[PathBuf], likely: &[String], import: bool) -> Report {
+/// `seen` gets the last check of each program, and that of its tests if it was another.
+fn fix_all(
+    ctx: &Context,
+    only: &[PathBuf],
+    likely: &[String],
+    import: bool,
+    seen: &mut dyn FnMut(&Report, Option<&Report>),
+) -> Report {
     let name = ctx.root_package().manifest.package.name.clone();
     let source = match ctx.root_files() {
         Ok(source) => source,
@@ -272,7 +279,8 @@ fn fix_all(ctx: &Context, only: &[PathBuf], likely: &[String], import: bool) -> 
     let mut all: Option<Report> = None;
     for target in targets {
         *ctx.bin.borrow_mut() = target;
-        let report = fix_program(ctx, &wanted, likely, import);
+        let (report, tests) = fix_program(ctx, &wanted, likely, import);
+        seen(&report, tests.as_ref());
         all = Some(match all {
             None => report,
             Some(all) => merge_fixes(all, report),
@@ -390,18 +398,24 @@ pub fn lacks_code(text: &str) -> bool {
 }
 
 /// [`fix`] for the program `ctx.bin` selects.
-fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: bool) -> Report {
+fn fix_program(
+    ctx: &Context,
+    wanted: &[PathBuf],
+    likely: &[String],
+    import: bool,
+) -> (Report, Option<Report>) {
     let once = import
         && ctx.root_files().is_ok_and(|source| {
             let read = |file: &Path| std::fs::read_to_string(file);
             (source.files.iter()).all(|file| read(&file.path).is_ok_and(|text| !lacks_code(&text)))
         });
+    let tests = std::cell::RefCell::new(None);
     let check = |ctx: &Context| {
         if once {
             return ctx.check_all_code();
         }
         let mut report = ctx.compile_limited(Emit::Check, usize::MAX);
-        ctx.add_test_diagnostics(&mut report);
+        *tests.borrow_mut() = ctx.add_test_diagnostics(&mut report);
         report
     };
     // Each check also digests every body, so a rewrite that changes what
@@ -462,7 +476,7 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
         let edits: Vec<Edit> = units.iter().flat_map(|unit| unit.edits.clone()).collect();
         let mut written = match apply(&report.sources, edits, &mut originals) {
             Ok(written) => written,
-            Err(why) => return Report::internal(why),
+            Err(why) => return (Report::internal(why), None),
         };
         // An import has one pass, so no later one needs the places of this check: it reads the
         // files in their last form.
@@ -482,7 +496,7 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
                 .collect();
             written = match rewrite(&report.sources, &units, &bad, good, &mut originals) {
                 Ok(written) => written,
-                Err(why) => return Report::internal(why),
+                Err(why) => return (Report::internal(why), None),
             };
             if bad.len() == units.len() {
                 // Every file is as `report` has it.
@@ -523,7 +537,7 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
         let mut kept_edits = false;
         if !offenders.is_empty() {
             if let Err(why) = restore(&originals, &offenders) {
-                return Report::internal(why);
+                return (Report::internal(why), None);
             }
             report = check(ctx);
             let kept: usize = per_file
@@ -552,7 +566,7 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
         if !kept_edits {
             let all: Vec<PathBuf> = originals.keys().cloned().collect();
             if let Err(why) = restore(&originals, &all) {
-                return Report::internal(why);
+                return (Report::internal(why), None);
             }
             reverted = true;
             report = check(ctx);
@@ -605,7 +619,7 @@ fn fix_program(ctx: &Context, wanted: &[PathBuf], likely: &[String], import: boo
         "format_errors": format_errors,
         "formatted_only": formatted_only,
     });
-    report
+    (report, tests.into_inner())
 }
 
 /// What `fix` learned of each rewrite it tried: those it took back

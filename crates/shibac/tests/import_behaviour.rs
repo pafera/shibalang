@@ -550,28 +550,62 @@ impl Store {
     assert_eq!(code, 0, "{all}");
     assert_eq!(json["data"]["errors"], 0, "{json:#}");
     assert!(guessed(&json).is_empty(), "{json:#}");
+}
 
-    // An integer that gets a type has all code checked again, which must say as much.
-    for (path, text) in [
-        ("Cargo.toml", format!("{app}low = {{ path = \"low\" }}\n")),
-        (
-            "low/Cargo.toml",
-            "[package]\nname = \"low\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".to_string(),
-        ),
-        (
-            "low/src/lib.rs",
-            "pub fn low() -> bool {\n    1 << 31 < 0\n}\n".to_string(),
-        ),
-    ] {
-        let path = dir.path().join("rs").join(path);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        std::fs::write(path, text).expect("write");
+/// An integer that gets a type has code checked again. What the check knew of a package that
+/// did not change still counts.
+#[test]
+fn a_guess_stays_settled_when_another_package_changes() {
+    let store = "pub struct Store;
+
+impl Store {
+    pub async fn len(&self) -> usize {
+        0
     }
-    let (code, json, all) = shibac(dir.path(), &["import", "rs", "again", "--json"]);
-    assert_eq!(code, 0, "{all}");
-    let new = std::fs::read_to_string(dir.path().join("again/low/src/lib.shiba")).expect("read");
-    assert!(new.contains("1i32 << 31"), "{new}");
-    assert!(guessed(&json).is_empty(), "{json:#}");
+}
+
+pub fn quiet(rows: &[i64]) -> usize {
+    let all = rows.to_vec();
+    all.len()
+}
+";
+    let package = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"low\", \"store\"]\n",
+        ),
+        ("rs/store/Cargo.toml", &package("store")),
+        ("rs/store/src/lib.rs", store),
+        ("rs/low/Cargo.toml", &package("low")),
+        (
+            "rs/low/src/lib.rs",
+            "pub fn low() -> bool {\n    1 << 31 < 0\n}\n",
+        ),
+    ]);
+    for more in [&[][..], &["--no-fix"]] {
+        let out = format!("out{}", more.len());
+        let args = [&["import", "rs", &out, "--json"], more].concat();
+        let (code, json, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let new = std::fs::read_to_string(dir.path().join(&out).join("low/src/lib.shiba"));
+        assert!(new.is_ok_and(|new| new.contains("1i32 << 31")), "{all}");
+        let guess = "if this is the project's `async`";
+        assert!(
+            !json["data"]["findings"].to_string().contains(guess),
+            "{json:#}"
+        );
+    }
+    // It is one without the check.
+    let args = ["import", "rs", "raw", "--no-check", "--json"];
+    let (_, json, _) = shibac(dir.path(), &args);
+    let found = json["data"]["findings"].to_string();
+    assert!(
+        found.contains("if this is the project's `async`"),
+        "{json:#}"
+    );
 }
 
 /// A call that runs early is reported, whatever else its line or function says.

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use shiba_rsimport::{code_only, words as words_of, Finding, Imported, APART, CERTAIN, UNSURE};
 
+use crate::follow::Edit;
 use crate::integers;
 use crate::port::{Checked, Places};
 use crate::report::Report;
@@ -145,9 +146,9 @@ pub fn values(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Check
     }
 }
 
-/// Answer the findings on `into_inner` by what the check knows of it: write
-/// `into_inner_result` for a lock's, and say nothing of another's. Whether a file changed.
-pub fn unlock(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> bool {
+/// Answer the findings on `into_inner` by what the check knows of it: `into_inner_result` is to be
+/// written for a lock's, and nothing is said of another's.
+pub fn unlock(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> Vec<Edit> {
     let mut inner = Inner::new();
     for (place, calls) in checked.iter().flat_map(|checked| &checked.inner) {
         for (col, is_lock) in calls {
@@ -199,27 +200,32 @@ pub fn unlock(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> bool
         .collect();
     let mut answers = answers.into_iter();
     let mut kept = std::mem::take(&mut imported.findings);
-    let mut changed = false;
+    let mut edits = Vec::new();
     let mut failed = false;
-    // From the end, so that the columns stay right.
-    for (file, line, col) in locks.iter().rev() {
-        let path = dest.join(file);
-        let done = std::fs::read_to_string(&path).ok().and_then(|text| {
-            let start: usize = (text.split_inclusive('\n').take(line - 1).map(str::len)).sum();
-            let own = text[start..].char_indices().nth(col - 1)?.0;
-            let end = start + own + "into_inner".len();
-            let is_it = text.get(start + own..end) == Some("into_inner");
-            is_it.then(|| format!("{}_result{}", &text[..end], &text[end..]))
-        });
-        if done.is_some_and(|text| std::fs::write(&path, text).is_ok()) {
-            changed = true;
+    for (file, line, col) in &locks {
+        let place = std::fs::read_to_string(dest.join(file))
+            .ok()
+            .and_then(|text| {
+                let start: usize = (text.split_inclusive('\n').take(line - 1).map(str::len)).sum();
+                let own = start + text[start..].char_indices().nth(col - 1)?.0;
+                let end = own + "into_inner".len();
+                (text.get(own..end) == Some("into_inner")).then_some(end)
+            });
+        if let Some(end) = place {
+            edits.push(Edit {
+                file: file.clone(),
+                from: end,
+                to: end,
+                text: "_result".to_string(),
+                trial: false,
+            });
         } else {
             failed = true;
         }
     }
     kept.retain(|_| !answers.next().unwrap_or(false) || failed);
     imported.findings = kept;
-    changed
+    edits
 }
 
 /// Whether `rest`, which follows a name, makes it a call.

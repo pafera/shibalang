@@ -19,6 +19,7 @@ mod daemon;
 #[cfg(windows)]
 #[path = "daemon_windows.rs"]
 mod daemon;
+mod follow;
 #[cfg(unix)]
 mod fork_server;
 mod harness;
