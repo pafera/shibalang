@@ -6738,14 +6738,8 @@ fn pty_write_reaches_child() {
     let mut pty = std::process::Command::new("cat").spawn_pty(24, 80).unwrap()
     pty.master.write_all(b"abc\n").unwrap()
     // The terminal's echo, then `cat`'s copy.
-    let mut out = String::new()
-    let mut buffer = vec![0u8; 256]
-    while out.matches("abc").count() < 2 {
-        let count = pty.master.read(buffer.as_mut_slice()).unwrap()
-        assert(count > 0, &format("ended early: {out:?}"))
-        out.push_str(&String::from_utf8_lossy(buffer.slice(0, count)))
-    }
-    assert_eq(out, "abc\r\nabc\r\n")
+    let lines = "abc\r\nabc\r\n"
+    assert_eq(pty_output_until(&mut pty.master, 5000, Some(lines)), lines)
     pty.child.kill().unwrap()
     let _ = pty.child.wait().unwrap()
 }
