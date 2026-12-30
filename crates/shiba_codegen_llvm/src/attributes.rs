@@ -38,7 +38,7 @@ pub fn runtime_attrs(symbol: &str) -> Vec<&'static str> {
     let mut attrs = Vec::new();
     if matches!(
         symbol,
-        "shiba_rt_panic_at" | "shiba_rt_panic_coded" | "shiba_rt_exit"
+        "shiba_rt_panic_at" | "shiba_rt_panic_coded" | "shiba_rt_exit" | "shiba_rt_abort"
     ) {
         attrs.push("noreturn");
         attrs.push("cold");

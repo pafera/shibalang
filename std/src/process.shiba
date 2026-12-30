@@ -25,6 +25,7 @@ extern "c" {
     fn shiba_rt_thread_sleep_real(nanos: u64)
     /// Stop the program with `code`.
     fn shiba_rt_exit(code: i32) -> !
+    fn shiba_rt_abort() -> !
     /// The process id of the running program.
     fn shiba_rt_pid() -> i32
     /// Run `program` with `count` arguments, returning its exit status.
@@ -172,6 +173,14 @@ pub fn no_such_test(index: &str) -> ! {
 pub fn exit(code: i32) -> ! {
     unsafe {
         shiba_rt_exit(code)
+    }
+}
+
+/// End the program at once: no value is dropped and no exit handler runs. The process ends by
+/// `SIGABRT`, on Windows with exit code 3.
+pub fn abort() -> ! {
+    unsafe {
+        shiba_rt_abort()
     }
 }
 

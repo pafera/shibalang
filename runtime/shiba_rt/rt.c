@@ -1039,6 +1039,9 @@ _Noreturn void shiba_rt_exit(int code) {
   exit(code);
 }
 
+/// `std::process::abort`.
+_Noreturn void shiba_rt_abort(void) { shiba_rt_die(); }
+
 // Set by `heap.c`, in a program that uses `std::alloc::heap`: what to tell of
 // each block. Both are NULL otherwise. While they are set every block is
 // malloc's, so only the calls to malloc look at them.
