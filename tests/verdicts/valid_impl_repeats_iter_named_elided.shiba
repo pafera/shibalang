@@ -1,0 +1,5 @@
+//! rust: ok
+struct K<T> { v: Vec<T> }
+trait M<T> { fn m(&self) -> std::slice::Iter<'_, T>; }
+impl<T: Clone> M<T> for K<T> { fn m(&self) -> std::slice::Iter<'_, T> { self.v.iter() } }
+fn main() { let mut k = K { v: vec![1u8, 2] }; let _ = k.m(); }

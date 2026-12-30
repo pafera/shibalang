@@ -1,0 +1,7 @@
+//! rust: E0308
+//! known: accepted: the clauses' lifetimes are not compared where the impl's header leaves one out
+struct V<'v>(&'v str);
+trait Tk<X> {}
+trait M<'a> { fn m<T: Tk<&'a str>>(&self, t: T, x: &'a str); }
+impl<'a> M<'a> for V<'_> { fn m<T: Tk<&'static str>>(&self, _t: T, _x: &'a str) {} }
+fn main() {}

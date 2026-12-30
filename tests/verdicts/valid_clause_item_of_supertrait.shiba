@@ -1,0 +1,14 @@
+//! rust: ok
+use std::fmt::{Debug, Display};
+struct K;
+struct V<'v>(&'v str);
+struct W<T>(T);
+trait As { type O; }
+trait SubA: As { }
+trait SubB: As { }
+trait SubC: SubA { }
+trait Lt<'a> { type L; }
+trait SubL<'a>: Lt<'a> { }
+trait M { fn m<I: SubC<O = u8>>(&self, i: I); }
+impl M for K { fn m<I: SubA<O = u8>>(&self, i: I) {} }
+fn main() {}

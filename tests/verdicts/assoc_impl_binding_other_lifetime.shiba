@@ -1,0 +1,5 @@
+//! rust: E0308
+trait M { fn m<'a, 'b, I: Iterator<Item = &'a str>>(&self, i: I, x: &'b str) -> &'b str; }
+struct K;
+impl M for K { fn m<'a, 'b, I: Iterator<Item = &'b str>>(&self, mut i: I, _x: &'b str) -> &'b str { i.next().unwrap() } }
+fn main() {}

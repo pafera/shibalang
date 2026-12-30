@@ -19,6 +19,8 @@ use crate::lower::OwnLifetimes;
 use crate::method_regions::{Mark, Regions};
 use crate::solve::{SelectionError, Solver};
 
+mod clauses;
+
 /// Check every trait impl of the package `scope` visits.
 pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
     for &id in ctxt.impls() {
@@ -176,7 +178,11 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
             continue;
         };
         if data.kind == DefKind::AssocFn {
+            let before = sink.error_count();
             check_method(ctxt, id, reference, wanted, item, sink);
+            if sink.error_count() == before {
+                clauses::check(ctxt, (id, wanted, item), reference, sink);
+            }
         }
         if data.kind == DefKind::AssocType {
             if let Some(value) = ctxt.type_of(item) {

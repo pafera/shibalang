@@ -1,0 +1,7 @@
+//! rust: ok
+trait As { type O; }
+impl As for u8 { type O = u8; }
+trait M { fn m<'s, T: As>(&self, by: &'s str, t: T) where T::O: 's; }
+struct K;
+impl M for K { fn m<'s, T: As>(&self, _by: &'s str, _t: T) where T::O: 's {} }
+fn main() { K.m("a", 1u8) }

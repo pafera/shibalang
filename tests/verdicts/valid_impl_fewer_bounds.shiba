@@ -1,0 +1,5 @@
+//! rust: ok
+trait M<'s> { fn m<T: Clone + 's>(&self, by: &'s str, t: T); }
+struct K;
+impl<'s> M<'s> for K { fn m<T>(&self, _by: &'s str, _t: T) {} }
+fn main() { K.m("a", 1) }

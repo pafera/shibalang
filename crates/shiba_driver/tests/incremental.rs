@@ -1576,6 +1576,65 @@ fn kept(kept: &[String], unit: &str) -> bool {
     kept.contains(&name)
 }
 
+/// What the clauses of an impl's method are compared with is in other files than the impl:
+/// the trait's clause, a struct's bound, its variance, what another impl gives. Each edit
+/// there is refused as in a clean build, and accepted again when it is taken back.
+#[test]
+fn the_clauses_of_an_impls_method_are_compared_again_when_what_they_ask_changes() {
+    let cases = [
+        (
+            "E0756",
+            "pub trait M {\n    fn m<I>(&self, i: I) where I: Iterator<Item = u8>\n}\n",
+            "pub trait M {\n    fn m<I>(&self, i: I) where I: Iterator\n}\n",
+            "impl a::M for K {\n    fn m<I>(&self, i: I) where I: Iterator, I::Item: Copy {}\n",
+        ),
+        (
+            "E0756",
+            "pub struct H<'c, T> where T: 'c {\n    pub x: T\n    pub n: &'c u8\n}\n\n\
+             pub trait M<'c> {\n    fn m<T>(&self, h: H<'c, T>)\n}\n",
+            "pub struct H<'c, T> {\n    pub x: T\n    pub n: &'c u8\n}\n\n\
+             pub trait M<'c> {\n    fn m<T>(&self, h: H<'c, T>)\n}\n",
+            "impl<'c> a::M<'c> for K {\n    fn m<T>(&self, h: a::H<'c, T>) where T: 'c {}\n",
+        ),
+        (
+            "E0805",
+            "pub struct W<'a> {\n    pub x: Option<&'a str>\n}\n\n\
+             pub trait M {\n    fn m<'b, F>(&self, f: F, x: &'b str) where F: Fn(W<'b>)\n}\n",
+            "pub struct W<'a> {\n    pub x: Option<std::cell::Cell<&'a str>>\n}\n\n\
+             pub trait M {\n    fn m<'b, F>(&self, f: F, x: &'b str) where F: Fn(W<'b>)\n}\n",
+            "impl a::M for K {\n    fn m<'b, F>(&self, f: F, x: &'b str) where F: Fn(a::W<'static>) {}\n",
+        ),
+        (
+            "E0756",
+            "pub trait Conv<X> {}\n\npub trait Tr {\n    type Out\n}\n\nimpl Tr for u8 {\n    type Out = u8\n}\n\n\
+             pub trait M {\n    fn m<T>(&self, t: T) where T: Conv<u8>\n}\n",
+            "pub trait Conv<X> {}\n\npub trait Tr {\n    type Out\n}\n\nimpl Tr for u8 {\n    type Out = u16\n}\n\n\
+             pub trait M {\n    fn m<T>(&self, t: T) where T: Conv<u8>\n}\n",
+            "impl a::M for K {\n    fn m<T>(&self, t: T) where T: a::Conv<<u8 as a::Tr>::Out> {}\n",
+        ),
+    ];
+    for (code, good, bad, method) in cases {
+        let b = format!(
+            "struct K {{}}\n\n{method}}}\n\n\
+             pub fn run() {{\n    let _ = K {{}}\n    println(\"{{}}\", 7)\n}}\n"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (step, a) in [good, bad, good, bad].into_iter().enumerate() {
+            let files = [("a", a), ("b", &b), ("c", UNRELATED), ("main", MAIN)];
+            let (outcome, _) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true), "step {step}: {a}\n{b}");
+            let refused = outcome.diagnostics.contains(code);
+            assert_eq!(
+                refused,
+                a == bad,
+                "step {step}: {a}\n{b}\n{}",
+                outcome.diagnostics
+            );
+            assert_eq!(outcome.run.is_some(), a == good, "step {step}: {a}\n{b}");
+        }
+    }
+}
+
 #[test]
 fn a_signature_edit_rechecks_its_users_only() {
     if crate::pool::filtered() {

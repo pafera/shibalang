@@ -1,0 +1,10 @@
+//! rust: ok
+struct K;
+struct V<'v>(&'v str);
+trait Id { type O; }
+impl<'x> Id for &'x str { type O = &'x str; }
+impl<'x> Id for V<'x> { type O = V<'x>; }
+trait Tk<X> {}
+trait M { fn m<T: Tk<Box<dyn Fn(&'static str)>>>(&self, t: T); }
+impl M for K { fn m<T: Tk<Box<dyn Fn(<&'static str as Id>::O)>>>(&self, t: T) {} }
+fn main() {}

@@ -1,0 +1,6 @@
+//! rust: ok
+use std::fmt::Debug;
+trait Pl { type O: Debug + 'static; fn up(self) -> Self::O; }
+impl Pl for u8 { type O = u8; fn up(self) -> u8 { self } }
+fn boxed<T: Pl>(t: T) -> Box<dyn Debug> { Box::new(t.up()) }
+fn main() { println!("{:?}", boxed(1u8)); }

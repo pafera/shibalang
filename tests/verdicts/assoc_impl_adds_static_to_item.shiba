@@ -1,0 +1,14 @@
+//! rust: E0276
+trait Up { type Out: ToString; fn up(self) -> Self::Out; }
+impl<'a> Up for &'a str { type Out = &'a str; fn up(self) -> &'a str { self } }
+trait Keep { fn keep<T: Up>(&self, t: T) -> Box<dyn ToString>; }
+struct K;
+impl Keep for K {
+    fn keep<T: Up>(&self, t: T) -> Box<dyn ToString> where T::Out: 'static { Box::new(t.up()) }
+}
+fn call<A: Keep, T: Up>(k: A, t: T) -> Box<dyn ToString> { k.keep(t) }
+fn main() {
+    let kept = { let s = "bbbb".repeat(10); call(K, s.as_str()) };
+    let other = "cccc".repeat(10);
+    println!("{} {}", kept.to_string(), other);
+}

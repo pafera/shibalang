@@ -1,0 +1,6 @@
+//! rust: ok
+struct H<'h>(&'h str);
+trait M<'a, 'b> { fn m(&self, x: &'a str, y: &'b str) where H<'b>: 'static; }
+struct K;
+impl<'a, 'b> M<'a, 'b> for K { fn m(&self, _x: &'a str, _y: &'b str) where H<'b>: 'a {} }
+fn main() {}

@@ -1,0 +1,7 @@
+//! rust: ok
+struct K;
+struct H<'c, T>(&'c T);
+struct G<'c, T> { h: Option<H<'c, T>> }
+trait M<'c> { fn m<T>(&self, h: G<'c, T>); }
+impl<'c> M<'c> for K { fn m<T>(&self, h: G<'c, T>) where T: 'c {} }
+fn main() {}
