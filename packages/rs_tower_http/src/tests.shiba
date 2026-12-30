@@ -8,12 +8,14 @@ use std::time::Duration
 
 use rs_axum::Router
 use rs_axum::body::Body
+use rs_axum::body::HttpBody
 use rs_axum::body::to_bytes
 use rs_axum::extract::Request
 use rs_axum::response::IntoResponse
 use rs_axum::response::Response
 use rs_axum::routing::get
 use rs_axum::routing::post
+use rs_bytes::Bytes
 use rs_http::HeaderValue
 use rs_http::Method
 use rs_http::StatusCode
@@ -166,8 +168,16 @@ fn compression_and_what_is_left_alone() {
     assert(flate::gzip::decompress(&packed, 100000).unwrap() == long.as_bytes(), "another text")
     let res = fetch(&app, "/", &[("accept-encoding", "gzip, br")])
     assert_eq(header(&res, "content-encoding"), "br")
+    let res = fetch(&app, "/", &[("accept-encoding", "deflate, gzip")])
+    assert_eq(header(&res, "content-encoding"), "gzip")
+    let res = fetch(&app, "/", &[("accept-encoding", "deflate")])
+    assert_eq(header(&res, "content-encoding"), "deflate")
+    let packed = bytes(res)
+    assert(packed.len() < 2000, "{packed.len()}")
+    assert(flate::zlib::decompress(&packed, 100000).unwrap() == long.as_bytes(), "another text")
     for (path, accepted) in [
         ("/", "gzip;q=0"),
+        ("/", "deflate;q=0"),
         ("/short", "gzip"),
         ("/zip", "gzip"),
         ("/", "zstd"),
@@ -175,6 +185,61 @@ fn compression_and_what_is_left_alone() {
         let res = fetch(&app, path, &[("accept-encoding", accepted)])
         assert_eq(header(&res, "content-encoding"), "")
     }
+}
+
+#[test]
+fn an_encoding_that_is_off_is_not_used() {
+    let app: Router = Router::new().route("/", post(fn(body: String) { body.repeat(99) })).layer(
+        CompressionLayer::new().no_deflate(),
+    ).layer(RequestDecompressionLayer::new().no_deflate())
+    let res = ask(&app, Method::POST, "/", &[("accept-encoding", "deflate")], b"text".to_vec())
+    assert_eq(header(&res, "content-encoding"), "")
+    let body = flate::zlib::compress(b"text", 6)
+    let res = ask(&app, Method::POST, "/", &[("content-encoding", "deflate")], body)
+    assert_eq((res.status().as_u16(), header(&res, "accept-encoding")), (415, "gzip".to_string()))
+    let app: Router = Router::new().route("/", post(fn() { "" })).layer(
+        RequestDecompressionLayer::new(),
+    )
+    let res = ask(&app, Method::POST, "/", &[("content-encoding", "br")], b"x".to_vec())
+    assert_eq(header(&res, "accept-encoding"), "gzip,deflate")
+}
+
+/// What was sent so far can be read before the end.
+#[test]
+fn each_piece_of_a_response_is_sent_at_once() {
+    let text = "some text, ".repeat(20)
+    for (encoding, head) in [("gzip", 10usize), ("deflate", 2)] {
+        let left = text.as_bytes().to_vec()
+        let app: Router = Router::new().route(
+            "/",
+            get(move fn() { Body::new(Pieces { left: left.clone(), size: 100 }) }),
+        ).layer(CompressionLayer::new())
+        let mut body = fetch(&app, "/", &[("accept-encoding", encoding)]).into_body()
+        let first = body.wait_data().unwrap().unwrap()
+        let mut out = Vec::new()
+        let _ = flate::inflate::Inflater::new(usize::MAX).push(&first[head..], &mut out).unwrap()
+        assert(out == text.as_bytes()[..100], "{encoding}: {out.len()}")
+    }
+}
+
+/// A reader that asks again after an error gets nothing.
+#[test]
+fn nothing_comes_after_an_error() {
+    let app: Router = Router::new().route(
+        "/",
+        post(
+            fn(req: Request) {
+                let mut body = req.into_body()
+                while let Some(Ok(_)) = body.wait_data() {}
+                body.wait_data().is_none().to_string()
+            },
+        ),
+    ).layer(RequestDecompressionLayer::new())
+    // Without the bit that marks the last block.
+    let mut wrong = flate::zlib::compress(b"hello hello hello, a text", 6)
+    wrong[2] ^= 1
+    let res = ask(&app, Method::POST, "/", &[("content-encoding", "deflate")], wrong)
+    assert_eq(text(res), "true")
 }
 
 #[test]
@@ -200,8 +265,78 @@ fn request_bodies_are_decompressed_within_the_limit() {
         send("gzip", wrong),
         (400, "Failed to buffer the request body: CRC computed does not match".to_string()),
     )
+    let zlib = flate::zlib::compress(text.as_bytes(), 6)
+    assert_eq(send("deflate", zlib.clone()), (200, "10000".to_string()))
+    assert_eq(send("deflate", packed.clone()).0, 400)
+    // Without the end, the checksum, or half of the header.
+    for len in [zlib.len() - 5, zlib.len() - 1, 1] {
+        assert_eq(send("deflate", zlib[..len].to_vec()).0, 400)
+    }
+    // Another checksum, a header that asks for a dictionary, and one that is no multiple of 31.
+    for (at, byte) in [(zlib.len() - 1, zlib[zlib.len() - 1] ^ 1), (1, 0xbb), (1, 0x9d)] {
+        let mut wrong = zlib.clone()
+        wrong[at] = byte
+        assert_eq(
+            send("deflate", wrong),
+            (400, "Failed to buffer the request body: deflate decompression error".to_string()),
+        )
+    }
+    assert_eq(send("deflate", flate::zlib::compress(&vec![0u8; 3000000], 6)).0, 413)
     // 100 MB of zeros in 100 KB: over the 2 MB a handler takes.
     assert_eq(send("gzip", flate::gzip::compress(&vec![0u8; 100000000], 6)).0, 413)
+}
+
+/// A body that comes in pieces of `size` bytes.
+struct Pieces {
+    left: Vec<u8>
+    size: usize
+}
+
+impl HttpBody for Pieces {
+    fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
+        if self.left.is_empty() {
+            return None
+        }
+        let rest = self.left.split_off(self.size.min(self.left.len()))
+        Some(Ok(Bytes::from(std::mem::replace(&mut self.left, rest))))
+    }
+}
+
+#[test]
+fn a_compressed_body_may_come_in_small_pieces() {
+    let app: Router = Router::new().route("/", post(fn(body: String) { body })).layer(
+        RequestDecompressionLayer::new(),
+    )
+    for text in ["", "a", &"some text, ".repeat(4000)] {
+        for (encoding, packed) in [
+            ("gzip", flate::gzip::compress(text.as_bytes(), 6)),
+            ("deflate", flate::zlib::compress(text.as_bytes(), 6)),
+        ] {
+            for size in [1, 2, 3, 5, 7, 11] {
+                for cut in 0..10usize {
+                    // An empty body is one with nothing in it.
+                    if cut >= packed.len() {
+                        break
+                    }
+                    let left = packed[..packed.len() - cut].to_vec()
+                    let req = Request::builder().method("POST").uri("/").header(
+                        "content-encoding",
+                        encoding,
+                    ).body(Body::new(Pieces { left, size })).unwrap()
+                    let res = app.clone().oneshot(req).unwrap()
+                    let wanted = if cut == 0 {
+                        200
+                    } else {
+                        400
+                    }
+                    assert_eq(res.status().as_u16(), wanted, "{encoding}, {size}, {cut}")
+                    if cut == 0 {
+                        assert(self::text(res) == text, &format("{encoding}, {size}"))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A directory with files, and what is beside it.

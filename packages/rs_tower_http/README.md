@@ -23,9 +23,9 @@ fn main() {
 | module | what is there |
 |---|---|
 | `catch_panic` | `CatchPanicLayer` with `new` and `custom` |
-| `compression` | `CompressionLayer` with gzip and brotli, and the predicates |
+| `compression` | `CompressionLayer` with gzip, deflate and brotli, and the predicates |
 | `cors` | `CorsLayer` with every setting |
-| `decompression` | `RequestDecompressionLayer` for gzip |
+| `decompression` | `RequestDecompressionLayer` for gzip and deflate |
 | `services` | `ServeDir` and `ServeFile`, with ranges, dates, compressed files and fallbacks |
 | `set_status` | `SetStatusLayer` |
 | `timeout` | `TimeoutLayer`, and the limits on each part of a body |
@@ -39,9 +39,10 @@ Differences from Rust:
 - A request that is over its time stops at its next wait: a handler that only computes is
   not stopped.
 - The compressed bytes are others than the crate's, and so is what `CompressionLevel`
-  means for brotli, which has levels 0 to 6 here. gzip and brotli are both on in
+  means for brotli, which has levels 0 to 6 here. gzip, deflate and brotli are all on in
   `CompressionLayer::new()`, whichever features the crate was built with.
-- `accept-encoding` in a 415 answer names only `gzip`.
+- Bytes after the end of a compressed request body are ignored.
+- `accept-encoding` in a 415 answer names only `gzip` and `deflate`.
 - `ServeDir` with compressed files on sends `vary: accept-encoding` with its own GET and HEAD
   answers; the crate sends none. A fallback's answers stay as they are.
 - `ServeDir` never looks for `a` when `a.js` is missing: it sends `a.js.gz`, if the client
@@ -50,8 +51,8 @@ Differences from Rust:
 - `TraceLayer` sends events, but makes no span: `make_span_with` is called, and nothing
   records what it gives.
 
-Left out, so a use of one does not compile: deflate and zstd (a client that takes only those
-gets the response as it is), brotli request bodies, `DecompressionLayer` for clients, gRPC,
+Left out, so a use of one does not compile: zstd (a client that takes only that gets
+the response as it is), brotli request bodies, `DecompressionLayer` for clients, gRPC,
 classifiers of one's own, and the other modules of the crate, such as `limit`,
 `set_header`, `request_id`, `auth` and `normalize_path`.
 

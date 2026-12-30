@@ -109,21 +109,46 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc.finish()
 }
 
-/// The Adler-32 of `bytes`, RFC 1950 §9: two sums modulo 65521.
-pub fn adler32(bytes: &[u8]) -> u32 {
-    let mut low: u32 = 1
-    let mut high: u32 = 0
-    for &byte in bytes {
-        low = intrinsics::int_wrapping_add(low, byte as u32)
-        while low >= 65521 {
-            low = intrinsics::int_wrapping_sub(low, 65521)
-        }
-        high = intrinsics::int_wrapping_add(high, low)
-        while high >= 65521 {
-            high = intrinsics::int_wrapping_sub(high, 65521)
-        }
+/// A running Adler-32, RFC 1950 §9: two sums modulo 65521.
+#[derive(Clone, Copy, Debug)]
+pub struct Adler32 {
+    low: u32
+    high: u32
+}
+
+impl Adler32 {
+    /// The sum of no bytes.
+    pub fn new() -> Adler32 {
+        Adler32 { low: 1, high: 0 }
     }
-    (high << 16) | low
+    /// Take `bytes` into the sum.
+    pub fn update(&mut self, bytes: &[u8]) {
+        let mut low = self.low
+        let mut high = self.high
+        for &byte in bytes {
+            low = intrinsics::int_wrapping_add(low, byte as u32)
+            while low >= 65521 {
+                low = intrinsics::int_wrapping_sub(low, 65521)
+            }
+            high = intrinsics::int_wrapping_add(high, low)
+            while high >= 65521 {
+                high = intrinsics::int_wrapping_sub(high, 65521)
+            }
+        }
+        self.low = low
+        self.high = high
+    }
+    /// The checksum of everything so far.
+    pub fn finish(self) -> u32 {
+        (self.high << 16) | self.low
+    }
+}
+
+/// The Adler-32 of `bytes` in one call.
+pub fn adler32(bytes: &[u8]) -> u32 {
+    let mut sum = Adler32::new()
+    sum.update(bytes)
+    sum.finish()
 }
 
 #[test]
@@ -165,4 +190,8 @@ fn crc32_slicing_matches_bytewise() {
 fn adler32_vectors() {
     assert(adler32("".as_bytes()) == 1, "empty")
     assert(adler32("Wikipedia".as_bytes()) == 300286872, "wikipedia")
+    let mut sum = Adler32::new()
+    sum.update("Wiki".as_bytes())
+    sum.update("pedia".as_bytes())
+    assert(sum.finish() == 300286872, "streaming")
 }

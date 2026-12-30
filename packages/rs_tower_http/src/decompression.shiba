@@ -9,17 +9,18 @@ use rs_http::StatusCode
 use rs_tower::Layer
 use rs_tower::Service
 
-/// Requests with `content-encoding: gzip` reach the service decompressed; those with an
+/// Requests with `content-encoding` `gzip` or `deflate` reach the service decompressed; those with an
 /// encoding it does not take are answered with 415.
 #[derive(Clone, Copy, Debug)]
 pub struct RequestDecompressionLayer {
     gzip: bool
+    deflate: bool
     pass_through_unaccepted: bool
 }
 
 impl RequestDecompressionLayer {
     pub fn new() -> RequestDecompressionLayer {
-        RequestDecompressionLayer { gzip: true, pass_through_unaccepted: false }
+        RequestDecompressionLayer { gzip: true, deflate: true, pass_through_unaccepted: false }
     }
     pub fn gzip(mut self, enable: bool) -> RequestDecompressionLayer {
         self.gzip = enable
@@ -28,9 +29,12 @@ impl RequestDecompressionLayer {
     pub fn no_gzip(self) -> RequestDecompressionLayer {
         self.gzip(false)
     }
-    /// It never is taken.
-    pub fn no_deflate(self) -> RequestDecompressionLayer {
+    pub fn deflate(mut self, enable: bool) -> RequestDecompressionLayer {
+        self.deflate = enable
         self
+    }
+    pub fn no_deflate(self) -> RequestDecompressionLayer {
+        self.deflate(false)
     }
     /// It never is taken.
     pub fn no_br(self) -> RequestDecompressionLayer {
@@ -82,15 +86,17 @@ impl<
         let mut body = Body::new(body)
         if let Some(encoding) = parts.headers.get("content-encoding") {
             let encoding = encoding.as_bytes().to_vec()
-            if encoding == b"gzip" && self.layer.gzip {
+            let zlib = encoding == b"deflate" && self.layer.deflate
+            if zlib || (encoding == b"gzip" && self.layer.gzip) {
                 parts.headers.remove("content-encoding")
                 parts.headers.remove("content-length")
-                body = Body::new(GunzipBody::new(body))
+                body = Body::new(InflatedBody::new(body, zlib))
             } else if encoding != b"identity" && !self.layer.pass_through_unaccepted {
-                let accepted = if self.layer.gzip {
-                    "gzip"
-                } else {
-                    "identity"
+                let accepted = match (self.layer.gzip, self.layer.deflate) {
+                    (true, true) => "gzip,deflate"
+                    (true, false) => "gzip"
+                    (false, true) => "deflate"
+                    (false, false) => "identity"
                 }
                 let mut res = Response::new(Body::empty())
                 *res.status_mut() = StatusCode::UNSUPPORTED_MEDIA_TYPE
@@ -115,13 +121,15 @@ const ENOUGH: usize = 8192
 enum State {
     Header
     Data
-    /// The CRC-32 and length, in `held`.
+    /// The checksum, and the length of gzip, in `held`.
     Trailer
     Done
 }
 
-struct GunzipBody {
+struct InflatedBody {
     body: Body
+    /// A zlib stream, not gzip.
+    zlib: bool
     state: State
     header: Header
     started: bool
@@ -129,19 +137,22 @@ struct GunzipBody {
     input: Bytes
     held: Vec<u8>
     inflater: flate::inflate::Inflater
-    /// How many bytes the inflater got.
+    /// How many bytes the inflater got, and the last of them: it reads ahead.
     fed: usize
+    recent: Vec<u8>
     /// The window, then the output not given on yet, from `given`.
     out: Vec<u8>
     given: usize
     crc: flate::crc32::Crc32
     length: u32
+    adler: flate::crc32::Adler32
 }
 
-impl GunzipBody {
-    fn new(body: Body) -> GunzipBody {
-        GunzipBody {
+impl InflatedBody {
+    fn new(body: Body, zlib: bool) -> InflatedBody {
+        InflatedBody {
             body,
+            zlib,
             state: State::Header,
             header: Header::new(),
             started: false,
@@ -149,26 +160,76 @@ impl GunzipBody {
             held: Vec::new(),
             inflater: flate::inflate::Inflater::new(usize::MAX),
             fed: 0,
+            recent: Vec::new(),
             out: Vec::new(),
             given: 0,
             crc: flate::crc32::Crc32::new(),
             length: 0,
+            adler: flate::crc32::Adler32::new(),
         }
     }
     /// The output so far, and the window kept.
     fn take(&mut self) -> Bytes {
         let part = Bytes::copy_from_slice(&self.out[self.given..])
-        self.crc.update(&part)
-        self.length = self.length.wrapping_add(part.len() as u32)
+        if self.zlib {
+            self.adler.update(&part)
+        } else {
+            self.crc.update(&part)
+            self.length = self.length.wrapping_add(part.len() as u32)
+        }
         if self.out.len() > WINDOW {
             self.out = self.out.split_off(self.out.len() - WINDOW)
         }
         self.given = self.out.len()
         part
     }
+    /// Move input to `held` until it has `count` bytes; whether it has.
+    fn hold(&mut self, count: usize) -> bool {
+        let more = (count - self.held.len()).min(self.input.len())
+        self.held.extend_from_slice(&self.input.split_to(more))
+        self.held.len() == count
+    }
+    /// The data has ended: what the inflater did not use is input again.
+    fn inflated(&mut self) {
+        let unused = self.fed - self.inflater.consumed()
+        let mut rest = self.recent.split_off(self.recent.len() - unused)
+        rest.extend_from_slice(&self.input)
+        self.input = Bytes::from(rest)
+        self.state = State::Trailer
+    }
+    /// The body has ended: whether the data has too, which the inflater did not see yet.
+    fn ends(&mut self) -> bool {
+        match self.state {
+            State::Data => {
+                match self.inflater.finish(&mut self.out) {
+                    Ok(flate::Status::Done) => {
+                        self.body = Body::empty()
+                        self.inflated()
+                        true
+                    }
+                    _ => false
+                }
+            }
+            _ => false
+        }
+    }
     /// Use some of `input`.
     fn step(&mut self) -> Result<(), &'static str> {
         match self.state {
+            State::Header if self.zlib => {
+                self.started = true
+                if self.hold(2) {
+                    let (method, flags) = (self.held[0], self.held[1])
+                    // Deflate, a window of up to 32 KB, a multiple of 31, and no dictionary.
+                    if (method & 15) != 8 || method > 0x78 ||
+                        (method as u32 * 256 + flags as u32) % 31 != 0 ||
+                        (flags & 32) != 0 {
+                        return Err("deflate decompression error")
+                    }
+                    self.held.clear()
+                    self.state = State::Data
+                }
+            }
             State::Header => {
                 let mut used = 0
                 let mut whole = false
@@ -188,6 +249,7 @@ impl GunzipBody {
             State::Data => {
                 let piece = self.input.split_to(self.input.len().min(STEP))
                 self.fed += piece.len()
+                self.recent.extend_from_slice(&piece)
                 let status = self.inflater.push(&piece, &mut self.out).map_err(
                     fn(e) { "deflate decompression error" },
                 )?
@@ -199,17 +261,21 @@ impl GunzipBody {
                         false
                     }
                 } {
-                    let unused = self.fed - self.inflater.consumed()
-                    let mut rest = piece[piece.len() - unused..].to_vec()
-                    rest.extend_from_slice(&self.input)
-                    self.input = Bytes::from(rest)
-                    self.state = State::Trailer
+                    self.inflated()
+                } else if self.recent.len() > 16 {
+                    self.recent = self.recent.split_off(self.recent.len() - 16)
+                }
+            }
+            State::Trailer if self.zlib => {
+                if self.hold(4) {
+                    if self.held[..] != self.adler.finish().to_be_bytes() {
+                        return Err("deflate decompression error")
+                    }
+                    self.state = State::Done
                 }
             }
             State::Trailer => {
-                let count = (8 - self.held.len()).min(self.input.len())
-                self.held.extend_from_slice(&self.input.split_to(count))
-                if self.held.len() == 8 {
+                if self.hold(8) {
                     let crc = std::mem::replace(&mut self.crc, flate::crc32::Crc32::new())
                     if self.held[..4] != crc.finish().to_le_bytes() {
                         return Err("CRC computed does not match")
@@ -228,6 +294,8 @@ impl GunzipBody {
     fn fail(&mut self, why: &'static str) -> Option<Result<Bytes, rs_axum::Error>> {
         self.state = State::Done
         self.input = Bytes::new()
+        // Nothing comes after an error.
+        self.out.truncate(self.given)
         self.body = Body::empty()
         Some(Err(rs_axum::Error::new(std::io::Error::other(why))))
     }
@@ -326,7 +394,7 @@ impl Header {
     }
 }
 
-impl HttpBody for GunzipBody {
+impl HttpBody for InflatedBody {
     fn wait_data(&mut self) -> Option<Result<Bytes, rs_axum::Error>> {
         loop {
             let ready = self.out.len() - self.given
@@ -363,6 +431,9 @@ impl HttpBody for GunzipBody {
                         if !self.started {
                             self.state = State::Done
                             return None
+                        }
+                        if self.ends() {
+                            continue
                         }
                         return self.fail("unexpected end of file")
                     }
