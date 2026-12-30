@@ -1342,6 +1342,14 @@ impl Drop for Finish<'_> {
     }
 }
 
+/// The order to run `tests` in: those that may start programs first. One of them is often on
+/// a clock (a program must be up in 200 ms), and the many short tests beside it delay that.
+fn run_order(tests: &[Test]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tests.len()).collect();
+    order.sort_by_key(|&index| !tests[index].starts);
+    order
+}
+
 /// Run every test in its own process, in parallel, and report them in order,
 /// but for those `skip` marks. Also whether each test that ran passed.
 fn run_binary(
@@ -1353,6 +1361,7 @@ fn run_binary(
 ) -> (Report, Vec<Option<bool>>) {
     let skipped = |index: usize| skip.get(index).copied().unwrap_or(false);
     let next = AtomicUsize::new(0);
+    let order = run_order(tests);
     let outcomes: Vec<OutcomeSlot> = tests.iter().map(|_| Mutex::new(None)).collect();
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -1368,11 +1377,8 @@ fn run_binary(
             .map(|_| {
                 scope.spawn(|| {
                     let mut runner = Runner::new(child);
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(test) = tests.get(index) else {
-                            break;
-                        };
+                    while let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let test = &tests[index];
                         let _guard = dog.map(|dog| {
                             dog.start(index, &test.name);
                             Finish(dog, index)
@@ -2061,6 +2067,14 @@ mod tests {
                 starts: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn tests_that_start_programs_run_first() {
+        let mut tests = tests(5);
+        tests[1].starts = true;
+        tests[4].starts = true;
+        assert_eq!(run_order(&tests), [1, 4, 0, 2, 3]);
     }
 
     /// The generated entry point dispatches its tests from group
