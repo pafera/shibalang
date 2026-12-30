@@ -15,6 +15,10 @@ use super::{infer, split, Build, Gap, NoEnd, STATIC};
 /// with many `where` clauses looks at each level again and again.
 const STEP_LIMIT: u32 = 1 << 16;
 
+/// How many parts a type may have that still names an associated type: one that holds
+/// itself twice doubles at each step, and its lifetimes are listed one by one.
+const PART_LIMIT: usize = 1 << 14;
+
 /// How often an associated type may be met inside of what it is: its lifetimes may differ
 /// a few times, but one bound to a pair of itself doubles at each step.
 const REPEAT_LIMIT: usize = 8;
@@ -139,8 +143,8 @@ impl Build<'_, '_> {
                         let met = self.expanding.iter().filter(|&&one| one == erased).count();
                         // Each may be of a larger type than the last: typeck stops here too.
                         let far = self.expanding.len() >= DEPTH_LIMIT as usize;
-                        self.endless |= (met >= REPEAT_LIMIT || far)
-                            && tcx.flags(out).intersects(TyFlags::PROJECTION);
+                        self.endless |= tcx.flags(out).intersects(TyFlags::PROJECTION)
+                            && (met >= REPEAT_LIMIT || far || parts(tcx, out) > PART_LIMIT);
                         self.expanding.push(erased);
                         let out = self.normalize(out);
                         self.expanding.pop();
