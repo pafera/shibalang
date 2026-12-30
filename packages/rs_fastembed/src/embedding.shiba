@@ -11,12 +11,12 @@ use pkg::hub::Repo
 use pkg::models::EmbeddingModel
 use pkg::models::MODELS
 use pkg::models::ModelInfo
-use pkg::models::OutputKey
 use pkg::models::QuantizationMode
 use pkg::models::row_of
 use pkg::pooling
 use pkg::pooling::Pooling
 use pkg::runtime
+use pkg::runtime::Engine
 use pkg::runtime::Runner
 use pkg::tokenizer::Files
 use pkg::tokenizer::Tokenizer
@@ -88,24 +88,23 @@ pub struct TextEmbedding {
     quantization: QuantizationMode
 }
 
-type Open = fn(&Path, Option<usize>, Option<OutputKey>) -> Result<Box<dyn Runner>, Error>
-
 impl TextEmbedding {
     /// Load a model. It is downloaded if the cache does not have it.
     pub fn try_new(options: TextInitOptions) -> Result<TextEmbedding, Error> {
-        runtime::ready()?
+        // Before anything is downloaded.
+        let engine = runtime::engine()?
         let cache = env::var("HF_HOME").map(fn(home) { PathBuf::from(home) }).unwrap_or(
             options.cache_dir.clone(),
         )
         let endpoint = env::var("HF_ENDPOINT").unwrap_or("https://huggingface.co".to_string())
-        TextEmbedding::load(&options, &cache, &endpoint, runtime::open)
+        TextEmbedding::load(&options, &cache, &endpoint, engine.as_ref())
     }
     /// [`TextEmbedding::try_new`] with what comes from outside.
     pub(package) fn load(
         options: &TextInitOptions,
         cache: &Path,
         endpoint: &str,
-        open: Open,
+        engine: &dyn Engine,
     ) -> Result<TextEmbedding, Error> {
         let row = row_of(&options.model_name)
         let info = row.info()
@@ -126,7 +125,8 @@ impl TextEmbedding {
         for file in &info.additional_files {
             repo.get(file)?
         }
-        let runner = open(&repo.get(&info.model_file)?, options.intra_threads, info.output_key)?
+        let file = repo.get(&info.model_file)?
+        let runner = engine.open(&file, options.intra_threads, info.output_key)?
         Ok(
             TextEmbedding {
                 tokenizer,

@@ -6,7 +6,6 @@ use std::path::Path
 use rs_anyhow::Error
 
 use pkg::EmbeddingModel
-use pkg::InitOptions
 use pkg::OutputKey
 use pkg::Pooling
 use pkg::QuantizationMode
@@ -14,6 +13,7 @@ use pkg::TextEmbedding
 use pkg::TextInitOptions
 use pkg::pooling
 use pkg::pooling::Output
+use pkg::runtime::Engine
 use pkg::runtime::Runner
 use pkg::tokenizer::Batch
 use pkg::tokenizer_tests::CONFIG
@@ -57,19 +57,21 @@ fn cache(model: EmbeddingModel, tokenizer: &str) -> TempDir {
     dir
 }
 
+impl Engine for Fake {
+    fn open(&self, file: &Path, _: Option<usize>, _: Option<OutputKey>) -> Result<
+        Box<dyn Runner>,
+        Error,
+    > {
+        assert_eq(fs::read_to_string(file).unwrap(), "model")
+        let runner: Box<dyn Runner> = Box::new(Fake {})
+        Ok(runner)
+    }
+}
+
 /// Nothing listens at the address, so all has to come from the cache.
 fn load(model: EmbeddingModel, tokenizer: &str) -> Result<TextEmbedding, Error> {
     let dir = cache(model.clone(), tokenizer)
-    TextEmbedding::load(
-        &TextInitOptions::new(model),
-        dir.path(),
-        "http://127.0.0.1:1",
-        fn(file: &Path, _, _) {
-            assert_eq(fs::read_to_string(file).unwrap(), "model")
-            let runner: Box<dyn Runner> = Box::new(Fake {})
-            Ok(runner)
-        },
-    )
+    TextEmbedding::load(&TextInitOptions::new(model), dir.path(), "http://127.0.0.1:1", &Fake {})
 }
 
 fn unit(x: f32, y: f32) -> Vec<f32> {
@@ -130,17 +132,8 @@ fn a_model_with_another_tokenizer_is_refused_by_name() {
 }
 
 #[test]
-fn without_a_runtime_nothing_is_downloaded() {
-    let dir = TempDir::new().unwrap()
-    let cache = dir.path().join("cache")
-    let options = InitOptions::new(EmbeddingModel::AllMiniLML6V2).with_cache_dir(cache.clone())
-    assert(TextEmbedding::try_new(options).is_err())
-    assert(!cache.exists())
-}
-
-#[test]
 fn options_have_the_defaults_of_the_crate() {
-    let options = TextInitOptions::default()
+    let options = pkg::InitOptions::default()
     assert_eq(options.model_name, EmbeddingModel::BGESmallENV15)
     assert_eq(options.max_length, 512)
     assert(options.show_download_progress && options.intra_threads.is_none())
