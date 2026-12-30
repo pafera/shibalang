@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use shiba_diag::codes;
 use shiba_rsimport::benches::left_behind;
-use shiba_rsimport::{visible, Finding, Imported, Kind};
+use shiba_rsimport::{copied, visible, Finding, Imported, Kind, Package, Source};
 
 use crate::cli::Globals;
 use crate::port::{self, Checked, Needs, Problem};
@@ -207,6 +207,67 @@ pub fn check(
     Ok(state)
 }
 
+/// By the file of each bench of `package` that is there, the files that it reaches and no other
+/// code but benches does.
+fn bench_files(
+    dest: &Path,
+    benches: &BTreeSet<PathBuf>,
+    package: &Package,
+) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
+    let sources = &package.sources;
+    let of_bench: BTreeSet<&PathBuf> = (sources.iter())
+        .filter(|source| benches.contains(&source.root))
+        .map(|source| &source.out)
+        .collect();
+    let stem = |file: &Path| {
+        // `common/mod.shiba` is `common`.
+        let place = file.with_extension("");
+        let place = if place.ends_with("mod") {
+            place.parent()
+        } else {
+            Some(&*place)
+        };
+        let name = place.and_then(Path::file_name).unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    // The files are only test code, so few others name one: by a path or by its module's name.
+    let names = |text: &str, file: &Path| {
+        let stem = stem(file);
+        let mut words = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+        words.any(|word| word == stem)
+    };
+    let mut edges: BTreeMap<&PathBuf, BTreeSet<&PathBuf>> = BTreeMap::new();
+    for source in sources {
+        let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+        let inside = source.out.with_extension("");
+        let near = of_bench.iter().filter(|file| {
+            **file != &source.out
+                && (source.uses.contains(**file) || file.starts_with(&inside) || names(&text, file))
+        });
+        edges.entry(&source.out).or_default().extend(near);
+    }
+    let reached = |from: Vec<&PathBuf>| {
+        let mut all: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut open = from;
+        while let Some(file) = open.pop() {
+            if all.insert(file.clone()) {
+                open.extend(edges.get(file).into_iter().flatten());
+            }
+        }
+        all
+    };
+    let others = sources.iter().map(|source| &source.out);
+    let others = reached(others.filter(|out| !of_bench.contains(out)).collect());
+    (sources.iter())
+        .filter(|source| benches.contains(&source.rust) && source.rust == source.root)
+        .map(|source| {
+            let mut own = reached(vec![&source.out]);
+            own.retain(|file| !others.contains(file));
+            (source.rust.clone(), own)
+        })
+        .collect()
+}
+
 /// Take back the benches that have an error in shiba, which `shibac test` would stop at too. The
 /// shiba files that are gone.
 fn leave_benches(
@@ -215,47 +276,70 @@ fn leave_benches(
     state: &mut [Checked],
 ) -> io::Result<BTreeSet<PathBuf>> {
     let mut gone = BTreeSet::new();
-    for bench in imported.benches.clone() {
-        for (package, checked) in imported.packages.iter_mut().zip(&mut *state) {
-            let (own, others): (Vec<_>, Vec<_>) =
-                (package.sources.iter()).partition(|source| source.root == bench);
-            let mut files: BTreeSet<PathBuf> =
-                own.iter().map(|source| source.out.clone()).collect();
-            for other in others {
-                files.remove(&other.out);
-            }
-            let mut errors = checked.errors.iter();
-            let Some(error) = errors.find(|error| files.contains(&error.file)) else {
-                continue;
-            };
-            let why = format!("in shiba, {}", visible(&error.message));
-            let rust: BTreeSet<PathBuf> = own.iter().map(|source| source.rust.clone()).collect();
-            package.sources.retain(|source| source.root != bench);
-            for file in &files {
-                let path = dest.join(file);
-                let lines = std::fs::read_to_string(&path)?.lines().count();
-                package.lines = package.lines.saturating_sub(lines);
-                package.files = package.files.saturating_sub(1);
-                std::fs::remove_file(&path)?;
-                // Only if nothing else is in it.
-                let _ = std::fs::remove_dir(path.with_extension(""));
-            }
-            imported.files.retain(|file| !files.contains(&file.path));
-            imported.asyncs.retain(|file, _| !files.contains(file));
-            checked.errors.retain(|error| !files.contains(&error.file));
-            imported
-                .findings
-                .retain(|found| !rust.contains(&found.file));
-            imported.findings.push(Finding {
-                kind: Kind::NotConverted,
-                file: bench.clone(),
-                line: 0,
-                text: left_behind(&why),
-                within: None,
-            });
-            imported.benches.remove(&bench);
-            gone.extend(files);
+    let mut rust = BTreeSet::new();
+    let mut left = Vec::new();
+    for (package, checked) in imported.packages.iter_mut().zip(state) {
+        if checked.errors.is_empty() {
+            continue;
         }
+        let (mut bad, mut good) = (BTreeSet::new(), BTreeSet::new());
+        for (bench, files) in bench_files(dest, &imported.benches, package) {
+            let mut errors = checked.errors.iter();
+            if let Some(error) = errors.find(|error| files.contains(&error.file)) {
+                let why = format!("in shiba, {}", visible(&error.message));
+                left.push((bench, why));
+                bad.extend(files);
+            } else {
+                good.extend(files);
+            }
+        }
+        let files: BTreeSet<PathBuf> = bad.difference(&good).cloned().collect();
+        for file in &files {
+            let path = dest.join(file);
+            let lines = std::fs::read_to_string(&path)?.lines().count();
+            package.lines = package.lines.saturating_sub(lines);
+            package.files = package.files.saturating_sub(1);
+            std::fs::remove_file(&path)?;
+        }
+        for file in &files {
+            // Only if nothing else is in them.
+            let _ = std::fs::remove_dir(dest.join(file).with_extension(""));
+            let _ = std::fs::remove_dir(dest.join(file).parent().unwrap_or(dest));
+        }
+        let is_gone = |source: &Source| files.contains(&source.out);
+        let sources = package.sources.iter().filter(|source| is_gone(source));
+        rust.extend(sources.map(|source| source.rust.clone()));
+        package.sources.retain(|source| !is_gone(source));
+        checked.errors.retain(|error| !files.contains(&error.file));
+        gone.extend(files);
+    }
+    // One file may be in several places.
+    let mut times: BTreeMap<&PathBuf, usize> = BTreeMap::new();
+    for source in imported.packages.iter().flat_map(|one| &one.sources) {
+        *times.entry(&source.rust).or_default() += 1;
+    }
+    for found in &mut imported.findings {
+        if rust.contains(&found.file) && found.text.starts_with("is a module of ") {
+            let times = times.get(&found.file).copied().unwrap_or_default();
+            found.text = match times {
+                0 | 1 => String::new(),
+                _ => copied(times),
+            };
+        }
+    }
+    rust.retain(|file| !times.contains_key(file));
+    imported.findings.retain(|found| !found.text.is_empty());
+    imported.files.retain(|file| !gone.contains(&file.path));
+    imported.asyncs.retain(|file, _| !gone.contains(file));
+    (imported.findings).retain(|found| !rust.contains(&found.file));
+    for (bench, why) in left {
+        imported.findings.push(Finding {
+            kind: Kind::NotConverted,
+            file: bench,
+            line: 0,
+            text: left_behind(&why),
+            within: None,
+        });
     }
     Ok(gone)
 }

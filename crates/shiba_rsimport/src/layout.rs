@@ -1046,6 +1046,12 @@ struct Passed {
     own: Vec<(crate::names::Leaf, bool)>,
 }
 
+/// What to do about a file that is in the output `times` times.
+#[must_use]
+pub fn copied(times: usize) -> String {
+    format!("is a module of {times} crates, so it was copied into each: keep them the same")
+}
+
 impl Passed {
     /// `None` when the crate may give `name`, whatever else it has.
     fn dir(&mut self, dir: &Path, name: &str, root: bool) -> Option<()> {
@@ -2945,10 +2951,7 @@ impl<'a> Files<'a> {
             .collect();
         twice.sort();
         for (rust, times) in twice {
-            let text = format!(
-                "is a module of {times} crates, so it was copied into each: keep them the same"
-            );
-            (self.findings).push(Finding::new(Kind::Check, rust, 0, text));
+            (self.findings).push(Finding::new(Kind::Check, rust, 0, copied(times)));
         }
     }
 

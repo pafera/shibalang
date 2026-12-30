@@ -15,6 +15,8 @@ use crate::import::{shibac, tree};
 /// Everything here answers in another way for an `i32` and an `i64`.
 const TYPES: &str = r#"#![allow(warnings, arithmetic_overflow, unconditional_panic)]
 use std::any::Any;
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
 use std::ops::{Add, AddAssign, Mul, Shl, Sub};
 
 #[derive(Debug, Clone, Copy)]
@@ -195,7 +197,18 @@ impl Random {
 
     fn other(&mut self) -> String {
         let (n, m) = (self.int(), self.int());
-        match self.below(12) {
+        match self.below(20) {
+            12 => format!("let a = [{n}, {m}].iter().copied().filter(|x| *x > 9).max().unwrap_or_default() - 1; println!(\"{{a:#x}}\");"),
+            13 => format!("let a = match ({n}, {m}) {{ (x, 3) | (3, x) => x, _ => 0 }}; println!(\"{{a:x}}\");"),
+            14 => {
+                let to = self.of(&["Arc<_>", "Mutex<_>", "Cell<_>", "Option<_>", "Box<_>"]);
+                format!("let a: {to} = {n}.into(); println!(\"{{}}\", std::mem::size_of_val(&a));")
+            }
+            15 => format!("for (a, b) in (2147483645 + {n}..).zip(\"abcd\".chars()) {{ println!(\"{{a}}{{b}}\"); }}"),
+            16 => format!("println!(\"{{:?}}\", (2147480000 + {n}..).step_by(1000).take(9).last());"),
+            17 => format!("let a: Vec<i64> = [0, 4, 65536].iter().map(|i| -(i * 32768) as i64 + 0 * ({n}) as i64).collect(); println!(\"{{a:?}}\");"),
+            18 => format!("let d = if t {{ -1 }} else {{ {n} }}; println!(\"{{}}\", -2147483648 {} d);", self.of(&["%", "/"])),
+            19 => format!("let mut a = {n}; for _ in 0..{} {{ a *= -7; a -= {m}; }} println!(\"{{a}}\");", self.of(&["2", "9", "20"])),
             0 => format!("println!(\"{{}}\", size({n}));"),
             1 => format!("let a = Some({n}); println!(\"{{}}\", size(a));"),
             2 => format!("let mut a = {n}; a += {m}; a <<= 2; println!(\"{{a:x}}\");"),
@@ -249,7 +262,12 @@ fn program(forms: &BTreeMap<usize, String>) -> String {
     }
     text.push_str("fn main() {\n");
     for at in forms.keys() {
-        let _ = writeln!(text, "    println!(\"#{at}\");\n    form{at}(true, 4);");
+        // An overflow ends one form only.
+        let _ = writeln!(
+            text,
+            "    println!(\"#{at}\");\n    \
+             if std::thread::spawn(|| form{at}(true, 4)).join().is_err() {{ println!(\"panic\"); }}"
+        );
     }
     text.push_str("}\n");
     text
@@ -296,7 +314,7 @@ fn rust(dir: &Path, forms: &mut BTreeMap<usize, String>) -> BTreeMap<usize, Stri
             .args([
                 "--edition=2021",
                 "--error-format=short",
-                "-Coverflow-checks=off",
+                "-Coverflow-checks=on",
                 "-o",
             ])
             .arg(&exe)
@@ -427,6 +445,18 @@ fn what_the_type_of_an_integer_changes_is_written_or_told() {
         "println!(\"{} {} {} {}\", V == 5, V < 1, V + 5, 5 + V);",
         "let mut o = V; o += 1;",
         "let mut a = 1; a <<= 31; println!(\"{a}\");",
+        "let l = [1]; let m = l.iter().copied().filter(|x| *x > 9).max().unwrap_or_default() - 1; println!(\"{m:#x}\");",
+        "println!(\"{:x}\", match (-2, 3) { (x, 3) | (3, x) => x, _ => 0 });",
+        "let a: Arc<_> = 5.into(); println!(\"{}\", std::mem::size_of_val(&*a));",
+        "let a: Mutex<_> = 5.into(); println!(\"{}\", std::mem::size_of_val(&a));",
+        "let a: Cell<_> = 5.into(); println!(\"{}\", std::mem::size_of_val(&a));",
+        "let a: Option<_> = 5.into(); println!(\"{}\", std::mem::size_of_val(&a));",
+        "let a: Box<_> = 5.into(); println!(\"{}\", std::mem::size_of_val(&*a));",
+        "for (a, b) in (2147483646..).zip(\"abcd\".chars()) { println!(\"{a}{b}\"); }",
+        "println!(\"{:?}\", (2147480000..).step_by(1000).take(9).last());",
+        "for i in [0, 65536] { println!(\"{}\", -(i * 32768)); }",
+        "let d = if t { -1 } else { 2 }; println!(\"{}\", -2147483648 % d);",
+        "println!(\"{v:}>5}|{:}<4}|{:}^+5} {:x}\", 7, 8, -1);",
     ];
     let mut forms: Vec<String> = known.map(str::to_string).to_vec();
     forms.extend((0..count).map(|_| random.form()));

@@ -823,6 +823,22 @@ pub fn format_hole_name(arg: &Expr) -> Option<&'static str> {
     format_hole_ident(name).then_some(name)
 }
 
+/// Where the hole of a format template ends whose text after the `{` is `rest`: at its `}`,
+/// or at the next one if that is the character that fills (`{:}>5}`).
+#[must_use]
+pub fn hole_end(rest: &str) -> Option<usize> {
+    let end = rest.find('}')?;
+    let after = &rest[end + 1..];
+    let is_first = rest[..end].find(':').is_some_and(|at| at + 1 == end);
+    if !is_first || !after.starts_with(['<', '^', '>']) {
+        return Some(end);
+    }
+    let is_spec = |ch: char| ch.is_alphanumeric() || "_$.*#+-?".contains(ch);
+    let more = after[1..].find(|ch| !is_spec(ch));
+    let more = more.filter(|&at| after[1 + at..].starts_with('}'));
+    Some(more.map_or(end, |at| end + 2 + at))
+}
+
 /// `text`, a format template (`source` text still has its escapes), with
 /// `names[i]` written into its `i`th positional hole (`{:?}` → `{x:?}`).
 /// `None` when the positional holes are not `names.len()`, or the template
@@ -841,8 +857,8 @@ pub fn fill_format_holes(text: &str, source: bool, names: &[Option<&str>]) -> Op
             };
         } else if rest.starts_with("{{") || rest.starts_with("}}") {
             at += 2;
-        } else if rest.starts_with('{') {
-            let end = rest.find('}')?;
+        } else if let Some(after) = rest.strip_prefix('{') {
+            let end = hole_end(after)? + 1;
             let body = &rest[1..end];
             if body.contains('$') || body.contains(".*") || body.contains('{') {
                 return None;

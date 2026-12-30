@@ -94,7 +94,7 @@ pub use cargo::Unmapped;
 pub use comments::code_only;
 pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
-pub use layout::{awaited, words};
+pub use layout::{awaited, copied, words};
 pub use paths::{rename, Argument};
 
 /// The steps of [`import`], as the progress line names them.
@@ -287,11 +287,18 @@ pub struct Within {
 }
 
 /// Whether `ch` has no look of its own: it is of the class Cc, Cf, Co, Cs, Cn, Zl or Zp, which
-/// are, with the spaces, what the standard library does not print.
+/// are, with the spaces, what the standard library does not print, or a mark or a letter that is
+/// drawn as nothing.
 #[must_use]
 pub fn is_unseen(ch: char) -> bool {
     if ch.is_ascii() {
         return ch.is_ascii_control();
+    }
+    if matches!(ch, '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
+    {
+        return true;
     }
     // Not the first in its text, so that a mark on a letter stays.
     let text = ['a', ch].iter().collect::<String>();

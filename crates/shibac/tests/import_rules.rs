@@ -124,6 +124,26 @@ fn main() {
     );
 }
 
+/// A brace that fills does not end its hole.
+#[test]
+fn a_brace_may_fill_the_place_of_a_value() {
+    same(
+        r#"
+const WIDE: usize = 6;
+
+fn main() {
+    let (v, w) = (7, 9);
+    println!("{v:}>WIDE$}");
+    println!("{v:}>5}|{:}<4}|{0:}^+5}|{:}^w$}|{v:{>4}|{{{v:}<3}}}", 1, 2);
+    println!("{:}>.*}|{v:}>5?}|{}", 2, 1.5, "x");
+    let text = format!("{v:}>5}|{}", "}");
+    eprintln!("{text:}<9}");
+    println!("{text:}<9}|{v:}|{{{v:}}}|{{{v}>5}}|{{{v:}>5}}}");
+}
+"#,
+    );
+}
+
 #[test]
 fn a_discarded_value_stays_discarded() {
     same(

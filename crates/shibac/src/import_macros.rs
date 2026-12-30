@@ -11,7 +11,7 @@ use std::process::Command;
 use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
-use crate::import_tests;
+use crate::{import_tests, stopped};
 
 /// Starts the file of a derive that panicked.
 const PANIC: &str = "!panic ";
@@ -150,15 +150,14 @@ fn cargo(at: &Path, args: &[&str], out: Option<&Path>) -> Result<(), String> {
     if let Some(out) = out {
         cargo.env("SHIBAC_MACROS_OUT", out);
     }
-    let done = cargo
+    cargo
         .current_dir(at)
         .args(args)
         .arg("--quiet")
         .env("CARGO_TARGET_DIR", at.join("target"))
         .env("RUSTFLAGS", "--cap-lints allow")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .output()
-        .map_err(|why| format!("`cargo`: {why}"))?;
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    let done = stopped::output(&mut cargo).map_err(|why| format!("`cargo`: {why}"))?;
     if done.status.success() {
         return Ok(());
     }
@@ -266,7 +265,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let copy: PathBuf = root.join(given.dir).components().collect();
     command.current_dir(&copy).env("OUT_DIR", &out);
     variables(&mut command, given, &copy)?;
-    let done = command.output().map_err(|why| why.to_string())?;
+    let done = stopped::output(&mut command).map_err(|why| why.to_string())?;
     if !done.status.success() {
         let text = String::from_utf8_lossy(&done.stderr);
         let why = text.lines().map(str::trim).find(|line| !line.is_empty());

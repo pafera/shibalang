@@ -1811,11 +1811,17 @@ fn running(text: &str) -> String {
 /// What `--run-tests` left in the directory for temporary files.
 #[cfg(unix)]
 fn kept(tmp: &Path) -> Vec<String> {
-    let names = fs::read_dir(tmp).expect("read_dir");
-    let names = names.map(|entry| entry.expect("entry").file_name());
-    let names = names.map(|name| name.to_string_lossy().into_owned());
+    let mut names = names(tmp);
+    names.retain(|name| name.starts_with("shibac-tests-"));
     names
-        .filter(|name| name.starts_with("shibac-tests-"))
+}
+
+#[cfg(unix)]
+fn names(dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(dir).expect("read_dir");
+    let names = names.map(|entry| entry.expect("entry").file_name());
+    names
+        .map(|name| name.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -1905,6 +1911,88 @@ fn a_stopped_check_leaves_nothing_behind() {
     assert!(left.is_empty(), "{left:?}");
     let text = fs::read_to_string(&port).expect("PORT.md");
     assert!(text.contains("**This import was stopped"), "{text}");
+}
+
+/// Nor does an import that is stopped while it writes, or while it runs a macro.
+#[cfg(unix)]
+#[test]
+fn a_stopped_import_leaves_nothing_behind() {
+    let many: Vec<(String, String)> = (0..3000)
+        .map(|at| (format!("rs/src/m{at}.rs"), "pub fn f() {}\n".to_string()))
+        .collect();
+    let mods: String = (0..3000).map(|at| format!("mod m{at};\n")).collect();
+    let mut files: Vec<(&str, &str)> = vec![APP, HELLO, ("rs/src/lib.rs", &mods)];
+    files.extend(many.iter().map(|(at, text)| (at.as_str(), text.as_str())));
+    let is_stage = |name: &str| name.starts_with("out.import-");
+    let writes = tree(&files);
+    stopped(&writes, &["--no-check"], &|dir| {
+        names(dir).iter().any(|name| is_stage(name))
+    });
+
+    let app = format!(
+        "[workspace]\nmembers = [\"slow\"]\n{}[dependencies]\nslow = {{ path = \"slow\" }}\n",
+        APP.1
+    );
+    let runs = tree(&[
+        ("rs/Cargo.toml", &app),
+        (
+            "rs/src/main.rs",
+            "#[derive(slow::Slow)]\nstruct A;\n\nfn main() {}\n",
+        ),
+        (
+            "rs/slow/Cargo.toml",
+            "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [lib]\nproc-macro = true\n",
+        ),
+        (
+            "rs/slow/src/lib.rs",
+            "use proc_macro::TokenStream;\n\n#[proc_macro_derive(Slow)]\n\
+             pub fn slow(_: TokenStream) -> TokenStream {\n    \
+             std::fs::write(std::env::var(\"RUNS\").unwrap(), \"\").unwrap();\n    \
+             std::thread::sleep(std::time::Duration::from_secs(600));\n    TokenStream::new()\n}\n",
+        ),
+    ]);
+    stopped(&runs, &["--no-check", "--run-macros"], &|dir| {
+        dir.join("runs").is_file()
+    });
+}
+
+/// Stop the import of `dir` once `now`: it leaves no folder.
+#[cfg(unix)]
+fn stopped(dir: &tempfile::TempDir, args: &[&str], now: &dyn Fn(&Path) -> bool) {
+    let tmp = dir.path().join("tmp");
+    fs::create_dir(&tmp).expect("mkdir");
+    let mut import = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["import", "rs", "out"])
+        .args(args)
+        .env("TMPDIR", &tmp)
+        .env("RUNS", dir.path().join("runs"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let start = std::time::Instant::now();
+    while !now(dir.path()) {
+        assert!(start.elapsed().as_secs() < 300, "it never got there");
+        assert!(import.try_wait().expect("wait").is_none(), "it ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // SAFETY: signals the process this test started.
+    unsafe { libc::kill(import.id() as i32, libc::SIGINT) };
+    let stop = std::time::Instant::now();
+    let status = import.wait().expect("wait");
+    assert!(stop.elapsed().as_secs() < 60, "{args:?}");
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    assert_eq!(signal, Some(libc::SIGINT), "{args:?}");
+    let left: Vec<_> = fs::read_dir(&tmp).expect("read_dir").collect();
+    assert!(left.is_empty(), "{left:?}");
+    let left = names(dir.path());
+    let known = ["rs", "tmp", "runs"];
+    assert!(
+        left.iter().all(|name| known.contains(&name.as_str())),
+        "{left:?}"
+    );
 }
 
 /// The target that `rustc` builds for.

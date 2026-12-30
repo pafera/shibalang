@@ -19,6 +19,7 @@ use crate::rules::range;
 use crate::{shown, tree, Finding, Kind};
 
 const CRATE: &str = "criterion";
+const CRITERION: &str = "Criterion";
 
 /// Methods that say how to measure, or that it is done.
 const SETTINGS: [&str; 10] = [
@@ -169,6 +170,12 @@ fn converted(text: &str) -> Result<Option<(Spans, bool)>, String> {
     if targets.is_empty() {
         return Err("it has no `criterion_group!`".to_string());
     }
+    let constants: BTreeSet<String> = (file.items.iter())
+        .filter_map(|item| match item {
+            syn::Item::Const(item) => constant(item),
+            _ => None,
+        })
+        .collect();
     let mut taken: BTreeSet<String> = words(&code_only(text)).into_iter().collect();
     for name in &targets {
         let mut items = file.items.iter();
@@ -177,7 +184,7 @@ fn converted(text: &str) -> Result<Option<(Spans, bool)>, String> {
             _ => None,
         });
         let item = item.ok_or_else(|| format!("`{name}` is not a function of the file"))?;
-        let (new, more) = function(text, item, &mut taken)?;
+        let (new, more) = function(text, item, constants.clone(), &mut taken)?;
         settings |= more;
         spans.push((range(item), new));
     }
@@ -232,9 +239,14 @@ fn group(tokens: proc_macro2::TokenStream) -> Result<(Vec<String>, bool), String
     let is =
         |tree: &TokenTree, mark: char| matches!(tree, TokenTree::Punct(p) if p.as_char() == mark);
     let long = all.iter().any(|tree| is(tree, '='));
-    let config = all
-        .iter()
-        .any(|tree| matches!(tree, TokenTree::Ident(word) if word == "config"));
+    let config = (all.split(|tree| is(tree, ';')))
+        .find(|part| matches!(part, [TokenTree::Ident(word), ..] if long && word == "config"));
+    if let Some(config) = config {
+        let value = config.iter().skip(2).cloned().collect();
+        if !syn::parse2(value).is_ok_and(|value| is_settings(&value)) {
+            return Err("the `config` of its `criterion_group!` is more than settings".to_string());
+        }
+    }
     let from = if long {
         let at =
             (all.iter()).position(|tree| matches!(tree, TokenTree::Ident(it) if it == "targets"));
@@ -254,7 +266,7 @@ fn group(tokens: proc_macro2::TokenStream) -> Result<(Vec<String>, bool), String
             _ => return Err("its `criterion_group!` names a function by a path".to_string()),
         }
     }
-    Ok((names, config))
+    Ok((names, config.is_some()))
 }
 
 /// The variable that a pattern is, without its type.
@@ -286,26 +298,243 @@ fn plain(attrs: &[syn::Attribute]) -> Result<(), String> {
     }
 }
 
-/// The names in `stmt` that are bound to be changed.
-fn changing(stmt: &syn::Stmt) -> BTreeSet<String> {
-    struct Names(BTreeSet<String>);
-    impl<'ast> Visit<'ast> for Names {
-        fn visit_pat_ident(&mut self, name: &'ast syn::PatIdent) {
-            if name.mutability.is_some() {
-                self.0.insert(name.ident.to_string());
+/// The last two names of a path.
+fn ends(path: &syn::Path) -> (String, String) {
+    let mut names = path.segments.iter().rev().map(|one| one.ident.to_string());
+    let last = names.next().unwrap_or_default();
+    (names.next().unwrap_or_default(), last)
+}
+
+/// Whether a value of type `ty` shares nothing with its copy.
+fn plain_type(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Infer(_) => true,
+        syn::Type::Paren(one) => plain_type(&one.elem),
+        syn::Type::Group(one) => plain_type(&one.elem),
+        syn::Type::Reference(one) => one.mutability.is_none() && plain_type(&one.elem),
+        syn::Type::Array(one) => plain_type(&one.elem),
+        syn::Type::Slice(one) => plain_type(&one.elem),
+        syn::Type::Tuple(all) => all.elems.iter().all(plain_type),
+        syn::Type::Path(path) if path.qself.is_none() && path.path.segments.len() == 1 => {
+            let one = &path.path.segments[0];
+            let name = one.ident.to_string();
+            match &one.arguments {
+                syn::PathArguments::None => {
+                    is_primitive(&name) || ["String", "str"].contains(&name.as_str())
+                }
+                syn::PathArguments::AngleBracketed(all) => {
+                    ["Vec", "Option"].contains(&name.as_str())
+                        && all.args.iter().all(
+                            |one| matches!(one, syn::GenericArgument::Type(ty) if plain_type(ty)),
+                        )
+                }
+                syn::PathArguments::Parenthesized(_) => false,
             }
-            visit::visit_pat_ident(self, name);
         }
+        _ => false,
     }
-    let mut names = Names(BTreeSet::new());
-    names.visit_stmt(stmt);
-    names.0
+}
+
+fn is_primitive(name: &str) -> bool {
+    [
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+        "f32", "f64", "bool", "char",
+    ]
+    .contains(&name)
+}
+
+/// Whether nothing but its value comes of `expr`. With `names`, that is of its parts too: each
+/// copy of the value is one of its own, and these are the variables of which that is known.
+fn is_quiet(expr: &syn::Expr, names: Option<&BTreeSet<String>>) -> bool {
+    const METHODS: [&str; 20] = [
+        "to_string",
+        "to_owned",
+        "to_vec",
+        "clone",
+        "cloned",
+        "copied",
+        "len",
+        "is_empty",
+        "iter",
+        "into_iter",
+        "rev",
+        "collect",
+        "repeat",
+        "as_str",
+        "as_bytes",
+        "as_slice",
+        "chars",
+        "bytes",
+        "min",
+        "max",
+    ];
+    let quiet = |one: &syn::Expr| is_quiet(one, names);
+    match expr {
+        syn::Expr::Lit(_) => true,
+        syn::Expr::Path(path) => match (path.path.get_ident(), names) {
+            (Some(name), Some(names)) => names.contains(&name.to_string()),
+            (None, Some(_)) => {
+                let (of, _) = ends(&path.path);
+                path.path.segments.len() == 2 && is_primitive(&of)
+            }
+            _ => true,
+        },
+        syn::Expr::Paren(one) => quiet(&one.expr),
+        syn::Expr::Group(one) => quiet(&one.expr),
+        syn::Expr::Unary(one) => quiet(&one.expr),
+        syn::Expr::Reference(one) => one.mutability.is_none() && quiet(&one.expr),
+        syn::Expr::Cast(one) => plain_type(&one.ty) && quiet(&one.expr),
+        syn::Expr::Binary(one) => {
+            let assigns = one.op.to_token_stream().to_string();
+            let assigns = assigns.ends_with('=') && !["==", "<=", ">=", "!="].contains(&&*assigns);
+            !assigns && quiet(&one.left) && quiet(&one.right)
+        }
+        syn::Expr::Array(all) => all.elems.iter().all(quiet),
+        syn::Expr::Tuple(all) => all.elems.iter().all(quiet),
+        syn::Expr::Repeat(one) => quiet(&one.expr) && quiet(&one.len),
+        syn::Expr::Index(one) => quiet(&one.expr) && quiet(&one.index),
+        syn::Expr::Range(one) => {
+            let mut both = one.start.iter().chain(&one.end);
+            both.all(|one| quiet(one))
+        }
+        syn::Expr::MethodCall(call) => {
+            let of = call.turbofish.iter().flat_map(|all| &all.args);
+            // What is collected into has to be known.
+            let into = call.turbofish.as_ref().and_then(|all| all.args.first());
+            let is_told = call.method != "collect"
+                || names.is_none()
+                || into.is_some_and(|one| {
+                    !matches!(one, syn::GenericArgument::Type(syn::Type::Infer(_)))
+                });
+            is_told
+                && METHODS.contains(&call.method.to_string().as_str())
+                && of
+                    .into_iter()
+                    .all(|one| matches!(one, syn::GenericArgument::Type(ty) if plain_type(ty)))
+                && quiet(&call.receiver)
+                && call.args.iter().all(quiet)
+        }
+        syn::Expr::Call(call) => {
+            let syn::Expr::Path(path) = &*call.func else {
+                return false;
+            };
+            let (of, name) = ends(&path.path);
+            let known = match of.as_str() {
+                "String" | "Vec" => ["from", "new", "with_capacity"].contains(&name.as_str()),
+                "Duration" => name.starts_with("from_"),
+                "BenchmarkId" | "Throughput" => names.is_none(),
+                _ => false,
+            };
+            known && call.args.iter().all(quiet)
+        }
+        syn::Expr::Macro(one) => {
+            type Items = syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>;
+            let name = ends(&one.mac.path).1;
+            if !["vec", "format"].contains(&name.as_str()) {
+                return false;
+            }
+            let tokens = one.mac.tokens.clone();
+            if let Ok(all) = one.mac.parse_body_with(Items::parse_terminated) {
+                return all.iter().all(|one| match one {
+                    // `format!("{n}", n = 1)`
+                    syn::Expr::Assign(named) if name == "format" => quiet(&named.right),
+                    one => quiet(one),
+                });
+            }
+            name == "vec"
+                && syn::parse2::<syn::ExprRepeat>(quote::quote!([#tokens]))
+                    .is_ok_and(|one| quiet(&one.expr) && quiet(&one.len))
+        }
+        _ => false,
+    }
+}
+
+/// Whether each bench may have a `stmt` of its own. `names` are the variables that may be copied.
+fn is_copied(stmt: &syn::Stmt, names: &mut BTreeSet<String>) -> bool {
+    match stmt {
+        syn::Stmt::Local(local) => {
+            let (name, ty) = match &local.pat {
+                syn::Pat::Type(typed) => (&*typed.pat, Some(&*typed.ty)),
+                name => (name, None),
+            };
+            let syn::Pat::Ident(name) = name else {
+                return false;
+            };
+            let is_plain = |expr: &syn::Expr| match (expr, ty) {
+                (syn::Expr::MethodCall(call), Some(ty))
+                    if call.method == "collect"
+                        && call.turbofish.is_none()
+                        && !matches!(ty, syn::Type::Infer(_)) =>
+                {
+                    is_quiet(&call.receiver, Some(names))
+                }
+                _ => is_quiet(expr, Some(names)),
+            };
+            let plain = local.attrs.is_empty()
+                && name.mutability.is_none()
+                && name.by_ref.is_none()
+                && name.subpat.is_none()
+                && ty.is_none_or(plain_type)
+                && (local.init.as_ref())
+                    .is_some_and(|init| init.diverge.is_none() && is_plain(&init.expr));
+            if plain {
+                names.insert(name.ident.to_string());
+            }
+            plain
+        }
+        syn::Stmt::Item(item) => {
+            if let syn::Item::Const(item) = item {
+                names.extend(constant(item));
+            }
+            let words = words(&item.to_token_stream().to_string());
+            // Each copy of a function has statics of its own.
+            !["static", "thread_local"]
+                .iter()
+                .any(|word| words.contains(*word))
+                && matches!(
+                    item,
+                    syn::Item::Const(_)
+                        | syn::Item::Fn(_)
+                        | syn::Item::Struct(_)
+                        | syn::Item::Enum(_)
+                        | syn::Item::Type(_)
+                        | syn::Item::Use(_)
+                )
+        }
+        _ => false,
+    }
+}
+
+/// The name of a constant whose copies share nothing.
+fn constant(item: &syn::ItemConst) -> Option<String> {
+    plain_type(&item.ty).then(|| item.ident.to_string())
+}
+
+/// Whether the `config` of a `criterion_group!` is only settings.
+fn is_settings(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::MethodCall(call) => {
+            let name = call.method.to_string();
+            let known = SETTINGS.contains(&name.as_str())
+                || ["configure_from_args", "without_plots", "with_plots"].contains(&name.as_str());
+            known && call.args.iter().all(|one| is_quiet(one, None)) && is_settings(&call.receiver)
+        }
+        syn::Expr::Call(call) => {
+            let path = match &*call.func {
+                syn::Expr::Path(path) => ends(&path.path),
+                _ => return false,
+            };
+            path == (CRITERION.to_string(), "default".to_string()) && call.args.is_empty()
+        }
+        _ => false,
+    }
 }
 
 /// The `#[bench]` functions for one that takes a `&mut Criterion`, and whether settings are lost.
 fn function(
     text: &str,
     item: &syn::ItemFn,
+    mut names: BTreeSet<String>,
     taken: &mut BTreeSet<String>,
 ) -> Result<(String, bool), String> {
     let name = item.sig.ident.to_string();
@@ -327,8 +556,8 @@ fn function(
     let mut settings = false;
     // The statements before, and by bench its name, its `Bencher` and what it does.
     let mut before = String::new();
-    // Of these, whether one is no `let`, and what they change.
-    let (mut acts, mut changed) = (false, BTreeSet::new());
+    // Whether each bench may have a copy of these.
+    let mut copied = true;
     let mut last = false;
     let mut benches: Vec<(Option<String>, String, String)> = Vec::new();
     let mut at = range(&item.block.brace_token.span.open()).end;
@@ -353,8 +582,7 @@ fn function(
                 return Err(format!("`{name}` does more than call `bench_function`"));
             }
             last = true;
-            acts |= !matches!(stmt, syn::Stmt::Local(_) | syn::Stmt::Item(_));
-            changed.append(&mut changing(stmt));
+            copied &= is_copied(stmt, &mut names);
             before.push_str(lead);
             before.push_str(&text[place]);
             before.push('\n');
@@ -366,6 +594,13 @@ fn function(
         }
         let method = call.method.to_string();
         let args: Vec<&syn::Expr> = call.args.iter().collect();
+        let names = args
+            .iter()
+            .filter(|one| !matches!(one, syn::Expr::Closure(_)));
+        if let Some(other) = names.into_iter().find(|one| !is_quiet(one, None)) {
+            let other = shown(&text[range(other)]);
+            return Err(format!("`{name}` gives `{method}` the result of `{other}`"));
+        }
         match (method.as_str(), args.as_slice(), stmt) {
             ("benchmark_group", _, syn::Stmt::Local(local)) => {
                 givers.insert(variable(&local.pat).ok_or("its group has no name")?);
@@ -396,10 +631,10 @@ fn function(
             "`{name}` does more after its last `bench_function`"
         ));
     }
-    // Each has a copy of what is before it.
-    if benches.len() > 1 && (acts || !changed.is_empty()) {
+    if benches.len() > 1 && !copied {
         return Err(format!(
-            "the benches of `{name}` share more than values that stay the same"
+            "the benches of `{name}` share more than plain values: what is before them would run \
+             for each"
         ));
     }
     let head = (item.attrs.last())

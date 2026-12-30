@@ -33,6 +33,7 @@ mod primer;
 mod report;
 mod settle;
 mod sizes;
+mod stopped;
 mod target_lock;
 mod targets;
 mod tools;

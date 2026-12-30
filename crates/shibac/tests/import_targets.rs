@@ -339,11 +339,12 @@ fn grouped(c: &mut Criterion) {
     let mut group = c.benchmark_group("all");
     group.sample_size(20);
     let start = 3;
+    let all: Vec<u64> = (0..start).collect();
     group.bench_function("the first", |b| {
         let n = start + 1;
         b.iter(|| twice(n))
     });
-    group.bench_function("the second", |timer| timer.iter(|| twice(start)));
+    group.bench_function("the second", |timer| timer.iter(|| twice(all[0] + start)));
     group.finish();
 }
 
@@ -425,12 +426,50 @@ fn a_bench_that_does_more_stays_behind() {
         (
             "let mut n = 1; c.bench_function(\"a\", |b| { n += 1; b.iter(|| n) }); \
              c.bench_function(\"b\", |b| b.iter(|| n));",
-            "the benches of `work` share more than values that stay the same",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "let n = std::cell::Cell::new(1); c.bench_function(\"a\", |b| { n.set(2); b.iter(|| 1) }); \
+             c.bench_function(\"b\", |b| b.iter(|| n.get()));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "let n = made(); c.bench_function(\"a\", |b| b.iter(|| n)); \
+             c.bench_function(\"b\", |b| b.iter(|| n));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "let n: Mine = vec![1].into_iter().collect(); c.bench_function(\"a\", |b| b.iter(|| 1)); \
+             c.bench_function(\"b\", |b| b.iter(|| 2));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "let n = vec![1].into_iter().collect(); c.bench_function(\"a\", |b| b.iter(|| 1)); \
+             c.bench_function(\"b\", |b| b.iter(|| mine(&n)));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "fn next() { static N: i32 = 1; } c.bench_function(\"a\", |b| b.iter(|| next())); \
+             c.bench_function(\"b\", |b| b.iter(|| next()));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "let _made = std::fs::create_dir(\"a\"); c.bench_function(\"a\", |b| b.iter(|| 1)); \
+             c.bench_function(\"b\", |b| b.iter(|| 2));",
+            "the benches of `work` share more than plain values",
+        ),
+        (
+            "c.bench_function(&format!(\"{}\", setup()), |b| b.iter(|| 1));",
+            "`work` gives `bench_function` the result of `&format!(\"{}\", setup())`",
+        ),
+        (
+            "let mut g = c.benchmark_group(setup()); g.bench_function(\"a\", |b| b.iter(|| 1));",
+            "`work` gives `benchmark_group` the result of `setup()`",
         ),
         (
             "std::fs::write(\"a\", \"b\").unwrap(); c.bench_function(\"a\", |b| b.iter(|| 1)); \
              c.bench_function(\"b\", |b| b.iter(|| 2));",
-            "the benches of `work` share more than values that stay the same",
+            "the benches of `work` share more than plain values",
         ),
         (
             "c.bench_with_input(\"a\", &1, |b, n| b.iter(|| *n));",
@@ -491,6 +530,112 @@ fn a_bench_that_shiba_does_not_take_stays_behind() {
     lacks(&files["PORT.md"], &["src/bad_bench_tests.shiba"]);
     let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
     assert_eq!(code, 0, "{all}");
+}
+
+#[test]
+fn a_config_that_does_more_keeps_the_bench_behind() {
+    let of = |config: &str| {
+        format!(
+            "use criterion::{{criterion_group, criterion_main, Criterion}};\n\n\
+             fn work(c: &mut Criterion) {{\n    c.bench_function(\"a\", |b| b.iter(|| 1));\n}}\n\n\
+             criterion_group! {{ name = benches; config = {config}; targets = work }}\n\
+             criterion_main!(benches);\n"
+        )
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            &manifest("app", "[dev-dependencies]\ncriterion = \"0.5\"\n"),
+        ),
+        LIB,
+        (
+            "rs/benches/good.rs",
+            &of("Criterion::default().sample_size(10)"),
+        ),
+        ("rs/benches/bad.rs", &of("made()")),
+    ]);
+    let (data, files) = import(&dir);
+    assert!(files.contains_key("src/good_bench_tests.shiba"), "{data:#}");
+    assert!(!files.contains_key("src/bad_bench_tests.shiba"));
+    has(
+        &every_finding(&data),
+        "benches/bad.rs:0 a bench: the `config` of its `criterion_group!` is more than settings",
+    );
+}
+
+/// What the benches that stay use too is there, and what is said about it.
+#[test]
+fn a_bench_that_is_taken_back_leaves_what_others_use() {
+    let bench = |head: &str, body: &str| {
+        format!(
+            "use criterion::{{criterion_group, criterion_main, Criterion}};\n{head}\n\n\
+             fn work(c: &mut Criterion) {{\n    c.bench_function(\"a\", |b| b.iter(|| {body}));\n}}\n\n\
+             criterion_group!(benches, work);\ncriterion_main!(benches);\n"
+        )
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            &manifest(
+                "app",
+                "[dev-dependencies]\ncriterion = \"0.5\"\nno_such_package = \"1\"\n",
+            ),
+        ),
+        (
+            "rs/src/lib.rs",
+            "pub mod ov;\npub fn twice(n: u64) -> u64 {\n    n * 2\n}\n",
+        ),
+        ("rs/src/ov.rs", "pub fn at() -> u32 {\n    line!()\n}\n"),
+        (
+            "rs/benches/common/mod.rs",
+            "pub fn one() -> u64 {\n    1\n}\n",
+        ),
+        (
+            "rs/benches/co1.rs",
+            &bench("mod common;", "no_such_package::twice(common::one())"),
+        ),
+        (
+            "rs/benches/co2.rs",
+            &bench("mod common;", "app::twice(common::one())"),
+        ),
+        (
+            "rs/benches/path.rs",
+            &bench(
+                "#[path = \"../src/ov.rs\"]\nmod ov;",
+                "no_such_package::twice(1)",
+            ),
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let names: Vec<&String> = files.keys().collect();
+    assert_eq!(data["errors"], 0, "{data:#}");
+    assert!(
+        files.contains_key("src/co2_bench_tests.shiba"),
+        "{names:?} {data:#}"
+    );
+    assert!(
+        files.contains_key("src/common_tests/mod.shiba"),
+        "{names:?}"
+    );
+    for gone in ["co1", "path"] {
+        assert!(!files.contains_key(&format!("src/{gone}_bench_tests.shiba")));
+    }
+    let said = every_finding(&data);
+    for bench in ["co1", "path"] {
+        has(&said, &format!("benches/{bench}.rs:0 a bench: in shiba, "));
+    }
+    assert!(!said.iter().any(|one| one.starts_with("benches/co2.rs")));
+    has(
+        &said,
+        "src/ov.rs:2 `line!()` is the number that it was in Rust",
+    );
+    assert!(
+        !said.iter().any(|one| one.contains("is a module of")),
+        "{said:?}"
+    );
+    let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
+    assert_eq!(code, 0, "{all}");
+    holds(&all, &["1 passed"]);
 }
 
 #[test]
