@@ -5266,6 +5266,69 @@ pub fn missing_content<T>(name: &str) -> Result<T, JsonError> where T: Deseriali
     T::__json_missing().ok_or_else(fn() { JsonError::of(&format("missing field `{name}`")) })
 }
 
+/// For derived code: a struct or a struct variant from the array `value`, whose elements from
+/// `first` on are the fields `names`; one of `needed` must be there, and `from_json` tells that
+/// one of `told` is missing. `outer` is the name of the variant that holds them, or with `first`
+/// 1 the member that names the variant.
+pub fn read_by_position<T>(
+    value: &Value,
+    first: usize,
+    outer: Option<&str>,
+    expected: &str,
+    names: &[&str],
+    needed: &[&str],
+    told: &[&str],
+) -> Result<T, JsonError> where T: Deserialize {
+    let items = value.as_array().ok_or_else(fn() { mismatch(value, expected) })?
+    let count = items.len() - first
+    if count > names.len() {
+        return Err(wrong_length(count, expected, names.len()))
+    }
+    let mut members = Object::new()
+    if let (1, Some(tag)) = (first, outer) {
+        members.insert(String::from(tag), items[0].clone())
+    }
+    for (index, name) in names.iter().enumerate() {
+        match items.get(first + index) {
+            Some(item) => {
+                members.insert(String::from(*name), item.clone())
+            }
+            None if needed.contains(name) => {
+                return Err(wrong_length(index, expected, names.len()))
+            }
+            None if told.contains(name) => {
+                break
+            }
+            None => {}
+        }
+    }
+    let mut whole = Value::Object(members)
+    if let (0, Some(variant)) = (first, outer) {
+        let mut members = Object::new()
+        members.insert(String::from(variant), whole)
+        whole = Value::Object(members)
+    }
+    T::from_json(&whole)
+}
+
+/// For derived code: fail when `value` has more than one of the member `name` and its `aliases`.
+pub fn check_once(value: &Value, name: &str, aliases: &[&str]) -> Result<(), JsonError> {
+    let Some(members) = value.as_object() else {
+        return Ok(())
+    }
+    let mut found = members.contains_key(name)
+    for (index, alias) in aliases.iter().enumerate() {
+        if *alias == name || aliases[..index].contains(alias) || !members.contains_key(alias) {
+            continue
+        }
+        if found {
+            return Err(JsonError::of(&format("duplicate field `{name}`")))
+        }
+        found = true
+    }
+    Ok(())
+}
+
 /// Fail unless `value` is an array of `count` elements for `expected`.
 pub fn check_length(value: &Value, expected: &str, count: usize) -> Result<(), JsonError> {
     let Some(items) = value.as_array() else {
@@ -6098,12 +6161,17 @@ impl<'a> Reader<'a> {
 
 /// The error of `found` elements where `expected` has `count`.
 fn wrong_length(found: usize, expected: &str, count: usize) -> JsonError {
+    let elements = if count == 1 {
+        "element"
+    } else {
+        "elements"
+    }
     if found < count {
         return JsonError::of(
-            &format("invalid length {found}, expected {expected} with {count} elements"),
+            &format("invalid length {found}, expected {expected} with {count} {elements}"),
         )
     }
-    JsonError::of(&format("invalid length {found}, expected {count} elements in sequence"))
+    JsonError::of(&format("invalid length {found}, expected {count} {elements} in sequence"))
 }
 
 /// The document `bytes` as a `T`.
