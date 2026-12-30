@@ -127,3 +127,135 @@ impl Write for Sha512 {
         Ok(buffer.len())
     }
 }
+
+/// SHA-224.
+#[derive(Clone)]
+pub struct Sha224 { inner: digest::sha256::Sha256 }
+
+impl Digest for Sha224 {
+    type Output = [u8; 28]
+    fn new() -> Sha224 {
+        Sha224 { inner: digest::sha256::Sha256::new_224() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn block_size() -> usize {
+        64
+    }
+    fn output_size() -> usize {
+        28
+    }
+    fn finalize(self) -> [u8; 28] {
+        let mut hash = [0; 28]
+        hash.copy_from_slice(&self.inner.finish()[..28])
+        hash
+    }
+}
+
+impl Default for Sha224 {
+    fn default() -> Sha224 {
+        Sha224::new()
+    }
+}
+
+impl Debug for Sha224 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha224 { .. }")
+    }
+}
+
+impl Write for Sha224 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// SHA-384.
+#[derive(Clone)]
+pub struct Sha384 { inner: digest::sha512::Sha512 }
+
+impl Digest for Sha384 {
+    type Output = [u8; 48]
+    fn new() -> Sha384 {
+        Sha384 { inner: digest::sha512::Sha512::new_384() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn block_size() -> usize {
+        128
+    }
+    fn output_size() -> usize {
+        48
+    }
+    fn finalize(self) -> [u8; 48] {
+        let mut hash = [0; 48]
+        hash.copy_from_slice(&self.inner.finish()[..48])
+        hash
+    }
+}
+
+impl Default for Sha384 {
+    fn default() -> Sha384 {
+        Sha384::new()
+    }
+}
+
+impl Debug for Sha384 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha384 { .. }")
+    }
+}
+
+impl Write for Sha384 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}
+
+/// SHA-512/256.
+#[derive(Clone)]
+pub struct Sha512256 { inner: digest::sha512::Sha512 }
+
+impl Digest for Sha512256 {
+    type Output = [u8; 32]
+    fn new() -> Sha512256 {
+        Sha512256 { inner: digest::sha512::Sha512::new_256() }
+    }
+    fn update<T>(&mut self, data: T) where T: AsBytes {
+        self.inner.update(data.byte_slice())
+    }
+    fn block_size() -> usize {
+        128
+    }
+    fn output_size() -> usize {
+        32
+    }
+    fn finalize(self) -> [u8; 32] {
+        let mut hash = [0; 32]
+        hash.copy_from_slice(&self.inner.finish()[..32])
+        hash
+    }
+}
+
+impl Default for Sha512256 {
+    fn default() -> Sha512256 {
+        Sha512256::new()
+    }
+}
+
+impl Debug for Sha512256 {
+    fn fmt(&self, f: &mut Formatter<'_>) {
+        f.write_str("Sha512256 { .. }")
+    }
+}
+
+impl Write for Sha512256 {
+    fn write(&mut self, buffer: &[u8]) -> Result<usize, Error> {
+        self.update(buffer)
+        Ok(buffer.len())
+    }
+}

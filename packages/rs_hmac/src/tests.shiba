@@ -1,5 +1,5 @@
 use rs_sha1::Sha1
-use rs_sha2::{Sha256, Sha512}
+use rs_sha2::{Digest, Sha224, Sha256, Sha384, Sha512, Sha512256}
 
 use pkg::*
 
@@ -174,4 +174,33 @@ fn written_bytes_are_taken_in() {
     std::io::copy(&mut std::io::Cursor::new(b"some text".to_vec()), &mut mac).unwrap()
     wanted.update(b"some text")
     assert(mac.finalize() == wanted.finalize(), "another code")
+}
+
+/// Python's `hmac` made the lines. A key is hashed first when it is longer than a block.
+#[test]
+fn the_shorter_hashes() {
+    let (long, longer) = ([b'k'; 100], [b'k'; 131])
+    let text = b"some text"
+    assert_eq(
+        code::<Hmac<Sha224>>(&long, text),
+        "0b727a57cf4ec165d82bdbb0519ef2e7ba750758e45e4574a9fff1fd",
+    )
+    assert_eq(
+        code::<Hmac<Sha384>>(&long, text),
+        "ea7a25aa92e5ce488df92f4a46e8f611ff37ee530641edce9401ca118cf56678622501c5dcc03992c845f1290bf18a95",
+    )
+    assert_eq(
+        code::<Hmac<Sha384>>(&longer, text),
+        "b1a5a723af5caaeb637a24a06a7726c4075f602843868fbef7003e8573ee69a45f715ad98e7902388ece5607883f7654",
+    )
+    assert_eq(
+        code::<Hmac<Sha512256>>(&long, text),
+        "e4f8a7c1ce0ef0f9257534f80009a5d4ea8043cdf45c0855ad815035f4bb6c4b",
+    )
+    assert_eq(
+        code::<Hmac<Sha512256>>(&longer, text),
+        "fced30a45bca9de2b6f0300e816cbd7e7a6ed4c191b524490d93676f05cb8418",
+    )
+    let sizes = [Sha224::output_size(), Sha384::output_size(), Sha512256::output_size()]
+    assert_eq(sizes, [28, 48, 32])
 }

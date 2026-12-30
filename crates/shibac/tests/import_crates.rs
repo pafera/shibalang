@@ -43,3 +43,13 @@ fn layers_on_a_registry_write_the_same_lines() {
         include_str!("import_fixtures/crates/layers.txt"),
     );
 }
+
+/// `sha2` 0.10 made the lines.
+#[test]
+fn every_hash_of_sha2_is_the_same() {
+    same(
+        "sha2 = \"0.10\"\n",
+        include_str!("import_fixtures/crates/hashes.rs"),
+        include_str!("import_fixtures/crates/hashes.txt"),
+    );
+}

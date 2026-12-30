@@ -28,6 +28,9 @@ fn main() {
 | `Sha512` | `sha512::sha512(&[u8])` | 64 bytes |
 | none | `sha512::sha384(&[u8])` | 48 bytes |
 
+`Sha256::new_224()`, `Sha512::new_384()` and `Sha512::new_256()` start SHA-224, SHA-384 and
+SHA-512/256: the hash is the first 28, 48 or 32 bytes of what `finish` gives.
+
 Each type has `new()`, `update(&[u8])` and `finish()`. SHA-1 is not safe
 against collisions. Use it only where a protocol needs it.
 

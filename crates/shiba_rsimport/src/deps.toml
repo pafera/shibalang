@@ -117,8 +117,11 @@ differs = "`toml`: some error messages are worded differently; no `Spanned`, `to
 package = "toml"
 
 [sha2]
-differs = "`sha2`: a hash is a plain array; `Sha256` and `Sha512` only"
+differs = "`sha2`: a hash is a plain array; no `Sha512_224`"
 package = "digest"
+
+[sha2.names]
+"Sha512_256" = "Sha512256"
 
 [base64]
 differs = "`base64`: `DecodeError` is a struct with an index and a message; no custom alphabets, slices to fill, readers or writers"
