@@ -185,7 +185,17 @@ pub fn check(
     if again {
         settle_waits(dest, private, imported, globals, &needs, &mut gone)?;
     }
-    for round in 0..=ROUNDS {
+    // A round that only drops waits does not count, as long as there may be a wait for each.
+    let sources = imported.packages.iter().flat_map(|one| &one.sources);
+    let waits = sources.map(|source| {
+        let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+        text.matches(waits::WAIT).count()
+    });
+    let mut waits: usize = waits.sum();
+    let mut round = 0;
+    while round <= ROUNDS {
+        let is_last = round == ROUNDS;
+        round += 1;
         if !refix.is_empty() {
             for (at, new) in port::fix(dest, private, imported, globals, &refix, &needs, again) {
                 fixes[at] += new.fixes;
@@ -194,10 +204,16 @@ pub fn check(
             refix.clear();
         }
         let mut made = Made::new();
-        if round < ROUNDS {
+        if !is_last {
             forget_moved(dest, &mut state);
             let mut edits = settle::unlock(dest, imported, &state);
-            edits.extend(waits::edits(dest, &state, imported.made, &mut gone));
+            let drops = waits::edits(dest, &state, imported.made, &mut gone);
+            let is_settled = drops.is_empty();
+            if edits.is_empty() && !is_settled && drops.len() <= waits {
+                round -= 1;
+            }
+            waits = waits.saturating_sub(drops.len());
+            edits.extend(drops);
             if fix && !edits.is_empty() {
                 // Code that had an error for it was not rewritten.
                 let files = make(dest, edits)?.into_keys().collect();
@@ -211,11 +227,14 @@ pub fn check(
                 let reached = needs.reached(&BTreeSet::from([file.clone()]));
                 reached.iter().all(|at| state[*at].whole)
             };
-            edits.extend(
-                integers::edits(dest, &state)
-                    .into_iter()
-                    .filter(|edit| !typed.contains(&edit.file) && is_known(&edit.file)),
-            );
+            // The type of an integer may show only without the waits.
+            if is_settled {
+                edits.extend(
+                    integers::edits(dest, &state)
+                        .into_iter()
+                        .filter(|edit| !typed.contains(&edit.file) && is_known(&edit.file)),
+                );
+            }
             made = make(dest, edits)?;
         }
         open.extend(needs.reached(&made.keys().cloned().collect()));
@@ -249,6 +268,7 @@ pub fn check(
         if open.is_empty() {
             let left = leave_benches(dest, imported, &mut state)?;
             if !left.is_empty() {
+                gone.retain(|(file, _)| !left.contains(file));
                 open = needs.owners(&left);
             }
         }

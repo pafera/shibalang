@@ -1102,6 +1102,108 @@ fn with_far(cargo: &str, main: &str, far: &str, more: &[&str]) -> (Vec<String>, 
     (lines, json["data"].clone(), all)
 }
 
+/// However many waits hide the type of the next one, each goes, and only then are the integers
+/// written: also those of another package, and with waits in tests.
+#[test]
+fn import_drops_a_long_row_of_waits_before_the_integers() {
+    let far = "pub struct Step {\n    n: i64\n}\n\nimpl Step {\n    pub fn more(self) -> Step {\n        \
+               Step { n: self.n + 1 }\n    }\n}\n\npub fn step() -> Step {\n    Step { n: 0 }\n}\n";
+    let row = |count: usize| {
+        let next = "    let s = s.more().await;\n".repeat(count - 1);
+        format!("    let s = far::step().await;\n{next}    let _ = s;\n")
+    };
+    let size = "fn main() {\n    let x = 7;\n    println!(\"{} {}\", std::mem::size_of_val(&x), 1 << 31);\n}\n";
+    let code = format!("pub async fn row() {{\n{}}}\n", row(8));
+    let test = format!(
+        "#[cfg(test)]\nmod tests {{\n    #[tokio::test]\n    async fn row() {{\n{}    }}\n}}\n",
+        row(7)
+    );
+    let package = |name: &str, needs: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{needs}"
+        )
+    };
+    let needs = format!("far = \"1\"\n{TOKIO}");
+    for lib in [&code, &test] {
+        let dir = with_far_files(
+            "",
+            &[
+                ("rs/b/Cargo.toml", &package("b", &needs)),
+                ("rs/b/src/lib.rs", lib),
+                ("rs/cc/Cargo.toml", &package("cc", "")),
+                ("rs/cc/src/main.rs", size),
+            ],
+            far,
+        );
+        let root = "[workspace]\nresolver = \"2\"\nmembers = [\"b\", \"cc\"]\n";
+        fs::write(dir.path().join("rs/Cargo.toml"), root).expect("write");
+        for more in [&[][..], &["--no-fix"]] {
+            let new = format!("new{}", more.len());
+            let args = [
+                &["import", "rs", &new, "--json", "--use", "far=far"][..],
+                &DONE,
+                more,
+            ]
+            .concat();
+            let (_, json, all) = shibac(dir.path(), &args);
+            assert_eq!(json["data"]["errors"], 0, "{all}");
+            let read =
+                |file: &str| fs::read_to_string(dir.path().join(&new).join(file)).expect("read");
+            assert!(!read("b/src/lib.shiba").contains("wait_task"), "{all}");
+            let main = read("cc/src/main.shiba");
+            assert!(
+                main.contains("let x = 7i32") && main.contains("1i32 << 31"),
+                "{main}"
+            );
+        }
+    }
+}
+
+/// A wait that stays, for the comment in it, is not told of as dropped.
+#[test]
+fn import_tells_only_of_waits_that_it_dropped() {
+    let main =
+        "#[tokio::main]\nasync fn main() {\n    let _ = far::one() // Why.\n        .await;\n}\n";
+    let (lines, data, all) = with_far(TOKIO, main, DONE_FAR, &DONE);
+    assert!(
+        lines.iter().any(|line| line.contains(".wait_task(")),
+        "{lines:?}"
+    );
+    assert!(!all.contains("was dropped"), "{data:#}");
+}
+
+/// Nor is a file named that was taken back.
+#[test]
+fn import_tells_of_no_wait_in_a_bench_that_is_gone() {
+    let bench = "use criterion::{criterion_group, criterion_main, Criterion};\n\n\
+                 async fn go() -> i64 {\n    far::one().await\n}\n\n\
+                 fn work(c: &mut Criterion) {\n    c.bench_function(\"a\", |b| b.iter(|| no_such_package::twice(1)));\n}\n\n\
+                 criterion_group!(benches, work);\ncriterion_main!(benches);\n";
+    let cargo =
+        format!("{TOKIO}[dev-dependencies]\ncriterion = \"0.5\"\nno_such_package = \"1\"\n");
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n}\n";
+    let files = [("rs/src/main.rs", main), ("rs/benches/u.rs", bench)];
+    let dir = with_far_files(&cargo, &files, DONE_FAR);
+    let args = [
+        &["import", "rs", "new", "--json", "--use", "far=far"][..],
+        &DONE,
+    ]
+    .concat();
+    let (_, json, all) = shibac(dir.path(), &args);
+    let found = findings(&json["data"]);
+    has(&found, "a bench: in shiba, ");
+    has(&found, "was dropped");
+    assert!(
+        !dir.path().join("new/src/u_bench_tests.shiba").exists(),
+        "{all}"
+    );
+    let port = fs::read_to_string(dir.path().join("new/PORT.md")).expect("read");
+    assert!(
+        !port.contains("u_bench_tests") && !all.contains("u_bench_tests"),
+        "{port}"
+    );
+}
+
 /// The name of a crate, from a `Cargo.toml` that anybody may have written, stays between its
 /// backquotes, and is in a command only where that is safe.
 #[test]

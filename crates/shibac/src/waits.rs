@@ -19,7 +19,7 @@ use crate::port::{self, Checked};
 use crate::report::Report;
 use crate::settle;
 
-const WAIT: &str = "wait_task";
+pub const WAIT: &str = "wait_task";
 
 /// Functions of the package for `tokio` that call each argument at once, or wait for it.
 const WAITERS: [&str; 7] = [
@@ -397,10 +397,12 @@ pub fn edits(dest: &Path, checked: &[Checked], made: bool, gone: &mut Gone) -> V
         let text = (texts.entry(file.clone()))
             .or_insert_with(|| std::fs::read_to_string(dest.join(&file)).unwrap_or_default());
         let to = end + 2;
+        let mut dropped = BTreeSet::new();
         for from in places {
             let old = text.get(from..to).unwrap_or_default();
             // A comment between is not to be lost.
             if old.ends_with("wait_task()") && !old.contains("//") && !old.contains("/*") {
+                dropped.insert(from);
                 edits.push(Edit {
                     file: file.clone(),
                     from,
@@ -411,7 +413,7 @@ pub fn edits(dest: &Path, checked: &[Checked], made: bool, gone: &mut Gone) -> V
             }
         }
         gone.extend(waits.into_iter().filter_map(|wait| match wait {
-            Wait::Done(_, name, gives) => {
+            Wait::Done(from, name, gives) if dropped.contains(&from) => {
                 let what = if made {
                     "a function of a shiba package gives no task".to_string()
                 } else {
