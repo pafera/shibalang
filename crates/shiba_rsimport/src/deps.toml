@@ -299,7 +299,7 @@ differs = "`axum-test`: failures show the lines that differ without colors; `Htt
 differs = "`cookie`: `max_age` is a `std::time::Duration` and dates are `SystemTime`; a `CookieJar` gives its cookies in the order they were added; no signed or private jars"
 
 [tower-http]
-differs = "`tower-http`: no `deflate` or `zstd` compression, and only `gzip` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"
+differs = "`tower-http`: no `zstd` compression, and only `gzip` and `deflate` request bodies are decompressed; what `CatchPanicLayer` gives a handler is always a `String`; no span is recorded"
 
 # The library's name is not the package's: the bundled package is named after it.
 [async-stripe]

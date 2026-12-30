@@ -1,4 +1,4 @@
-//! Compresses responses with gzip or brotli, for clients that take them.
+//! Compresses responses with gzip, deflate or brotli, for clients that take them.
 use std::io::Write
 
 pub use predicate::DefaultPredicate
@@ -28,6 +28,7 @@ pub enum CompressionLevel {
 }
 
 impl CompressionLevel {
+    /// Also of deflate.
     fn gzip(self) -> u8 {
         match self {
             CompressionLevel::Fastest => 1
@@ -57,7 +58,7 @@ pub struct CompressionLayer<P = DefaultPredicate> {
 impl CompressionLayer {
     pub fn new() -> CompressionLayer {
         CompressionLayer {
-            accept: Supported { gzip: true, br: true, deflate: false, zstd: false },
+            accept: Supported { gzip: true, br: true, deflate: true, zstd: false },
             predicate: DefaultPredicate::new(),
             quality: CompressionLevel::Default,
         }
@@ -75,6 +76,10 @@ impl<P> CompressionLayer<P> {
         self.accept.gzip = enable
         self
     }
+    pub fn deflate(mut self, enable: bool) -> CompressionLayer<P> {
+        self.accept.deflate = enable
+        self
+    }
     pub fn br(mut self, enable: bool) -> CompressionLayer<P> {
         self.accept.br = enable
         self
@@ -85,9 +90,8 @@ impl<P> CompressionLayer<P> {
     pub fn no_br(self) -> CompressionLayer<P> {
         self.br(false)
     }
-    /// It never is used.
     pub fn no_deflate(self) -> CompressionLayer<P> {
-        self
+        self.deflate(false)
     }
     /// It never is used.
     pub fn no_zstd(self) -> CompressionLayer<P> {
@@ -156,6 +160,7 @@ impl<S, P, A, B> Service<Request<A>> for Compression<
         let quality = self.layer.quality
         let encoder = match chosen {
             Encoding::Gzip => Encoder::gzip(quality.gzip())
+            Encoding::Deflate => Encoder::zlib(quality.gzip())
             Encoding::Brotli => {
                 Encoder::Brotli(brotli::Encoder::new(Vec::new(), quality.brotli()))
             }
@@ -176,6 +181,12 @@ enum Encoder {
         length: u32
         out: Vec<u8>
     }
+    /// What HTTP calls deflate: a zlib stream.
+    Zlib {
+        deflater: flate::deflate::Deflater
+        sum: flate::crc32::Adler32
+        out: Vec<u8>
+    }
     Brotli(brotli::Encoder<Vec<u8>>)
 }
 
@@ -189,12 +200,26 @@ impl Encoder {
             out: vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff],
         }
     }
+    fn zlib(level: u8) -> Encoder {
+        Encoder::Zlib {
+            deflater: flate::deflate::Deflater::new(level),
+            sum: flate::crc32::Adler32::new(),
+            // Deflate with a 32K window, no dictionary.
+            out: vec![0x78, 0x9c],
+        }
+    }
     /// What `data` becomes, such that the client can read all of it at once.
     fn push(&mut self, data: &[u8]) -> Result<Vec<u8>, rs_axum::Error> {
         match self {
             Encoder::Gzip { deflater, crc, length, out } => {
                 crc.update(data)
                 *length = length.wrapping_add(data.len() as u32)
+                deflater.push(data, out).map_err(rs_axum::Error::new)?
+                deflater.flush(out).map_err(rs_axum::Error::new)?
+                Ok(std::mem::take(out))
+            }
+            Encoder::Zlib { deflater, sum, out } => {
+                sum.update(data)
                 deflater.push(data, out).map_err(rs_axum::Error::new)?
                 deflater.flush(out).map_err(rs_axum::Error::new)?
                 Ok(std::mem::take(out))
@@ -215,6 +240,13 @@ impl Encoder {
                 deflater.finish(&mut out).map_err(rs_axum::Error::new)?
                 out.extend_from_slice(&crc.finish().to_le_bytes())
                 out.extend_from_slice(&length.to_le_bytes())
+                Ok(out)
+            }
+            Encoder::Zlib { deflater, sum, out } => {
+                let mut deflater = deflater
+                let mut out = out
+                deflater.finish(&mut out).map_err(rs_axum::Error::new)?
+                out.extend_from_slice(&sum.finish().to_be_bytes())
                 Ok(out)
             }
             Encoder::Brotli(encoder) => encoder.finish().map_err(rs_axum::Error::new)
