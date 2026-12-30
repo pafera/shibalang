@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use shiba_diag::{codes, progress, Severity};
@@ -18,6 +17,7 @@ use shiba_span::FileId;
 
 use crate::cli::Globals;
 use crate::context::Context;
+use crate::follow;
 use crate::import_tests::Results;
 use crate::integers;
 use crate::report::Report;
@@ -45,6 +45,23 @@ pub struct Problem {
     source: String,
 }
 
+#[cfg(test)]
+impl Problem {
+    pub fn new(code: &str, message: &str) -> Problem {
+        Problem {
+            file: PathBuf::new(),
+            line: 1,
+            col: 1,
+            code: code.to_string(),
+            message: message.to_string(),
+            note: String::new(),
+            makro: String::new(),
+            word: String::new(),
+            source: String::new(),
+        }
+    }
+}
+
 /// What `shibac check` says of one package.
 #[derive(Debug, Clone, Default)]
 pub struct Checked {
@@ -65,24 +82,18 @@ pub struct Checked {
     pub inner: settle::Inner,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
+    /// Whether the errors are those of all its code.
+    pub whole: bool,
+    /// The texts that this is about.
+    pub read: follow::Read,
 }
 
 /// The steps of [`check`], as the progress line names them.
 pub const FIXING: &str = "rewriting in shiba's idioms";
 pub const CHECKING: &str = "checking";
 
-/// Check every package where it now is; with `fix`, `shibac fix` it first.
-/// Works in a new folder in `private`: a check that finds another's results there says less of
-/// the code.
-pub fn check(
-    dest: &Path,
-    private: &Path,
-    imported: &Imported,
-    globals: &Globals,
-    fix: bool,
-    again: bool,
-) -> Vec<Checked> {
-    let target = private.join("check");
+/// The settings of `globals` for the check of imported code.
+fn settings(globals: &Globals) -> Globals {
     let mut own = globals.clone();
     own.stdout_tty = Some(false);
     own.in_process = true;
@@ -91,53 +102,89 @@ pub fn check(
     own.strict = false;
     own.features = Vec::new();
     own.no_default_features = false;
-    own.target_dir = Some(target.clone());
+    own
+}
+
+/// The same for the package `at`, with a folder in `private` of its own: two threads may not
+/// build one dependency's script.
+fn settings_of(globals: &Globals, private: &Path, at: usize) -> Globals {
+    let mut own = settings(globals);
+    own.target_dir = Some(private.join("check").join(at.to_string()));
+    own
+}
+
+fn guarded(work: impl Fn() -> Checked) -> Checked {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
+}
+
+fn step(imported: &Imported, only: &BTreeSet<usize>, label: &str, again: bool) {
+    let label = if again { "checking again" } else { label };
+    let lines = only.iter().map(|at| imported.packages[*at].lines).sum();
+    progress::step(label, "packages", only.len(), lines);
+}
+
+/// `shibac fix` the packages `only`. What each one's last check there says: another one's fix may
+/// have changed a file since.
+pub fn fix(
+    dest: &Path,
+    private: &Path,
+    imported: &Imported,
+    globals: &Globals,
+    only: &BTreeSet<usize>,
+    needs: &Needs,
+    again: bool,
+) -> BTreeMap<usize, Checked> {
     if imported.hangs {
-        return unchecked(imported, "`shibac check` would not end");
+        return BTreeMap::new();
     }
-    let guarded = |work: &dyn Fn() -> Checked| {
-        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| failed("the compiler crashed"))
-    };
-    let fixes = Mutex::new(vec![0; imported.packages.len()]);
-    let step = |label: &str| {
-        let label = if again { "checking again" } else { label };
-        let lines = imported.packages.iter().map(|package| package.lines).sum();
-        progress::step(label, "packages", imported.packages.len(), lines);
-    };
-    let item = |at: usize| {
+    step(imported, only, FIXING, again);
+    let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
+    let mut order = order(&imported.packages);
+    order.retain(|at| only.contains(at));
+    let within: Vec<BTreeSet<usize>> = (needs.all.iter())
+        .map(|needs| needs.intersection(only).copied().collect())
+        .collect();
+    after_needs(&order, &within, |at| {
         let package = &imported.packages[at];
-        progress::item(format_args!("`{}`", package.name), package.lines)
-    };
-    if fix {
-        step(FIXING);
-        let needs = needs(dest, &imported.packages);
-        after_needs(&order(&imported.packages), &needs, |at| {
-            let _item = item(at);
-            let root = dest.join(&imported.packages[at].dir);
-            // The check of it below then reads this one's cache.
-            let mut own = own.clone();
-            own.target_dir = Some(target.join(at.to_string()));
-            let done = guarded(&|| fixed(&root, &own)).fixes;
-            fixes.lock().unwrap_or_else(PoisonError::into_inner)[at] = done;
-        });
+        let _item = progress::item(format_args!("`{}`", package.name), package.lines);
+        // The check of it later then reads this one's cache.
+        let own = settings_of(globals, private, at);
+        let checked = guarded(|| fixed(dest, imported, package, &own));
+        done.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(at, checked);
+    });
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Check the packages `only` where they now are. Works in a new folder in `private`, but for what
+/// [`fix`] left: a check that finds its like's results there says less of the code.
+pub fn check(
+    dest: &Path,
+    private: &Path,
+    imported: &Imported,
+    globals: &Globals,
+    only: &BTreeSet<usize>,
+    again: bool,
+) -> BTreeMap<usize, Checked> {
+    if imported.hangs {
+        let why = "`shibac check` would not end";
+        return only.iter().map(|at| (*at, failed(why))).collect();
     }
-    let fixes = fixes.into_inner().unwrap_or_else(PoisonError::into_inner);
-    step(CHECKING);
-    let next = AtomicUsize::new(0);
+    step(imported, only, CHECKING, again);
+    let left = Mutex::new(only.clone());
     let done: Mutex<BTreeMap<usize, Checked>> = Mutex::default();
     std::thread::scope(|scope| {
-        for _ in 0..imported.packages.len().min(3) {
+        for _ in 0..only.len().min(3) {
             let work = || loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some(package) = imported.packages.get(at) else {
+                let next = (left.lock().unwrap_or_else(PoisonError::into_inner)).pop_first();
+                let Some(at) = next else {
                     return;
                 };
-                let _item = item(at);
-                // Of its own: two threads may not build one dependency's script.
-                let mut own = own.clone();
-                own.target_dir = Some(target.join(at.to_string()));
-                let mut checked = guarded(&|| check_one(dest, imported, package, &own, false));
-                checked.fixes = fixes[at];
+                let package = &imported.packages[at];
+                let _item = progress::item(format_args!("`{}`", package.name), package.lines);
+                let own = settings_of(globals, private, at);
+                let checked = guarded(|| check_one(dest, imported, package, &own, false));
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(at, checked);
@@ -149,14 +196,13 @@ pub fn check(
             }
         }
     });
-    let _ = std::fs::remove_dir_all(target);
+    let _ = std::fs::remove_dir_all(private.join("check"));
     let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
-    (0..imported.packages.len())
-        .map(|at| {
-            done.remove(&at)
-                .unwrap_or_else(|| failed("no thread to check it"))
-        })
-        .collect()
+    for at in only {
+        done.entry(*at)
+            .or_insert_with(|| failed("no thread to check it"));
+    }
+    done
 }
 
 /// No package's errors are known.
@@ -180,19 +226,38 @@ fn first_message(report: Report) -> Checked {
     ))
 }
 
-fn fixed(root: &Path, globals: &Globals) -> Checked {
-    match Context::load_at(globals.clone(), root.to_path_buf()) {
-        Ok(ctx) => Checked {
-            fixes: {
-                // The step after it checks them.
-                ctx.trusts.set(true);
-                ctx.unsized_.set(true);
-                tools::fix_import(&ctx).data["fixes"].as_u64().unwrap_or(0)
-            },
-            ..Checked::default()
-        },
-        Err(report) => first_message(report),
-    }
+fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals) -> Checked {
+    let ctx = match Context::load_at(globals.clone(), dest.join(&package.dir)) {
+        Ok(ctx) => ctx,
+        Err(report) => return first_message(report),
+    };
+    // The step after it checks them.
+    ctx.trusts.set(true);
+    ctx.unsized_.set(true);
+    ctx.names.set(true);
+    let mut out = Checked::default();
+    let mut all = BTreeSet::new();
+    let mut known = Vec::new();
+    let report = tools::fix_import(&ctx, &mut |report, tests| {
+        for report in std::iter::once(report).chain(tests) {
+            learn(dest, imported, &ctx, report, &mut out);
+        }
+        all.extend(problems(dest, &ctx, report));
+        // A check that failed or was not made has none.
+        known.push(!report.names.is_empty());
+    });
+    out.whole = !known.is_empty() && !known.contains(&false);
+    out.fixes = report.data["fixes"].as_u64().unwrap_or(0);
+    out.errors = all.into_iter().collect();
+    out
+}
+
+/// Add to `out` what `report` knows of the places in the new files.
+fn learn(dest: &Path, imported: &Imported, ctx: &Context, report: &Report, out: &mut Checked) {
+    let std = ctx.std_path.as_deref();
+    settle::calls(dest, std, imported, report, &mut out.calls);
+    settle::values(dest, std, report, out);
+    follow::read(dest, report, &mut out.read);
 }
 
 /// `sizes`: look for types that are too big in the check without the tests too, which else
@@ -235,14 +300,7 @@ fn check_one(
         );
         *ctx.bin.borrow_mut() = program;
         let report = ctx.compile(Emit::Check);
-        settle::calls(
-            dest,
-            ctx.std_path.as_deref(),
-            imported,
-            &report,
-            &mut out.calls,
-        );
-        settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
+        learn(dest, imported, &ctx, &report, &mut out);
         let found = problems(dest, &ctx, &report);
         let mut count = Ok(found.len());
         if found.is_empty() && report.has_errors() {
@@ -284,14 +342,7 @@ fn check_one(
             *ctx.bin.borrow_mut() = program;
             let report = ctx.check_tests(0, false);
             // It has every call the check before has.
-            settle::calls(
-                dest,
-                ctx.std_path.as_deref(),
-                imported,
-                &report,
-                &mut out.calls,
-            );
-            settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
+            learn(dest, imported, &ctx, &report, &mut out);
             let found = problems(dest, &ctx, &report);
             known &= !found.is_empty() || !report.has_errors();
             big |= (report.diagnostics.iter())
@@ -307,6 +358,7 @@ fn check_one(
         out.in_tests = Some(0);
     }
     *ctx.parses.borrow_mut() = None;
+    out.whole = out.failed.is_none();
     out.errors = all.into_iter().collect();
     out
 }
@@ -385,6 +437,60 @@ fn order(packages: &[Package]) -> Vec<usize> {
         })
         .collect();
     leaves_first(&edges).into_iter().flatten().collect()
+}
+
+/// Which packages of the project a changed file reaches.
+pub struct Needs {
+    all: Vec<BTreeSet<usize>>,
+    /// By shiba file, its package.
+    owners: HashMap<PathBuf, usize>,
+    /// Those that may read any file: with an `include_str!`, or by a script of another package.
+    any: BTreeSet<usize>,
+}
+
+impl Needs {
+    pub fn new(dest: &Path, imported: &Imported) -> Needs {
+        let includes = |package: &Package| {
+            package.sources.iter().any(|source| {
+                let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
+                text.contains("include_") && text.contains(".shiba\"")
+            })
+        };
+        let packages = &imported.packages;
+        Needs {
+            all: needs(dest, packages),
+            owners: (owners(packages).into_iter())
+                .map(|(file, at)| (file.to_path_buf(), at))
+                .collect(),
+            any: (packages.iter().enumerate())
+                .filter(|(_, package)| imported.linked || includes(package))
+                .map(|(at, _)| at)
+                .collect(),
+        }
+    }
+
+    pub fn owners(&self, files: &BTreeSet<PathBuf>) -> BTreeSet<usize> {
+        let owners: Option<_> = (files.iter())
+            .map(|file| self.owners.get(file).copied())
+            .collect();
+        // One of a file that is no package's may be any.
+        owners.unwrap_or_else(|| (0..self.all.len()).collect())
+    }
+
+    /// The packages of which a check may say something else once `files` have changed.
+    pub fn reached(&self, files: &BTreeSet<PathBuf>) -> BTreeSet<usize> {
+        let mut reached = self.owners(files);
+        if files.is_empty() {
+            return reached;
+        }
+        let uses = (self.all.iter().enumerate())
+            .filter(|(_, needs)| !needs.is_disjoint(&reached))
+            .map(|(at, _)| at);
+        let uses: Vec<usize> = uses.collect();
+        reached.extend(uses);
+        reached.extend(&self.any);
+        reached
+    }
 }
 
 /// The packages of the project that each one's build reads.
@@ -1887,5 +1993,28 @@ fn tests(imported: &Imported, ran: bool) -> Section {
         lines,
         limit: 512,
         ..Section::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_reaches_what_uses_its_package() {
+        let file = |name: &str| BTreeSet::from([PathBuf::from(name)]);
+        let mut needs = Needs {
+            all: vec![BTreeSet::new(), BTreeSet::from([0]), BTreeSet::new()],
+            owners: HashMap::from(
+                [("a", 0), ("b", 1), ("c", 2)].map(|(file, at)| (file.into(), at)),
+            ),
+            any: BTreeSet::new(),
+        };
+        assert_eq!(needs.reached(&file("a")), BTreeSet::from([0, 1]));
+        assert_eq!(needs.reached(&file("b")), BTreeSet::from([1]));
+        assert_eq!(needs.reached(&file("other")), BTreeSet::from([0, 1, 2]));
+        needs.any.insert(2);
+        assert_eq!(needs.reached(&file("b")), BTreeSet::from([1, 2]));
+        assert!(needs.reached(&BTreeSet::new()).is_empty());
     }
 }

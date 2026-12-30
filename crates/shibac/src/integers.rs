@@ -11,9 +11,9 @@ use shiba_ast::{
     Param, PatKind, Pattern, Stmt, StmtKind, UnOp,
 };
 use shiba_diag::ErrorSink;
-use shiba_rsimport::Imported;
 use shiba_span::SourceMap;
 
+use crate::follow::Edit;
 use crate::port::Checked;
 use crate::report::Report;
 
@@ -86,13 +86,13 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
 /// By shiba file, the ends of the literals to write `i32` after, and the lines of those for which
 /// it is not known whether to.
 #[derive(Debug, Default)]
-pub struct Verdict {
-    writes: BTreeMap<PathBuf, (String, BTreeSet<usize>)>,
+struct Verdict {
+    writes: BTreeMap<PathBuf, BTreeSet<usize>>,
     unsure: BTreeSet<(PathBuf, usize)>,
 }
 
 /// Judge every integer of `checked` in the files below `dest`.
-pub fn judge(dest: &Path, checked: &[Checked]) -> Verdict {
+fn judge(dest: &Path, checked: &[Checked]) -> Verdict {
     let mut all: BTreeMap<&PathBuf, Facts> = BTreeMap::new();
     for (path, facts) in checked.iter().flat_map(|checked| &checked.integers) {
         let known = all.entry(path).or_default();
@@ -112,69 +112,26 @@ pub fn judge(dest: &Path, checked: &[Checked]) -> Verdict {
             (path.clone(), before.split(|byte| *byte == b'\n').count())
         }));
         if !writes.is_empty() {
-            verdict.writes.insert(path.clone(), (text, writes));
+            verdict.writes.insert(path.clone(), writes);
         }
     }
     verdict
 }
 
-/// The places `ends` of `old` in `new`, which has some `_result` more.
-fn moved(old: &str, new: &str, ends: &BTreeSet<usize>) -> Option<BTreeSet<usize>> {
-    const MORE: &str = "_result";
-    let mut from = 0;
-    let mut places = BTreeSet::new();
-    for (at, byte) in old.bytes().enumerate() {
-        if new.as_bytes().get(at + from) != Some(&byte) {
-            from += new
-                .get(at + from..)?
-                .starts_with(MORE)
-                .then_some(MORE.len())?;
-        }
-        if ends.contains(&at) {
-            places.insert(at + from);
-        }
-    }
-    (places.len() == ends.len()).then_some(places)
-}
-
-/// Write the types; what the files were before.
-pub fn write(dest: &Path, verdict: &Verdict) -> BTreeMap<PathBuf, String> {
-    let mut before = BTreeMap::new();
-    for (path, (old, ends)) in &verdict.writes {
-        let at = dest.join(path);
-        let Ok(text) = std::fs::read_to_string(&at) else {
-            continue;
-        };
-        let Some(ends) = moved(old, &text, ends) else {
-            continue;
-        };
-        if std::fs::write(&at, typed(&text, &ends)).is_ok() {
-            before.insert(path.clone(), text);
-        }
-    }
-    before
-}
-
-/// Take the types back in the packages that have more errors with them. Whether there are any.
-pub fn revert(
-    dest: &Path,
-    imported: &Imported,
-    typed: &BTreeMap<PathBuf, String>,
-    before: &[Checked],
-    after: &[Checked],
-) -> bool {
-    let count = |checked: &Checked| (checked.failed.is_some(), checked.errors.len());
-    let worse = |(_, (before, after)): &(_, (&Checked, &Checked))| count(after) > count(before);
-    let packages = (imported.packages.iter()).zip(before.iter().zip(after));
-    let mut any = false;
-    for (package, _) in packages.filter(worse) {
-        for source in &package.sources {
-            if let Some(text) = typed.get(&source.out) {
-                any |= std::fs::write(dest.join(&source.out), text).is_ok();
-            }
-        }
-    }
-    any
+/// The types to write in the files below `dest`.
+pub fn edits(dest: &Path, checked: &[Checked]) -> Vec<Edit> {
+    let writes = judge(dest, checked).writes.into_iter();
+    writes
+        .flat_map(|(file, ends)| {
+            ends.into_iter().map(move |end| Edit {
+                file: file.clone(),
+                from: end,
+                to: end,
+                text: "i32".to_string(),
+                trial: true,
+            })
+        })
+        .collect()
 }
 
 /// Keep of the integers of `checked` those that may matter.
@@ -186,19 +143,6 @@ pub fn settle(dest: &Path, checked: &mut [Checked]) {
             .filter(|(path, _)| checked.integers.contains_key(path));
         checked.defaulted = own.cloned().collect();
     }
-}
-
-/// Write `i32` at `ends` of `text`.
-fn typed(text: &str, ends: &BTreeSet<usize>) -> String {
-    let mut out = String::with_capacity(text.len() + 3 * ends.len());
-    let mut from = 0;
-    for &end in ends {
-        out.push_str(&text[from..end]);
-        out.push_str("i32");
-        from = end;
-    }
-    out.push_str(&text[from..]);
-    out
 }
 
 /// The ends of the literals to give a type, and the starts of those that are not decided.
@@ -1337,7 +1281,7 @@ impl Flow<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{judge_file, typed, BTreeSet, Facts, HashMap, Origin};
+    use super::{judge_file, BTreeSet, Facts, HashMap, Origin};
 
     /// `text` after the pass, each `@` before a literal that has no type and each `#`, `~` or
     /// `$` before a name that is the project's, a plain package's or another's; and the lines
@@ -1387,6 +1331,19 @@ mod tests {
         let (text, unsure) = after(&format!("fn f() {{\n    {marked}\n}}\n"));
         assert!(!unsure.is_empty(), "{text}");
         assert!(!text.contains("i32"), "{text}");
+    }
+
+    /// Write `i32` at `ends` of `text`.
+    fn typed(text: &str, ends: &BTreeSet<usize>) -> String {
+        let mut out = String::with_capacity(text.len() + 3 * ends.len());
+        let mut from = 0;
+        for &end in ends {
+            out.push_str(&text[from..end]);
+            out.push_str("i32");
+            from = end;
+        }
+        out.push_str(&text[from..]);
+        out
     }
 
     #[test]
