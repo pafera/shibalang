@@ -550,6 +550,28 @@ impl Store {
     assert_eq!(code, 0, "{all}");
     assert_eq!(json["data"]["errors"], 0, "{json:#}");
     assert!(guessed(&json).is_empty(), "{json:#}");
+
+    // An integer that gets a type has all code checked again, which must say as much.
+    for (path, text) in [
+        ("Cargo.toml", format!("{app}low = {{ path = \"low\" }}\n")),
+        (
+            "low/Cargo.toml",
+            "[package]\nname = \"low\"\nversion = \"0.1.0\"\nedition = \"2021\"\n".to_string(),
+        ),
+        (
+            "low/src/lib.rs",
+            "pub fn low() -> bool {\n    1 << 31 < 0\n}\n".to_string(),
+        ),
+    ] {
+        let path = dir.path().join("rs").join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    let (code, json, all) = shibac(dir.path(), &["import", "rs", "again", "--json"]);
+    assert_eq!(code, 0, "{all}");
+    let new = std::fs::read_to_string(dir.path().join("again/low/src/lib.shiba")).expect("read");
+    assert!(new.contains("1i32 << 31"), "{new}");
+    assert!(guessed(&json).is_empty(), "{json:#}");
 }
 
 /// A call that runs early is reported, whatever else its line or function says.

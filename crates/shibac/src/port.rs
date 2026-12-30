@@ -70,15 +70,17 @@ pub const FIXING: &str = "rewriting in shiba's idioms";
 pub const CHECKING: &str = "checking";
 
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
-/// `target` keeps what a check knows, so that a second one is fast.
+/// Works in a new folder in `private`: a check that finds another's results there says less of
+/// the code.
 pub fn check(
     dest: &Path,
-    target: &Path,
+    private: &Path,
     imported: &Imported,
     globals: &Globals,
     fix: bool,
     again: bool,
 ) -> Vec<Checked> {
+    let target = private.join("check");
     let mut own = globals.clone();
     own.stdout_tty = Some(false);
     own.in_process = true;
@@ -87,7 +89,7 @@ pub fn check(
     own.strict = false;
     own.features = Vec::new();
     own.no_default_features = false;
-    own.target_dir = Some(target.to_path_buf());
+    own.target_dir = Some(target.clone());
     if imported.hangs {
         return unchecked(imported, "`shibac check` would not end");
     }
@@ -145,6 +147,7 @@ pub fn check(
             }
         }
     });
+    let _ = std::fs::remove_dir_all(target);
     let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     (0..imported.packages.len())
         .map(|at| {
