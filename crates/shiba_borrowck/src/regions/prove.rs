@@ -1060,7 +1060,13 @@ impl Build<'_, '_> {
             let known = memo.0.lock().unwrap_or_else(PoisonError::into_inner);
             known.get(goal).cloned()
         });
+        // Which impl it is was read by the body that asked first.
+        if before.is_some() {
+            self.ctxt.replay("the impl of a goal", &key);
+        }
         let found = before.or_else(|| {
+            let _keeping =
+                (shared.as_ref()).and_then(|_| self.ctxt.keep("the impl of a goal", &key));
             let solver =
                 Solver::new(self.ctxt, &self.infcx, &self.kinds).with_bindings(&self.bindings);
             let reference = TraitRef {
