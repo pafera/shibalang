@@ -211,6 +211,8 @@ pub struct Source {
     pub inlined: bool,
     /// Its crate root, a Rust file.
     pub root: PathBuf,
+    /// The root of every crate that has it as a module: tests and benches may share one.
+    pub roots: BTreeSet<PathBuf>,
     /// Its module path in shiba. In an integration test it starts with the test's module.
     pub path: Vec<String>,
     /// The names it imports from outside crates, by Cargo package.
@@ -306,13 +308,26 @@ pub fn is_unseen(ch: char) -> bool {
     text.escape_debug().nth(2).is_some() && (!is_space || matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
+/// The characters of `text`, and whether each is unseen. U+FE0F after a symbol is a part of it:
+/// it asks for the look of an emoji.
+pub fn unseen(text: &str) -> impl Iterator<Item = (char, bool)> + '_ {
+    let mut last = ' ';
+    text.chars().map(move |ch| {
+        let before = std::mem::replace(&mut last, ch);
+        let is_symbol = matches!(before, '©' | '®' | '‼' | '⁉' | '\u{2100}'..='\u{27bf}'
+            | '\u{2900}'..='\u{297f}' | '\u{2b00}'..='\u{2bff}' | '〰' | '〽' | '㊗' | '㊙'
+            | '\u{1f000}'..='\u{1faff}');
+        (ch, is_unseen(ch) && !(ch == '\u{fe0f}' && is_symbol))
+    })
+}
+
 /// `text` on one line, with the characters that have no look of their own written out.
 #[must_use]
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for (ch, is_unseen) in unseen(text) {
         // Among these are the marks that turn the direction of the text.
-        if is_unseen(ch) {
+        if is_unseen {
             out.extend(ch.escape_default());
         } else {
             out.push(ch);

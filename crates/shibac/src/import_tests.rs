@@ -1439,8 +1439,9 @@ fn count(number: usize, noun: &str) -> String {
 
 /// `text` without control characters, and those that hide or turn text.
 fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|ch| !shiba_rsimport::is_unseen(*ch) || matches!(ch, '\n' | '\t'))
+    shiba_rsimport::unseen(text)
+        .filter(|(ch, is_unseen)| !is_unseen || matches!(ch, '\n' | '\t'))
+        .map(|(ch, _)| ch)
         .collect()
 }
 
