@@ -40,7 +40,7 @@ compression) to 9 (smallest).
 | `gzip::decompress_from(&reader, limit, &mut out)` | gzip from a `ReadAt` to a writer |
 | `Deflater::new(level)` with `push`, `flush`, `finish` | compress in steps; after a `flush` all of it so far can be read |
 | `Inflater::new(limit)` with `push`, `finish`, `consumed` | decompress in steps; `push` returns `Status::NeedInput` or `Done` |
-| `crc32::crc32(&[u8])`, `crc32::adler32(&[u8])` | checksums; `crc32::Crc32` works in steps |
+| `crc32::crc32(&[u8])`, `crc32::adler32(&[u8])` | checksums; `crc32::Crc32` and `crc32::Adler32` work in steps |
 
 ## Zip
 

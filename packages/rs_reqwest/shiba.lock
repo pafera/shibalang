@@ -10,7 +10,7 @@ checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e
 name = "flate"
 version = "0.1.1"
 source = "path+../flate"
-checksum = "sha256:931dbf385b2f99740c3882e272a745166e8a266bcb48967a8ecdd8cf05411d79"
+checksum = "sha256:241eac0768dc03ef46485bd9cd288e0c035ac174f8dd48bf67d5827a03e42239"
 
 [[package]]
 name = "http"
