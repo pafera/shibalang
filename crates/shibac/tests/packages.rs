@@ -279,6 +279,7 @@ every_package!(
     rs_ring,
     rs_rusqlite,
     rs_rust_decimal,
+    rs_rustls,
     rs_scopeguard,
     rs_serde,
     rs_sha1,

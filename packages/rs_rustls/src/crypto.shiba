@@ -1,0 +1,40 @@
+//! The provider of a process. It does nothing: the package `tls` has its own.
+use std::sync::Arc
+use std::sync::OnceLock
+
+static INSTALLED: OnceLock<Arc<CryptoProvider>> = OnceLock::new()
+
+/// Which cryptography `rustls` would use.
+#[derive(Clone, Debug)]
+pub struct CryptoProvider { name: &'static str }
+
+impl CryptoProvider {
+    /// Make this the provider of the process, or give back the one that is there.
+    pub fn install_default(self) -> Result<(), Arc<CryptoProvider>> {
+        INSTALLED.set(Arc::new(self))
+    }
+    /// The provider of the process, if one was installed.
+    pub fn get_default() -> Option<&'static Arc<CryptoProvider>> {
+        INSTALLED.get()
+    }
+}
+
+/// The provider of the crate `ring`.
+pub mod ring {
+    use super::CryptoProvider
+
+    /// The provider.
+    pub fn default_provider() -> CryptoProvider {
+        CryptoProvider { name: "ring" }
+    }
+}
+
+/// The provider of the crate `aws-lc-rs`.
+pub mod aws_lc_rs {
+    use super::CryptoProvider
+
+    /// The provider.
+    pub fn default_provider() -> CryptoProvider {
+        CryptoProvider { name: "aws_lc_rs" }
+    }
+}
