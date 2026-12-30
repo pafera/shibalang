@@ -441,7 +441,7 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
         let text = format!(
             "a function is given that gives a future, and nothing runs that, on line(s) {lines} of \
              `{}`: call what it gives there, as in `|one| make(one)()`, or wait for it",
-            shown(&file.to_string_lossy())
+            shown(&crate::port::slashed(file))
         );
         all.insert((file.clone(), text));
     }
@@ -538,7 +538,7 @@ fn tell_there(
              waited for at once, on {} line(s) of `{}`: {lines}. Rust may wait for it later, or \
              not at all",
             lines.split(',').count(),
-            shown(&file.to_string_lossy())
+            shown(&crate::port::slashed(file))
         );
         all.insert((file.clone(), text));
     }
