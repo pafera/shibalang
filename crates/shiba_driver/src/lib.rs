@@ -5601,6 +5601,7 @@ impl Session {
         // An infinite type has no layout, nor has a field of no known type.
         if self.growing.values().sum::<u32>() + assoc >= GROWN
             || (self.diagnostics().iter()).any(|d| d.code == codes::E0727 || d.code == codes::E0744)
+            || items.iter().any(|ty| ty.has_error(tcx))
         {
             tcx.note_wide(u64::MAX);
             return;

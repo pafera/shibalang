@@ -1,0 +1,27 @@
+// A misspelled type within an associated type leaves the fields that name it without a layout.
+trait Pow {
+    type Out
+}
+
+struct Zero
+
+struct Pair<A>(A)
+
+impl Pow for Pair<(Zero, Zero)> {
+    type Out = u8
+}
+
+struct Held { value: <Pair<(Zeroo, u8)> as Pow>::Out }
+//~ E0409 14:29
+
+struct Outer { held: Held }
+
+enum Either {
+    Left(<Pair<(Zeroo, u8)> as Pow>::Out)
+//~ E0409 20:17
+    Right([Held; 3])
+}
+
+fn main() {
+    println("done")
+}
