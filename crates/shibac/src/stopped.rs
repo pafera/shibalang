@@ -32,7 +32,8 @@ pub fn apart(_dirs: &[std::path::PathBuf]) -> Option<u8> {
 mod unix {
     use std::fs;
     use std::io::Read as _;
-    use std::os::fd::IntoRawFd as _;
+    use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+    use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
@@ -121,12 +122,21 @@ mod unix {
         }
         let _ = TOKEN.set(token.to_string());
         for signal in [libc::SIGTTIN, libc::SIGTTOU] {
-            // SAFETY: this group is not the terminal's: an error is better than to stop for ever.
+            // SAFETY: this group is not the terminal's, and may still write its progress there.
             unsafe { libc::signal(signal, libc::SIG_IGN) };
+        }
+        // A program that asks for a password there would stop or ask for ever: it gets an error.
+        // With `setsid`, the system would no longer end this group with the first process.
+        let mut open = fs::OpenOptions::new();
+        open.read(true).write(true).custom_flags(libc::O_NOCTTY);
+        if let Ok(terminal) = open.open("/dev/tty") {
+            // SAFETY: takes no argument, and the file is open.
+            unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCNOTTY as _) };
         }
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(500));
             if parent() != first {
+                crate::harness::end_tests();
                 // SAFETY: signals the group that this process leads.
                 unsafe { libc::kill(0, libc::SIGKILL) };
             }
@@ -138,7 +148,8 @@ mod unix {
     fn catch() -> Vec<libc::c_int> {
         // SAFETY: with any other, the second process could not be waited for.
         unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
-        let mut all = vec![libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGTSTP];
+        let ends = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+        let mut all = [&ends[..], &[libc::SIGTSTP]].concat();
         all.retain(|signal| {
             // SAFETY: a zeroed sigaction is valid; `on_signal` is async-signal-safe.
             unsafe {
@@ -159,7 +170,9 @@ mod unix {
         while from.read_exact(&mut byte).is_ok() {
             let signal = libc::c_int::from(byte[0]);
             if signal != libc::SIGTSTP {
-                send(signal, false);
+                // What runs tests ends them on that one.
+                let is_quit = signal == libc::SIGQUIT;
+                send(if is_quit { libc::SIGTERM } else { signal }, false);
                 continue;
             }
             send(libc::SIGSTOP, true);

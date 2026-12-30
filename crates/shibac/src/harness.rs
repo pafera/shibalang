@@ -825,8 +825,17 @@ mod groups {
         DYING.load(SeqCst) != 0
     }
 
-    /// Kills every test, then this process. Async-signal-safe.
-    fn die(sig: libc::c_int) {
+    /// Ends what runs, as a signal does. After [`hold`] the process then ends itself.
+    pub fn end() {
+        if HELD.load(SeqCst) {
+            DYING.store(libc::SIGTERM, SeqCst);
+            std::thread::sleep(std::time::Duration::from_secs(PATIENCE as u64));
+        }
+        kill_tests();
+    }
+
+    /// Async-signal-safe.
+    fn kill_tests() {
         for slot in &SLOTS {
             let pid = slot.load(SeqCst);
             if pid > 0 {
@@ -834,6 +843,11 @@ mod groups {
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
             }
         }
+    }
+
+    /// Kills every test, then this process. Async-signal-safe.
+    fn die(sig: libc::c_int) {
+        kill_tests();
         // SAFETY: restoring the default and re-raising are async-signal-safe.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
@@ -1130,6 +1144,12 @@ fn stop(child: &mut std::process::Child, ran: Ran) -> std::io::Result<std::proce
     let _ = ran;
     let _ = child.kill();
     child.wait()
+}
+
+/// Ends the tests that run, for a process that is about to be killed.
+#[cfg(unix)]
+pub fn end_tests() {
+    groups::end();
 }
 
 /// From here to [`outlive_signals_end`], INT, TERM and HUP end what runs, and this process

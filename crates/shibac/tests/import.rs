@@ -1836,8 +1836,16 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn import_ends_its_tests_on_a_signal() {
     // In Rust and in shiba.
-    for (side, sign) in [("rust", "<"), ("shiba", ">")] {
-        let nap = format!("98.{}{}", std::process::id(), side.len());
+    for (at, (side, sign, signal)) in [
+        ("rust", "<", libc::SIGTERM),
+        ("shiba", ">", libc::SIGTERM),
+        ("rust", "<", libc::SIGQUIT),
+        ("shiba", ">", libc::SIGKILL),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let nap = format!("98.{}{at}", std::process::id());
         let text = format!(
             "#[test]\nfn hangs() {{\n    let big = (|| 1 << 31)();\n    if big {sign} 0 {{\n        \
              std::process::Command::new(\"sleep\").arg(\"{nap}\").status().unwrap();\n    }}\n}}\n"
@@ -1862,20 +1870,24 @@ fn import_ends_its_tests_on_a_signal() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // SAFETY: signals the process this test started.
-        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        unsafe { libc::kill(import.id() as i32, signal) };
         // Another one does not stop the clean-up.
         std::thread::sleep(std::time::Duration::from_millis(20));
         // SAFETY: as above; it was not waited for.
-        unsafe { libc::kill(import.id() as i32, libc::SIGTERM) };
+        unsafe { libc::kill(import.id() as i32, signal) };
         let status = import.wait().expect("wait");
-        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-        assert_eq!(signal, Some(libc::SIGTERM), "{side}");
+        let ended = std::os::unix::process::ExitStatusExt::signal(&status);
+        assert_eq!(ended, Some(signal), "{side}");
         let start = std::time::Instant::now();
         while !running(&format!("sleep {nap}")).is_empty() {
             assert!(
                 start.elapsed().as_secs() < 20,
                 "{side}: the test still runs"
             );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // After SIGKILL, it is the second process that does this.
+        while signal == libc::SIGKILL && !kept(&tmp).is_empty() && start.elapsed().as_secs() < 20 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(kept(&tmp), Vec::<String>::new(), "{side}");
@@ -1995,6 +2007,99 @@ fn a_stopped_import_leaves_nothing_behind() {
     stopped(&runs, &["--run-macros", "--with", "far"], &|dir| {
         !started(dir).is_empty() && below(&dir.join("tmp"), "runs")
     });
+}
+
+/// What a build script starts gets an error if it asks for a password on the terminal.
+#[cfg(unix)]
+#[test]
+fn an_import_in_a_terminal_ends_what_asks_there() {
+    use std::io::Read as _;
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::unix::process::CommandExt as _;
+
+    let keys = tempfile::tempdir().expect("tempdir");
+    let key = keys.path().join("key");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "a passphrase", "-f"])
+        .arg(&key)
+        .status();
+    let Ok(made) = made else {
+        eprintln!("skipped: there is no `ssh-keygen`");
+        return;
+    };
+    assert!(made.success(), "{made}");
+    let script = format!(
+        "fn main() {{\n    let asked = std::process::Command::new(\"ssh-keygen\")\n        \
+         .args([\"-y\", \"-f\", {key:?}]).status().unwrap();\n    \
+         std::fs::write(std::env::var(\"OUT_DIR\").unwrap() + \"/x.rs\",\n        \
+         format!(\"const SAID: bool = {{}};\", asked.success())).unwrap();\n}}\n"
+    );
+    let dir = tree(&[
+        APP,
+        ("rs/build.rs", &script),
+        (
+            "rs/src/main.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));\n\n\
+             fn main() {\n    println!(\"{SAID}\");\n}\n",
+        ),
+    ]);
+    let (mut own, mut other) = (0, 0);
+    // SAFETY: both numbers are written to, and the rest may be null.
+    let opened = unsafe {
+        let null = std::ptr::null_mut();
+        libc::openpty(&raw mut own, &raw mut other, null, null.cast(), null.cast())
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `openpty` made them, and nothing else owns them.
+    let (own, other) = unsafe { (fs::File::from_raw_fd(own), OwnedFd::from_raw_fd(other)) };
+    let copy = || other.try_clone().expect("clone");
+    let mut command = crate::shibac_cmd();
+    command
+        .current_dir(dir.path())
+        .args(["import", "rs", "out", "--run-macros"])
+        .args(["--progress", "always"])
+        .env_remove("SSH_ASKPASS")
+        .env_remove("DISPLAY")
+        .stdin(copy())
+        .stdout(copy())
+        .stderr(copy());
+    // Its type differs by system.
+    #[allow(clippy::cast_lossless)]
+    // SAFETY: both calls are async-signal-safe. The terminal is that of the new session.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut import = command.spawn().expect("spawn");
+    drop((command, other));
+    // It ends with an error on Linux once nothing has the terminal.
+    let said = std::thread::spawn(move || {
+        let (mut own, mut all, mut part) = (own, Vec::new(), [0; 4096]);
+        while let Ok(read @ 1..) = own.read(&mut part) {
+            all.extend(&part[..read]);
+        }
+        String::from_utf8_lossy(&all).into_owned()
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = import.try_wait().expect("wait") {
+            break status;
+        }
+        if start.elapsed().as_secs() > 200 {
+            let _ = import.kill();
+            let _ = import.wait();
+            panic!("it asks for ever: {}", said.join().expect("join"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let said = said.join().expect("join");
+    assert!(status.success(), "{status}: {said}");
+    let text = fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("main.shiba");
+    assert!(text.contains("const SAID: bool = false"), "{text}{said}");
 }
 
 /// A shell that becomes the import leaves it its jobs: they go on.
