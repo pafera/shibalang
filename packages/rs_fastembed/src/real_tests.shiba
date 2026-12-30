@@ -1,0 +1,28 @@
+//! `#[ignore]`d: they need ONNX Runtime and download models of 90 and 130 MB.
+//!
+//! ```sh
+//! ORT_DYLIB_PATH=/path/to/libonnxruntime.so FASTEMBED_CACHE_DIR=/path/to/models shibac test --ignored
+//! ```
+use pkg::EmbeddingModel
+use pkg::TextEmbedding
+use pkg::TextInitOptions
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(fn(two) { *two.0 * *two.1 }).sum()
+}
+
+#[ignore]
+#[test]
+fn texts_with_one_meaning_are_near() {
+    if std::env::var("ORT_DYLIB_PATH").is_err() || std::env::var("FASTEMBED_CACHE_DIR").is_err() {
+        println("skipped: set ORT_DYLIB_PATH and FASTEMBED_CACHE_DIR")
+        return
+    }
+    for model in [EmbeddingModel::AllMiniLML6V2, EmbeddingModel::BGESmallENV15] {
+        let mut model = TextEmbedding::try_new(TextInitOptions::new(model)).unwrap()
+        let texts = vec!["A cat sleeps on the sofa.", "A kitten naps on the couch.", "Stocks fell."]
+        let found = model.embed(texts, None).unwrap()
+        assert(found.iter().all(fn(one) { one.len() == 384 && (dot(one, one) - 1.0).abs() < 1e-5 }))
+        assert(dot(&found[0], &found[1]) > dot(&found[0], &found[2]) + 0.2)
+    }
+}

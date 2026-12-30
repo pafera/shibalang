@@ -163,6 +163,9 @@ differs = "`zeroize`: `ZeroizeOnDrop` is not implemented for tuples, and there i
 drop = ["path"]
 differs = "`maxminddb`: `decode` accepts a number of another width that fits; an own type cannot borrow its text; no `open_mmap`"
 
+[fastembed]
+differs = "`fastembed`: ONNX Runtime 1.17 or newer has to be installed, beside the program or at the path in `ORT_DYLIB_PATH`; the crate brought it along. Only models with a WordPiece tokenizer load, such as `AllMiniLML6V2` and `BGESmallENV15`; no image, sparse or reranking models"
+
 [url]
 package = "url"
 

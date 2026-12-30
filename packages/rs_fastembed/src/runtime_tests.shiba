@@ -1,0 +1,109 @@
+//! Tests of the link to ONNX Runtime, with a small library made here in its place.
+use std::fs
+use std::fs::TempDir
+use std::path::Path
+use std::path::PathBuf
+use std::process::Command
+
+use pkg::models::OutputKey
+use pkg::runtime::Engine
+use pkg::runtime::Library
+use pkg::tokenizer::Batch
+
+/// The stand-in as a library in `folder`, or `None` without a C compiler.
+fn stub(folder: &Path, version: &str) -> Option<PathBuf> {
+    let path = folder.join(
+        if cfg(windows) {
+            "ort_stub.dll"
+        } else {
+            "ort_stub.so"
+        },
+    )
+    let mut command = Command::new(
+        if cfg(windows) {
+            "clang"
+        } else {
+            "cc"
+        },
+    )
+    command.arg("-shared").arg(format("-DVERSION=\"{version}\"")).arg("-Icsrc").arg("-o").arg(&path)
+    if !cfg(windows) {
+        command.arg("-fPIC")
+    }
+    match command.arg("fixtures/stub_ort.c").output() {
+        Ok(output) => {
+            assert(output.status.success(), &String::from_utf8_lossy(&output.stderr))
+            Some(path)
+        }
+        Err(why) => {
+            println("skipped: no C compiler: {why}")
+            None
+        }
+    }
+}
+
+fn batch() -> Batch {
+    Batch { rows: 2, columns: 2, ids: vec![2, 3, 2, 0], mask: vec![1, 1, 1, 0], types: vec![0; 4] }
+}
+
+#[test]
+fn a_model_is_run() {
+    // Letters outside ASCII in the path, too.
+    let dir = TempDir::new().unwrap()
+    let folder = dir.path().join("caf\u{e9} \u{4e2d}")
+    fs::create_dir_all(&folder).unwrap()
+    let Some(path) = stub(&folder, "1.17.0") else {
+        return
+    }
+    let library = Library::find(path.to_str(), None).unwrap()
+    let run = fn(model: &str, output: Option<OutputKey>) {
+        let mut runner = library.open(&folder.join(model), Some(1), output)?
+        runner.run(&batch())
+    }
+    let output = run("plain", None).unwrap()
+    assert_eq(output.shape, vec![2, 2, 3])
+    assert_eq(output.data, vec![2.0, 1.0, 2.0, 3.0, 1.0, 2.0, 2.0, 1.0, 2.0, 0.0, 0.0, 2.0])
+    // One that asks for the types gets them, and of several outputs the right one is taken.
+    assert_eq(run("types", None).unwrap().data[2], 3.0)
+    assert(run("several", None).is_ok())
+    assert(run("several", Some(OutputKey::ByName("last_hidden_state"))).is_ok())
+    assert(run("several", Some(OutputKey::ByOrder(1))).is_ok())
+    let error = fn(model: &str, output: Option<OutputKey>) {
+        format("{:#}", run(model, output).err().unwrap())
+    }
+    assert(error("several", Some(OutputKey::ByName("x"))).contains("no output for embeddings"))
+    assert(error("several", Some(OutputKey::ByOrder(2))).contains("no output for embeddings"))
+    let bad = error("bad", None)
+    assert(bad.contains("a bad model") && bad.contains("cannot load"), &bad)
+    assert(error("fails", None).contains("a bad run"))
+    assert(error("ints", None).contains("numbers of kind 7"))
+    let three = library.open(&folder.join("plain"), Some(3), None).err().unwrap()
+    assert(format("{three:#}").contains("three threads"))
+}
+
+#[test]
+fn an_older_library_or_another_is_refused() {
+    let dir = TempDir::new().unwrap()
+    let error = fn(named: Option<&str>, beside: Option<&Path>) {
+        Library::find(named, beside).err().unwrap().to_string()
+    }
+    if let Some(path) = stub(dir.path(), "1.9.1") {
+        let why = error(path.to_str(), None)
+        assert(why.contains("is ONNX Runtime 1.9.1; 1.17 or newer is needed"), &why)
+    }
+    let text = dir.path().join("text.dll")
+    fs::write(&text, "no library").unwrap()
+    assert(error(text.to_str(), None).contains("text.dll"))
+    let why = error(Some("not_there.dll"), Some(dir.path()))
+    assert(why.contains("ORT_DYLIB_PATH names not_there.dll"), &why)
+}
+
+/// Windows has an old `onnxruntime.dll` in its own folder, which must not be found.
+#[cfg(windows)]
+#[test]
+fn without_a_library_the_error_says_where_to_put_one() {
+    let dir = TempDir::new().unwrap()
+    let why = Library::find(Some(""), Some(dir.path())).err().unwrap().to_string()
+    assert(why.contains("1.17 or newer") && why.contains("put onnxruntime.dll in"), &why)
+    assert(why.contains(&dir.path().display().to_string()), &why)
+}

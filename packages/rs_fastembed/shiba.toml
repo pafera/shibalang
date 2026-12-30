@@ -8,3 +8,6 @@ license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 rs_anyhow = { path = "../rs_anyhow" }
 digest = { path = "../digest" }
 http = { path = "../http" }
+
+[dependencies.c]
+shiba_ort = { header = "csrc/shiba_ort.h", sources = ["csrc/shiba_ort.c"], include = ["csrc"] }

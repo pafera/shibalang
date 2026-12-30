@@ -126,3 +126,13 @@ fn a_decimal_literal_by_the_projects_own_path_stays() {
     let (code, _, all) = shibac(&dir.path().join("out"), &["check"]);
     assert!(code != 0 && all.contains("E0013"), "{all}");
 }
+
+/// Without ONNX Runtime: what a program asks of the crate's table of models.
+#[test]
+fn a_program_with_embeddings_knows_the_same_models() {
+    same(
+        "anyhow = \"1\"\nfastembed = \"5\"\n",
+        include_str!("import_fixtures/crates/embed.rs"),
+        include_str!("import_fixtures/crates/embed.txt"),
+    );
+}
