@@ -6,21 +6,9 @@ fn main() {
         let length = seed / 65536 % 8
         for j in 0..length {
             let letter = seed / (j + 1) % 26
-            if letter == 0 {
-                text.push_str("a")
-            } else if letter == 1 {
-                text.push_str("b")
-            } else if letter == 2 {
-                text.push_str("c")
-            } else if letter == 3 {
-                text.push_str("d")
-            } else if letter == 4 {
-                text.push_str("e")
-            } else {
-                text.push_str("f")
-            }
+            text.push((b'a' + (letter % 6) as u8) as char)
         }
-        text.push_str(" ")
+        text.push(' ')
     }
     let mut words = 0
     let mut letters = 0
