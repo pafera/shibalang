@@ -113,6 +113,8 @@ pub struct Options {
     pub bundled: Vec<PathBuf>,
     /// Directories outside the project that may be read, physical.
     pub with: Vec<PathBuf>,
+    /// Copy the directories that strings name however large they are.
+    pub copy_assets: bool,
     /// Where the new project goes, physical.
     pub dest: PathBuf,
     /// Where Cargo keeps its files. Only the source of `windows-sys` is read there.
@@ -130,6 +132,9 @@ pub struct Imported {
     pub files: Vec<OutFile>,
     /// Links to directories of the project, which are too large to copy: where, and to what.
     pub links: Vec<(PathBuf, PathBuf)>,
+    /// Files to copy that are not in `files`, as there may be much in them: from where, whole,
+    /// and to where.
+    pub copies: Vec<(PathBuf, PathBuf)>,
     pub findings: Vec<Finding>,
     /// Methods the project gives to types it does not define: a finding each,
     /// if that type has a method of that name in shiba.

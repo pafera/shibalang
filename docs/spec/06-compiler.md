@@ -54,7 +54,7 @@ Every diagnostic has the shape:
 ```
 shibac new <name> [--lib]           create package
 shibac init                         create package in current dir
-shibac import <src> <dst> [--member <name>] [--with <dir>] [--no-fix] [--no-check] [--run-macros] [--run-tests]
+shibac import <src> <dst> [--member <name>] [--with <dir>] [--copy-assets] [--no-fix] [--no-check] [--run-macros] [--run-tests]
                                     convert a Cargo project into a new directory
 shibac build [--release] [--target <triple>] [--lib-type bin|lib|staticlib|cdylib] [--bin <name>]
 shibac run [--release] [--bin <name>] [-- args]
@@ -116,7 +116,7 @@ All commands accept `--json` and then print one JSON result object on stdout; pr
 
 - It reads nothing outside `<src>` but the directories that `--with` (repeatable) names. Path dependencies in those are converted too, and one with a `shiba.toml` is used where it is. Without it they are left out, and the report gives the flag to use.
 - It runs no `cargo`, build script or macro, uses no network and never writes to `<src>`. With `--run-macros` it builds the project's own derive macros with `cargo` in a temporary directory and runs them, and the build scripts whose files the code includes, each in a copy of the project, so code of the project runs and `cargo` may use the network. With `--run-tests` it builds a copy of the project with `cargo`, runs the tests on both sides and lists the differences; this too runs code of the project and may use the network.
-- It converts only files reachable from a crate root, and copies only files that an `include_str!`/`include_bytes!` literal names. `--member` (repeatable) takes one workspace member and its path dependencies. A Cargo package with a library and programs becomes two packages.
+- It converts only files reachable from a crate root, and copies only files that an `include_str!`/`include_bytes!` literal names, and what other strings name below the package, up to 32 MB and 4000 files for each (`--copy-assets`: all). `--member` (repeatable) takes one workspace member and its path dependencies. A Cargo package with a library and programs becomes two packages.
 - The rewrites keep a program's meaning. Each function is read by Rust's parser and by shiba's, and the two statement lists are compared.
 - One pass of `shibac fix` then rewrites the new packages, with only the idioms that keep behaviour (`--no-fix`: not), and they are checked (`--no-check`: neither). The exit code is 0 whatever errors remain and whichever tests differ.
 - `<dst>/PORT.md`, at most 24 KiB, says what is left: the state of each package, code that may compile and behave differently, each outside crate with its uses and replacement, the files with errors in the order to work through them, the errors by cause, what shiba lacks, what was not converted, and the tests to run last. `PORT-rest.md` holds what did not fit, except errors, which `shibac check` shows.

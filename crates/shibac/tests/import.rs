@@ -2300,6 +2300,17 @@ fn import_links_a_directory_that_is_too_large_to_copy() {
         &found,
         "`public/` is too much to copy, so `public` is a link to `public`",
     );
+    let from = dir.path().join("rs/mixed").canonicalize().expect("path");
+    has(
+        &found,
+        &format!(
+            "Missing: 1 file, 33.6 MB; in the new project's directory: `rsync -rt \
+             --ignore-existing --exclude '.*' --exclude '*.rs' --exclude 'Cargo.*' --exclude \
+             target --exclude node_modules '{}'/ 'mixed'/`, or import with `--copy-assets`",
+            from.display()
+        ),
+    );
+    has(&found, "`rm 'public' && rsync ");
     let whole = ": copy or link";
     for (name, how) in [
         ("mixed/", ", and only a part of it is there: copy the rest"),
