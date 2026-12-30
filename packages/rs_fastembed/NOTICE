@@ -241,7 +241,7 @@ limitations under the License.
 Unicode Character Database
 ==============================================================================
 
-Version: 15.0.0, through Python's `unicodedata`
+Version: 8.0.0; `NUMBERS` 15.0.0, through Python's `unicodedata`
 URL:     https://www.unicode.org/Public/
 Licence: Unicode-3.0
 Files:

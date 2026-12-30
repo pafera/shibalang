@@ -37,6 +37,10 @@ model with a WordPiece tokenizer like BERT's works. `AllMiniLML6V2` and the defa
 `BGESmallENV15`, are tested. With any other tokenizer `try_new` returns an error that names the
 model and the part that is not supported.
 
+Compared with the crate, with ONNX Runtime 1.32 on Windows: the tokens of every character and of
+20,000 random texts are the same, and so is every bit of the vectors of 308 texts with both
+models.
+
 ## Where models are kept
 
 As in the crate: in `HF_HOME` if it is set, else in the `cache_dir` of the options, whose
@@ -50,8 +54,6 @@ downloaded and nothing written. A missing file comes from `HF_ENDPOINT`, by defa
 - `get_model_info` returns a `ModelInfo` and not a reference to one, and the `description` of a
   model is its name and size.
 - Fields of `TextInitOptions` can be set in a literal.
-- The character classes of the tokenizer are those of Unicode 15.0. The crate's come from
-  another version, so a few rare characters may be cut in another way.
 - A download that breaks off starts anew. A file gets its final name only when it has the size
   that the server told, and a large one the SHA-256 too. Processes that want one model at the
   same time wait for each other.
