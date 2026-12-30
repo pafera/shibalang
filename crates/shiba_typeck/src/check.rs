@@ -219,34 +219,39 @@ pub fn closure_info_checked(
 }
 
 /// The functions whose `-> impl Trait` a body with these `results` holds or may call for: what
-/// they return decides whether it is `Send`.
+/// they return decides whether it is `Send`. A trait's method, where its impl is not known.
 fn opaque_fns(ctxt: &GlobalCtxt<'_>, results: &TypeckResults) -> FxHashSet<DefId> {
     let tcx = ctxt.tcx();
-    let mut found: FxHashSet<DefId> = (results.method_resolutions.values())
-        .map(|method| method.def)
-        .filter(|&def| ctxt.returns_opaque(def))
-        .collect();
     let types = (results.expr_ty.values())
         .chain(results.pat_ty.values())
         .chain(&results.local_ty);
-    let mut seen = FxHashSet::default();
-    let mut stack = Vec::new();
-    for &ty in types {
+    let called = types.clone().filter_map(|&ty| match tcx.kind_ref(ty) {
+        TyKind::FnDef(def, _) => Some(*def),
+        _ => None,
+    });
+    let returned = (results.method_resolutions.values().map(|method| method.def))
+        .chain(called)
+        .filter_map(|def| Some(ctxt.fn_sig(def)?.output));
+    let mut stack: Vec<Ty> = (types.copied().chain(returned))
+        .filter(|&ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
+        .collect();
+    let (mut found, mut seen) = (FxHashSet::default(), FxHashSet::default());
+    while let Some(ty) = stack.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
         match tcx.kind_ref(ty) {
-            TyKind::FnDef(def, _) if ctxt.returns_opaque(*def) => {
+            TyKind::Opaque(def, ..) => {
                 found.insert(*def);
             }
-            _ if tcx.flags(ty).intersects(TyFlags::PROJECTION) => stack.push(ty),
+            TyKind::Projection { trait_, name, .. } => {
+                let method = shiba_hir::opaque_assoc_method(*name);
+                let methods = ctxt.pkg().children(*trait_).iter().copied();
+                found.extend(methods.filter(|&def| Some(ctxt.pkg().def(def).name) == method));
+            }
             _ => {}
         }
-    }
-    while let Some(ty) = stack.pop() {
-        if seen.insert(ty) {
-            if let TyKind::Opaque(def, ..) = tcx.kind_ref(ty) {
-                found.insert(*def);
-            }
-            stack.extend(ty.walk(tcx));
-        }
+        stack.extend(ty.walk(tcx));
     }
     found
 }

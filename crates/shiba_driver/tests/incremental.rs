@@ -3444,26 +3444,33 @@ fn an_impl_elsewhere_that_decides_a_hidden_type_rechecks_the_callers() {
         "pub trait Shape: Default {\n    fn new() -> Self {\n        Self::default()\n    }\n    \
              fn area(&self) -> i64 {\n        1\n    }\n}\n\n\
              pub fn hidden() -> impl Shape {\n    let s = Shape::new()\n    s.area()\n    s\n}\n\n\
-             pub fn through() -> impl Shape {\n    hidden()\n}\n";
+             pub fn through() -> impl Shape {\n    hidden()\n}\n\n\
+             pub trait Holds {\n    fn held(&self) -> impl Shape\n}\n\n\
+             pub struct Q {}\n\nimpl Holds for Q {\n    fn held(&self) -> impl Shape {\n        hidden()\n    }\n}\n\n\
+             pub fn generic<T: Holds>(t: &T) -> impl Shape {\n    t.held()\n}\n";
     // Nothing calls `sends`, so only its own key can have it checked again.
-    let b = "fn need<T: Send>(t: T) {}\n\npub fn sends() {\n    need(a::through())\n}\n\n\
+    let b = "use a::Q\n\nfn need<T: Send>(t: T) {}\n\npub fn sends() {\n    CALL\n}\n\n\
              pub fn run() {\n    println(\"ran\")\n}\n";
     let main = "fn main() {\n    b::run()\n}\n";
     let of = |side: &str| {
         format!("#[derive(Default)]\npub struct Sq {{\n    pub side: {side}\n}}\n\nimpl a::Shape for Sq {{}}\n")
     };
     let (plain, shared) = (of("i64"), of("Option<std::rc::Rc<i64>>"));
-    let dir = tempfile::tempdir().expect("tempdir");
-    let build = |c: &str| {
-        let files = [("a", a), ("b", b), ("c", c), ("main", main)];
-        let (outcome, _) = build_with(dir.path(), &files, true);
-        assert_eq!(outcome, clean_with(&files, true));
-        outcome
-    };
-    assert!(build(&plain).run.is_some());
-    let refused = build(&shared).diagnostics;
-    assert!(refused.contains("error[E0747]"), "{refused}");
-    assert!(build(&plain).run.is_some());
+    // The last is known only at the type the generic function is called with.
+    for call in ["a::through()", "a::generic(&Q {})"] {
+        let b = b.replace("CALL", &format!("need({call})"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let build = |c: &str| {
+            let files = [("a", a), ("b", &b), ("c", c), ("main", main)];
+            let (outcome, _) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true));
+            outcome
+        };
+        assert!(build(&plain).run.is_some());
+        let refused = build(&shared).diagnostics;
+        assert!(refused.contains("error[E0747]"), "{refused}");
+        assert!(build(&plain).run.is_some());
+    }
 }
 
 /// A body whose `W0008` fix lands outside it (`try_from_impl` inserts at
