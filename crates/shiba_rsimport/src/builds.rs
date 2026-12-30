@@ -17,8 +17,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::range;
-use crate::scripts::{string, walk};
-use crate::{paths, tree, Finding, Kind};
+use crate::{paths, shown, tree, Finding, Kind};
 
 /// A build script to run.
 #[derive(Debug)]
@@ -73,41 +72,8 @@ pub const WRITTEN: &str = "OUT_DIR:/";
 pub const MAY_HOLD: &str = "it may hold values of this computer (its environment, a `.env` file, \
                             the home folder), so read it before you share the project";
 
-/// What a script made that is in the code: the file and the line, and each literal in it.
-pub type Pastes = Vec<(PathBuf, usize, Vec<String>)>;
-
-/// The literals in `code`, or all of a text.
-fn literals(code: &str, shape: Shape) -> Vec<String> {
-    let mut all = Vec::new();
-    match shape {
-        Shape::Text => all.push(code.to_string()),
-        Shape::Bytes => {}
-        Shape::Items | Shape::Value => {
-            walk(code.parse().unwrap_or_default(), &mut |tokens, at| {
-                if let TokenTree::Literal(literal) = &tokens[at] {
-                    all.push(string(&tokens[at]).unwrap_or_else(|| literal.to_string()));
-                }
-            });
-        }
-    }
-    all.retain(|one| !one.is_empty());
-    all
-}
-
-/// `text` without what it quotes from `literals`.
-#[must_use]
-pub fn unquoted(text: &str, literals: &[String]) -> String {
-    let is_made = |part: &str| !part.is_empty() && literals.iter().any(|one| one.contains(part));
-    let parts = text.split('`').enumerate();
-    let parts = parts.map(|(nth, part)| {
-        if nth % 2 == 1 && is_made(part) {
-            ".."
-        } else {
-            part
-        }
-    });
-    parts.collect::<Vec<_>>().join("`")
-}
+/// Where the code has what a build script made: the file and the line.
+pub type Pastes = Vec<(PathBuf, usize)>;
 
 /// Runs a build script.
 pub type Builder = fn(&BuildScript<'_>) -> Result<Built, String>;
@@ -199,9 +165,10 @@ pub fn run(
                                 tell(
                                     Kind::NotConverted,
                                     format!(
-                                        "`{name}` is written by `{}`: `shibac import --run-macros` \
+                                        "`{}` is written by `{}`: `shibac import --run-macros` \
                                          runs it, and puts what it writes here",
-                                        script.display()
+                                        shown(name),
+                                        shown(&script.display().to_string())
                                     ),
                                 );
                                 continue;
@@ -219,7 +186,7 @@ pub fn run(
                                     features: package.defaults_on().0,
                                 })
                             });
-                            let script_name = script.display();
+                            let script_name = shown(&script.display().to_string());
                             // The file goes beside the code, and this names it.
                             if matches!(include.shape, Shape::Bytes) {
                                 let bytes = made.as_ref().ok().and_then(|made| {
@@ -240,8 +207,9 @@ pub fn run(
                                     tell(
                                         Kind::NotConverted,
                                         format!(
-                                            "`{script_name}` writes in `{name}` the path of a directory that \
-                                             was there for the import only, as `OUT_DIR` is"
+                                            "`{script_name}` writes in `{}` the path of a directory that \
+                                             was there for the import only, as `OUT_DIR` is",
+                                            shown(name)
                                         ),
                                     );
                                     continue;
@@ -267,13 +235,13 @@ pub fn run(
                                     let why = match other {
                                         Err(why) => why.clone(),
                                         Ok(_) if matches!(include.shape, Shape::Bytes) => {
-                                            format!("it wrote no file `{name}`")
+                                            format!("it wrote no file `{}`", shown(name))
                                         }
-                                        Ok(_) => format!("it wrote no text file `{name}`"),
+                                        Ok(_) => format!("it wrote no text file `{}`", shown(name)),
                                     };
                                     tell(
                                         Kind::NotConverted,
-                                        format!("`{}` was run in vain: {why}", script.display()),
+                                        format!("`{script_name}` was run in vain: {why}"),
                                     );
                                     continue;
                                 }
@@ -295,7 +263,6 @@ pub fn run(
                     }
                     (count, bytes) = (more, longer);
                     let on_disk = from.map(|from| source.join(&dir).join(from));
-                    let own = literals(&code, include.shape);
                     match include.fit(&code, from.zip(on_disk.as_deref())) {
                         Ok(code) => {
                             // The file of an `include_bytes!` is told of where it is written.
@@ -311,11 +278,11 @@ pub fn run(
                                     format!(
                                         "`{}` made `{}` on this computer during the import, and its \
                                          text is in this file: {MAY_HOLD}",
-                                        paths::slashed(script),
-                                        paths::slashed(made)
+                                        shown(&paths::slashed(script)),
+                                        shown(&paths::slashed(made))
                                     ),
                                 );
-                                pastes.push((file.clone(), line, own));
+                                pastes.push((file.clone(), line));
                             }
                             named.push((include.place.clone(), code.len(), name));
                             spans.push((include.place, code));

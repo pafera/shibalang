@@ -541,9 +541,9 @@ impl Run<'_> {
             if !twice.is_empty() {
                 notes.push(format!(
                     "In `{}` these have the same name as another test, so they were not \
-                     compared: `{}`",
+                     compared: {}",
                     package.name,
-                    twice.join("`, `")
+                    self.listed(&twice)
                 ));
             }
             extra += left.len();
@@ -727,9 +727,9 @@ impl Run<'_> {
         if !unknown.is_empty() {
             notes.push(format!(
                 "In `{}` these pass once and fail when they run again, so it is not known \
-                 whether they need variables that cargo sets: `{}`",
+                 whether they need variables that cargo sets: {}",
                 self.imported.packages[at].name,
-                unknown.join("`, `")
+                self.listed(&unknown)
             ));
         }
     }
@@ -1044,10 +1044,14 @@ impl Run<'_> {
                 !crate::port::is_of_build(code)
             });
             let why = known.and_then(|one| one["message"].as_str());
-            let why = why.map_or_else(
-                || crate::port::build_error(crate::port::STEP),
-                str::to_string,
-            );
+            let kind = first.and_then(|one| one["code"].as_str());
+            let why = match (why, kind) {
+                (None, _) => crate::port::build_error(crate::port::STEP),
+                (_, Some(kind)) if self.imported.made => {
+                    format!("{kind}: {}", crate::port::meaning(kind))
+                }
+                (Some(why), _) => why.to_string(),
+            };
             return Err(format!("`{}`", code(&plain(&why), 300)));
         };
         let mut found = Found::default();
@@ -1069,6 +1073,36 @@ impl Run<'_> {
         Ok(found)
     }
 
+    /// The names of tests. One that a build script made is not told.
+    fn listed(&self, names: &[String]) -> String {
+        if self.imported.made {
+            count(names.len(), "test")
+        } else {
+            format!("`{}`", names.join("`, `"))
+        }
+    }
+
+    /// The name of a test, or its place where a build script may have made it.
+    fn title(&self, name: &str, place: &(Option<String>, Option<usize>)) -> String {
+        if !self.imported.made {
+            return plain(name);
+        }
+        match place {
+            (Some(file), Some(line)) => format!("{}:{line}", plain(file)),
+            (Some(file), None) => plain(file),
+            _ => "a test".to_string(),
+        }
+    }
+
+    /// The first line of what a test said, if it may be told.
+    fn said(&self, message: &str) -> String {
+        if self.imported.made {
+            String::new()
+        } else {
+            first_line(message)
+        }
+    }
+
     fn results(
         &self,
         cases: &[Case<'_>],
@@ -1084,7 +1118,9 @@ impl Run<'_> {
         let mut both_failed = Vec::new();
         for case in cases {
             let package = &packages[case.package];
-            let rust = code(&plain(&case.rust), 200);
+            let place = self.place(case);
+            let title = |name: &str| self.title(name, &place);
+            let rust = code(&title(&case.rust), 200);
             let shown = format!("`{}`: `{rust}`", package.name);
             let kind = match (&case.ran, &case.new) {
                 (Outcome::Ignored, _) => {
@@ -1100,7 +1136,7 @@ impl Run<'_> {
                         lines.push(format!(
                             "- {shown} passes alone, but in {side} not beside the other tests"
                         ));
-                        alone.push(json!({"package": package.name, "rust": plain(&case.rust), "side": side}));
+                        alone.push(json!({"package": package.name, "rust": title(&case.rust), "side": side}));
                     }
                     continue;
                 }
@@ -1111,9 +1147,9 @@ impl Run<'_> {
                 }
                 (Outcome::Failed(_), _) => {
                     both += 1;
-                    let (file, line) = self.place(case);
+                    let (file, line) = place.clone();
                     let (how, text) = match &case.new {
-                        Some(Outcome::Failed(why)) => ("fails in both", first_line(why)),
+                        Some(Outcome::Failed(why)) => ("fails in both", self.said(why)),
                         Some(_) => ("fails in Rust and is ignored in shiba", String::new()),
                         None => ("fails in Rust and is missing in shiba", String::new()),
                     };
@@ -1125,8 +1161,8 @@ impl Run<'_> {
                     both_failed.push(json!({
                         "package": package.name,
                         "path": dir_name(package),
-                        "rust": plain(&case.rust),
-                        "shiba": case.new.as_ref().map(|_| plain(&case.shiba)),
+                        "rust": title(&case.rust),
+                        "shiba": case.new.as_ref().map(|_| title(&case.shiba)),
                         "file": file,
                         "line": line,
                         "text": text,
@@ -1145,9 +1181,9 @@ impl Run<'_> {
                     }
                 }
             };
-            let (file, line) = self.place(case);
+            let (file, line) = place.clone();
             let text = match (&case.new, &case.needs) {
-                (Some(Outcome::Failed(why)), _) | (_, Some(Needs { why, .. })) => first_line(why),
+                (Some(Outcome::Failed(why)), _) | (_, Some(Needs { why, .. })) => self.said(why),
                 _ => String::new(),
             };
             if case.ran == Outcome::Passed {
@@ -1170,8 +1206,8 @@ impl Run<'_> {
             differ.push(json!({
                 "package": package.name,
                 "path": dir_name(package),
-                "rust": plain(&case.rust),
-                "shiba": plain(&case.shiba),
+                "rust": title(&case.rust),
+                "shiba": title(&case.shiba),
                 "kind": kind,
                 "file": file,
                 "line": line,
@@ -1187,13 +1223,15 @@ impl Run<'_> {
         } in failing
         {
             let package = &packages[*package];
-            let (name, text) = (plain(name), first_line(&needs.why));
+            let (name, text) = (self.title(name, &(None, None)), self.said(&needs.why));
             let mut line = format!(
-                "- `{}`: `{}` fails, and Rust did not run it: `{}`",
+                "- `{}`: `{}` fails, and Rust did not run it",
                 package.name,
-                code(&name, 200),
-                code(&text, 200)
+                code(&name, 200)
             );
+            if !text.is_empty() {
+                line.push_str(&format!(": `{}`", code(&text, 200)));
+            }
             if !needs.names.is_empty() {
                 line.push_str(&needs.text());
             }

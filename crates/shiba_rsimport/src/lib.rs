@@ -24,6 +24,7 @@ mod elses;
 mod errors;
 mod expand;
 mod features;
+mod follow;
 mod foreign;
 mod forms;
 mod futures;
@@ -75,7 +76,7 @@ use std::path::{Path, PathBuf};
 use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
-pub use builds::{unquoted, BuildScript, Builder, Built, MAY_HOLD};
+pub use builds::{BuildScript, Builder, Built, MAY_HOLD};
 pub use rules::APART;
 
 /// Whether many places have what a finding says, so that a few of them do.
@@ -142,8 +143,9 @@ pub struct Imported {
     pub outside: Vec<PathBuf>,
     /// Whether it uses shiba packages that were there before.
     pub linked: bool,
-    /// The literals of what a build script made in each shiba file, which no report quotes.
-    pub made: BTreeMap<PathBuf, Vec<String>>,
+    /// Whether it has files that a build script made on this computer, so that no report may
+    /// quote its code.
+    pub made: bool,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -266,13 +268,36 @@ pub struct Within {
     pub awaited: Vec<String>,
 }
 
+/// `text` on one line, with the characters that have no look of their own written out.
+#[must_use]
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        // Among these are the marks that turn the direction of the text.
+        let unseen = matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}');
+        if ch.is_control() || unseen {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A text of the project, which may hold anything, for between backquotes.
+#[must_use]
+pub fn shown(text: &str) -> String {
+    visible(text).replace('`', "'")
+}
+
 impl Finding {
     fn new(kind: Kind, file: &Path, line: usize, text: impl Into<String>) -> Finding {
         Finding {
             kind,
             file: file.to_path_buf(),
             line,
-            text: text.into(),
+            text: visible(&text.into()),
             within: None,
         }
     }
@@ -286,6 +311,10 @@ pub enum Error {
     /// The importer wrote something wrong.
     Internal(String),
 }
+
+/// What stands for a finding on code that a build script made.
+const OF_MADE: &str = "the import has something to say of the code that the build script made for \
+                       this line, which it does not quote: read that code beside the Rust";
 
 /// Read the Cargo project at `source`, a physical directory.
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
@@ -313,6 +342,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut built,
         &mut pastes,
     );
+    let has_made = !project.made.is_empty();
     let known: BTreeSet<String> = built.iter().map(|finding| finding.text.clone()).collect();
     desktop::run(source, &project.packages, &mut expanded, &mut findings);
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
@@ -358,23 +388,16 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         .map(|extension| &mut extension.finding)
         .for_each(line);
     // What a script made is not quoted.
-    for (file, line, literals) in &pastes {
-        let found = imported.findings.iter_mut().filter(|found| {
-            found.file == *file && found.line == *line && !known.contains(&found.text)
-        });
-        for finding in found {
-            finding.text = builds::unquoted(&finding.text, literals);
+    for finding in &mut imported.findings {
+        let place = (finding.file.clone(), finding.line);
+        if pastes.contains(&place) && !known.contains(&finding.text) {
+            finding.text = OF_MADE.to_string();
         }
     }
-    for package in &imported.packages {
-        for source in &package.sources {
-            let own = pastes.iter().filter(|(file, ..)| *file == source.rust);
-            let own: Vec<String> = own.flat_map(|(.., all)| all.clone()).collect();
-            if !own.is_empty() {
-                imported.made.insert(source.out.clone(), own);
-            }
-        }
-    }
+    let mut seen = BTreeSet::new();
+    (imported.findings)
+        .retain(|one| one.text != OF_MADE || seen.insert((one.file.clone(), one.line)));
+    imported.made = has_made || !pastes.is_empty();
     // These have the lines of the files already.
     imported.findings.extend(scripts);
     Ok(imported)

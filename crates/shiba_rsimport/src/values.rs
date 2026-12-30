@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use proc_macro2::{TokenStream, TokenTree};
-use quote::ToTokens as _;
 
 use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{moved, Expanded, Spans};
-use crate::scripts::{is_std, main_of, string, walk};
-use crate::{features, paths, tree, Finding, Kind};
+use crate::scripts::{is_std, string, walk};
+use crate::{features, paths, shown, tree, Finding, Kind};
 
 /// An `env!` or `option_env!` of one literal name.
 struct Use {
@@ -27,7 +26,7 @@ struct Use {
 impl Use {
     fn call(&self) -> String {
         let option = if self.is_option { "option_" } else { "" };
-        format!("`{option}env!(\"{}\")`", self.name)
+        format!("`{option}env!(\"{}\")`", shown(&self.name))
     }
 }
 
@@ -111,108 +110,22 @@ fn is_cargos(name: &str) -> bool {
 /// The key of the line that sets a variable.
 const KEY: &str = "rustc-env";
 
-/// What ends a program without an error.
-const ENDS: [&str; 4] = ["_exit", "abort", "exec", "exit"];
-
-/// Whether one of `words` is in `tokens`.
-fn has(tokens: TokenStream, words: &[&str]) -> bool {
-    let mut found = false;
-    walk(tokens, &mut |all, at| {
-        found |= matches!(&all[at], TokenTree::Ident(word) if words.iter().any(|one| word == one));
-    });
-    found
-}
-
 /// The names that the script `text` sets, as far as they are text.
 pub fn named(text: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     walk(text.parse().unwrap_or_default(), &mut |all, at| {
-        let name = string(&all[at]).and_then(|text| Some(told(&text)?.0));
+        let name = string(&all[at]).and_then(|text| told(&text));
         names.extend(name);
     });
     names
 }
 
-/// The name and the value in `cargo:rustc-env=NAME=value`.
-fn told(line: &str) -> Option<(String, String)> {
+/// The name in `cargo:rustc-env=NAME=value`.
+fn told(line: &str) -> Option<String> {
     let line = line.trim();
     let line = (line.strip_prefix("cargo::")).or_else(|| line.strip_prefix("cargo:"))?;
-    let (name, value) = line.strip_prefix(KEY)?.strip_prefix('=')?.split_once('=')?;
-    (!name.contains(['{', '}'])).then(|| (name.to_string(), value.to_string()))
-}
-
-/// The variables whose name and value the script `text` prints as they stand there, in
-/// statements that `main` always reaches.
-pub fn given(text: &str) -> BTreeMap<String, String> {
-    let mut given = BTreeMap::new();
-    if !text.contains(KEY) {
-        return given;
-    }
-    let Ok(file) = tree::parse(text, syn::parse_file) else {
-        return given;
-    };
-    let Some(main) = main_of(&file).filter(|main| main.attrs.is_empty()) else {
-        return given;
-    };
-    // Another function may end the program, and a macro or a module do anything.
-    let is_open = file.items.iter().any(|item| match item {
-        syn::Item::Macro(_) => true,
-        syn::Item::Mod(module) => module.content.is_none(),
-        syn::Item::Fn(function) if function.sig.ident == "main" => false,
-        syn::Item::Use(item) if has(item.to_token_stream(), &["println"]) => true,
-        other => has(other.to_token_stream(), &ENDS),
-    });
-    if is_open {
-        return given;
-    }
-    let mut handled = BTreeSet::new();
-    for stmt in &main.block.stmts {
-        let tokens = stmt.to_token_stream();
-        let is_macro = matches!(stmt, syn::Stmt::Item(syn::Item::Macro(_)));
-        if is_macro || has(tokens.clone(), &ENDS) || has(tokens, &["return"]) {
-            break;
-        }
-        let syn::Stmt::Macro(call) = stmt else {
-            continue;
-        };
-        let Some((line, place)) = tree::one_literal(&call.mac.tokens) else {
-            continue;
-        };
-        // The braces of the format string.
-        let line = line.replace("{{", "\u{1}").replace("}}", "\u{2}");
-        if !call.attrs.is_empty()
-            || !call.mac.path.is_ident("println")
-            || line.contains(['{', '}', '\n', '\r'])
-        {
-            continue;
-        }
-        let line = line.replace('\u{1}', "{").replace('\u{2}', "}");
-        if let Some((name, value)) = told(&line) {
-            handled.insert(place.start);
-            given.insert(name, value);
-        }
-    }
-    // Another line for the same one may count, or one whose name is not known.
-    let mut others = BTreeSet::new();
-    let mut is_known = true;
-    walk(text.parse().unwrap_or_default(), &mut |all, at| {
-        let TokenTree::Literal(literal) = &all[at] else {
-            return;
-        };
-        if handled.contains(&literal.span().byte_range().start) {
-            return;
-        }
-        let shown = literal.to_string();
-        let is_made = shown.contains("cargo:{") || shown.contains("cargo::{");
-        match string(&all[at]).and_then(|text| told(&text)) {
-            Some((name, _)) => {
-                others.insert(name);
-            }
-            None => is_known &= !is_made && !shown.contains(KEY),
-        }
-    });
-    given.retain(|name, _| is_known && !others.contains(name));
-    given
+    let (name, _) = line.strip_prefix(KEY)?.strip_prefix('=')?.split_once('=')?;
+    (!name.contains(['{', '}'])).then(|| name.to_string())
 }
 
 /// Whether the build script `text`, a module of it or a crate may set variables for the code.
@@ -231,11 +144,12 @@ pub struct Known {
     pub has_more: bool,
 }
 
-/// Puts the variables that are given into the code in `file`, and tells of the others.
+/// Puts the variables that are given into the code in `file`, and tells of the others. A file
+/// that several packages have keeps them: one text cannot be right for all.
 pub fn put(
     source: &Path,
     file: &Path,
-    script: &Path,
+    (script, is_shared): (&Path, bool),
     known: &Known,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
@@ -244,7 +158,7 @@ pub fn put(
     let Some(old) = features::read(source, &whole, files) else {
         return;
     };
-    let script = paths::slashed(script);
+    let script = shown(&paths::slashed(script));
     let mut spans: Spans = Vec::new();
     let mut said = BTreeSet::new();
     for one in uses(&old.text) {
@@ -255,6 +169,13 @@ pub fn put(
                 "{call}: what `{script}` writes is found only by an `include!`, `include_str!` \
                  or `include_bytes!` of `concat!(env!(\"OUT_DIR\"), \"/name\")`: read it so, and \
                  `shibac import --run-macros` puts it here"
+            );
+            (Kind::NotConverted, text)
+        } else if is_shared && (known.named.contains(name) || known.has_more && !is_cargos(name)) {
+            let text = format!(
+                "{call}: `{script}` may set it, but other packages have this file too, with \
+                 another value or none: set `{}` where `shibac` is started",
+                shown(name)
             );
             (Kind::NotConverted, text)
         } else if let Some(value) = known.given.get(name) {
@@ -282,7 +203,8 @@ pub fn put(
             };
             let text = format!(
                 "{call}: `{script}` {may} it when it runs, which `build.shiba` cannot: set \
-                 `{name}` where `shibac` is started{none}"
+                 `{}` where `shibac` is started{none}",
+                shown(name)
             );
             (Kind::NotConverted, text)
         };
@@ -305,7 +227,7 @@ pub fn put(
 
 #[cfg(test)]
 mod tests {
-    use super::{given, uses};
+    use super::uses;
 
     #[test]
     fn only_the_macros_of_std_are_found() {
@@ -321,38 +243,5 @@ mod tests {
                 "env!(\"C\", \"why\")"
             ]
         );
-    }
-
-    #[test]
-    fn a_value_counts_if_it_is_text_that_is_always_printed() {
-        let one = "println!(\"cargo:rustc-env=A=b {{c}} =d\");";
-        let main = |body: &str| format!("fn main() {{ {body} }}");
-        let all = |text: &str| -> Vec<(String, String)> { given(text).into_iter().collect() };
-        let is = [("A".to_string(), "b {c} =d".to_string())];
-        for text in [
-            main(one),
-            main(&format!("let x = f()?; {one} return;")),
-            main(&format!("println!(\"cargo::rustc-env=A=1\"); {one}")),
-        ] {
-            assert_eq!(all(&text), is, "{text}");
-        }
-        for text in [
-            main(&format!("if x {{ {one} }}")),
-            main(&format!("if x {{ return; }} {one}")),
-            main(&format!("std::process::exit(0); {one}")),
-            main(&format!("#[cfg(unix)] {one}")),
-            main(&format!("// {one}")),
-            main(&format!("eprint!(\"\"); e{one}")),
-            main(&format!("{one} println!(\"cargo:rustc-env=A={{}}\", x);")),
-            main(&format!("{one} println!(\"cargo:rustc-env={{}}=2\", x);")),
-            main(&format!("{one} println!(\"cargo:{{}}\", x);")),
-            main("println!(\"cargo:rustc-env=A={x}\");"),
-            main("println!(\"cargo:rustc-env=A={}\", \"b\");"),
-            format!("mod other; {}", main(one)),
-            format!("fn f() {{ exit(0) }} {}", main(one)),
-            format!("macro_rules! println {{ () => {{}} }} {}", main(one)),
-        ] {
-            assert_eq!(all(&text), [], "{text}");
-        }
     }
 }

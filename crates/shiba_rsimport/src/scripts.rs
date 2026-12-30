@@ -14,9 +14,10 @@ use syn::{Expr, Stmt};
 use crate::cargo::{CargoPackage, Dep};
 use crate::edits::Edits;
 use crate::expand::{files_of, Expanded};
+use crate::follow::{self, Found, Given, Refused};
 use crate::rules::{arguments, range, whole_line};
 use crate::tree::{self, Root};
-use crate::{deps, features, paths, values, Finding, Kind};
+use crate::{deps, features, layout, paths, shown, values, Finding, Kind};
 
 pub const RULE: &str = "R56 build scripts";
 /// What a build script is in the new package.
@@ -41,10 +42,7 @@ pub struct Left {
 }
 
 /// A `rerun-if-changed`: its line, the path if it is a literal, the call and the literal.
-type Again = (usize, Option<String>, Range<usize>, Range<usize>);
-
-/// Why a script is not converted, and the line, or 0.
-type Refused = (usize, String);
+type Again<'a> = (usize, Option<String>, &'a Say, Range<usize>);
 
 /// Reads each package's build script. One that is to be `build.shiba` is a package of its own
 /// at the end of `packages`, with the new text in `files`.
@@ -55,10 +53,17 @@ pub fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut scripts = Vec::new();
+    // Files that several packages have, each with another script or none.
+    let mut owners: HashMap<PathBuf, usize> = HashMap::new();
+    for package in packages.iter() {
+        for file in modules_of(source, package) {
+            *owners.entry(file).or_default() += 1;
+        }
+    }
     for package in packages.iter_mut() {
         let manifest = package.dir.join("Cargo.toml");
         let mut left_out = |dep: &Dep| {
-            let text = format!("build dependency `{}` was left out", dep.key);
+            let text = format!("build dependency `{}` was left out", shown(&dep.key));
             let found = Finding::new(Kind::Manifest, &manifest, 0, text);
             if !findings.contains(&found) {
                 findings.push(found);
@@ -75,7 +80,6 @@ pub fn run(
         let size = text.text.lines().count();
         let may_set = values::may_set(package, &text.text);
         let named = values::named(&text.text);
-        let given = values::given(&text.text);
         let mut work = Work {
             source,
             package,
@@ -83,8 +87,7 @@ pub fn run(
             text: text.text,
             lines: text.lines,
             found: Vec::new(),
-            given: &given,
-            gives_any: false,
+            follows: Found::default(),
             links: BTreeSet::new(),
             helpers: BTreeMap::new(),
             done: BTreeSet::new(),
@@ -97,7 +100,7 @@ pub fn run(
             text,
             lines,
             mut found,
-            mut gives_any,
+            mut follows,
             mut links,
             done,
             mut left,
@@ -109,10 +112,16 @@ pub fn run(
             }
         }
         let is_kept = match kept {
-            Ok(kept) => kept,
+            Ok(kept) => {
+                links.append(&mut follows.links);
+                kept
+            }
             Err((line, why)) => {
                 found.clear();
-                gives_any = may_set;
+                follows = Found {
+                    sets_more: may_set,
+                    ..Found::default()
+                };
                 links.clear();
                 left = Left::default();
                 let text = format!("build script, {size} lines, not converted: {why}");
@@ -127,16 +136,24 @@ pub fn run(
             }
         }
         let known = values::Known {
-            given,
+            given: follows.given,
             named,
-            has_more: gives_any,
+            has_more: follows.sets_more,
         };
-        for file in files_of(source, &package.dir) {
+        for file in modules_of(source, package) {
             if file == script {
                 continue;
             }
-            values::put(source, &file, &script, &known, files, &mut findings);
-            if !links.is_empty() {
+            let is_shared = owners.get(&file).is_some_and(|count| *count > 1);
+            values::put(
+                source,
+                &file,
+                (&script, is_shared),
+                &known,
+                files,
+                &mut findings,
+            );
+            if !links.is_empty() && !is_shared {
                 unlink(source, &file, &links, files);
             }
         }
@@ -153,6 +170,89 @@ pub fn run(
     }
     packages.extend(scripts);
     findings
+}
+
+/// The Rust files in the package's directory, and those elsewhere that its modules name.
+fn modules_of(source: &Path, package: &CargoPackage) -> BTreeSet<PathBuf> {
+    let mut all: BTreeSet<PathBuf> = files_of(source, &package.dir).into_iter().collect();
+    let roots = (package.lib.iter())
+        .chain(&package.bins)
+        .chain(&package.tests);
+    for target in roots {
+        let root = Root {
+            rust: target.path.clone(),
+            out: PathBuf::new(),
+            children: PathBuf::new(),
+            whole: true,
+        };
+        let modules = tree::walk(source, &root, &mut Vec::new());
+        all.extend(modules.into_iter().map(|module| module.rust));
+    }
+    all
+}
+
+/// Whether the file `path`, from the directory `dir`, is copied as it is. `Ok(false)`: there
+/// is none.
+fn copied(source: &Path, dir: &Path, path: &str) -> Result<bool, String> {
+    let far = || Err("which is outside the project".to_string());
+    let Some(file) = paths::known(&dir.join(path)) else {
+        return far();
+    };
+    let whole = source.join(&file);
+    let Ok(kind) = std::fs::symlink_metadata(&whole) else {
+        return Ok(false);
+    };
+    if !paths::inside(source, &file) || paths::root(&file) != paths::root(dir) {
+        return far();
+    }
+    let root = paths::root(&file);
+    let parts = file.strip_prefix(&root).unwrap_or(&file).components();
+    let mut parts = parts.map(|part| part.as_os_str().to_string_lossy());
+    let is_left =
+        parts.any(|part| part.starts_with('.') || part == "target" || part == "node_modules");
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let why = if kind.is_symlink() {
+        "which is a link, so it is not copied"
+    } else if !kind.is_file() {
+        "which is no file"
+    } else if is_left {
+        "which is hidden or built, so it is not copied"
+    } else if name.ends_with(".rs") || name.starts_with("Cargo.") || name.starts_with("shiba.") {
+        "which is another file in the new project"
+    } else if kind.len() > layout::MOST_BYTES {
+        "which is too large to copy"
+    } else if is_ignored(&whole) {
+        "which git ignores, so it is not copied"
+    } else {
+        return Ok(true);
+    };
+    Err(why.to_string())
+}
+
+/// Whether git ignores the file, or may: it is not there, and a `.gitignore` is.
+fn is_ignored(file: &Path) -> bool {
+    let dir = file.parent().unwrap_or(file);
+    let mut git = std::process::Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        git.env_remove(name);
+    }
+    // Nothing that the project's own configuration names is run.
+    let done = (git.arg("-C").arg(dir))
+        .args(["-c", "core.fsmonitor=false", "check-ignore", "-q", "--"])
+        .arg(file)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .output();
+    match done.ok().and_then(|done| done.status.code()) {
+        Some(0) => true,
+        Some(1) => false,
+        _ => dir.ancestors().any(|dir| dir.join(".gitignore").is_file()),
+    }
 }
 
 /// Whether `std` has what the crate gives, so that a script, which sees no package, may use it.
@@ -432,10 +532,8 @@ struct Work<'a> {
     /// The line in the file of each line of `text`.
     lines: Vec<usize>,
     found: Vec<(Kind, usize, String)>,
-    /// The variables that it sets for the code.
-    given: &'a BTreeMap<String, String>,
-    /// Whether it may set others.
-    gives_any: bool,
+    /// What was found where it leads.
+    follows: Found,
     /// The libraries that it links or compiles.
     links: BTreeSet<String>,
     /// Functions to put at the end of the script, by name.
@@ -456,10 +554,10 @@ impl Work<'_> {
             return Err((0, crate::cargo::MACRO_CRATE.to_string()));
         }
         self.crates()?;
-        self.writes()?;
-        self.modules()?;
+        let modules = self.modules()?;
         self.tauri()?;
         self.cc()?;
+        self.follow(&modules)?;
         self.directives()?;
         self.variables()?;
         let file = self.parsed()?;
@@ -474,9 +572,6 @@ impl Work<'_> {
         if is_kept {
             self.left.files.append(&mut self.watched);
             self.found.append(&mut self.asked);
-        } else {
-            // It is about a script that runs.
-            self.found.retain(|(kind, ..)| *kind != Kind::Check);
         }
         Ok(is_kept)
     }
@@ -512,7 +607,7 @@ impl Work<'_> {
                 let line = self.lines.get(line - 1).copied().unwrap_or(line);
                 let why = format!(
                     "it uses `{}`, and `{OUT}` sees no package{}",
-                    dep.package,
+                    shown(&dep.package),
                     advice(&dep.package)
                 );
                 return Err((line, why));
@@ -521,46 +616,50 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// A script of shiba may write in `OUT_DIR` only, and would fail there. It is compiled
-    /// in another directory, so it finds no file that it includes.
-    fn writes(&self) -> Result<(), Refused> {
-        let mut line = None;
-        walk(self.text.parse().unwrap_or_default(), &mut |all, at| {
-            if let [TokenTree::Ident(word), TokenTree::Punct(mark), ..] = &all[at..] {
-                let names = ["include", "include_str", "include_bytes"];
-                if mark.as_char() == '!' && names.iter().any(|name| word == name) {
-                    line.get_or_insert(word.span().start().line);
-                }
-            }
-        });
-        if let Some(line) = line {
-            let line = self.lines.get(line - 1).copied().unwrap_or(line);
-            let why = format!("it includes a file, which a `{OUT}` cannot: read it when it runs");
-            return Err((line, why));
-        }
-        let file = self.parsed()?;
-        let mut found = Writes(None);
-        found.visit_file(&file);
-        let Some((name, at)) = found.0 else {
-            return Ok(());
-        };
-        let why = format!("it writes `{name}`, and a `{OUT}` may write in `OUT_DIR` only");
-        Err((self.line(at), why))
-    }
-
     /// Its modules in files become part of it as they are, so there is nothing of cargo in them.
-    fn modules(&self) -> Result<(), Refused> {
+    /// Gives the name and the text of each.
+    fn modules(&self) -> Result<Vec<(String, String)>, Refused> {
+        let reads = |at: usize, what: &str| {
+            let why = format!(
+                "it has `{what}!`, which reads something when it is compiled, and a `{OUT}` is \
+                 compiled elsewhere: read it when it runs"
+            );
+            Err((at, why))
+        };
+        if let Some((line, what)) = follow::compiles_with(&self.text) {
+            return reads(self.lines.get(line - 1).copied().unwrap_or(line), &what);
+        }
         let root = Root {
             rust: self.script.to_path_buf(),
             out: PathBuf::from(OUT),
             children: PathBuf::new(),
             whole: true,
         };
-        for module in tree::walk(self.source, &root, &mut Vec::new())
-            .iter()
-            .skip(1)
-        {
+        let files = tree::walk(self.source, &root, &mut Vec::new());
+        let above = self.script.parent().unwrap_or(Path::new(""));
+        let mut all = Vec::new();
+        for item in &self.parsed()?.items {
+            let syn::Item::Mod(item) = item else {
+                continue;
+            };
+            let name = item.ident.to_string();
+            let own = [format!("{name}.rs"), format!("{name}/mod.rs")].map(|own| above.join(own));
+            let module = files.iter().skip(1).find(|file| own.contains(&file.rust));
+            let text = module.and_then(|module| tree::read(self.source, &module.rust).ok());
+            if let Some(text) = text {
+                all.push((name, text));
+            } else {
+                let line = item.ident.span().start().line;
+                let line = self.lines.get(line - 1).copied().unwrap_or(line);
+                let why = format!("its module `{}` is no file of the project", shown(&name));
+                return Err((line, why));
+            }
+        }
+        for module in files.iter().skip(1) {
             let text = tree::read(self.source, &module.rust).unwrap_or_default();
+            if let Some((_, what)) = follow::compiles_with(&text) {
+                return reads(0, &what);
+            }
             let mut names = Vec::new();
             walk(text.parse().unwrap_or_default(), &mut |all, at| {
                 names.extend(string(&all[at]));
@@ -571,7 +670,7 @@ impl Work<'_> {
                 !is_std(dep) && mentions(&text, &BTreeSet::from([head]))
             });
             if own || of_crate {
-                let name = paths::slashed(&module.rust);
+                let name = shown(&paths::slashed(&module.rust));
                 let why = format!(
                     "its module `{name}` tells or asks cargo something, or uses a crate: move \
                      that into the script itself"
@@ -579,7 +678,52 @@ impl Work<'_> {
                 return Err((0, why));
             }
         }
+        Ok(all)
+    }
+
+    /// Leaves out a script that does what the import does not know.
+    fn follow(&mut self, modules: &[(String, String)]) -> Result<(), Refused> {
+        let mut read = BTreeSet::new();
+        for one in self.reads(&self.parsed()?).all {
+            read.insert(one.literal.start);
+        }
+        let dir = &self.package.dir;
+        let script = follow::Script {
+            text: &self.text,
+            modules,
+            vars: &|name| self.gives(name),
+            read,
+            file: &|path| copied(self.source, dir, path),
+            directory: &|path| {
+                let place = paths::known(&dir.join(path));
+                place.is_some_and(|place| self.source.join(place).is_dir())
+            },
+        };
+        let line = |line: usize| match line {
+            0 => 0,
+            _ => self.lines.get(line - 1).copied().unwrap_or(line),
+        };
+        let mut found = follow::follow(&script).map_err(|(at, why)| (line(at), why))?;
+        for (at, file) in std::mem::take(&mut found.files) {
+            self.watched.push((line(at), file));
+        }
+        self.follows = found;
         Ok(())
+    }
+
+    /// What `build.shiba` finds in a variable of the Rust script.
+    fn gives(&self, name: &str) -> Given {
+        match self.variable(name) {
+            Some(Variable::Same) => Given::OutDir,
+            Some(Variable::Named("SHIBA_PKG_DIR")) => Given::PackageDir,
+            Some(Variable::Named("SHIBA_PROFILE")) => {
+                Given::Texts(vec!["debug".to_string(), "release".to_string()])
+            }
+            Some(Variable::Value(text)) => Given::Texts(vec![text]),
+            Some(Variable::Named(_) | Variable::On(_) | Variable::Made(..)) => Given::Word,
+            None if is_cargos(name) => Given::Gone,
+            None => Given::Own,
+        }
     }
 
     fn head(&self, package: &str) -> Option<String> {
@@ -604,14 +748,23 @@ impl Work<'_> {
             names: heads.names,
             gone: Vec::new(),
             tail: None,
+            more: None,
         };
         let main = main_of(&file);
         if let Some(main) = main {
             strip.block(&main.block, true);
         }
         let Strip {
-            gone, names, tail, ..
+            gone,
+            names,
+            tail,
+            more,
+            ..
         } = strip;
+        if let Some(at) = more {
+            let why = "it does something else in one statement with `tauri_build`";
+            return Err((self.line(at), why.to_string()));
+        }
         let mut edits = Edits::default();
         let mut asked = BTreeSet::new();
         for place in gone.iter().chain(&heads.imports) {
@@ -770,15 +923,21 @@ impl Work<'_> {
             return Err("`cc::Build` compiles no file".to_string());
         }
         let mut found = Vec::new();
+        let missing = |path: &str| format!("`{}` is not in the project", shown(path));
         for path in &lib.sources {
             if Path::new(path).extension().is_none_or(|end| end != "c") {
-                return Err(format!("`{path}` is not C"));
+                return Err(format!("`{}` is not C", shown(path)));
             }
-            let file = known(path).ok_or_else(|| format!("`{path}` is not in the project"))?;
+            if !(copied(self.source, dir, path))
+                .map_err(|why| format!("it compiles `{}`, {why}", shown(path)))?
+            {
+                return Err(missing(path));
+            }
+            let file = known(path).ok_or_else(|| missing(path))?;
             found.push((path.clone(), file));
         }
         for path in &lib.include {
-            known(path).ok_or_else(|| format!("`{path}` is not in the project"))?;
+            known(path).ok_or_else(|| missing(path))?;
         }
         let mut headers: Vec<String> = Vec::new();
         let mut at = 0;
@@ -798,6 +957,8 @@ impl Work<'_> {
                 };
                 let path = paths::relative(dir, &header);
                 if !found.iter().any(|(_, known)| *known == header) {
+                    copied(self.source, dir, &path)
+                        .map_err(|why| format!("it includes `{}`, {why}", shown(&path)))?;
                     headers.push(path.clone());
                     found.push((path, header));
                 }
@@ -827,7 +988,7 @@ impl Work<'_> {
             }
         });
         let mut edits = Edits::default();
-        let mut again: Vec<Again> = Vec::new();
+        let mut again: Vec<Again<'_>> = Vec::new();
         let mut always = None;
         let mut handled = BTreeSet::new();
         for one in &said.0 {
@@ -846,6 +1007,7 @@ impl Work<'_> {
                 continue;
             }
             handled.insert(one.literal.start);
+            let gone = |edits: &mut Edits| self.gone(one, edits);
             let end = &one.text[one.text.len() - usize::from(one.text.ends_with('\n'))..];
             let name = one.text.split(':').next().unwrap_or_default();
             // It may be a secret.
@@ -855,28 +1017,25 @@ impl Work<'_> {
                 }
                 _ => value.to_string(),
             };
-            let shown = format!(
+            let shown = shown(&format!(
                 "{name}:{}{key}={value_shown}",
                 if is_new { ":" } else { "" }
-            );
+            ));
+            let mut told = Vec::new();
             let mut lost = |why: &str| {
-                self.found
-                    .push((Kind::NotConverted, line, format!("`{shown}`: {why}")));
+                told.push((Kind::NotConverted, line, format!("`{shown}`: {why}")));
             };
             let literal = one.literal.clone();
             let mut say = |text: String| edits.replace(literal.clone(), format!("{text:?}"));
             match key {
                 "rerun-if-changed" => {
                     let plain = (!value.contains(['{', '}'])).then(|| value.to_string());
-                    again.push((line, plain, one.place.clone(), literal));
+                    again.push((line, plain, one, literal));
                     continue;
                 }
                 "rerun-if-env-changed" => always = always.or(Some((line, "a variable"))),
                 "rustc-link-lib" => match library(value) {
                     Some((name, is_static)) => {
-                        if !value.contains('{') {
-                            self.links.insert(name.trim_start_matches("-l").to_string());
-                        }
                         if is_static {
                             self.found.push((
                                 Kind::Check,
@@ -922,17 +1081,17 @@ impl Work<'_> {
                 "rustc-cfg" => lost("a build script cannot set a `cfg` in shiba: make it a feature, or write the condition it stands for"),
                 "rustc-env" => {
                     let name = value.split('=').next().unwrap_or_default();
-                    self.gives_any |= name.contains('{');
-                    if !self.given.contains_key(name) {
+                    if !self.follows.given.contains_key(name) {
                         lost("a build script cannot set a variable for the code in shiba, and this value is not text that `main` always prints: set the variable where `shibac` is started, and `env!` reads it");
                     }
                 }
                 "warning" => {
-                    self.found.push((
+                    told.push((
                         Kind::Check,
                         line,
                         format!("`{shown}`: shiba shows what a build script writes only if it fails"),
                     ));
+                    self.found.append(&mut told);
                     say(format!("warning: {value}"));
                     edits.replace(one.name.clone(), "eprintln");
                     continue;
@@ -945,31 +1104,48 @@ impl Work<'_> {
                 key if key.starts_with("rustc-") => lost("it has no counterpart: shiba passes no other flags to the compiler or the linker"),
                 _ => lost("it is for the build scripts of packages that use this one, which cannot read it in shiba"),
             }
-            if one.is_stmt {
-                edits.replace(line_of(&self.text, one.place.clone()), "");
-            } else {
-                edits.replace(one.place.clone(), "()");
-            }
+            gone(&mut edits);
+            self.found.append(&mut told);
         }
         self.again(&again, always, &mut edits);
         for (place, text) in strings {
             if handled.contains(&place.start) {
                 continue;
             }
-            self.gives_any = true;
             let text: String = text.trim().chars().take(60).collect();
             self.found.push((
                 Kind::NotConverted,
                 self.line(place.start),
-                format!("`{text}`: what this tells cargo is put together when the script runs, or not by a `println!` of its own: write it as `shiba:link-lib=`, `shiba:link-search=` or `shiba:rerun-if-changed=`"),
+                format!("`{}`: what this tells cargo is put together when the script runs, or not by a `println!` of its own: write it as `shiba:link-lib=`, `shiba:link-search=` or `shiba:rerun-if-changed=`", shown(&text)),
             ));
         }
         self.edit(edits)
     }
 
+    /// Takes a line for cargo out, and leaves what its values do.
+    fn gone(&self, one: &Say, edits: &mut Edits) {
+        let kept: Vec<String> = (one.values.iter())
+            .map(|value| format!("&({}),", &self.text[value.clone()]))
+            .collect();
+        let kept = (!kept.is_empty()).then(|| format!("let _ = ({});", kept.join(" ")));
+        match kept {
+            None if one.is_stmt => {
+                edits.replace(line_of(&self.text, one.whole.clone()), "");
+            }
+            None => edits.replace(one.place.clone(), "()"),
+            Some(kept) if one.is_stmt => edits.replace(one.place.clone(), kept),
+            Some(kept) => edits.replace(one.place.clone(), format!("{{ {kept} }}")),
+        }
+    }
+
     /// `rerun-if-changed`. Shiba looks at files only, and runs a script that names none in
     /// every build; so does one that names what shiba cannot watch, which is never too seldom.
-    fn again(&mut self, again: &[Again], always: Option<(usize, &'static str)>, edits: &mut Edits) {
+    fn again(
+        &mut self,
+        again: &[Again<'_>],
+        always: Option<(usize, &'static str)>,
+        edits: &mut Edits,
+    ) {
         let dir = &self.package.dir;
         let new = |path: &str| -> Option<String> {
             let file = paths::known(&dir.join(path))?;
@@ -979,18 +1155,10 @@ impl Work<'_> {
             if file == dir.join("Cargo.toml") {
                 return Some(shiba_pkg::MANIFEST.to_string());
             }
-            let ours = file.extension().is_some_and(|end| end == "rs")
-                || file.file_name().is_some_and(|name| name == "Cargo.lock");
-            let is_there = self.source.join(&file).is_file() && paths::inside(self.source, &file);
-            (!ours && is_there && !Path::new(path).is_absolute()).then(|| path.to_string())
+            let is_there = copied(self.source, dir, path) == Ok(true);
+            (is_there && !Path::new(path).is_absolute()).then(|| path.to_string())
         };
         let mut always = always;
-        for (line, path) in again
-            .iter()
-            .filter_map(|(line, path, ..)| Some((line, path.as_ref()?)))
-        {
-            self.watch(*line, path);
-        }
         for (line, path, ..) in again {
             let what = match path {
                 None => "a path that is made when it runs",
@@ -1001,19 +1169,24 @@ impl Work<'_> {
             };
             always = always.or(Some((*line, what)));
         }
-        for (_, path, place, literal) in again {
-            let new = path.as_deref().and_then(new).filter(|_| always.is_none());
-            if let Some(new) = new {
+        let mut watched = Vec::new();
+        for (line, path, one, literal) in again {
+            let new = path.as_deref().and_then(new);
+            if let Some(new) = new.clone().filter(|_| always.is_none()) {
+                if path.as_ref() == Some(&new) {
+                    watched.push((*line, new.clone()));
+                }
                 edits.replace(
                     literal.clone(),
                     format!("{:?}", format!("shiba:rerun-if-changed={new}")),
                 );
             } else {
-                edits.replace(line_of(&self.text, place.clone()), "");
+                self.gone(one, edits);
             }
         }
+        self.watched.append(&mut watched);
         if let Some((line, what)) = always {
-            self.found.push((
+            self.asked.push((
                 Kind::Check,
                 line,
                 format!("`{OUT}` runs in every build: the Rust script asks cargo to watch {what}, and shiba watches files only"),
@@ -1021,35 +1194,7 @@ impl Work<'_> {
         }
     }
 
-    /// The strings that name a file or a directory, for one like `data` may be no path elsewhere.
-    fn directories(&mut self) {
-        let mut names = Vec::new();
-        walk(self.text.parse().unwrap_or_default(), &mut |all, at| {
-            names.extend(string(&all[at]).map(|name| (all[at].span().start().line, name)));
-        });
-        for (line, name) in names {
-            let name = name
-                .strip_prefix("shiba:rerun-if-changed=")
-                .unwrap_or(&name);
-            self.watch(self.lines.get(line - 1).copied().unwrap_or(0), name);
-        }
-    }
-
-    /// Notes `path` as needed if it is in the package.
-    fn watch(&mut self, line: usize, path: &str) {
-        let is_plain = Path::new(path).components().next().is_some()
-            && !path.contains('\n')
-            && !Path::new(path).is_absolute();
-        let file = paths::known(&self.package.dir.join(path)).filter(|_| is_plain);
-        if file.is_some_and(|file| self.source.join(file).exists()) {
-            self.watched.push((line, path.to_string()));
-        }
-    }
-
-    /// What cargo sets for a build script.
-    fn variables(&mut self) -> Result<(), Refused> {
-        let file = self.parsed()?;
-        self.directories();
+    fn reads(&self, file: &syn::File) -> Reads {
         let mut reads = Reads::default();
         for item in &file.items {
             if let syn::Item::Use(item) = item {
@@ -1058,7 +1203,14 @@ impl Work<'_> {
                 reads.bare.extend(names);
             }
         }
-        reads.visit_file(&file);
+        reads.visit_file(file);
+        reads
+    }
+
+    /// What cargo sets for a build script.
+    fn variables(&mut self) -> Result<(), Refused> {
+        let file = self.parsed()?;
+        let reads = self.reads(&file);
         let mut edits = Edits::default();
         let mut handled = BTreeSet::new();
         for read in &reads.all {
@@ -1071,8 +1223,14 @@ impl Work<'_> {
                 Variable::Named(name) => edits.replace(read.literal.clone(), format!("{name:?}")),
                 Variable::On(condition) => {
                     if let Some((place, is_there)) = &read.asks {
-                        let not = if *is_there { "" } else { "!" };
-                        edits.replace(place.clone(), format!("{not}{condition}"));
+                        let after = self.text[place.end..].trim_start();
+                        let is_more = after.starts_with(['.', '?']) || after.starts_with("as ");
+                        let new = match (*is_there, is_more) {
+                            (true, _) => condition,
+                            (false, false) => format!("!{condition}"),
+                            (false, true) => format!("(!{condition})"),
+                        };
+                        edits.replace(place.clone(), new);
                     } else {
                         let name = self.helper("cargo_feature", FEATURE);
                         let new = wrapped(&format!("{name}({condition})"), read.is_os);
@@ -1102,18 +1260,9 @@ impl Work<'_> {
                     told.push((
                         place.start,
                         format!(
-                            "`{name}`: cargo sets it for a build script, shibac does not: {why}"
+                            "`{}`: cargo sets it for a build script, shibac does not: {why}",
+                            shown(&name)
                         ),
-                    ));
-                }
-            }
-            if let [TokenTree::Ident(word), TokenTree::Punct(_), TokenTree::Punct(_), TokenTree::Ident(name), ..] =
-                &all[at..]
-            {
-                if word == "env" && (name == "vars" || name == "vars_os") {
-                    told.push((
-                        place.start,
-                        "`env::vars()` does not give the variables of cargo here".to_string(),
                     ));
                 }
             }
@@ -1331,7 +1480,7 @@ fn is_said(text: &str) -> bool {
 
 /// Whether cargo sets the variable `name` for a build script, or some that start so.
 fn is_cargos(name: &str) -> bool {
-    const PLAIN: [&str; 14] = [
+    const PLAIN: [&str; 13] = [
         "CARGO",
         "DEBUG",
         "HOST",
@@ -1345,15 +1494,8 @@ fn is_cargos(name: &str) -> bool {
         "RUSTDOC",
         "RUSTFLAGS",
         "TARGET",
-        "CARGO_ENCODED_RUSTFLAGS",
     ];
-    let starts = [
-        "CARGO_CFG_",
-        "CARGO_FEATURE_",
-        "CARGO_PKG_",
-        "CARGO_MANIFEST_",
-        "DEP_",
-    ];
+    let starts = ["CARGO_", "DEP_"];
     PLAIN.contains(&name)
         || !name.contains(' ') && starts.iter().any(|start| name.starts_with(start))
 }
@@ -1459,7 +1601,8 @@ fn build_call(call: &syn::ExprMethodCall, lib: &mut CLib) -> Result<bool, String
                 .any(|to| flag.starts_with(to));
             if !flag.starts_with("-W") || passes {
                 return Err(format!(
-                    "`[dependencies.c]` has no place for the flag `{flag}`"
+                    "`[dependencies.c]` has no place for the flag `{}`",
+                    shown(&flag)
                 ));
             }
         }
@@ -1471,7 +1614,7 @@ fn build_call(call: &syn::ExprMethodCall, lib: &mut CLib) -> Result<bool, String
             lib.name = bare.unwrap_or(&name).to_string();
             let plain = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
             if lib.name.is_empty() || !lib.name.chars().all(plain) {
-                return Err(format!("`{name}` is no name for an entry"));
+                return Err(format!("`{}` is no name for an entry", shown(&name)));
             }
             return Ok(true);
         }
@@ -1492,6 +1635,8 @@ struct Strip<'a> {
     gone: Vec<Range<usize>>,
     /// The value of `main`, if it is one of them.
     tail: Option<Range<usize>>,
+    /// Where one of them does more than that.
+    more: Option<usize>,
 }
 
 impl Strip<'_> {
@@ -1525,6 +1670,12 @@ impl Strip<'_> {
                 }
                 Stmt::Expr(..) | Stmt::Macro(_) => {}
             }
+            let mut more = More {
+                names: &self.names,
+                at: None,
+            };
+            more.visit_stmt(stmt);
+            self.more = self.more.or(more.at);
             self.gone.push(place);
         }
     }
@@ -1539,6 +1690,127 @@ impl Strip<'_> {
     }
 }
 
+/// Finds what a statement about `names` does besides: what is not known to be lost with them.
+struct More<'a> {
+    names: &'a BTreeSet<String>,
+    at: Option<usize>,
+}
+
+impl More<'_> {
+    fn is_own(&self, expr: &Expr) -> bool {
+        path_start(chain(expr).0).is_some_and(|name| self.names.contains(&name))
+    }
+}
+
+impl<'ast> Visit<'ast> for More<'_> {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let is_fine = match expr {
+            Expr::Call(call) => {
+                let known = [
+                    &["Box", "new"][..],
+                    &["Default", "default"],
+                    &["Err"],
+                    &["Ok"],
+                    &["Path", "new"],
+                    &["PathBuf", "from"],
+                    &["Some"],
+                    &["String", "from"],
+                    &["Vec", "new"],
+                    &["env", "var"],
+                    &["env", "var_os"],
+                ];
+                let fails = ends(&call.func, &["process", "exit"])
+                    && matches!(call.args.first(), Some(Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(code), .. }))
+                        if code.base10_parse::<u8>().is_ok_and(|code| code > 0));
+                fails
+                    || self.is_own(&call.func)
+                    || known.iter().any(|names| ends(&call.func, names))
+            }
+            Expr::MethodCall(call) => {
+                self.is_own(&call.receiver)
+                    || is_plain_method(&call.method.to_string())
+                    || ["expect", "unwrap"].iter().any(|name| call.method == name)
+            }
+            Expr::Assign(one) => self.is_own(&one.left),
+            Expr::Array(_)
+            | Expr::Binary(_)
+            | Expr::Block(_)
+            | Expr::Closure(_)
+            | Expr::Field(_)
+            | Expr::If(_)
+            | Expr::Let(_)
+            | Expr::Lit(_)
+            | Expr::Macro(_)
+            | Expr::Match(_)
+            | Expr::Paren(_)
+            | Expr::Path(_)
+            | Expr::Reference(_)
+            | Expr::Try(_)
+            | Expr::Tuple(_)
+            | Expr::Unary(_) => true,
+            _ => false,
+        };
+        if !is_fine {
+            self.at.get_or_insert(range(expr).start);
+        }
+        visit::visit_expr(self, expr);
+    }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        let known = [
+            "cfg", "eprint", "eprintln", "format", "matches", "panic", "print", "println", "vec",
+        ];
+        if !known.iter().any(|name| call.path.is_ident(name)) {
+            self.at.get_or_insert(range(call).start);
+        }
+        for argument in &arguments(call) {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        self.at.get_or_insert(range(item).start);
+    }
+}
+
+/// Whether a method only gives another form of a text or a path.
+fn is_plain_method(name: &str) -> bool {
+    let known = [
+        "as_deref",
+        "as_ref",
+        "as_str",
+        "clone",
+        "display",
+        "into",
+        "is_err",
+        "is_ok",
+        "join",
+        "to_owned",
+        "to_path_buf",
+        "to_string",
+        "to_string_lossy",
+        "trim",
+    ];
+    known.contains(&name)
+}
+
+/// Whether a value may go: nothing is done to get it.
+fn is_plain(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Assign(named) => is_plain(&named.right),
+        Expr::Field(one) => is_plain(&one.base),
+        Expr::Paren(one) => is_plain(&one.expr),
+        Expr::Reference(one) => is_plain(&one.expr),
+        Expr::MethodCall(call) => {
+            is_plain_method(&call.method.to_string())
+                && is_plain(&call.receiver)
+                && call.args.iter().all(is_plain)
+        }
+        _ => false,
+    }
+}
+
 struct Names(BTreeSet<String>);
 
 impl<'ast> Visit<'ast> for Names {
@@ -1548,44 +1820,14 @@ impl<'ast> Visit<'ast> for Names {
     }
 }
 
-/// The first file that is written by a name of its own, and where.
-struct Writes(Option<(String, usize)>);
-
-impl<'ast> Visit<'ast> for Writes {
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        let one = [
-            ["fs", "write"],
-            ["File", "create"],
-            ["fs", "create_dir"],
-            ["fs", "create_dir_all"],
-            ["fs", "remove_file"],
-            ["fs", "remove_dir_all"],
-        ];
-        let two = [["fs", "copy"], ["fs", "rename"]];
-        let path = if one.iter().any(|names| ends(&call.func, names)) {
-            call.args.first()
-        } else if two.iter().any(|names| ends(&call.func, names)) {
-            call.args.get(1)
-        } else {
-            None
-        };
-        if let Some(name) = path.and_then(text_of) {
-            self.0.get_or_insert((name, range(call).start));
-        }
-        visit::visit_expr_call(self, call);
-    }
-
-    fn visit_macro(&mut self, call: &'ast syn::Macro) {
-        for argument in &arguments(call) {
-            self.visit_expr(argument);
-        }
-    }
-}
-
 /// A `println!("cargo:..")`.
 struct Say {
     /// The call, with its `;` if it is a statement.
     place: Range<usize>,
+    /// The same with its attributes.
+    whole: Range<usize>,
+    /// The values that something is done for.
+    values: Vec<Range<usize>>,
     /// The name of the macro.
     name: Range<usize>,
     literal: Range<usize>,
@@ -1599,7 +1841,7 @@ struct Say {
 struct Said(Vec<Say>);
 
 impl Said {
-    fn add(&mut self, call: &syn::Macro, place: Range<usize>, is_stmt: bool) {
+    fn add(&mut self, call: &syn::Macro, place: Range<usize>, whole: Option<Range<usize>>) {
         let Some(name) = call.path.get_ident() else {
             return;
         };
@@ -1618,12 +1860,22 @@ impl Said {
             return;
         }
         let paths = matches!(arguments(call).get(1), Some(Expr::MethodCall(call)) if call.method == "display");
+        let values = arguments(call);
+        let values = values
+            .iter()
+            .filter(|one| !is_plain(one))
+            .map(|one| match one {
+                Expr::Assign(named) => range(&*named.right),
+                one => range(one),
+            });
         self.0.push(Say {
+            whole: whole.clone().unwrap_or(place.clone()),
+            values: values.collect(),
             place,
             name: range(name),
             literal: first.span().byte_range(),
             text,
-            is_stmt,
+            is_stmt: whole.is_some(),
             paths,
         });
     }
@@ -1635,14 +1887,15 @@ impl<'ast> Visit<'ast> for Said {
         if let Some(semi) = &call.semi_token {
             place.end = range(semi).end;
         }
-        self.add(&call.mac, place, true);
+        let whole = range(call).start..place.end;
+        self.add(&call.mac, place, Some(whole));
         for argument in &arguments(&call.mac) {
             self.visit_expr(argument);
         }
     }
 
     fn visit_expr_macro(&mut self, call: &'ast syn::ExprMacro) {
-        self.add(&call.mac, range(&call.mac), false);
+        self.add(&call.mac, range(&call.mac), None);
         for argument in &arguments(&call.mac) {
             self.visit_expr(argument);
         }
@@ -1785,7 +2038,6 @@ impl<'ast> Visit<'ast> for Idle<'_> {
                     &["String", "from"],
                     &["String", "new"],
                     &["Ok"],
-                    &["Err"],
                     &["Some"],
                 ];
                 let own = matches!(&*call.func, Expr::Path(path)
@@ -1927,6 +2179,7 @@ mod tests {
             "let a = b[0];",
             "let a = 1 / b;",
             "f()?;",
+            "if x { let e: Result<(), String> = Err(a); }",
         ] {
             assert!(!idle(body), "{body}");
         }

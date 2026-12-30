@@ -24,7 +24,7 @@ use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
     behaviour, bindings, builds, deps, elses, errors, expand, foreign, paths, rules, scripts,
-    shared, sources, specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind,
+    shared, shown, sources, specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind,
     Options, OutFile, Package, Source, Within,
 };
 
@@ -1857,7 +1857,7 @@ fn features(
 }
 
 /// The most that a string's directory may hold to be copied.
-const MOST_BYTES: u64 = 32 << 20;
+pub const MOST_BYTES: u64 = 32 << 20;
 const MOST_FILES: usize = 4000;
 /// The most that one it is linked to may hold.
 const MOST_SEEN: usize = 1_000_000;
@@ -3298,8 +3298,8 @@ impl<'a> Files<'a> {
             let script = package.script.as_deref().unwrap_or(Path::new("build.rs"));
             let text = format!(
                 "`{}` made `{}` on this computer during the import: {}",
-                paths::slashed(script),
-                paths::slashed(&place),
+                shown(&paths::slashed(script)),
+                shown(&paths::slashed(&place)),
                 builds::MAY_HOLD
             );
             self.findings
