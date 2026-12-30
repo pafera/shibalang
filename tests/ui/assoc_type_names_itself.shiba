@@ -1,0 +1,48 @@
+// Each leads back to itself, so the type stands for nothing. There was no error, and the
+// type had no layout.
+trait Pow {
+    type Out
+}
+
+trait Of<T> {
+    type Out
+}
+
+struct One
+
+struct List<T>(T)
+
+struct Lent<'a>(&'a i32)
+
+impl Pow for One {
+    type Out = <One as Pow>::Out
+//~ E0701 18:5
+}
+
+impl Pow for Lent<'_> {
+    type Out = <Lent<'static> as Pow>::Out
+//~ E0701 23:5
+}
+
+// For `u8`.
+impl<T> Of<T> for One {
+    type Out = <One as Of<u8>>::Out
+//~ E0701 29:5
+}
+
+struct OfOne(<One as Pow>::Out, <One as Of<u8>>::Out)
+
+// These have an end: another type's, and one that a bound gives.
+impl Pow for u8 {
+    type Out = <u16 as Pow>::Out
+}
+
+impl Pow for u16 {
+    type Out = bool
+}
+
+impl<T> Pow for List<T> where List<T>: Pow<Out = u8> {
+    type Out = <List<T> as Pow>::Out
+}
+
+fn main() {}
