@@ -154,6 +154,9 @@ pub fn check(
                 own.target_dir = Some(target.join(at.to_string()));
                 let mut checked = guarded(&|| check_one(dest, imported, package, &own, false));
                 checked.fixes = fixes[at];
+                for error in &mut checked.errors {
+                    hide(error, &imported.made);
+                }
                 done.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(at, checked);
@@ -175,6 +178,23 @@ pub fn check(
         .collect()
 }
 
+/// Takes what a build script made out of an error in it.
+fn hide(error: &mut Problem, made: &BTreeMap<PathBuf, Vec<String>>) {
+    let Some(literals) = made.get(&error.file) else {
+        return;
+    };
+    let is_in = |one: &String| {
+        let spelled = format!("{one:?}");
+        error.source.contains(one) || error.source.contains(&spelled[1..spelled.len() - 1])
+    };
+    if literals.iter().any(is_in) {
+        error.source = "..".to_string();
+        error.word.clear();
+        error.message = shiba_rsimport::unquoted(&error.message, literals);
+        error.note = shiba_rsimport::unquoted(&error.note, literals);
+    }
+}
+
 /// No package's errors are known.
 pub fn unchecked(imported: &Imported, why: &str) -> Vec<Checked> {
     imported.packages.iter().map(|_| failed(why)).collect()
@@ -192,26 +212,30 @@ fn first_message(report: Report) -> Checked {
     let found = report.diagnostics.into_iter().next();
     failed(&found.map_or_else(
         || report.text.unwrap_or_default().trim().to_string(),
-        |diag| reason(&diag.code.to_string(), &diag.message),
+        |diag| reason(&diag),
     ))
 }
 
-/// The message of an error, without what a tool or a `build.shiba` printed: that may have a
-/// value of the machine in it, and this goes to a file.
-pub fn reason(code: &str, message: &str) -> String {
-    let see = "`shibac build` in the package's directory shows why";
-    if code == "E1010" {
-        return format!("the linker failed: {see}");
+/// What a report says of an error of the build, unless the compiler has own words for it.
+pub const STEP: &str = "a build step failed";
+const SEE: &str = "`shibac build` in the package's directory shows why";
+
+/// Whether an error with this code may hold what a tool or a `build.shiba` printed.
+pub fn is_of_build(code: &str) -> bool {
+    ["E1002", "E1010", "E1014", "E1016"].contains(&code)
+}
+
+/// The message of an error for a file that others may read: what a tool or a `build.shiba`
+/// printed may have a value of the machine in it.
+fn reason(diag: &shiba_diag::Diagnostic) -> String {
+    if !is_of_build(diag.code.as_str()) {
+        return diag.message.clone();
     }
-    for (mark, what) in [
-        ("` failed: ", "failed"),
-        ("` printed `", "printed a line that shiba does not know"),
-    ] {
-        if let Some((before, _)) = message.split_once(mark).filter(|_| code == "E1014") {
-            return format!("{before}` {what}: {see}");
-        }
-    }
-    message.to_string()
+    build_error(diag.own_words.as_deref().unwrap_or(STEP))
+}
+
+pub fn build_error(what: &str) -> String {
+    format!("{what}: {SEE}")
 }
 
 fn fixed(root: &Path, globals: &Globals) -> Checked {
@@ -290,7 +314,7 @@ fn check_one(
                     if file.is_some_and(|span| report.sources.path(span.file).starts_with(dest)) {
                         "the packages it uses have errors".to_string()
                     } else {
-                        reason(&diag.code.to_string(), &diag.message)
+                        reason(diag)
                     }
                 });
             count = Err(elsewhere.unwrap_or_else(|| "the check failed".to_string()));
@@ -421,11 +445,12 @@ fn problems(dest: &Path, ctx: &Context, report: &Report) -> BTreeSet<Problem> {
             line: place.line,
             col: place.col,
             code: diag.code.to_string(),
-            message: reason(&diag.code.to_string(), &diag.message),
+            message: reason(diag),
             note: diag
                 .extra
                 .get("note")
                 .and_then(|note| note.as_str())
+                .filter(|_| !is_of_build(diag.code.as_str()))
                 .unwrap_or("")
                 .to_string(),
             makro: if diag.code.to_string() == "E0013" {
@@ -878,8 +903,10 @@ pub fn write(
     let mut not = Vec::new();
     let mut searches = Vec::new();
     let mut general = Vec::new();
+    let mut made = Vec::new();
     for finding in &imported.findings {
         match finding.kind {
+            Kind::Check if finding.text.ends_with(shiba_rsimport::MAY_HOLD) => made.push(finding),
             Kind::Check if shiba_rsimport::is_general(&finding.text) => general.push(finding),
             Kind::Check => first.push(finding),
             Kind::Search => searches.push(finding),
@@ -891,6 +918,18 @@ pub fn write(
     general.sort_by_key(|finding| in_tests(&finding.file));
     let places = Places::new(dest, imported);
     let literals = literals(dest, imported, checked);
+    if !made.is_empty() {
+        sections.push(Section {
+            title: "Read before you share the project",
+            intro: "A build script ran on this computer (`--run-macros`), and what it made is in \
+                    the new project."
+                .to_string(),
+            lines: places.lines(&made, PLACES),
+            whole: places.cut(&made, PLACES),
+            limit: 2048,
+            ..Section::default()
+        });
+    }
     let whole = (places.cut(&general, FEW).into_iter())
         .chain(literals.iter().filter_map(|(_, whole)| whole.clone()))
         .chain(places.cut(&first, PLACES));

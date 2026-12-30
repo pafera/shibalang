@@ -3215,7 +3215,7 @@ impl<'a> Files<'a> {
                 continue;
             };
             if let Some(name) = value.strip_prefix(builds::WRITTEN) {
-                if let Some(path) = self.written(plan, package, &out, name) {
+                if let Some(path) = self.written(plan, package, &out, name, (rust, include.line)) {
                     edits.replace(range, format!("{path:?}"));
                 }
                 continue;
@@ -3285,6 +3285,7 @@ impl<'a> Files<'a> {
         package: &CargoPackage,
         out: &Path,
         name: &str,
+        (rust, line): (&Path, usize),
     ) -> Option<String> {
         let key = (package.dir.clone(), name.to_string());
         let bytes = self.made.get(&key)?.clone();
@@ -3294,6 +3295,15 @@ impl<'a> Files<'a> {
                 return None;
             }
             self.add(place.clone(), bytes);
+            let script = package.script.as_deref().unwrap_or(Path::new("build.rs"));
+            let text = format!(
+                "`{}` made `{}` on this computer during the import: {}",
+                paths::slashed(script),
+                paths::slashed(&place),
+                builds::MAY_HOLD
+            );
+            self.findings
+                .push(Finding::new(Kind::Check, rust, line, text));
         }
         Some(paths::relative(
             out.parent().unwrap_or(Path::new("")),

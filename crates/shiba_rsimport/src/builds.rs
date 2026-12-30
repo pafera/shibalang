@@ -17,6 +17,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::range;
+use crate::scripts::{string, walk};
 use crate::{paths, tree, Finding, Kind};
 
 /// A build script to run.
@@ -68,6 +69,46 @@ pub type Made = BTreeMap<(PathBuf, String), Vec<u8>>;
 /// What the name of such a file starts with in an `include_bytes!`. No path of the project does.
 pub const WRITTEN: &str = "OUT_DIR:/";
 
+/// Ends the finding on each file that a script made.
+pub const MAY_HOLD: &str = "it may hold values of this computer (its environment, a `.env` file, \
+                            the home folder), so read it before you share the project";
+
+/// What a script made that is in the code: the file and the line, and each literal in it.
+pub type Pastes = Vec<(PathBuf, usize, Vec<String>)>;
+
+/// The literals in `code`, or all of a text.
+fn literals(code: &str, shape: Shape) -> Vec<String> {
+    let mut all = Vec::new();
+    match shape {
+        Shape::Text => all.push(code.to_string()),
+        Shape::Bytes => {}
+        Shape::Items | Shape::Value => {
+            walk(code.parse().unwrap_or_default(), &mut |tokens, at| {
+                if let TokenTree::Literal(literal) = &tokens[at] {
+                    all.push(string(&tokens[at]).unwrap_or_else(|| literal.to_string()));
+                }
+            });
+        }
+    }
+    all.retain(|one| !one.is_empty());
+    all
+}
+
+/// `text` without what it quotes from `literals`.
+#[must_use]
+pub fn unquoted(text: &str, literals: &[String]) -> String {
+    let is_made = |part: &str| !part.is_empty() && literals.iter().any(|one| one.contains(part));
+    let parts = text.split('`').enumerate();
+    let parts = parts.map(|(nth, part)| {
+        if nth % 2 == 1 && is_made(part) {
+            ".."
+        } else {
+            part
+        }
+    });
+    parts.collect::<Vec<_>>().join("`")
+}
+
 /// Runs a build script.
 pub type Builder = fn(&BuildScript<'_>) -> Result<Built, String>;
 
@@ -88,6 +129,7 @@ pub fn run(
     builder: Option<Builder>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
+    pastes: &mut Pastes,
 ) -> Made {
     let mut all = Made::new();
     for package in packages {
@@ -253,8 +295,28 @@ pub fn run(
                     }
                     (count, bytes) = (more, longer);
                     let on_disk = from.map(|from| source.join(&dir).join(from));
+                    let own = literals(&code, include.shape);
                     match include.fit(&code, from.zip(on_disk.as_deref())) {
                         Ok(code) => {
+                            // The file of an `include_bytes!` is told of where it is written.
+                            let made = name
+                                .strip_prefix("OUT_DIR:")
+                                .ok()
+                                .zip(package.script.as_ref());
+                            if let Some((made, script)) =
+                                made.filter(|_| !matches!(include.shape, Shape::Bytes))
+                            {
+                                tell(
+                                    Kind::Check,
+                                    format!(
+                                        "`{}` made `{}` on this computer during the import, and its \
+                                         text is in this file: {MAY_HOLD}",
+                                        paths::slashed(script),
+                                        paths::slashed(made)
+                                    ),
+                                );
+                                pastes.push((file.clone(), line, own));
+                            }
                             named.push((include.place.clone(), code.len(), name));
                             spans.push((include.place, code));
                         }

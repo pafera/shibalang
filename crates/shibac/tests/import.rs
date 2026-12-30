@@ -1321,7 +1321,7 @@ fn import_runs_no_script_of_a_package_it_uses() {
     }
     let port = import("c", &["--run-macros"]);
     // What it printed is not repeated.
-    let why = "failed: 'shibac build' in the package's directory shows why";
+    let why = "the 'build.shiba' in 'far' failed (";
     assert!(port.contains(why) && !port.contains("it ran"), "{port}");
     let (code, _, all) = shibac(
         &dir.path().join("a"),

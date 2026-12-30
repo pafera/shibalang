@@ -121,8 +121,11 @@ pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, Stri
         let text = fs::read_to_string(out.join(number.to_string()))
             .map_err(|_| "it was not run".to_string())?;
         match text.strip_prefix(PANIC) {
-            Some(why) => Err(format!("it panicked: {why}")),
-            None if text.contains("compile_error") => Err(format!("it refuses the type: {text}")),
+            // As with cargo.
+            Some(_) => Err("it panicked: `cargo build` in the project shows why".to_string()),
+            None if text.contains("compile_error") => {
+                Err("it refuses the type: `cargo build` in the project shows why".to_string())
+            }
             None => Ok(text),
         }
     };

@@ -505,6 +505,32 @@ fn one() {
 }
 "#;
 
+/// The files below `dir` with one of `values` in them.
+fn holders(dir: &std::path::Path, values: &[&str]) -> Vec<String> {
+    let (mut found, mut count) = (Vec::new(), 0);
+    let mut queue = vec![dir.to_path_buf()];
+    while let Some(at) = queue.pop() {
+        for entry in std::fs::read_dir(at).expect("read_dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                queue.push(path);
+                continue;
+            }
+            count += 1;
+            let bytes = std::fs::read(&path).expect("read");
+            let has =
+                |value: &&str| (bytes.windows(value.len())).any(|part| part == value.as_bytes());
+            if values.iter().any(has) {
+                let name = path.strip_prefix(dir).expect("below").to_string_lossy();
+                found.push(name.replace('\\', "/"));
+            }
+        }
+    }
+    assert!(count > 3, "{count}");
+    found.sort();
+    found
+}
+
 /// What a script reads on this machine and prints is in no file of the new project, whether
 /// it fails or not, and in no finding.
 #[test]
@@ -521,7 +547,7 @@ fn main() {{
     let one = std::env::var("SOME_NAME").unwrap_or_default();
     let two = read(".env".to_string());
     let three = read(std::env::var("SOME_HOME").unwrap_or_default() + "/.settings");
-    let all = format!("{{one}} {{two}} {{three}}");
+    let all = format!("{{one}}` failed: {{two}}` failed on {{one}}` printed `{{three}}`, which {{two}}");
     println!("cargo:rustc-env=ONE={{one}}");
     println!("cargo:rustc-env=TWO={{two}}");
     println!("cargo:rustc-env=THREE={{three}}");
@@ -577,31 +603,128 @@ fn main() {{
             let why = "'shibac build' in the package's directory shows why";
             let has_file = end.is_empty() || file != one;
             assert_eq!(port.contains(why), has_file, "{port}");
-            let mut queue = vec![dir.path().join(out)];
-            let mut count = 0;
-            while let Some(at) = queue.pop() {
-                for entry in std::fs::read_dir(at).expect("read_dir").flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        queue.push(path);
-                        continue;
-                    }
-                    count += 1;
-                    let bytes = std::fs::read(&path).expect("read");
-                    for value in values {
-                        let is_in = |bytes: &[u8]| {
-                            bytes
-                                .windows(value.len())
-                                .any(|part| part == value.as_bytes())
-                        };
-                        assert!(!is_in(&bytes), "{value} in {}: {port}", path.display());
-                        assert!(!is_in(&output.stdout), "{value} in {text}");
-                    }
-                }
-            }
-            assert!(count > 3, "{count}");
+            let found = holders(&dir.path().join(out), &values);
+            assert_eq!(found, Vec::<String>::new(), "{port}");
+            assert!(!values.iter().any(|value| text.contains(value)), "{text}");
         }
     }
+}
+
+/// What the linker says of a library that a script names stays out too.
+#[test]
+fn nothing_that_the_linker_prints_is_written() {
+    let value = "zzfromthevariable";
+    let own = manifest("");
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        (
+            "rs/build.rs",
+            "fn main() {\n    if let Ok(name) = std::env::var(\"SOME_NAME\") {\n        \
+             // Cargo sets it, so only the new program does not link.\n        \
+             if std::env::var(\"OPT_LEVEL\").is_err() {\n            \
+             println!(\"cargo:rustc-link-lib={name}\");\n        }\n    }\n}\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "fn main() {}\n#[test]\nfn one() {\n    assert_eq!(1 + 1, 2);\n}\n",
+        ),
+    ]);
+    let args = ["--no-fix", "--run-tests", "--allow-unsandboxed-build"];
+    let output = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["import", "rs", "out", "--json"])
+        .args(args)
+        .env("SOME_NAME", value)
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && !text.contains(value), "{text}");
+    assert_eq!(
+        holders(&dir.path().join("out"), &[value]),
+        Vec::<String>::new()
+    );
+    assert!(text.contains("a build step failed"), "{text}");
+    // A build shows it, as the user asks to see it there.
+    let build = crate::shibac_cmd()
+        .current_dir(dir.path().join("out"))
+        .args(["build", "--json"])
+        .args(crate::build_script_flag())
+        .env("SOME_NAME", value)
+        .output()
+        .expect("run shibac");
+    let text = String::from_utf8_lossy(&build.stdout);
+    assert!(text.contains("E1010") && text.contains(value), "{text}");
+    assert!(!text.contains("own_words"), "{text}");
+}
+
+/// A file that a script makes and the code includes has a line in `PORT.md`, which does not
+/// quote it, not even for an error in it.
+#[test]
+fn a_file_that_a_script_made_is_told() {
+    let values = ["from-the-variable", "from-the-dot-env"];
+    let script = "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
+                  let one = std::env::var(\"SOME_NAME\").unwrap();\n    \
+                  let all = one + &std::fs::read_to_string(\".env\").unwrap();\n    \
+                  std::fs::write(out.clone() + \"/a.txt\", &all).unwrap();\n    \
+                  std::fs::write(out.clone() + \"/raw.bin\", &all).unwrap();\n    \
+                  std::fs::write(out + \"/b.rs\", format!(\"pub const B: i32 = {all:?};\")).unwrap();\n}\n";
+    let own = manifest("");
+    let dir = tree(&[
+        ("rs/Cargo.toml", &own),
+        ("rs/build.rs", script),
+        ("rs/.env", values[1]),
+        (
+            "rs/src/main.rs",
+            "mod b;\nfn main() {\n    \
+             let raw = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/raw.bin\"));\n    \
+             let a: i32 = include_str!(concat!(env!(\"OUT_DIR\"), \"/a.txt\"));\n    \
+             println!(\"{} {a} {}\", raw.len(), b::B);\n}\n",
+        ),
+        (
+            "rs/src/b.rs",
+            "include!(concat!(env!(\"OUT_DIR\"), \"/b.rs\"));\n",
+        ),
+    ]);
+    let import = |out: &str, more: &[&str]| {
+        let output = crate::shibac_cmd()
+            .current_dir(dir.path())
+            .args(["import", "rs", out, "--json"])
+            .args(more)
+            .env("SOME_NAME", values[0])
+            .output()
+            .expect("run shibac");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        assert!(!values.iter().any(|value| text.contains(value)), "{text}");
+        let json: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+        let port = std::fs::read_to_string(dir.path().join(out).join("PORT.md"));
+        (json["data"].clone(), port.expect("PORT.md"))
+    };
+    let (data, port) = import("with", &["--run-macros"]);
+    assert_ne!(data["errors"], 0, "{port}");
+    let may = "it may hold values of this computer (its environment, a `.env` file, the home \
+               folder), so read it before you share the project";
+    for wanted in [
+        "`build.rs` made `generated/raw.bin` on this computer during the import: ",
+        "`build.rs` made `a.txt` on this computer during the import, and its text is in this file: ",
+        "`build.rs` made `b.rs` on this computer during the import, and its text is in this file: ",
+    ] {
+        let line = format!("- {wanted}{may}: `src/");
+        assert_eq!(port.matches(&line).count(), 1, "{line}\n{port}");
+        has(&findings(&data), &format!("{wanted}{may}"));
+    }
+    let found = holders(&dir.path().join("with"), &values);
+    assert_eq!(
+        found,
+        ["generated/raw.bin", "src/b.shiba", "src/main.shiba"],
+        "{port}"
+    );
+
+    // Without the option none of it is there.
+    let (_, port) = import("without", &[]);
+    assert!(!port.contains("on this computer"), "{port}");
+    let found = holders(&dir.path().join("without"), &values);
+    assert_eq!(found, Vec::<String>::new());
 }
 
 /// Every note about what a script writes names the option that puts it in the code.
@@ -750,7 +873,7 @@ fn a_script_without_a_sandbox_needs_the_users_option() {
             "{port}"
         );
         assert!(
-            port.contains("needs a sandbox and this machine has neither"),
+            port.contains("compared (1): the `build.shiba` of `app` was not run"),
             "{port}"
         );
     }

@@ -2282,7 +2282,10 @@ pub fn named(input: TokenStream) -> TokenStream {
     let text = port(&[], "plain");
     assert!(text.contains("derive `Named` was not run"), "{text}");
     let text = port(&["--run-macros"], "partly");
-    assert!(text.contains("it panicked: no name for this"), "{text}");
+    assert!(
+        text.contains("it panicked: `cargo build`") && !text.contains("no name for this"),
+        "{text}"
+    );
     assert!(!dir.path().join("rs/target").exists());
 
     let dir = build(&main.replace(", named_derive::Named)", ")"));

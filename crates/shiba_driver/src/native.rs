@@ -172,11 +172,9 @@ impl Session {
             Ok(output) if output.status.success() && out.is_file() => Some(out.to_path_buf()),
             Ok(output) => {
                 let text = String::from_utf8_lossy(&output.stderr).into_owned();
-                self.emit(Diagnostic::error(
-                    codes::E1014,
-                    span,
-                    format!("`cbindgen` failed: {text}"),
-                ));
+                let message = format!("`cbindgen` failed: {text}");
+                let own = format!("`cbindgen` failed ({})", output.status);
+                self.emit(Diagnostic::error(codes::E1014, span, message).with_own_words(own));
                 None
             }
             Err(why) => {
@@ -517,14 +515,12 @@ impl Session {
             }
             Ok(output) => {
                 let text = String::from_utf8_lossy(&output.stderr).into_owned();
-                self.emit(Diagnostic::error(
-                    codes::E1014,
-                    span,
-                    format!(
-                        "`build.shiba` in `{}` failed: {text}",
-                        package_root.display()
-                    ),
-                ));
+                let message = format!(
+                    "`build.shiba` in `{}` failed: {text}",
+                    package_root.display()
+                );
+                let own = format!("{} failed ({})", script_of(package_root), output.status);
+                self.emit(Diagnostic::error(codes::E1014, span, message).with_own_words(own));
             }
             Err(why) => self.emit(Diagnostic::error(
                 codes::E1014,
@@ -600,14 +596,16 @@ impl Session {
     }
 
     pub(super) fn bad_directive(&mut self, package_root: &Path, line: &str, want: &str) {
-        self.emit(Diagnostic::error(
-            codes::E1014,
-            Span::dummy(),
-            format!(
-                "`build.shiba` in `{}` printed `{line}`, which is not {want}",
-                package_root.display()
-            ),
-        ));
+        let message = format!(
+            "`build.shiba` in `{}` printed `{line}`, which is not {want}",
+            package_root.display()
+        );
+        let own = format!(
+            "{} printed a `shiba:` line that is not {want}",
+            script_of(package_root)
+        );
+        let diag = Diagnostic::error(codes::E1014, Span::dummy(), message);
+        self.emit(diag.with_own_words(own));
     }
 
     /// Build `build.shiba` as its own package, in `<dir>/script`.
@@ -674,14 +672,12 @@ impl Session {
         match session.compile_package(&source) {
             Ok(artifacts) => artifacts.output,
             Err(why) => {
-                self.emit(Diagnostic::error(
-                    codes::E1014,
-                    span,
-                    format!(
-                        "`build.shiba` does not compile ({why}); the generated package is in `{}`",
-                        root.display()
-                    ),
-                ));
+                let message = format!(
+                    "`build.shiba` does not compile ({why}); the generated package is in `{}`",
+                    root.display()
+                );
+                let diag = Diagnostic::error(codes::E1014, span, message);
+                self.emit(diag.with_own_words("a `build.shiba` does not compile"));
                 None
             }
         }
@@ -729,12 +725,10 @@ impl Session {
         if self.options.allow_unsandboxed_build {
             return Some(Vec::new());
         }
-        self.emit(Diagnostic::error(
-            codes::E1014,
-            Span::dummy(),
-            "`build.shiba` needs a sandbox and this machine has neither `sandbox-exec` nor \
-             `bwrap`; pass `--allow-unsandboxed-build` to run it anyway",
-        ));
+        let message = "`build.shiba` needs a sandbox and this machine has neither `sandbox-exec` \
+                       nor `bwrap`; pass `--allow-unsandboxed-build` to run it anyway";
+        let diag = Diagnostic::error(codes::E1014, Span::dummy(), message);
+        self.emit(diag.with_own_words(message));
         None
     }
 
@@ -756,11 +750,9 @@ impl Session {
             }
             Ok(output) => {
                 let text = String::from_utf8_lossy(&output.stderr).into_owned();
-                self.emit(Diagnostic::error(
-                    codes::E1014,
-                    span,
-                    format!("`{program} {}` failed: {text}", args.join(" ")),
-                ));
+                let message = format!("`{program} {}` failed: {text}", args.join(" "));
+                let own = format!("`{program}` failed ({})", output.status);
+                self.emit(Diagnostic::error(codes::E1014, span, message).with_own_words(own));
                 None
             }
             Err(why) => {
@@ -781,6 +773,14 @@ impl Session {
     pub(super) fn run_tool(&mut self, program: &str, args: &[String], span: Span) -> bool {
         self.run_tool_output(program, args, span).is_some()
     }
+}
+
+/// The script of the package in `root`, by the name of that directory.
+fn script_of(root: &Path) -> String {
+    // The root itself may be `.`.
+    let real = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let name = real.file_name().unwrap_or_default().to_string_lossy();
+    format!("the `build.shiba` in `{name}`")
 }
 
 /// Whether `dirs`, a list as `LIB` has it, names a relative folder or one of `ours`.

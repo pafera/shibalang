@@ -139,6 +139,10 @@ pub fn run(
                     imported,
                     std,
                     bare_scripts,
+                    not_run: checked
+                        .iter()
+                        .map(|one| crate::port::not_run(std::slice::from_ref(one)))
+                        .collect(),
                     limit: crate::watchdog::hard_limit()
                         .filter(|_| std::env::var_os("SHIBA_TEST_TIMEOUT_SECS").is_some())
                         .unwrap_or(TEST),
@@ -383,6 +387,8 @@ struct Run<'a> {
     std: Option<&'a Path>,
     /// Whether the user allowed a `build.shiba` without a sandbox.
     bare_scripts: bool,
+    /// Why no `shibac test` can run in a package.
+    not_run: Vec<Option<String>>,
     limit: Duration,
     /// A temporary directory, physical.
     at: PathBuf,
@@ -999,6 +1005,9 @@ impl Run<'_> {
     /// What `shibac test` says of the package's tests, or of the one named `only`, with
     /// these variables.
     fn shiba(&self, at: usize, variables: &Variables, only: Option<&str>) -> Result<Found, String> {
+        if let Some(why) = &self.not_run[at] {
+            return Err(why.clone());
+        }
         let own = std::env::current_exe().map_err(|why| why.to_string())?;
         let dir = self.dest.join(&self.imported.packages[at].dir);
         let mut command = Command::new(own);
@@ -1029,10 +1038,15 @@ impl Run<'_> {
         let Some(events) = said["data"]["events"].as_array() else {
             let mut all = said["diagnostics"].as_array().into_iter().flatten();
             let first = all.find(|one| one["severity"] == "error");
-            let text = |value: &Value| value.as_str().unwrap_or("no reason given").to_string();
-            let why = first.map_or_else(
-                || text(&said["data"]["message"]),
-                |one| crate::port::reason(&text(&one["code"]), &text(&one["message"])),
+            // The JSON does not tell a tool's words from the compiler's.
+            let known = first.filter(|one| {
+                let code = one["code"].as_str().unwrap_or("E1014");
+                !crate::port::is_of_build(code)
+            });
+            let why = known.and_then(|one| one["message"].as_str());
+            let why = why.map_or_else(
+                || crate::port::build_error(crate::port::STEP),
+                str::to_string,
             );
             return Err(format!("`{}`", code(&plain(&why), 300)));
         };

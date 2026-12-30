@@ -75,7 +75,7 @@ use std::path::{Path, PathBuf};
 use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
-pub use builds::{BuildScript, Builder, Built};
+pub use builds::{unquoted, BuildScript, Builder, Built, MAY_HOLD};
 pub use rules::APART;
 
 /// Whether many places have what a finding says, so that a few of them do.
@@ -142,6 +142,8 @@ pub struct Imported {
     pub outside: Vec<PathBuf>,
     /// Whether it uses shiba packages that were there before.
     pub linked: bool,
+    /// The literals of what a build script made in each shiba file, which no report quotes.
+    pub made: BTreeMap<PathBuf, Vec<String>>,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -299,6 +301,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
     let mut built = Vec::new();
+    let mut pastes = Vec::new();
     if options.builds.is_some() || options.macros.is_some() {
         progress::step(RUNNING, "", 0, 0);
     }
@@ -308,7 +311,9 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         options.builds,
         &mut expanded,
         &mut built,
+        &mut pastes,
     );
+    let known: BTreeSet<String> = built.iter().map(|finding| finding.text.clone()).collect();
     desktop::run(source, &project.packages, &mut expanded, &mut findings);
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
     derives::run(
@@ -352,6 +357,24 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     (imported.extensions.iter_mut())
         .map(|extension| &mut extension.finding)
         .for_each(line);
+    // What a script made is not quoted.
+    for (file, line, literals) in &pastes {
+        let found = imported.findings.iter_mut().filter(|found| {
+            found.file == *file && found.line == *line && !known.contains(&found.text)
+        });
+        for finding in found {
+            finding.text = builds::unquoted(&finding.text, literals);
+        }
+    }
+    for package in &imported.packages {
+        for source in &package.sources {
+            let own = pastes.iter().filter(|(file, ..)| *file == source.rust);
+            let own: Vec<String> = own.flat_map(|(.., all)| all.clone()).collect();
+            if !own.is_empty() {
+                imported.made.insert(source.out.clone(), own);
+            }
+        }
+    }
     // These have the lines of the files already.
     imported.findings.extend(scripts);
     Ok(imported)
