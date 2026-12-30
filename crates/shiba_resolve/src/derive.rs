@@ -1313,6 +1313,7 @@ fn projections_in(ty: &Type, params: &[String], out: &mut Vec<(Ident, Type)>) {
 }
 
 const SOME: &str = "std::option::Option::Some";
+const NONE: &str = "std::option::Option::None";
 const ORDERING: &str = "std::cmp::Ordering";
 
 /// The source of one derived impl.
@@ -1949,9 +1950,14 @@ fn field_read(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
 
 /// Run the `check` of the field read into `f<index>`.
 fn field_check(out: &mut Out, field: &FieldRef, index: usize) {
+    check_call(out, field, &format!("&f{index}"));
+}
+
+/// Run the `check` of `field` on the reference `value`.
+fn check_call(out: &mut Out, field: &FieldRef, value: &str) {
     if let Some(path) = &field.json.check {
         out.line(&format!(
-            "if let std::result::Result::Err(text) = {path}(&f{index}) {{"
+            "if let std::result::Result::Err(text) = {path}({value}) {{"
         ));
         out.line("return std::result::Result::Err(std::json::JsonError::of(&text))");
         out.line("}");
@@ -2232,6 +2238,22 @@ fn keys_method(out: &mut Out, target: &Target) {
     out.line("}");
 }
 
+/// The `None` that a field's variable starts as. A `check` runs before the constructor tells
+/// the type, so it is told here where that can be done.
+fn none_of(target: &Target, field: &FieldRef) -> String {
+    match &field.json.default {
+        _ if field.json.check.is_none() => NONE.to_string(),
+        _ if !target.is_enum => {
+            format!(
+                "std::json::no_field(fn(own: &Self) {{ &own.{} }})",
+                field.suffix
+            )
+        }
+        Some(Some(path)) => format!("std::json::no_default({path})"),
+        _ => NONE.to_string(),
+    }
+}
+
 /// The body of a plain struct's `__json_own`: as serde, the members are read once, in the order
 /// of the document, up to one that does not read or that its field already has.
 fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
@@ -2240,9 +2262,8 @@ fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
     default_binding(out, target);
     for index in all.clone().filter(read) {
         out.line(&format!("let mut __json_seen{index} = false"));
-        out.line(&format!(
-            "let mut __json_f{index} = std::option::Option::None"
-        ));
+        let none = none_of(target, &variant.fields[index]);
+        out.line(&format!("let mut __json_f{index} = {none}"));
     }
     out.line("let mut __json_at = 0usize");
     out.line("if let std::option::Option::Some(members) = __json_own.as_object() {");
@@ -2269,16 +2290,26 @@ fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
         };
         out.line(&format!("match {from}(__json_member) {{"));
         out.line(&format!("std::result::Result::Ok(f{index}) => {{"));
+        out.line(&format!("__json_f{index} = {SOME}(f{index})"));
         if let Some(path) = &field.json.check {
             out.line(&format!(
-                "if let std::result::Result::Err(_) = {path}(&f{index}) {{"
+                "if let {SOME}(__json_found) = &__json_f{index} {{"
+            ));
+            out.line(&format!(
+                "if let std::result::Result::Err(_) = {path}(__json_found) {{"
             ));
             refuse(out);
             out.line("}");
+            out.line("}");
         }
-        out.line(&format!("__json_f{index} = {SOME}(f{index})"));
         out.line("}");
-        out.line("std::result::Result::Err(_) => {");
+        if field.json.with.is_some() && !field.json.lenient && field.json.error.is_none() {
+            // As in `from_json`, for a function generic in its error.
+            out.line("std::result::Result::Err(error) => {");
+            out.line("let _: std::json::JsonError = error");
+        } else {
+            out.line("std::result::Result::Err(_) => {");
+        }
         // A `lenient` field becomes what it is when missing.
         if !field.json.lenient {
             refuse(out);
@@ -2445,9 +2476,8 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
     let mut kept: Vec<String> = Vec::new();
     for (index, field) in variant.fields.iter().enumerate() {
         if direct(field) {
-            out.line(&format!(
-                "let mut __json_r{index} = std::option::Option::None"
-            ));
+            let none = none_of(target, field);
+            out.line(&format!("let mut __json_r{index} = {none}"));
         } else if !field.json.unread() {
             kept.push(target.field_name(field));
             kept.extend(field.json.aliases.iter().cloned());
@@ -2464,8 +2494,12 @@ fn read_members(out: &mut Out, target: &Target, variant: &VariantRef, strict: bo
             let name = target.field_name(field);
             out.line(&format!("if __json_key.as_str() == \"{name}\" {{"));
             out.line(&format!("let f{index} = __json_input.field(\"{name}\")?"));
-            field_check(out, field, index);
             out.line(&format!("__json_r{index} = {SOME}(f{index})"));
+            if field.json.check.is_some() {
+                out.line(&format!("if let {SOME}(f{index}) = &__json_r{index} {{"));
+                check_call(out, field, &format!("f{index}"));
+                out.line("}");
+            }
             out.line("continue");
             out.line("}");
         }
