@@ -18,8 +18,8 @@ fn main() {
 }
 ```
 
-- `Hmac<D>` for each hash with the `Digest` of [`rs_sha2`](../rs_sha2/README.md): SHA-1,
-  SHA-256 and SHA-512.
+- `Hmac<D>` for each hash with the `Digest` of [`rs_sha2`](../rs_sha2/README.md): SHA-1
+  and each SHA-2 that is there.
 - `Mac` has `new_from_slice`, `update`, `chain_update`, `finalize`, `finalize_reset`,
   `reset`, `verify`, `verify_slice`, `verify_truncated_left`, `verify_truncated_right`
   and the forms of `verify` that reset.

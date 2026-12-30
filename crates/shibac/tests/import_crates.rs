@@ -69,3 +69,13 @@ fn a_crypto_provider_is_said_to_do_nothing() {
         "{port}"
     );
 }
+
+/// `sha2` 0.10 made the lines.
+#[test]
+fn every_hash_of_sha2_is_the_same() {
+    same(
+        "sha2 = \"0.10\"\n",
+        include_str!("import_fixtures/crates/hashes.rs"),
+        include_str!("import_fixtures/crates/hashes.txt"),
+    );
+}

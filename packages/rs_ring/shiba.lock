@@ -4,4 +4,4 @@
 name = "digest"
 version = "0.1.1"
 source = "path+../digest"
-checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e097"
+checksum = "sha256:fbb9735c21cdfb867f89c052ea88acdb33e2174ca035c0b895d2ce4cbf169c7b"
