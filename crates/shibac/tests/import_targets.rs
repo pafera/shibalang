@@ -405,6 +405,34 @@ fn a_bench_that_does_more_stays_behind() {
             "it measures with `iter_batched`",
         ),
         (
+            "c.bench_function(\"a\", |b| b.iter(|| 1)); let _ = std::fs::remove_file(\"a\");",
+            "`work` does more after its last `bench_function`",
+        ),
+        (
+            "c.bench_function(\"a\", |b| b.iter(|| 1)); assert!(1 < 2);",
+            "`work` does more after its last `bench_function`",
+        ),
+        (
+            "#[cfg(windows)] c.bench_function(\"a\", |b| b.iter(|| 1)); \
+             c.bench_function(\"b\", |b| b.iter(|| 2));",
+            "a call of `criterion` has a `#[cfg]`",
+        ),
+        (
+            "#[cfg(windows)] let mut g = c.benchmark_group(\"g\"); \
+             c.bench_function(\"b\", |b| b.iter(|| 2));",
+            "a call of `criterion` has a `#[cfg]`",
+        ),
+        (
+            "let mut n = 1; c.bench_function(\"a\", |b| { n += 1; b.iter(|| n) }); \
+             c.bench_function(\"b\", |b| b.iter(|| n));",
+            "the benches of `work` share more than values that stay the same",
+        ),
+        (
+            "std::fs::write(\"a\", \"b\").unwrap(); c.bench_function(\"a\", |b| b.iter(|| 1)); \
+             c.bench_function(\"b\", |b| b.iter(|| 2));",
+            "the benches of `work` share more than values that stay the same",
+        ),
+        (
             "c.bench_with_input(\"a\", &1, |b, n| b.iter(|| *n));",
             "`work` calls `bench_with_input`",
         ),
@@ -428,6 +456,41 @@ fn a_bench_that_does_more_stays_behind() {
             "{data:#}"
         );
     }
+}
+
+#[test]
+fn a_bench_that_shiba_does_not_take_stays_behind() {
+    let bench = |body: &str| {
+        format!(
+            "use criterion::{{criterion_group, criterion_main, Criterion}};\n\n\
+             fn work(c: &mut Criterion) {{\n    c.bench_function(\"a\", |b| b.iter(|| {body}));\n}}\n\n\
+             criterion_group!(benches, work);\ncriterion_main!(benches);\n"
+        )
+    };
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            &manifest(
+                "app",
+                "[dev-dependencies]\ncriterion = \"0.5\"\nno_such_package = \"1\"\n",
+            ),
+        ),
+        LIB,
+        ("rs/benches/good.rs", &bench("app::twice(1)")),
+        ("rs/benches/bad.rs", &bench("no_such_package::twice(1)")),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    assert!(files.contains_key("src/good_bench_tests.shiba"));
+    assert!(!files.contains_key("src/bad_bench_tests.shiba"));
+    has(
+        &every_finding(&data),
+        "benches/bad.rs:0 a bench: in shiba, ",
+    );
+    holds(&files["PORT.md"], &["`benches/bad.rs`"]);
+    lacks(&files["PORT.md"], &["src/bad_bench_tests.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
+    assert_eq!(code, 0, "{all}");
 }
 
 #[test]
@@ -756,7 +819,12 @@ fn a_command_names_the_folder_and_does_nothing_else() {
         "a\\b",
         "a&b|c*",
     ];
-    let unsafe_ = ["a`;touch made;`", "two\ntouch made", "\u{202e}turned"];
+    let unsafe_ = [
+        "a`;touch made;`",
+        "two\ntouch made",
+        "\u{202e}turned",
+        "a\u{ad}\u{61c}\u{e0041}b",
+    ];
     for name in safe.into_iter().chain(unsafe_) {
         let path = format!("../{name}/far")
             .replace('\\', "\\\\")

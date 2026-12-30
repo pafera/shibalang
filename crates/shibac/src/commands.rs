@@ -1063,10 +1063,16 @@ pub fn search(term: &str, registry: Option<&str>) -> Report {
 }
 
 /// `text` with every control character (ANSI escapes and the C1 range too)
-/// replaced by `?`, for text printed from an untrusted source.
+/// and every other one that is not seen replaced by `?`, for text printed from an untrusted source.
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
-        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .map(|ch| {
+            if shiba_rsimport::is_unseen(ch) {
+                '?'
+            } else {
+                ch
+            }
+        })
         .collect()
 }
 

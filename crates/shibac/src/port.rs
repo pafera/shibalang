@@ -287,7 +287,8 @@ fn check_one(
     let (mut has_tests, mut lacks) = (false, false);
     for source in &package.sources {
         let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
-        has_tests |= shiba_driver::holds_test_code(&text);
+        // A file of benches is test code by its name.
+        has_tests |= shiba_driver::holds_test_code(&text) || text.contains("#[bench]");
         lacks |= tools::lacks_code(&text);
     }
     *ctx.parses.borrow_mut() = has_tests.then(shiba_driver::ParseCache::new);

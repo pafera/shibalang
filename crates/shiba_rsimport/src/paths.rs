@@ -261,6 +261,17 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn a_character_without_a_look_is_written_out() {
+        // One of Cc, Cf, Co, Zl and Zp each, and more of those that hide or turn text.
+        for ch in "\u{7f}\u{85}\u{ad}\u{600}\u{61c}\u{6dd}\u{180e}\u{200b}\u{200d}\u{202e}\u{2066}\u{feff}\u{fff9}\u{110bd}\u{1d173}\u{e0001}\u{e0041}\u{e007f}\u{e000}\u{f0000}\u{10fffd}\u{2028}\u{2029}".chars() {
+            let text = format!("a{ch}b");
+            assert_eq!(crate::visible(&text), format!("a{}b", ch.escape_default()));
+        }
+        let seen = "aé e\u{301} 漢\u{3000}字 ह\u{93f} 😀 ❤\u{fe0f} \u{a0}'\\\"";
+        assert_eq!(crate::visible(seen), seen);
+    }
+
+    #[test]
     fn normalize_removes_dots_and_refuses_to_climb_out() {
         let of = |text: &str| normalize(Path::new(text));
         assert_eq!(of("a/./b/../c"), Some(PathBuf::from("a/c")));
@@ -284,7 +295,17 @@ mod tests {
             Argument::quoted(text, windows).map(|argument| argument.to_string())
         };
         for windows in [false, true] {
-            for text in ["", "-rf", "a`b", "a\nb", "a\u{1b}b", "a\u{202e}b"] {
+            for text in [
+                "",
+                "-rf",
+                "a`b",
+                "a\nb",
+                "a\u{1b}b",
+                "a\u{202e}b",
+                "a\u{61c}b",
+                "a\u{ad}b",
+                "a\u{e0041}b",
+            ] {
                 assert_eq!(quoted(text, windows), None, "{text:?}");
             }
             assert_eq!(quoted("/a/b-1", windows).as_deref(), Some("/a/b-1"));

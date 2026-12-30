@@ -8,7 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use shiba_diag::codes;
-use shiba_rsimport::Imported;
+use shiba_rsimport::benches::left_behind;
+use shiba_rsimport::{visible, Finding, Imported, Kind};
 
 use crate::cli::Globals;
 use crate::port::{self, Checked, Needs, Problem};
@@ -193,11 +194,70 @@ pub fn check(
                 open.extend(reached);
             }
         }
+        if open.is_empty() {
+            let gone = leave_benches(dest, imported, &mut state)?;
+            if !gone.is_empty() {
+                open = needs.owners(&gone);
+            }
+        }
     }
     for (checked, fixes) in state.iter_mut().zip(fixes) {
         checked.fixes = fixes;
     }
     Ok(state)
+}
+
+/// Take back the benches that have an error in shiba, which `shibac test` would stop at too. The
+/// shiba files that are gone.
+fn leave_benches(
+    dest: &Path,
+    imported: &mut Imported,
+    state: &mut [Checked],
+) -> io::Result<BTreeSet<PathBuf>> {
+    let mut gone = BTreeSet::new();
+    for bench in imported.benches.clone() {
+        for (package, checked) in imported.packages.iter_mut().zip(&mut *state) {
+            let (own, others): (Vec<_>, Vec<_>) =
+                (package.sources.iter()).partition(|source| source.root == bench);
+            let mut files: BTreeSet<PathBuf> =
+                own.iter().map(|source| source.out.clone()).collect();
+            for other in others {
+                files.remove(&other.out);
+            }
+            let mut errors = checked.errors.iter();
+            let Some(error) = errors.find(|error| files.contains(&error.file)) else {
+                continue;
+            };
+            let why = format!("in shiba, {}", visible(&error.message));
+            let rust: BTreeSet<PathBuf> = own.iter().map(|source| source.rust.clone()).collect();
+            package.sources.retain(|source| source.root != bench);
+            for file in &files {
+                let path = dest.join(file);
+                let lines = std::fs::read_to_string(&path)?.lines().count();
+                package.lines = package.lines.saturating_sub(lines);
+                package.files = package.files.saturating_sub(1);
+                std::fs::remove_file(&path)?;
+                // Only if nothing else is in it.
+                let _ = std::fs::remove_dir(path.with_extension(""));
+            }
+            imported.files.retain(|file| !files.contains(&file.path));
+            imported.asyncs.retain(|file, _| !files.contains(file));
+            checked.errors.retain(|error| !files.contains(&error.file));
+            imported
+                .findings
+                .retain(|found| !rust.contains(&found.file));
+            imported.findings.push(Finding {
+                kind: Kind::NotConverted,
+                file: bench.clone(),
+                line: 0,
+                text: left_behind(&why),
+                within: None,
+            });
+            imported.benches.remove(&bench);
+            gone.extend(files);
+        }
+    }
+    Ok(gone)
 }
 
 #[cfg(test)]
