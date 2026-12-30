@@ -20,7 +20,7 @@ pub fn is_windows(target: &Triple) -> bool {
 
 /// The system libraries every Windows program links: the runtime's Win32,
 /// Winsock and CNG calls (docs/windows.md).
-const WINDOWS_LIBS: [&str; 7] = [
+pub const WINDOWS_LIBS: [&str; 7] = [
     "-lkernel32",
     "-lntdll",
     "-lws2_32",
