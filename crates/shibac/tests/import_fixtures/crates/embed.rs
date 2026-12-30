@@ -33,7 +33,9 @@ fn main() {
         println!("{:?}", search.one("a").unwrap());
         println!("{:?}", search.many(&["b".to_string()]).unwrap());
     }
-    let all = TextEmbedding::list_supported_models();
+    // The crate gives them in any order.
+    let mut all = TextEmbedding::list_supported_models();
+    all.sort_by_key(|info| info.model.to_string());
     println!("{} models", all.len());
     for info in all.iter().filter(|info| info.dim == 384) {
         println!("{:?} {} {}", info.model, info.model_code, info.model_file);
