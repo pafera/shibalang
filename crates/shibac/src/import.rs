@@ -30,6 +30,7 @@ pub fn import(
     dest: &Path,
     members: &[String],
     with: &[PathBuf],
+    copy_assets: bool,
     fix: bool,
     check: bool,
     macros: bool,
@@ -60,6 +61,7 @@ pub fn import(
             .filter_map(|dir| physical(dir).or_else(|_| std::path::absolute(dir)).ok())
             .collect(),
         with,
+        copy_assets,
         dest: dest.clone(),
         cargo_home: import_tests::cargo_home(),
         macros: macros.then_some(crate::import_macros::run),
@@ -278,6 +280,27 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
             made => made.map_err(|why| failure(&path, why))?,
         }
     }
+    let mut unread = Vec::new();
+    for (from, place) in &imported.copies {
+        let path = staging.join(place);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+        }
+        let mut old = match fs::File::open(from) {
+            Ok(old) => old,
+            Err(why) => {
+                unread.push((place.clone(), why));
+                continue;
+            }
+        };
+        match fs::File::create_new(&path) {
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => same.push(place.clone()),
+            made => {
+                let copied = made.and_then(|mut new| std::io::copy(&mut old, &mut new));
+                copied.map_err(|why| failure(&path, why))?;
+            }
+        }
+    }
     // Last, so nothing is written through one.
     #[cfg(unix)]
     for (place, to) in &imported.links {
@@ -301,6 +324,16 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
             "`{}` was not copied: a file of the new project has that name, or a build would run it",
             path.display()
         );
+        imported.findings.push(Finding {
+            kind: Kind::NotConverted,
+            file: path,
+            line: 0,
+            text,
+            within: None,
+        });
+    }
+    for (path, why) in unread {
+        let text = format!("`{}` was not copied: {why}", path.display());
         imported.findings.push(Finding {
             kind: Kind::NotConverted,
             file: path,

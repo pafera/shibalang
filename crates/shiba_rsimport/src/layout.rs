@@ -534,6 +534,7 @@ fn convert<'env>(
             table.and_then(|table| table.get("panic")?.as_str()) == Some("abort")
         });
     files.pastes = project.editions.1;
+    files.copies_all = options.copy_assets;
     let (items, roots) = items(source, &project.packages, plans);
     files.readers(&project.packages, plans);
     let mut all: Vec<Crate> = (plans.iter())
@@ -741,6 +742,7 @@ fn convert<'env>(
     out.hangs = files.stuck;
     files.copies();
     out.links = files.links();
+    out.copies = std::mem::take(&mut files.copies);
     let extensions = files.extensions;
     out.files = files
         .out
@@ -2073,6 +2075,9 @@ struct Files<'a> {
     taken: BTreeSet<String>,
     /// The directories that are too large to copy.
     large: Vec<Large>,
+    /// Copy those too, by the caller: from where to where.
+    copies_all: bool,
+    copies: Vec<(PathBuf, PathBuf)>,
     /// A parser thread is stuck: parse nothing more, or each would hold a core.
     stuck: bool,
 }
@@ -2087,6 +2092,48 @@ struct Large {
     rust: PathBuf,
     line: usize,
     value: String,
+}
+
+/// The files in `whole` that an import may copy, in order, and their size: none that is hidden,
+/// Rust, a manifest, built or a link. The last is false if there is more than `bytes` or `count`.
+fn assets(whole: &Path, bytes: u64, count: usize) -> (Vec<PathBuf>, u64, bool) {
+    let mut files = Vec::new();
+    let mut size = 0;
+    let mut pending = vec![whole.to_path_buf()];
+    let mut all = true;
+    while let Some(at) = pending.pop() {
+        let Ok(kind) = std::fs::symlink_metadata(&at) else {
+            continue;
+        };
+        let name = at.file_name().unwrap_or_default().to_string_lossy();
+        if kind.is_dir() {
+            if at.join("Cargo.toml").exists() || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let entries = std::fs::read_dir(&at).into_iter().flatten().flatten();
+            pending.extend(entries.map(|entry| entry.path()));
+        } else if kind.is_file()
+            && !name.starts_with('.')
+            && !name.ends_with(".rs")
+            && !name.starts_with("Cargo.")
+            && name != "shiba.toml"
+            && name != "shiba.lock"
+        {
+            size += kind.len();
+            files.push(at);
+        }
+        if size > bytes || files.len() + pending.len() > count {
+            all = false;
+            break;
+        }
+    }
+    files.sort();
+    (files, size, all)
+}
+
+/// `text` as one word of a shell.
+fn word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Whether nothing in the directory `whole`, itself included, is a link that leaves `root`.
@@ -2366,6 +2413,8 @@ impl<'a> Files<'a> {
             readers: sources::Readers::default(),
             taken,
             large: Vec::new(),
+            copies_all: false,
+            copies: Vec::new(),
             stuck: false,
         }
     }
@@ -2879,10 +2928,121 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// Copy what is in a directory that is large, however much; whether that can be done.
+    fn copy_large(&mut self, large: &Large) -> bool {
+        let whole = self.source.join(&large.path);
+        let (files, _, all) = assets(&whole, u64::MAX, MOST_SEEN);
+        for file in files.iter().filter(|_| all) {
+            let Ok(below) = file.strip_prefix(&whole) else {
+                continue;
+            };
+            let place = large.place.join(below);
+            let hidden = |part: Component| part.as_os_str().to_string_lossy().starts_with('.');
+            if below.components().any(hidden) || !self.taken.insert(lower(&place)) {
+                continue;
+            }
+            if is_key(file) {
+                let text = format!(
+                    "`{}` may hold a private key: it was copied because `{}` names it",
+                    paths::slashed(&large.path.join(below)),
+                    large.value
+                );
+                self.finding(&large.rust, large.line, text);
+            }
+            self.copies.push((file.clone(), place));
+        }
+        all
+    }
+
+    /// What of the directory `path` is not at `place`, and the command that copies it.
+    fn missing(&self, path: &Path, place: &Path, linked: bool) -> String {
+        use std::fmt::Write as _;
+        const MOST: usize = 8;
+        let whole = self.source.join(path);
+        let (files, ..) = assets(&whole, u64::MAX, MOST_SEEN);
+        let (mut count, mut size) = (0, 0);
+        let mut keys = Vec::new();
+        // By folder in it, whether something of that is there.
+        let mut folders: BTreeMap<String, bool> = BTreeMap::new();
+        for file in &files {
+            let Ok(below) = file.strip_prefix(&whole) else {
+                continue;
+            };
+            let parts: Vec<_> = below.components().map(Component::as_os_str).collect();
+            if parts
+                .iter()
+                .any(|part| part.to_string_lossy().starts_with('.'))
+            {
+                continue;
+            }
+            let is_there = self.taken.contains(&lower(&place.join(below)));
+            if !is_there {
+                count += 1;
+                size += std::fs::metadata(file).map_or(0, |file| file.len());
+                if is_key(file) {
+                    keys.push(format!("`{}`", paths::slashed(below)));
+                }
+            }
+            if let [folder, _, ..] = parts.as_slice() {
+                *folders
+                    .entry(folder.to_string_lossy().into_owned())
+                    .or_default() |= is_there;
+            }
+        }
+        let gone: Vec<String> = (folders.iter().filter(|(_, there)| !**there))
+            .map(|(folder, _)| format!("`{folder}/`"))
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let megabytes = size as f64 / 1_000_000.0;
+        let mut text = format!(
+            "Missing: {count} file{}, {megabytes:.1} MB",
+            if count == 1 { "" } else { "s" }
+        );
+        if !gone.is_empty() && !linked {
+            let _ = write!(
+                text,
+                ", with all of {}",
+                gone[..gone.len().min(MOST)].join(", ")
+            );
+            if gone.len() > MOST {
+                let _ = write!(text, " and {} more folders", gone.len() - MOST);
+            }
+        }
+        if cfg!(unix) {
+            let to = paths::slashed(place);
+            let mut before = String::new();
+            if linked {
+                before = format!("rm {} && ", word(&to));
+            } else if let Some(parent) = place.parent().filter(|dir| *dir != Path::new("")) {
+                before = format!("mkdir -p {} && ", word(&paths::slashed(parent)));
+            }
+            let _ = write!(
+                text,
+                "; in the new project's directory: `{before}rsync -rt --ignore-existing \
+                 --exclude '.*' --exclude '*.rs' --exclude 'Cargo.*' --exclude target \
+                 --exclude node_modules {}/ {}/`",
+                word(&whole.to_string_lossy()),
+                word(&to)
+            );
+        }
+        text.push_str(", or import with `--copy-assets`");
+        if !keys.is_empty() {
+            let _ = write!(text, ". A private key may be in {}", keys.join(", "));
+        }
+        text
+    }
+
     /// Put a link where a directory is too large to copy, or say that one is needed.
     fn links(&mut self) -> Vec<(PathBuf, PathBuf)> {
         let mut made: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for large in std::mem::take(&mut self.large) {
+        let mut told: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut all = std::mem::take(&mut self.large);
+        if self.copies_all {
+            all.retain(|large| !self.copy_large(large));
+        }
+        // What holds another first.
+        all.sort_by_key(|large| large.path.components().count());
+        for large in all {
             let Large {
                 path,
                 place,
@@ -2922,17 +3082,29 @@ impl<'a> Files<'a> {
             let part = |there: &Path| below(there) && (other || there.starts_with(&place));
             let part =
                 self.out.keys().any(|out| part(out)) || made.iter().any(|(there, _)| part(there));
+            // Those in it are told of with it.
+            let around = told.iter().find(|(from, to): &&(PathBuf, PathBuf)| {
+                path.strip_prefix(from).ok() == place.strip_prefix(to).ok()
+                    && path.starts_with(from)
+            });
+            let missing = match around {
+                Some((from, _)) => {
+                    format!("the command for `{}` copies it too", paths::slashed(from))
+                }
+                None => self.missing(&path, &place, done || fits),
+            };
+            told.push((path.clone(), place.clone()));
             let (value, path, place_) = (value, paths::slashed(&path), paths::slashed(&place));
             let text = if done || fits {
                 format!(
                     "`{value}` is too much to copy, so `{place_}` is a link to `{path}` in the \
                      Rust project, its hidden files too: what a program or a test writes there \
-                     changes that project, and a copy of the new one needs the files"
+                     changes that project, and a copy of the new one needs the files. {missing}"
                 )
             } else if part {
-                format!("`{value}` is too much to copy, and only a part of it is there: copy the rest of `{path}` to `{place_}` if the program reads it there")
+                format!("`{value}` is too much to copy, and only a part of it is there: copy the rest of `{path}` to `{place_}` if the program reads it there. {missing}")
             } else {
-                format!("`{value}` is too much to copy: copy or link `{path}` to `{place_}` if the program reads it there")
+                format!("`{value}` is too much to copy: copy or link `{path}` to `{place_}` if the program reads it there. {missing}")
             };
             (self.findings).push(Finding::new(Kind::Check, &rust, line, text));
             if fits && !done {
@@ -3367,45 +3539,20 @@ impl<'a> Files<'a> {
             paths::normalize(&plan.dir.join(from))
         };
         let whole = self.source.join(&path);
-        let mut files = Vec::new();
-        let mut size = 0;
-        let mut pending = vec![whole.clone()];
-        while let Some(at) = pending.pop() {
-            let Ok(kind) = std::fs::symlink_metadata(&at) else {
-                continue;
-            };
-            let name = at.file_name().unwrap_or_default().to_string_lossy();
-            if kind.is_dir() {
-                if at.join("Cargo.toml").exists() || name == "target" || name == "node_modules" {
-                    continue;
-                }
-                let entries = std::fs::read_dir(&at).into_iter().flatten().flatten();
-                pending.extend(entries.map(|entry| entry.path()));
-            } else if kind.is_file()
-                && !name.starts_with('.')
-                && !name.ends_with(".rs")
-                && !name.starts_with("Cargo.")
-                && name != "shiba.toml"
-                && name != "shiba.lock"
-            {
-                size += kind.len();
-                files.push(at);
+        let (files, _, all) = assets(&whole, MOST_BYTES, MOST_FILES);
+        if !all {
+            if let Some(place) = place(&path) {
+                self.large.push(Large {
+                    src: place.starts_with(plan.dir.join("src")),
+                    path,
+                    place,
+                    rust: rust.to_path_buf(),
+                    line,
+                    value: value.to_string(),
+                });
             }
-            if size > MOST_BYTES || files.len() + pending.len() > MOST_FILES {
-                if let Some(place) = place(&path) {
-                    self.large.push(Large {
-                        src: place.starts_with(plan.dir.join("src")),
-                        path,
-                        place,
-                        rust: rust.to_path_buf(),
-                        line,
-                        value: value.to_string(),
-                    });
-                }
-                return;
-            }
+            return;
         }
-        files.sort();
         for file in files {
             let Ok(file) = file.strip_prefix(self.source).map(Path::to_path_buf) else {
                 continue;

@@ -283,6 +283,9 @@ pub enum Command {
         /// declarations of the crate `windows-sys` in cargo's cache.
         #[arg(long = "with", value_name = "DIR")]
         with: Vec<PathBuf>,
+        /// Copy the directories that the code names even if they are large.
+        #[arg(long = "copy-assets")]
+        copy_assets: bool,
         /// Asked for what is the default now.
         #[arg(long, hide = true, conflicts_with = "no_fix")]
         fix: bool,
@@ -707,6 +710,7 @@ pub fn run(cli: Cli) -> u8 {
             dest,
             members,
             with,
+            copy_assets,
             fix: _,
             no_fix,
             no_check,
@@ -720,6 +724,7 @@ pub fn run(cli: Cli) -> u8 {
                 dest,
                 members,
                 with,
+                *copy_assets,
                 !*no_fix,
                 !*no_check,
                 *run_macros,

@@ -507,3 +507,94 @@ fn what_a_profile_changes_for_the_program_is_told_by_itself() {
     let said = said.join("\n");
     lacks(&said, &["`panic = \"abort\"`", "left out, as it"]);
 }
+
+/// Two large folders, one of them in part in the new project already.
+fn with_assets() -> TempDir {
+    let main = "fn main() {\n    let one = include_str!(\"../web/css/a.css\");\n    for dir in \
+                [\"web/\", \"web/img\"] {\n        println!(\"{} {}\", one.len(), \
+                std::fs::read_dir(dir).is_ok());\n    }\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", "")),
+        ("rs/src/main.rs", main),
+        ("rs/web/css/a.css", "a{}"),
+        ("rs/web/js/x/b.js", "b"),
+        ("rs/web/.env", "KEY=1"),
+        ("rs/web/tool.rs", "fn main() {}\n"),
+        ("rs/web/img/a.png", ""),
+    ]);
+    // Takes no room on the disk.
+    let big = std::fs::File::create(dir.path().join("rs/web/img/big.png"));
+    big.and_then(|big| big.set_len(40_000_000)).expect("create");
+    dir
+}
+
+#[test]
+fn a_folder_that_is_there_in_part_has_a_command() {
+    let dir = with_assets();
+    let (_, port) = screen(&dir, &["--no-check"]);
+    holds(
+        &port,
+        &[
+            "Missing: 3 files, 40.0 MB, with all of `img/`, `js/`; in the new project's \
+             directory: `rsync -rt --ignore-existing ",
+            "/rs/web'/ 'web'/`, or import with `--copy-assets`",
+            "`web/img` is too much to copy",
+            "the command for `web` copies it too",
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_command_copies_what_the_option_does() {
+    let dir = with_assets();
+    let names = |out: &str| {
+        let mut names = Vec::new();
+        let mut queue = vec![dir.path().join(out).join("web")];
+        while let Some(at) = queue.pop() {
+            for entry in std::fs::read_dir(at).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    queue.push(path);
+                } else {
+                    names.push(
+                        path.strip_prefix(dir.path().join(out))
+                            .expect("below")
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        names.sort();
+        names
+    };
+    let (_, port) = screen(&dir, &["--no-check"]);
+    let start = port.find("`rsync").expect("a command") + 1;
+    let command = &port[start..start + port[start..].find('`').expect("its end")];
+    let ran = std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(dir.path().join("seen"))
+        .status();
+    if ran.is_ok_and(|ran| ran.success()) {
+        let wanted = [
+            "web/css/a.css",
+            "web/img/a.png",
+            "web/img/big.png",
+            "web/js/x/b.js",
+        ];
+        assert_eq!(names("seen"), wanted.map(std::path::PathBuf::from));
+    }
+
+    let args = ["import", "rs", "all", "--no-check", "--copy-assets"];
+    let (code, _, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let wanted = [
+        "web/css/a.css",
+        "web/img/a.png",
+        "web/img/big.png",
+        "web/js/x/b.js",
+    ];
+    assert_eq!(names("all"), wanted.map(std::path::PathBuf::from));
+    let port = std::fs::read_to_string(dir.path().join("all/PORT.md")).expect("PORT.md");
+    lacks(&port, &["too much to copy"]);
+}
