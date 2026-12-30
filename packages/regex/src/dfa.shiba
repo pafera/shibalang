@@ -1,0 +1,1266 @@
+//! Finding where a match is with states made as the text needs them.
+//!
+//! A state is a list of the instructions a search could be at, in order of
+//! preference. One step in a table takes the place of a step of each of them.
+//! A forward search gives the end of a match, and a backward one its start.
+//!
+//! The columns of the table are classes of ASCII chars no instruction tells
+//! apart. Other chars have classes and a table of their own. Whether a match
+//! ends before a char is known only with the char, for `$` and `\b`, so an
+//! entry of the table says it.
+use std::mem
+
+use pkg::accel::Accel
+use pkg::engine::ASSERT_END_LINE
+use pkg::engine::ASSERT_END_TEXT
+use pkg::engine::ASSERT_NOT_WORD
+use pkg::engine::ASSERT_START_LINE
+use pkg::engine::ASSERT_START_TEXT
+use pkg::engine::ASSERT_WORD
+use pkg::engine::INST_ASSERT
+use pkg::engine::INST_CHAR
+use pkg::engine::INST_CLASS
+use pkg::engine::INST_JMP
+use pkg::engine::INST_MATCH
+use pkg::engine::INST_SAVE
+use pkg::engine::INST_SPLIT
+use pkg::engine::Inst
+use pkg::engine::NOTHING
+use pkg::engine::Plan
+use pkg::engine::Program
+use pkg::engine::Set
+use pkg::engine::Symbol
+use pkg::engine::WORDS
+use pkg::engine::decode
+use pkg::engine::is_word_char
+use pkg::engine::word_after
+use pkg::engine::word_before
+
+/// What is next to a place: the end of the text, a newline, or a word char.
+const EDGE: u8 = 1
+
+const LINE: u8 = 2
+
+const WORD: u8 = 4
+
+/// In the flags of a state: a match may still start later.
+const SEARCHING: u8 = 8
+
+/// In the flags of a state: no match has started.
+const WAITS: u8 = 16
+
+/// What a table entry says besides the next state. A match ends before the
+/// char of the column.
+const MATCH: u32 = 1 << 31
+
+/// There is no next state.
+const DEAD: u32 = 1 << 30
+
+/// The entry is not made yet.
+const UNKNOWN: u32 = 1 << 29
+
+/// The column is of all chars that are not ASCII.
+const LONG: u32 = 1 << 28
+
+/// The next state only waits for a match to start, and it is worth to skip.
+const WAITING: u32 = 1 << 27
+
+/// Entries from here on say something besides the next state.
+const FLAGS: u32 = 1 << 27
+
+/// The state in an entry.
+const STATE: u32 = FLAGS - 1
+
+/// The most table entries, and the most instructions in lists. A search that
+/// needs more starts again with no states.
+const MAX_TABLE: usize = 1 << 18
+
+const MAX_ITEMS: usize = 1 << 18
+
+/// How much text goes by before a search tries again what did not pay.
+const PAUSE: usize = 1 << 20
+
+const NONE: usize = usize::MAX
+
+/// Which classes of chars a program tells apart.
+pub(package) struct Symbols {
+    /// The class of each byte. All that are not ASCII have the last.
+    of: Vec<u8>
+    /// A char of each class.
+    samples: Vec<u8>
+    /// The width of a table row is 2 to this.
+    shift: u32
+    /// What next to a place matters to an assertion.
+    looks: u8
+    /// Whether the bytes of a char matter, and not only its number.
+    exact: bool
+    /// Whether a match starts only at the start of the text.
+    pub(package) anchored: bool
+}
+
+impl Symbols {
+    pub(package) fn new(insts: &[Inst], sets: &[Set]) -> Symbols {
+        let mut looks = 0
+        let mut exact = false
+        let anchored = anchored(insts)
+        // Each char of its own is a class of its own.
+        let mut ids: [u8; 128] = [0; 128]
+        let mut count = 1
+        for inst in insts {
+            if inst.kind == INST_CHAR {
+                if inst.a >= 128 {
+                    exact = true
+                } else if ids[inst.a as usize] == 0 {
+                    ids[inst.a as usize] = count
+                    count += 1
+                }
+            } else if inst.kind == INST_ASSERT {
+                looks |= match inst.a {
+                    ASSERT_START_TEXT | ASSERT_END_TEXT => EDGE
+                    ASSERT_START_LINE | ASSERT_END_LINE => EDGE | LINE
+                    _ => WORD
+                }
+            }
+        }
+        for set in sets {
+            split(&mut ids, set.ascii)
+        }
+        if (looks & LINE) != 0 {
+            split(&mut ids, [1 << 10, 0])
+        }
+        if (looks & WORD) != 0 {
+            exact = true
+            // The digits, and the letters with `_`.
+            split(&mut ids, [0x3ff000000000000, 0x7fffffe87fffffe])
+        }
+        // Number them in the order they are met.
+        split(&mut ids, [0; 2])
+        let mut samples: Vec<u8> = Vec::new()
+        for byte in 0..128 {
+            if ids[byte] as usize == samples.len() {
+                samples.push(byte as u8)
+            }
+        }
+        let mut shift = 1
+        // One more for the end of the text, and one for the longer chars.
+        while (1 << shift) < samples.len() + 2 {
+            shift += 1
+        }
+        let mut of = ids.to_vec()
+        of.resize(256, samples.len() as u8 + 1)
+        Symbols { of, samples, shift, looks, exact, anchored }
+    }
+}
+
+/// Whether every way starts with a test for the start of the text.
+fn anchored(insts: &[Inst]) -> bool {
+    let mut to_do: Vec<u32> = vec![0]
+    // A pattern with so many ways to start is searched as any other.
+    for _ in 0..64 {
+        let Some(pc) = to_do.pop() else {
+            return true
+        }
+        let inst = insts[pc as usize]
+        if inst.kind == INST_SPLIT {
+            to_do.push(inst.a)
+            to_do.push(inst.b)
+        } else if inst.kind == INST_JMP {
+            to_do.push(inst.a)
+        } else if inst.kind == INST_SAVE {
+            to_do.push(inst.b)
+        } else if inst.kind != INST_ASSERT || inst.a != ASSERT_START_TEXT {
+            return false
+        }
+    }
+    false
+}
+
+/// Part each class in `ids` into the chars that are in `set` and the others,
+/// and number the parts in the order they are met.
+fn split(ids: &mut [u8; 128], set: [u64; 2]) {
+    let mut parts: [u8; 256] = [255; 256]
+    let mut next = 0
+    for byte in 0..128 {
+        let inside = (set[byte / 64] >> (byte % 64) as u32) & 1
+        let part = &mut parts[ids[byte] as usize * 2 + inside as usize]
+        if *part == 255 {
+            *part = next
+            next += 1
+        }
+        ids[byte] = *part
+    }
+}
+
+/// The classes of the chars that are not ASCII.
+pub(package) struct Wide {
+    /// Where each run of chars of one class starts, and its class.
+    starts: Vec<u32>
+    ids: Vec<u16>
+    /// A char of each class.
+    samples: Vec<u32>
+    /// The class of each char below 2048.
+    short: Vec<u16>
+}
+
+impl Wide {
+    /// `None` when there are too many.
+    fn new(program: &Program) -> Option<Wide> {
+        let mut starts: Vec<u32> = vec![128]
+        let mut lists: Vec<&[u32]> = Vec::new()
+        let mut ones: Vec<u32> = Vec::new()
+        for inst in &program.insts {
+            if inst.kind == INST_CHAR && inst.a >= 128 {
+                ones.push(inst.a)
+                ones.push(inst.a)
+            }
+        }
+        for at in 0..ones.len() / 2 {
+            lists.push(&ones[at * 2..at * 2 + 2])
+        }
+        for set in &program.sets {
+            if !set.ranges.is_empty() {
+                lists.push(&set.ranges)
+            }
+        }
+        if (program.plan().symbols.looks & WORD) != 0 {
+            lists.push(WORDS)
+        }
+        for list in &lists {
+            for at in 0..list.len() / 2 {
+                starts.push(list[at * 2])
+                starts.push(list[at * 2 + 1] + 1)
+            }
+        }
+        starts.sort_unstable()
+        starts.dedup()
+        if starts.len() * lists.len() > (1 << 20) {
+            return None
+        }
+        let mut ids: Vec<u32> = vec![0; starts.len()]
+        let mut count = 1
+        for list in lists {
+            let mut parts: Vec<u32> = vec![NOTHING; count * 2]
+            let mut next = 0
+            let mut pair = 0
+            for (at, &start) in starts.iter().enumerate() {
+                while pair < list.len() && list[pair + 1] < start {
+                    pair += 2
+                }
+                let inside = pair < list.len() && list[pair] <= start
+                let part = &mut parts[ids[at] as usize * 2 + inside as usize]
+                if *part == NOTHING {
+                    *part = next
+                    next += 1
+                }
+                ids[at] = *part
+            }
+            count = next as usize
+        }
+        if count > 1000 {
+            return None
+        }
+        let mut samples: Vec<u32> = vec![0; count]
+        for (at, &id) in ids.iter().enumerate() {
+            samples[id as usize] = starts[at]
+        }
+        let mut short: Vec<u16> = vec![0; 2048]
+        for (at, &start) in starts.iter().enumerate() {
+            let end = starts.get(at + 1).copied().unwrap_or(2048).min(2048)
+            if start < end {
+                short[start as usize..end as usize].fill(ids[at] as u16)
+            }
+        }
+        Some(Wide { starts, ids: ids.iter().map(fn(id) { *id as u16 }).collect(), samples, short })
+    }
+    fn class(&self, value: u32) -> u32 {
+        let mut low = 0
+        let mut high = self.starts.len()
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if self.starts[middle] <= value {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        self.ids[low] as u32
+    }
+}
+
+/// The instructions that lead to each one, for a search backwards.
+pub(package) struct Back {
+    /// Where the list of each starts, and one more.
+    starts: Vec<u32>
+    from: Vec<u32>
+}
+
+impl Back {
+    fn new(insts: &[Inst]) -> Back {
+        let mut starts: Vec<u32> = vec![0; insts.len() + 1]
+        let each = fn(pc: usize, visit: &mut dyn FnMut(u32)) {
+            let inst = insts[pc]
+            if inst.kind == INST_SPLIT || inst.kind == INST_JMP {
+                visit(inst.a)
+            }
+            if inst.kind != INST_MATCH && inst.kind != INST_JMP {
+                visit(inst.b)
+            }
+        }
+        for pc in 0..insts.len() {
+            each(pc, &mut fn(to) { starts[to as usize + 1] += 1 })
+        }
+        for at in 0..insts.len() {
+            starts[at + 1] += starts[at]
+        }
+        let mut from: Vec<u32> = vec![0; starts[insts.len()] as usize]
+        let mut free = starts.clone()
+        for pc in 0..insts.len() {
+            each(
+                pc,
+                &mut fn(to) {
+                    from[free[to as usize] as usize] = pc as u32
+                    free[to as usize] += 1
+                },
+            )
+        }
+        Back { starts, from }
+    }
+    fn of(&self, pc: u32) -> &[u32] {
+        let (start, end) = (self.starts[pc as usize], self.starts[pc as usize + 1])
+        &self.from[start as usize..end as usize]
+    }
+}
+
+/// A number for each instruction that says whether it was visited.
+struct Marks {
+    seen: Vec<u32>
+    now: u32
+}
+
+impl Marks {
+    fn new() -> Marks {
+        Marks { seen: Vec::new(), now: 0 }
+    }
+    fn clear(&mut self, size: usize) {
+        if self.seen.len() != size || self.now == u32::MAX {
+            self.seen.clear()
+            self.seen.resize(size, 0)
+            self.now = 0
+        }
+        self.now += 1
+    }
+    /// Whether this is the first visit.
+    #[inline]
+    fn add(&mut self, pc: u32) -> bool {
+        let first = self.seen[pc as usize] != self.now
+        self.seen[pc as usize] = self.now
+        first
+    }
+}
+
+/// The states made so far, for one direction.
+struct States {
+    backward: bool
+    /// Rows of entries. A state is named by where its row starts.
+    table: Vec<u32>
+    /// The same for the classes of `Wide`, once there was such a char.
+    long: Vec<u32>
+    /// The instructions of all states, and where those of each end: the ones
+    /// that take a char, assertions, and forks passed before an assertion,
+    /// which a way through it may not pass again.
+    items: Vec<u32>
+    ends: Vec<usize>
+    flags: Vec<u8>
+    hashes: Vec<u64>
+    /// Places of states by their hash: 0 or one more than the number.
+    index: Vec<u32>
+    /// The first state by what is before the start; `UNKNOWN` is none yet.
+    begin: [u32; 8]
+    now: Marks
+    next: Marks
+    stack: Vec<u32>
+    todo: Vec<u32>
+    /// The state being made.
+    made: Vec<u32>
+    /// Whether to skip each time no match has started, and not only when one
+    /// has not for two chars.
+    eager: bool
+    /// Whether not to skip.
+    quiet: bool
+}
+
+/// What a search found.
+pub(package) enum Answer {
+    None
+    Match(usize, usize)
+    /// It could not tell; the Pike VM can.
+    Unknown
+}
+
+impl States {
+    fn new(backward: bool) -> States {
+        States {
+            backward,
+            table: Vec::new(),
+            long: Vec::new(),
+            items: Vec::new(),
+            ends: Vec::new(),
+            flags: Vec::new(),
+            hashes: Vec::new(),
+            index: Vec::new(),
+            begin: [UNKNOWN; 8],
+            now: Marks::new(),
+            next: Marks::new(),
+            stack: Vec::new(),
+            todo: Vec::new(),
+            made: Vec::new(),
+            eager: false,
+            quiet: false,
+        }
+    }
+    /// Forget every state.
+    fn clear(&mut self) {
+        self.table.clear()
+        self.long.clear()
+        self.items.clear()
+        self.ends.clear()
+        self.flags.clear()
+        self.hashes.clear()
+        self.index.fill(0)
+        self.begin = [UNKNOWN; 8]
+    }
+    /// Whether assertion `kind` holds between what the search came past and
+    /// what it comes to.
+    fn holds(&self, kind: u32, past: u8, ahead: u8) -> bool {
+        let (before, after) = if self.backward {
+            (ahead, past)
+        } else {
+            (past, ahead)
+        }
+        match kind {
+            ASSERT_START_TEXT => (before & EDGE) != 0
+            ASSERT_END_TEXT => (after & EDGE) != 0
+            ASSERT_START_LINE => (before & (EDGE | LINE)) != 0
+            ASSERT_END_LINE => (after & (EDGE | LINE)) != 0
+            ASSERT_WORD => ((before ^ after) & WORD) != 0
+            ASSERT_NOT_WORD => ((before ^ after) & WORD) == 0
+            _ => false
+        }
+    }
+    /// Add to `made` what is reached from `pc` without taking a char, with
+    /// `past` before it. False when nothing after it matters.
+    fn reach(&mut self, program: &Program, back: Option<&Back>, pc: u32, past: u8) -> bool {
+        self.stack.push(pc)
+        while let Some(pc) = self.stack.pop() {
+            if !self.next.add(pc) {
+                continue
+            }
+            if let Some(back) = back {
+                if pc == 0 {
+                    // The start of the program is the end of the way back.
+                    self.made.push(0)
+                }
+                for &from in back.of(pc) {
+                    let inst = program.insts[from as usize]
+                    if inst.kind <= INST_CLASS || inst.kind == INST_ASSERT {
+                        if inst.kind != INST_ASSERT || inst.a != ASSERT_END_TEXT ||
+                            (past & EDGE) != 0 {
+                            self.made.push(from)
+                        }
+                    } else {
+                        self.stack.push(from)
+                    }
+                }
+                continue
+            }
+            let inst = program.insts[pc as usize]
+            if inst.kind == INST_SPLIT {
+                if program.plan().symbols.looks != 0 {
+                    self.made.push(pc)
+                }
+                self.stack.push(inst.b)
+                self.stack.push(inst.a)
+            } else if inst.kind == INST_SAVE {
+                if program.plan().symbols.looks != 0 {
+                    self.made.push(pc)
+                }
+                self.stack.push(inst.b)
+            } else if inst.kind == INST_JMP {
+                self.stack.push(inst.a)
+            } else if inst.kind == INST_MATCH {
+                self.made.push(pc)
+                self.stack.clear()
+                return false
+            } else if inst.kind != INST_ASSERT || inst.a != ASSERT_START_TEXT ||
+                (past & EDGE) != 0 {
+                self.made.push(pc)
+            }
+        }
+        true
+    }
+    /// The first state, with `past` before it. `UNKNOWN` when there is no room.
+    fn first(&mut self, program: &Program, back: Option<&Back>, past: u8) -> u32 {
+        let known = self.begin[past as usize]
+        if (known & UNKNOWN) == 0 {
+            return known
+        }
+        self.next.clear(program.insts.len())
+        self.made.clear()
+        let more = self.reach(
+            program,
+            back,
+            if self.backward {
+                program.insts.len() as u32 - 1
+            } else {
+                0
+            },
+            past,
+        )
+        let state = self.intern(
+            program,
+            if more && !self.backward && !program.plan().symbols.anchored {
+                past | SEARCHING | WAITS
+            } else {
+                past
+            },
+        )
+        self.begin[past as usize] = state
+        state
+    }
+    /// The entry of `state` for a char, `NOTHING` for the end of the text,
+    /// that is `ahead` to an assertion. `UNKNOWN` when there is no room.
+    fn step(
+        &mut self,
+        program: &Program,
+        back: Option<&Back>,
+        state: usize,
+        value: u32,
+        ahead: u8,
+    ) -> u32 {
+        let flags = self.flags[state]
+        let past = flags & 7
+        let looks = program.plan().symbols.looks != 0
+        self.next.clear(program.insts.len())
+        self.now.clear(program.insts.len())
+        self.made.clear()
+        let mut found = false
+        // Whether what comes later still matters.
+        let mut open = true
+        let mut todo = mem::take(&mut self.todo)
+        for at in self.start(state)..self.ends[state] {
+            let item = self.items[at]
+            let kind = program.insts[item as usize].kind
+            if !self.backward && (kind == INST_SPLIT || kind == INST_SAVE) {
+                // The way through it follows in the list.
+                self.now.add(item)
+                continue
+            }
+            todo.push(item)
+            while let Some(pc) = todo.pop() {
+                // An assertion may lead to what comes later in the list.
+                if looks && !self.now.add(pc) {
+                    continue
+                }
+                let inst = program.insts[pc as usize]
+                if inst.kind == INST_CHAR || inst.kind == INST_CLASS {
+                    let takes = if inst.kind == INST_CHAR {
+                        inst.a == value
+                    } else {
+                        value != NOTHING && program.sets[inst.a as usize].has(value)
+                    }
+                    let to = if self.backward {
+                        pc
+                    } else {
+                        inst.b
+                    }
+                    if takes && !self.reach(program, back, to, ahead) {
+                        open = false
+                        break
+                    }
+                    continue
+                }
+                if inst.kind == INST_ASSERT && !self.holds(inst.a, past, ahead) {
+                    continue
+                }
+                if let Some(back) = back {
+                    if pc == 0 {
+                        found = true
+                    }
+                    for from in back.of(pc) {
+                        todo.push(*from)
+                    }
+                } else if inst.kind == INST_SPLIT {
+                    todo.push(inst.b)
+                    todo.push(inst.a)
+                } else if inst.kind == INST_JMP {
+                    todo.push(inst.a)
+                } else if inst.kind == INST_MATCH {
+                    found = true
+                    open = false
+                    break
+                } else {
+                    todo.push(inst.b)
+                }
+            }
+            if !open {
+                break
+            }
+        }
+        todo.clear()
+        self.todo = todo
+        let entry = if found {
+            MATCH
+        } else {
+            0
+        }
+        if value == NOTHING {
+            return entry | DEAD
+        }
+        let mut searching = open && (flags & SEARCHING) != 0
+        let waits = searching && self.made.is_empty()
+        if searching {
+            searching = self.reach(program, back, 0, ahead)
+        }
+        if self.made.is_empty() {
+            return entry | DEAD
+        }
+        let next = self.intern(
+            program,
+            if !searching {
+                ahead
+            } else if waits {
+                ahead | SEARCHING | WAITS
+            } else {
+                ahead | SEARCHING
+            },
+        )
+        if searching && waits && (self.eager || ((flags & WAITS) != 0 && !self.quiet)) {
+            return entry | next | WAITING
+        }
+        entry | next
+    }
+    /// Where the instructions of `state` start in `items`.
+    fn start(&self, state: usize) -> usize {
+        if state == 0 {
+            0
+        } else {
+            self.ends[state - 1]
+        }
+    }
+    /// The state of the instructions in `made`, or `UNKNOWN` for no room.
+    fn intern(&mut self, program: &Program, flags: u8) -> u32 {
+        if !self.backward && program.plan().symbols.looks != 0 {
+            // What was passed matters only to what an assertion leads to.
+            let mut asserts = self.made.iter().filter(
+                fn(pc) { program.insts[**pc as usize].kind == INST_ASSERT },
+            ).count()
+            self.made.retain(
+                fn(pc) {
+                    let kind = program.insts[*pc as usize].kind
+                    if kind == INST_ASSERT {
+                        asserts -= 1
+                    }
+                    asserts > 0 || (kind != INST_SPLIT && kind != INST_SAVE)
+                },
+            )
+        }
+        let mut hash = flags as u64
+        for &item in &self.made {
+            hash = (hash ^ item as u64).wrapping_mul(0x9e3779b97f4a7c15)
+            hash ^= hash >> 32
+        }
+        let shift = program.plan().symbols.shift
+        if self.index.len() < (self.ends.len() + 1) * 2 {
+            self.grow()
+        }
+        let mask = self.index.len() - 1
+        let mut place = hash as usize & mask
+        while self.index[place] != 0 {
+            let state = self.index[place] as usize - 1
+            if self.flags[state] == flags &&
+                self.items[self.start(state)..self.ends[state]] == self.made[..] {
+                return (state as u32) << shift
+            }
+            place = place + 1 & mask
+        }
+        let state = self.ends.len()
+        let width = (1 << shift) + program.wide_width()
+        if (state + 1) * width > MAX_TABLE || self.items.len() + self.made.len() > MAX_ITEMS {
+            return UNKNOWN
+        }
+        self.index[place] = state as u32 + 1
+        self.hashes.push(hash)
+        self.items.extend_from_slice(&self.made)
+        self.ends.push(self.items.len())
+        self.flags.push(flags)
+        self.table.resize(state + 1 << shift, UNKNOWN)
+        self.table[(state << shift) + program.plan().symbols.samples.len() + 1] = LONG
+        (state as u32) << shift
+    }
+    fn grow(&mut self) {
+        let size = (self.index.len() * 2).max(32)
+        self.index.clear()
+        self.index.resize(size, 0)
+        for (state, &hash) in self.hashes.iter().enumerate() {
+            let mut place = hash as usize & size - 1
+            while self.index[place] != 0 {
+                place = place + 1 & size - 1
+            }
+            self.index[place] = state as u32 + 1
+        }
+    }
+}
+
+impl Program {
+    /// How many classes of longer chars are known.
+    fn wide_width(&self) -> usize {
+        match self.wide.get() {
+            Some(Some(wide)) => wide.samples.len()
+            _ => 0
+        }
+    }
+    /// What an assertion sees of `value`, a char.
+    fn look(&self, value: u32) -> u8 {
+        let looks = self.plan().symbols.looks
+        if (looks & LINE) != 0 && value == 10 {
+            LINE
+        } else if (looks & WORD) != 0 && is_word_char(value) {
+            WORD
+        } else {
+            0
+        }
+    }
+    /// What an assertion sees before `at`.
+    fn before(&self, input: &[u8], at: usize) -> u8 {
+        let looks = self.plan().symbols.looks
+        if looks == 0 {
+            0
+        } else if at == 0 {
+            EDGE
+        } else if input[at - 1] < 128 {
+            self.look(input[at - 1] as u32)
+        } else if (looks & WORD) != 0 && word_before(input, at) {
+            WORD
+        } else {
+            0
+        }
+    }
+    /// What an assertion sees after `at`.
+    fn after(&self, input: &[u8], at: usize) -> u8 {
+        let looks = self.plan().symbols.looks
+        if looks == 0 {
+            0
+        } else if at == input.len() {
+            EDGE
+        } else if input[at] < 128 {
+            self.look(input[at] as u32)
+        } else if (looks & WORD) != 0 && word_after(input, at) {
+            WORD
+        } else {
+            0
+        }
+    }
+}
+
+/// The search did not end; the Pike VM has to.
+const GAVE_UP: usize = usize::MAX - 1
+
+/// How many jumps are judged together, and how far one must go on average.
+const JUDGED: usize = 64
+
+const WORTH: usize = 8
+
+/// How many chars that are not ASCII a search takes without their classes.
+const FEW: usize = 200
+
+/// The states of both directions, and what was learned about the texts.
+pub(package) struct Finder {
+    ahead: States
+    behind: States
+    /// The last long char of each low byte with its class, or `NOTHING`.
+    memo: [u32; 256]
+    /// How many such chars were met before their classes were made.
+    longs: usize
+    jumps: usize
+    jumped: usize
+    /// How much text went by in earlier searches, and before this one's place
+    /// `origin`.
+    walked: usize
+    origin: usize
+    /// When to skip again after it did not pay.
+    quiet_until: usize
+    /// When the states were last forgotten for lack of room.
+    cleared: usize
+    /// How much text the Pike VM gets before states are tried again.
+    tired: usize
+}
+
+impl Finder {
+    pub(package) fn new() -> Finder {
+        Finder {
+            ahead: States::new(false),
+            behind: States::new(true),
+            memo: [NOTHING; 256],
+            longs: 0,
+            jumps: 0,
+            jumped: 0,
+            walked: 0,
+            origin: 0,
+            quiet_until: 0,
+            cleared: NONE,
+            tired: 0,
+        }
+    }
+    /// Whether there is a match.
+    pub(package) fn test(&mut self, program: &Program, input: &[u8]) -> Answer {
+        let plan = program.plan()
+        if let Accel::Exact(run) = &plan.accel {
+            return if run.find(input, 0) < input.len() {
+                Answer::Match(0, 0)
+            } else {
+                Answer::None
+            }
+        }
+        if self.rests(input.len()) {
+            return Answer::Unknown
+        }
+        match self.forward(program, plan, input, 0, true) {
+            NONE => Answer::None
+            GAVE_UP => Answer::Unknown
+            _ => Answer::Match(0, 0)
+        }
+    }
+    /// The first match that starts at `start` or later.
+    pub(package) fn find(&mut self, program: &Program, input: &[u8], start: usize) -> Answer {
+        let plan = program.plan()
+        if let Accel::Exact(run) = &plan.accel {
+            let at = run.find(input, start)
+            return if at < input.len() {
+                Answer::Match(at, at + run.len())
+            } else {
+                Answer::None
+            }
+        }
+        if plan.symbols.anchored && start > 0 {
+            return Answer::None
+        }
+        if self.rests(input.len() - start) {
+            return Answer::Unknown
+        }
+        let end = self.forward(program, plan, input, start, false)
+        if end == NONE {
+            return Answer::None
+        }
+        if end == GAVE_UP {
+            return Answer::Unknown
+        }
+        if plan.symbols.anchored {
+            return Answer::Match(0, end)
+        }
+        if program.need.width != NONE {
+            return Answer::Match(end - program.need.width, end)
+        }
+        if end == start {
+            return Answer::Match(end, end)
+        }
+        let from = self.backward(program, input, start, end)
+        if from >= GAVE_UP {
+            return Answer::Unknown
+        }
+        Answer::Match(from, end)
+    }
+    /// Whether states are not worth to try now.
+    fn rests(&mut self, length: usize) -> bool {
+        if self.tired == 0 {
+            return false
+        }
+        self.tired = self.tired.saturating_sub(length + 64)
+        true
+    }
+    /// The end of the match, `NONE` or `GAVE_UP`. With `any`, a place where
+    /// some match ends.
+    fn forward(
+        &mut self,
+        program: &Program,
+        plan: &Plan,
+        input: &[u8],
+        start: usize,
+        any: bool,
+    ) -> usize {
+        let symbols = &plan.symbols
+        let accel = &plan.accel
+        let mut at = start
+        while at < input.len() && (input[at] & 192) == 128 {
+            // No match starts inside a char.
+            at += 1
+        }
+        self.origin = at
+        if self.ahead.quiet && self.walked >= self.quiet_until {
+            self.ahead.quiet = false
+            self.ahead.clear()
+        }
+        let inside = match accel {
+            Accel::Inside { .. } => true
+            Accel::Nothing => {
+                self.ahead.quiet = true
+                self.quiet_until = NONE
+                false
+            }
+            _ => false
+        }
+        // Where the bytes are that a jump found; none are before.
+        let mut run = at
+        self.ahead.eager = inside && !self.ahead.quiet
+        if inside || (self.ahead.ends.is_empty() && !self.ahead.quiet) {
+            let jump = accel.jump(input, at)
+            if jump.at == NONE {
+                self.walked += input.len() - at
+                return NONE
+            }
+            at = jump.at
+            run = jump.run
+        }
+        let of = symbols.of.as_ptr()
+        let text = input.as_ptr()
+        let ends = symbols.samples.len()
+        let mut last = NONE
+        let mut state = self.first(program, None, program.before(input, at))
+        if state == NONE {
+            return GAVE_UP
+        }
+        loop {
+            let mut entry = 0
+            let table = self.ahead.table.as_ptr()
+            // Safety: `state` is the start of a row, a class is less than its
+            // width, and `at` is less than the length of the text.
+            unsafe {
+                while at < input.len() {
+                    entry = *table.add(state + *of.add(*text.add(at) as usize) as usize)
+                    if entry >= FLAGS {
+                        break
+                    }
+                    state = entry as usize
+                    at += 1
+                }
+            }
+            if at >= input.len() {
+                entry = self.ahead.table[state + ends]
+                if (entry & UNKNOWN) != 0 {
+                    entry = self.fill(program, None, state, ends, NOTHING, EDGE, at)
+                }
+                self.walked += at - self.origin
+                return if (entry & MATCH) != 0 {
+                    at
+                } else {
+                    last
+                }
+            }
+            let mut length = 1
+            if (entry & (LONG | UNKNOWN)) != 0 {
+                if (entry & LONG) != 0 {
+                    let symbol = decode(input, at)
+                    length = symbol.length
+                    entry = self.long(program, symbols, None, state, &symbol, at)
+                } else {
+                    let class = symbols.of[input[at] as usize] as usize
+                    let value = symbols.samples[class] as u32
+                    entry = self.fill(program, None, state, class, value, program.look(value), at)
+                }
+                if (entry & UNKNOWN) != 0 {
+                    return GAVE_UP
+                }
+            }
+            if (entry & MATCH) != 0 {
+                last = at
+                if any {
+                    self.walked += at - self.origin
+                    return at
+                }
+            }
+            if (entry & DEAD) != 0 {
+                self.walked += at - self.origin
+                return last
+            }
+            at += length
+            state = (entry & STATE) as usize
+            if (entry & WAITING) != 0 && at > run && at < input.len() {
+                let jump = accel.jump(input, at)
+                if jump.at == NONE {
+                    self.walked += at - self.origin
+                    return NONE
+                }
+                self.judge(jump.run - at)
+                at = jump.at
+                run = jump.run
+                state = self.first(program, None, program.before(input, at))
+                if state == NONE {
+                    return GAVE_UP
+                }
+            }
+        }
+    }
+    /// Where the match that ends at `end` starts, at `start` or later.
+    fn backward(&mut self, program: &Program, input: &[u8], start: usize, end: usize) -> usize {
+        let symbols = &program.plan().symbols
+        let back = Some(program.back.get_or_init(fn() { Back::new(&program.insts) }))
+        let of = symbols.of.as_ptr()
+        let text = input.as_ptr()
+        let mut at = end
+        let mut found = GAVE_UP
+        let mut state = self.first(program, back, program.after(input, at))
+        if state == NONE {
+            return GAVE_UP
+        }
+        self.origin = end
+        loop {
+            let mut entry = 0
+            let table = self.behind.table.as_ptr()
+            // Safety: as in `forward`.
+            unsafe {
+                while at > start {
+                    entry = *table.add(state + *of.add(*text.add(at - 1) as usize) as usize)
+                    if entry >= FLAGS {
+                        break
+                    }
+                    state = entry as usize
+                    at -= 1
+                }
+            }
+            if at <= start {
+                // What is before `start` matters only to an assertion.
+                let (class, value, look) = if at == 0 || symbols.looks == 0 {
+                    (symbols.samples.len(), NOTHING, EDGE)
+                } else {
+                    let class = symbols.of[input[at - 1] as usize] as usize
+                    if input[at - 1] >= 128 {
+                        // Its class would need the whole char.
+                        let look = program.before(input, at)
+                        let row = state >> symbols.shift
+                        let entry = self.behind.step(program, back, row, NOTHING, look)
+                        return if (entry & MATCH) != 0 {
+                            at
+                        } else {
+                            found
+                        }
+                    }
+                    let value = symbols.samples[class] as u32
+                    (class, value, program.look(value))
+                }
+                entry = self.behind.table[state + class]
+                if (entry & UNKNOWN) != 0 {
+                    entry = self.fill(program, back, state, class, value, look, at)
+                }
+                if (entry & UNKNOWN) != 0 {
+                    return GAVE_UP
+                }
+                return if (entry & MATCH) != 0 {
+                    at
+                } else {
+                    found
+                }
+            }
+            let mut length = 1
+            if (entry & (LONG | UNKNOWN)) != 0 {
+                if (entry & LONG) != 0 {
+                    let mut lead = at - 1
+                    while lead > start && (input[lead] & 192) == 128 {
+                        lead -= 1
+                    }
+                    let symbol = decode(input, lead)
+                    length = symbol.length
+                    if lead + length != at {
+                        return GAVE_UP
+                    }
+                    entry = self.long(program, symbols, back, state, &symbol, at)
+                } else {
+                    let class = symbols.of[input[at - 1] as usize] as usize
+                    let value = symbols.samples[class] as u32
+                    entry = self.fill(program, back, state, class, value, program.look(value), at)
+                }
+                if (entry & UNKNOWN) != 0 {
+                    return GAVE_UP
+                }
+            }
+            if (entry & MATCH) != 0 {
+                found = at
+            }
+            if (entry & DEAD) != 0 {
+                return found
+            }
+            at -= length
+            state = (entry & STATE) as usize
+        }
+    }
+    fn states(&mut self, back: Option<&Back>) -> &mut States {
+        if back.is_some() {
+            &mut self.behind
+        } else {
+            &mut self.ahead
+        }
+    }
+    /// The first state with `past` behind it, or `NONE`.
+    fn first(&mut self, program: &Program, back: Option<&Back>, past: u8) -> usize {
+        let states = self.states(back)
+        let mut state = states.first(program, back, past)
+        if state == UNKNOWN {
+            states.clear()
+            state = states.first(program, back, past)
+            if state == UNKNOWN {
+                self.tired = PAUSE
+                return NONE
+            }
+        }
+        state as usize
+    }
+    /// Make the entry of a row for a class of ASCII chars or the end.
+    #[cold]
+    fn fill(
+        &mut self,
+        program: &Program,
+        back: Option<&Back>,
+        row: usize,
+        class: usize,
+        value: u32,
+        look: u8,
+        at: usize,
+    ) -> u32 {
+        let state = row >> program.plan().symbols.shift
+        let entry = self.states(back).step(program, back, state, value, look)
+        if (entry & UNKNOWN) != 0 {
+            return self.again(program, back, state, value, look, at)
+        }
+        self.states(back).table[row + class] = entry
+        entry
+    }
+    /// Forget the states and take a step from `state`, unless they were made
+    /// for too little text.
+    #[cold]
+    fn again(
+        &mut self,
+        program: &Program,
+        back: Option<&Back>,
+        state: usize,
+        value: u32,
+        look: u8,
+        at: usize,
+    ) -> u32 {
+        let walked = self.walked + at.abs_diff(self.origin)
+        let last = self.cleared
+        self.cleared = walked
+        let states = self.states(back)
+        if last != NONE && walked.saturating_sub(last) < states.ends.len() * 8 {
+            self.tired = PAUSE
+            return UNKNOWN
+        }
+        states.made.clear()
+        states.made.extend_from_slice(&states.items[states.start(state)..states.ends[state]])
+        let flags = states.flags[state]
+        states.clear()
+        let row = states.intern(program, flags)
+        if row == UNKNOWN {
+            self.tired = PAUSE
+            return UNKNOWN
+        }
+        let entry = states.step(program, back, 0, value, look)
+        if (entry & UNKNOWN) != 0 {
+            self.tired = PAUSE
+        }
+        entry
+    }
+    /// The entry for a char that is not ASCII, or `UNKNOWN` to give up.
+    #[inline]
+    fn long(
+        &mut self,
+        program: &Program,
+        symbols: &Symbols,
+        back: Option<&Back>,
+        row: usize,
+        symbol: &Symbol,
+        at: usize,
+    ) -> u32 {
+        let value = symbol.value
+        if symbol.exact {
+            if let Some(Some(wide)) = program.wide.get() {
+                let class = if value < 2048 {
+                    wide.short[value as usize] as usize
+                } else {
+                    let known = self.memo[(value & 255) as usize]
+                    if (known >> 10) != value {
+                        return self.long_step(program, back, row, value, at)
+                    }
+                    (known & 1023) as usize
+                }
+                let states = self.states(back)
+                let place = (row >> symbols.shift) * wide.samples.len() + class
+                if place < states.long.len() && (states.long[place] & UNKNOWN) == 0 {
+                    return states.long[place]
+                }
+            }
+        } else if value == NOTHING || symbols.exact {
+            return UNKNOWN
+        }
+        self.long_step(program, back, row, value, at)
+    }
+    /// Find the class of `value`, and make its entry if there is none.
+    #[cold]
+    fn long_step(
+        &mut self,
+        program: &Program,
+        back: Option<&Back>,
+        row: usize,
+        value: u32,
+        at: usize,
+    ) -> u32 {
+        if self.longs < FEW && program.wide.get().is_none() {
+            // Too few so far to pay for the classes.
+            self.longs += 1
+            let state = row >> program.plan().symbols.shift
+            let look = program.look(value)
+            let entry = self.states(back).step(program, back, state, value, look)
+            if (entry & UNKNOWN) != 0 {
+                return self.again(program, back, state, value, look, at)
+            }
+            return entry
+        }
+        let Some(wide) = program.wide.get_or_init(fn() { Wide::new(program) }) else {
+            self.tired = PAUSE
+            return UNKNOWN
+        }
+        let class = wide.class(value)
+        self.memo[(value & 255) as usize] = (value << 10) | class
+        let state = row >> program.plan().symbols.shift
+        let width = wide.samples.len()
+        let states = self.states(back)
+        if states.long.len() < states.ends.len() * width {
+            states.long.resize(states.ends.len() * width, UNKNOWN)
+        }
+        let place = state * width + class as usize
+        let mut entry = states.long[place]
+        if (entry & UNKNOWN) != 0 {
+            let sample = wide.samples[class as usize]
+            let look = program.look(sample)
+            entry = states.step(program, back, state, sample, look)
+            if (entry & UNKNOWN) != 0 {
+                return self.again(program, back, state, sample, look, at)
+            }
+            // The step may have made a state, but no row of this one's moved.
+            states.long[place] = entry
+        }
+        entry
+    }
+    /// Stop to skip for a while when jumps go nowhere.
+    fn judge(&mut self, gone: usize) {
+        self.jumps += 1
+        self.jumped += gone
+        if self.jumps == JUDGED {
+            if self.jumped < JUDGED * WORTH {
+                self.ahead.quiet = true
+                self.ahead.eager = false
+                self.quiet_until = self.walked + PAUSE
+                self.ahead.clear()
+            }
+            self.jumps = 0
+            self.jumped = 0
+        }
+    }
+}

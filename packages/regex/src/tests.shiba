@@ -2,8 +2,8 @@
 use std::intrinsics
 use std::time::Instant
 
-use pkg::literal::required_class
-use pkg::literal::required_literal
+use pkg::accel::Accel
+use pkg::engine::Program
 use pkg::regex::Regex
 use pkg::regex::RegexBuilder
 use pkg::regex::has_uppercase_literal
@@ -656,43 +656,47 @@ fn bytes_that_are_not_utf8_still_match() {
     assert(regex.is_match_bytes(bytes.as_slice()), "a stray byte is just a byte")
 }
 
-// ---- the literal prefilter ------------------------------------------------
-/// Whether two byte slices hold the same bytes.
-fn same(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false
+// ---- what a search looks for first -----------------------------------------
+/// The bytes every match of `pattern` has, with `=` for the whole match, or
+/// `<` for sets of bytes it starts with.
+fn wanted(pattern: &str) -> String {
+    let program = Program::new(pattern, 1000000, 250).unwrap()
+    match &program.plan().accel {
+        Accel::Nothing => String::new()
+        Accel::Exact(run) => format("={}", String::from_utf8(run.bytes.clone()).unwrap())
+        Accel::Inside { run, .. } => String::from_utf8(run.bytes.clone()).unwrap()
+        Accel::Ahead { .. } => "<"
     }
-    for (at, &item) in left.iter().enumerate() {
-        if item != right[at] {
-            return false
-        }
-    }
-    true
 }
 
 #[test]
-fn a_required_literal_is_what_every_match_holds() {
-    assert(same(required_literal(b"\\w+@\\w+").as_slice(), b"@"), "an at sign")
-    assert(same(required_literal(b"abc").as_slice(), b"abc"), "the whole run")
-    assert(same(required_literal(b"ab*c").as_slice(), b"c"), "past a star")
-    assert(same(required_literal(b"[0-9]+abc").as_slice(), b"abc"), "past a class")
-    assert(same(required_literal(b"a.c").as_slice(), b"a"), "before a dot")
-    assert(same(required_literal(b"^prefix$").as_slice(), b"prefix"), "anchored")
-    assert(same(required_literal(b"fn\\s+main").as_slice(), b"main"), "past \\s")
-}
-
-#[test]
-fn a_literal_that_is_not_required_is_empty() {
-    // An alternation, an optional run, a case-insensitive group, a property:
-    // none of these may be searched for.
-    assert(required_literal(b"a|b").is_empty(), "alternation")
-    assert(required_literal(b"ab?").is_empty(), "optional")
-    assert(required_literal(b"(?:abc)*").is_empty(), "zero or more")
-    assert(same(required_literal(b"a{0,3}b").as_slice(), b"b"), "past a count")
-    assert(required_literal(b"(?i)abc").is_empty(), "case-insensitive")
-    assert(required_literal(b"(?x) a b").is_empty(), "extended")
-    assert(required_literal(b"\\p{L}").is_empty(), "a property")
-    assert(required_literal(b"\\x41").is_empty(), "a hex escape")
+fn a_search_looks_for_what_every_match_has() {
+    let cases = [
+        ("\\w+@\\w+", "@"),
+        ("abc", "=abc"),
+        ("(abc)", "=abc"),
+        ("é1", "=é1"),
+        ("(?i)BAR", "=bar"),
+        // `k` and `s` have a third case, which is longer.
+        ("(?i)\\w+kind", "ind"),
+        ("\\w+ab*cd", "cd"),
+        ("\\w+(?:zq){2,}", "zqzq"),
+        ("[a-z]+::[a-z]+", "::"),
+        ("(?:a|b)*zx?", "z"),
+        ("[0-9]+", "<"),
+        ("foo|bar", "<"),
+        ("(?i)foo|bar", "<"),
+        // What may be missing is not looked for.
+        ("\\w+(?:zq)?", ""),
+        ("(?:abc)*", ""),
+        ("a?", ""),
+        ("\\w+(z|q)*", ""),
+        ("(?:a+)*", ""),
+        ("[^0-9]", ""),
+    ]
+    for (pattern, want) in cases {
+        assert_eq(wanted(pattern).as_str(), want, pattern)
+    }
 }
 
 #[test]
@@ -727,16 +731,6 @@ fn a_reused_cache_answers_the_same_as_a_fresh_one() {
 }
 
 #[test]
-fn a_class_every_match_eats_one_byte_of() {
-    assert(same(required_class(b"^[0-9]+$").as_slice(), b"0123456789"), "digits")
-    assert(same(required_class(b"[abc]x").as_slice(), b"abc"), "three letters")
-    // A Unicode class has no ASCII member every match must hold.
-    assert(required_class(b"\\d+").is_empty(), "Unicode digits")
-    assert(required_class(b"[^0-9]").is_empty(), "negated")
-    assert(required_class(b"[0-9]*x").is_empty(), "optional")
-}
-
-#[test]
 fn the_error_converts_with_a_question_mark() {
     fn compile() -> Result<Regex, Error> {
         Ok(Regex::new("a(")?)
@@ -747,14 +741,6 @@ fn the_error_converts_with_a_question_mark() {
 
 #[test]
 fn what_may_be_missing_is_not_required() {
-    assert(required_literal(b"(a.b)?").is_empty(), "a group")
-    assert(same(required_literal(b"(a.(bb)+)*?c").as_slice(), b"c"), "a nested group")
-    assert(same(required_literal(b"(a.bb){0,2}(c.)+").as_slice(), b"c"), "a count")
-    assert(
-        required_literal(b"(?:a+)*").is_empty() && required_class(b"([ab]c)?").is_empty(),
-        "repeats",
-    )
-    assert(same(required_literal(b"(ab)+?").as_slice(), b"ab"), "a lazy repeat")
     for (pattern, text) in [
         ("(a.b)?c", "c"),
         ("( +x)?", "b"),
@@ -820,4 +806,138 @@ fn a_repeat_of_nothing_ends() {
     assert(groups.end(0) == Some(0))
     let groups = pkg::Regex::new("(a|b?)*?c").unwrap().captures("abac").unwrap()
     assert(groups.end(0) == Some(4) && groups.start(1) == Some(2))
+}
+
+#[test]
+fn a_searcher_finds_from_any_place() {
+    let regex = Regex::new("(?P<key>\\w+)=(\\d)?").unwrap()
+    let text = "é=1 b= ü=2".as_bytes()
+    let mut searcher = regex.searcher()
+    let mut found: Vec<(usize, usize, Option<(usize, usize)>)> = Vec::new()
+    let mut at = 0
+    while searcher.search(text, at) {
+        let (start, end) = searcher.group(0).unwrap()
+        assert(searcher.group(1).is_some())
+        found.push((start, end, searcher.group(2)))
+        at = end
+    }
+    assert(found == vec![(0, 4, Some((3, 4))), (5, 7, None), (8, 12, Some((11, 12)))])
+    assert(searcher.find(text, 1).unwrap().start == 5 && searcher.find(text, 100).is_none())
+    // Two at once, and one that outlives the pattern.
+    let mut other = regex.searcher()
+    drop(regex)
+    assert(other.is_match(text) && searcher.captures(text, 6).unwrap().start(0) == Some(8))
+}
+
+#[test]
+fn an_assertion_in_a_repeat_keeps_the_order_of_the_ways() {
+    let cases = [
+        ("(?i)1(?:(?:\\B|a|[^a]))*", "x1ab", 1, 2),
+        ("(?m)(?:^|b)*$", "ab\n\n", 1, 2),
+        ("(?:\\b|a)+b", "aab", 0, 3),
+        ("(?:$|a)*?\\z", "aa", 0, 2),
+    ]
+    for (pattern, text, start, end) in cases {
+        let found = Regex::new(pattern).unwrap().find(text).unwrap()
+        assert(
+            found.start == start && found.end == end,
+            format("{pattern} {}..{}", found.start, found.end),
+        )
+    }
+}
+
+#[test]
+fn many_states_do_not_change_the_match() {
+    // Each place among the last 15 chars is one bit of the state.
+    let regex = Regex::new("(?:a|b)*a(?:a|b){14}").unwrap()
+    let mut text = String::new()
+    let mut bits: u32 = 1
+    for _ in 0..200000 {
+        bits ^= bits << 13
+        bits ^= bits >> 17
+        bits ^= bits << 5
+        text.push(
+            if bits % 3 == 0 {
+                'a'
+            } else {
+                'b'
+            },
+        )
+    }
+    let end = text[..text.len() - 14].rfind('a').unwrap() + 15
+    let found = regex.find(&text).unwrap()
+    assert(found.start == 0 && found.end == end)
+    assert(regex.captures(&text).unwrap().end(0) == Some(end))
+}
+
+#[test]
+fn threads_search_with_one_pattern() {
+    let regex = std::sync::Arc::new(Regex::new("(?i)(\\w+)@É").unwrap())
+    let mut threads: Vec<std::thread::JoinHandle<usize>> = Vec::new()
+    for more in 0..12 {
+        let regex = regex.clone()
+        threads.push(
+            std::thread::spawn(
+                move fn() {
+                    let text = "ab ü@é cd@x ".repeat(100 + more)
+                    let mut count = 0
+                    for _ in 0..20 {
+                        count += regex.captures_iter(&text).len()
+                    }
+                    count
+                },
+            ),
+        )
+    }
+    for (more, thread) in threads.into_iter().enumerate() {
+        assert(thread.join().unwrap() == 20 * (100 + more))
+    }
+}
+
+#[test]
+fn a_cache_of_another_pattern_is_cleared() {
+    let one = Regex::new("a+").unwrap()
+    let two = Regex::new("[b-d]+(x)?").unwrap()
+    let mut cache = one.captures_cache()
+    for _ in 0..3 {
+        assert(one.find_from_bytes_with(b"bcdaa", 0, &mut cache).unwrap().start == 3)
+        assert(two.find_from_bytes_with(b"bcdaa", 0, &mut cache).unwrap().end == 3)
+    }
+}
+
+#[test]
+fn a_match_is_found_at_each_place_of_a_text() {
+    for pattern in ["xq", "(?i)xq", "[xy][q-r]", "xq$", "^.*xq", "\\w*xq"] {
+        let regex = Regex::new(pattern).unwrap()
+        for size in 2..80 {
+            for at in 0..size - 1 {
+                let ends = pattern == "xq$"
+                let text = ".".repeat(at) + "xq" + ".".repeat(size - at - 2).as_str()
+                let found = regex.find(&text)
+                if ends && at + 2 != size {
+                    assert(found.is_none())
+                } else {
+                    let found = found.unwrap()
+                    let start = if pattern == "^.*xq" {
+                        0
+                    } else {
+                        at
+                    }
+                    assert(
+                        found.start == start && found.end == at + 2,
+                        format("{pattern} {size} {at}"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_start_of_the_text_is_only_at_0() {
+    let regex = Regex::new("^a|^(b)").unwrap()
+    assert(regex.find("ba").unwrap().end == 1 && regex.find("cab").is_none())
+    assert(regex.find_from("aab", 1).is_none() && regex.find_iter("aab").len() == 1)
+    assert(regex.captures("b").unwrap().start(1) == Some(0))
+    assert(Regex::new("(?m)^a").unwrap().find("b\na").unwrap().start == 2)
 }

@@ -14,9 +14,9 @@ checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e
 
 [[package]]
 name = "regex"
-version = "0.1.1"
+version = "0.1.2"
 source = "path+../regex"
-checksum = "sha256:8b5a88f7129fb0030fbddfedf25cbf828014990bdd305aea067ebea2a084398f"
+checksum = "sha256:ad82848efde936ca138f7651b514281223bd358f4ec9af06bb6ad80ac4281c3e"
 
 [[package]]
 name = "rs_axum"

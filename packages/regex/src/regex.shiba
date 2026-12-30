@@ -1,4 +1,4 @@
-// ! The `Regex` type: matching, iteration, captures and replacement.
+//! The `Regex` type: matching, iteration, captures and replacement.
 use std::fmt::Formatter
 use std::intrinsics
 use std::sync::Arc
@@ -8,7 +8,9 @@ use pkg::Error
 use pkg::Match
 use pkg::engine::Cache
 use pkg::engine::Program
+use pkg::engine::find
 use pkg::engine::search
+use pkg::engine::test
 
 /// A compiled regular expression. A clone shares what was compiled.
 #[derive(Clone)]
@@ -88,14 +90,7 @@ impl Regex {
     }
     /// Whether the pattern matches anywhere in `text`.
     pub fn is_match(&self, text: &str) -> bool {
-        match self.find(text) {
-            Some(_) => {
-                true
-            }
-            None => {
-                false
-            }
-        }
+        self.is_match_bytes(text.as_bytes())
     }
     /// The leftmost match in `text`.
     pub fn find(&self, text: &str) -> Option<Match> {
@@ -103,21 +98,13 @@ impl Regex {
     }
     /// The leftmost match at or after `start`.
     pub fn find_from(&self, text: &str, start: usize) -> Option<Match> {
-        let mut cache = Cache::new(&self.program, 1)
-        self.find_with(text, start, &mut cache)
-    }
-    fn find_with(&self, text: &str, start: usize, cache: &mut Cache) -> Option<Match> {
-        if search(&self.program, cache, text.as_bytes(), start) {
-            return Some(cache.span())
-        }
-        None
+        self.find_from_bytes(text.as_bytes(), start)
     }
     /// Whether the pattern matches anywhere in `bytes`. The bytes need not be
     /// UTF-8: the match is found over the raw bytes, which is what a file
     /// name the system allows and the language cannot spell is.
     pub fn is_match_bytes(&self, bytes: &[u8]) -> bool {
-        let mut cache = Cache::new(&self.program, 1)
-        search(&self.program, &mut cache, bytes, 0)
+        self.once(fn(program, cache) { test(program, cache, bytes) })
     }
     /// The leftmost match in `bytes`.
     pub fn find_bytes(&self, bytes: &[u8]) -> Option<Match> {
@@ -125,16 +112,24 @@ impl Regex {
     }
     /// The leftmost match in `bytes` at or after `start`.
     pub fn find_from_bytes(&self, bytes: &[u8], start: usize) -> Option<Match> {
-        let mut cache = Cache::new(&self.program, 1)
-        if search(&self.program, &mut cache, bytes, start) {
-            return Some(cache.span())
-        }
-        None
+        self.once(fn(program, cache) { find(program, cache, bytes, start) })
+    }
+    /// A searcher for many searches in turn. It shares the pattern, and holds what
+    /// they need from one to the next until it is dropped.
+    pub fn searcher(&self) -> Searcher {
+        Searcher { program: self.program.clone(), cache: Some(self.program.borrow()) }
+    }
+    /// One search with a cache the pattern keeps.
+    #[inline]
+    fn once<T, F>(&self, run: F) -> T where F: FnOnce(&Program, &mut Cache) -> T {
+        let mut cache = self.program.borrow()
+        let out = run(&self.program, &mut cache)
+        self.program.give_back(cache)
+        out
     }
     /// A search cache for this pattern, for a caller that searches many
-    /// buffers: the `…_with` methods take it instead of building one per call.
-    /// Building one allocates four vectors, so a grep that tests every line
-    /// allocates nothing per line once it holds one of these. One per thread.
+    /// buffers: the `…_with` methods take it. The other methods use one the
+    /// pattern keeps, which costs a little more for each call. One per thread.
     pub fn cache(&self) -> Cache {
         Cache::new(&self.program, 1)
     }
@@ -144,7 +139,7 @@ impl Regex {
     }
     /// Whether the pattern matches anywhere in `bytes`, reusing `cache`.
     pub fn is_match_bytes_with(&self, bytes: &[u8], cache: &mut Cache) -> bool {
-        search(&self.program, cache, bytes, 0)
+        test(&self.program, cache, bytes)
     }
     /// The leftmost match in `bytes` at or after `start`, reusing `cache`.
     pub fn find_from_bytes_with(
@@ -177,22 +172,22 @@ impl Regex {
     }
     /// The leftmost match at or after `start` with its groups.
     pub fn captures_from(&self, text: &str, start: usize) -> Option<Captures> {
-        let mut cache = Cache::new(&self.program, self.program.groups)
-        self.captures_with(text, start, &mut cache)
-    }
-    fn captures_with(&self, text: &str, start: usize, cache: &mut Cache) -> Option<Captures> {
-        if search(&self.program, cache, text.as_bytes(), start) {
-            return Some(cache.captures())
-        }
-        None
+        self.once(
+            fn(program, cache) {
+                if search(program, cache, text.as_bytes(), start) {
+                    return Some(cache.captures())
+                }
+                None
+            },
+        )
     }
     /// Every non-overlapping match, left to right.
     pub fn find_iter(&self, text: &str) -> Vec<Match> {
-        let mut cache = Cache::new(&self.program, 1)
+        let mut searcher = self.searcher()
         let mut found = Vec::new()
         let mut at = 0
         loop {
-            let Some(matched) = self.find_with(text, at, &mut cache) else {
+            let Some(matched) = searcher.find(text.as_bytes(), at) else {
                 break
             }
             let mut next = matched.end
@@ -209,11 +204,11 @@ impl Regex {
     }
     /// Every non-overlapping match with its groups, left to right.
     pub fn captures_iter(&self, text: &str) -> Vec<Captures> {
-        let mut cache = Cache::new(&self.program, self.program.groups)
+        let mut searcher = self.searcher()
         let mut found = Vec::new()
         let mut at = 0
         loop {
-            let Some(matched) = self.captures_with(text, at, &mut cache) else {
+            let Some(matched) = searcher.captures(text.as_bytes(), at) else {
                 break
             }
             let start = matched.starts[0] as usize
@@ -240,11 +235,11 @@ impl Regex {
         self.replace_with(text, template, true)
     }
     fn replace_with(&self, text: &str, template: &str, all: bool) -> String {
-        let mut cache = Cache::new(&self.program, self.program.groups)
+        let mut searcher = self.searcher()
         let mut out = String::new()
         let mut at = 0
         loop {
-            let Some(matched) = self.captures_with(text, at, &mut cache) else {
+            let Some(matched) = searcher.captures(text.as_bytes(), at) else {
                 break
             }
             let start = matched.starts[0] as usize
@@ -350,13 +345,13 @@ impl Regex {
     }
     /// The pieces of `text` between matches.
     pub fn split(&self, text: &str) -> Vec<String> {
-        let mut cache = Cache::new(&self.program, 1)
+        let mut searcher = self.searcher()
         let mut parts = Vec::new()
         // `last` is where the next part starts; `at` is where to search.
         let mut last = 0
         let mut at = 0
         loop {
-            let Some(matched) = self.find_with(text, at, &mut cache) else {
+            let Some(matched) = searcher.find(text.as_bytes(), at) else {
                 break
             }
             if matched.end == matched.start {
@@ -372,6 +367,51 @@ impl Regex {
         }
         parts.push(text.slice_range(last, text.len()).to_string())
         parts
+    }
+}
+
+/// Many searches for one pattern; see [`Regex::searcher`].
+pub struct Searcher {
+    program: Arc<Program>
+    /// There until it is dropped.
+    cache: Option<Box<Cache>>
+}
+
+impl Searcher {
+    /// Whether the pattern matches anywhere in `bytes`.
+    pub fn is_match(&mut self, bytes: &[u8]) -> bool {
+        let program = &*self.program
+        self.cache.as_mut().is_some_and(fn(cache) { test(program, cache, bytes) })
+    }
+    /// The leftmost match in `bytes` at or after `start`.
+    pub fn find(&mut self, bytes: &[u8], start: usize) -> Option<Match> {
+        find(&self.program, self.cache.as_mut()?, bytes, start)
+    }
+    /// The leftmost match in `bytes` at or after `start` with its groups.
+    pub fn captures(&mut self, bytes: &[u8], start: usize) -> Option<Captures> {
+        let cache = self.cache.as_mut()?
+        if search(&self.program, cache, bytes, start) {
+            return Some(cache.captures())
+        }
+        None
+    }
+    /// The same without a vector for the groups: `true` for a match, and then
+    /// [`Searcher::group`] gives them.
+    pub fn search(&mut self, bytes: &[u8], start: usize) -> bool {
+        let program = &*self.program
+        self.cache.as_mut().is_some_and(fn(cache) { search(program, cache, bytes, start) })
+    }
+    /// Where group `index` of the last [`Searcher::search`] is, if it took part.
+    pub fn group(&self, index: usize) -> Option<(usize, usize)> {
+        self.cache.as_ref()?.group(index)
+    }
+}
+
+impl Drop for Searcher {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.take() {
+            self.program.give_back(cache)
+        }
     }
 }
 

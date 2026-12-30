@@ -39,6 +39,7 @@ fn main() {
 | `split(text) -> Vec<String>` | the parts between matches |
 | `is_match_bytes`, `find_bytes`, `find_from_bytes` | the same for bytes |
 | `cache()`, `captures_cache()` and the `_with` methods | reuse memory between searches |
+| `searcher()` | many searches in turn, from any place, without memory for each |
 | `regex::regex::escape(text)` | a pattern that matches exactly `text` |
 
 Positions are byte offsets.
@@ -58,6 +59,20 @@ Positions are byte offsets.
 | `a\|b` | either |
 | `* + ? {m} {m,} {m,n}` | repeat; add `?` for the shortest match |
 | `(?i)`, `(?m)`, `(?s)`, `(?x)`, `(?i:...)` | flags: ignore case, lines, dot matches newline, free spacing |
+
+## Speed
+
+A pattern keeps what it learned about texts for the next search, up to a few MiB
+for each thread that searches at the same time. `searcher()` is the fastest way
+to walk through matches one at a time:
+
+```shiba
+let mut searcher = regex.searcher()
+let mut at = 0
+while let Some(m) = searcher.find(text.as_bytes(), at) {
+    at = m.end // for a pattern that matches no empty text
+}
+```
 
 ## Limits
 
