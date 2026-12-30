@@ -1,9 +1,9 @@
 //! windows: skip needs a pty (Unix only)
 //! stdout:
 //! unread abort: signal 6
-//! unread panic: signal 6
+//! unread panic: code 101
 //! background abort: signal 6
-//! background panic: signal 6
+//! background panic: code 101
 //! background exit: code 4
 //! wasm: skip pty (spawn_pty is Unsupported on wasm32-wasip1)
 // A program that dies puts a raw terminal back, but does not wait until somebody reads what it

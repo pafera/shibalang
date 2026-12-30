@@ -261,6 +261,8 @@ _Noreturn void shiba_rt_panic_ends(void) {
   // `exit` runs handlers, which may panic.
   if (program_main && !test_process && !aborts && !exiting) {
     shiba_rt_locks_release();
+    // Not as `exit`, which waits until what was written is read.
+    shiba_rt_tty_restore_all(0);
     shiba_rt_exit(101);
   }
 #endif
