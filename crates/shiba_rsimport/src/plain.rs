@@ -9,7 +9,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::{BinOp, Expr, Lit, Pat, Stmt, UnOp, UseTree};
 
 use crate::rules::{arguments, range};
-use crate::scripts::{string, walk};
+use crate::scripts::{library, string, walk};
 use crate::shown;
 
 /// Why a script is left out, and where in its text.
@@ -23,8 +23,6 @@ pub enum Given {
     Word,
     /// Only whether it is there is known.
     Flag,
-    /// The user's.
-    Own,
     /// Not what the Rust script gets, with the reason.
     Other(&'static str),
 }
@@ -42,8 +40,8 @@ enum Value {
     Truth,
     Unit,
     Any,
-    /// Of `cc` or `tauri-build`.
-    Crate(&'static str),
+    /// Of `tauri-build`.
+    Crate,
 }
 
 /// A `println!("cargo:key=value")`.
@@ -71,13 +69,11 @@ pub struct Read {
     pub asks: Option<(Range<usize>, bool)>,
 }
 
-/// A statement about `cc` or `tauri-build`.
+/// A statement about `tauri-build`.
 pub struct Own {
-    pub package: &'static str,
     pub place: Range<usize>,
     /// Whether it is the value of `main`.
     pub is_value: bool,
-    pub is_sure: bool,
 }
 
 #[derive(Default)]
@@ -85,8 +81,8 @@ pub struct Plain {
     pub says: Vec<Say>,
     pub reads: Vec<Read>,
     pub own: Vec<Own>,
-    /// The `use` of the crates.
-    pub imports: Vec<(&'static str, Range<usize>)>,
+    /// The `use` of it.
+    pub imports: Vec<Range<usize>>,
     /// The files that it reads, from the package's directory.
     pub files: Vec<(usize, String)>,
     /// Whether it writes, reads or may fail.
@@ -117,8 +113,8 @@ impl Plain {
 
 pub struct Script<'a> {
     pub text: &'a str,
-    /// The names in the code of `cc` and `tauri-build`, and those.
-    pub crates: Vec<(String, &'static str)>,
+    /// The names of `tauri-build` in the code.
+    pub crates: Vec<String>,
     pub vars: &'a dyn Fn(&str) -> Given,
     /// Whether a file is there; an error if it cannot be copied.
     pub file: &'a dyn Fn(&str) -> Result<bool, String>,
@@ -140,8 +136,11 @@ pub fn read(script: &Script<'_>, file: &syn::File) -> Result<Plain, No> {
             syn::Item::Use(item) => {
                 let mut head = Vec::new();
                 check.uses(&item.tree, &mut head)?;
-                if let Some(package) = head.first().and_then(|head| check.package(head)) {
-                    check.found.imports.push((package, range(item)));
+                if head
+                    .first()
+                    .is_some_and(|head| script.crates.contains(head))
+                {
+                    check.found.imports.push(range(item));
                 }
             }
             syn::Item::Fn(item) if item.sig.ident == "main" && main.is_none() => main = Some(item),
@@ -226,11 +225,6 @@ impl Check<'_> {
         found.map_or(Ok(()), Err)
     }
 
-    fn package(&self, head: &str) -> Option<&'static str> {
-        let mut crates = self.script.crates.iter();
-        crates.find(|(name, _)| name == head).map(|(_, one)| *one)
-    }
-
     fn uses(&mut self, tree: &UseTree, above: &mut Vec<String>) -> Result<(), No> {
         let name = match tree {
             UseTree::Path(path) => path.ident.to_string(),
@@ -245,7 +239,7 @@ impl Check<'_> {
             }
             _ => return no(tree, "it has a `use` with `*`, `as` or no first name"),
         };
-        if above.is_empty() && name != "std" && self.package(&name).is_none() {
+        if above.is_empty() && name != "std" && !self.script.crates.contains(&name) {
             let why = format!("it uses `{}`, which is not of `std`", shown(&name));
             return no(tree, why);
         }
@@ -298,7 +292,7 @@ impl Check<'_> {
                 Stmt::Expr(Expr::Assign(one), _) => {
                     // Only one that goes, so that a name stands for one value.
                     let (old, new) = (self.value(&one.left)?, self.value(&one.right)?);
-                    if !matches!(*one.left, Expr::Path(_)) || !matches!(old, Value::Crate(_)) {
+                    if !matches!(*one.left, Expr::Path(_)) || !matches!(old, Value::Crate) {
                         return no(stmt, "it assigns a value");
                     }
                     if old != new {
@@ -311,11 +305,9 @@ impl Check<'_> {
             };
             match value {
                 Value::Flag => return no(stmt, "it keeps a variable that may not be there"),
-                Value::Crate(package) => self.found.own.push(Own {
-                    package,
+                Value::Crate => self.found.own.push(Own {
                     place,
                     is_value: false,
-                    is_sure: self.depth == 0,
                 }),
                 _ => {}
             }
@@ -374,7 +366,7 @@ impl Check<'_> {
             Expr::Array(list) => {
                 for one in &list.elems {
                     let value = self.value(one)?;
-                    if !self.is_lost && matches!(value, Value::Flag | Value::Crate(_)) {
+                    if !self.is_lost && matches!(value, Value::Flag | Value::Crate) {
                         return no(one, "it has a list of values that are not known");
                     }
                 }
@@ -462,11 +454,11 @@ impl Check<'_> {
         }
         let name = name.join("::");
         let head = name.split("::").next().unwrap_or_default();
-        if let Some(package) = self.package(head) {
+        if self.script.crates.iter().any(|name| name == head) {
             for one in &call.args {
                 self.lost(one)?;
             }
-            return Ok(Value::Crate(package));
+            return Ok(Value::Crate);
         }
         let given: Vec<&Expr> = call.args.iter().collect();
         let is_file = name.starts_with("std::fs::");
@@ -499,7 +491,7 @@ impl Check<'_> {
                 if to != Value::Out(true) {
                     return no(call, OUTSIDE);
                 }
-                if matches!(what, Value::Flag | Value::Crate(_)) {
+                if matches!(what, Value::Flag | Value::Crate) {
                     return no(call, "it writes a value that is not known");
                 }
                 Ok(Value::Any)
@@ -527,10 +519,6 @@ impl Check<'_> {
             Given::PackageDir => Value::Home(String::new()),
             Given::Word => Value::Word,
             Given::Flag => Value::Flag,
-            Given::Own if self.is_lost => {
-                return no(call, "it reads a variable in what goes with cargo")
-            }
-            Given::Own => Value::Any,
             Given::Other(why) => {
                 return no(call, format!("it reads `{}`, {why}", shown(&text)));
             }
@@ -565,7 +553,7 @@ impl Check<'_> {
         let of = self.value(&call.receiver)?;
         let whole = range(call);
         let name = call.method.to_string();
-        if let Value::Crate(_) = of {
+        if let Value::Crate = of {
             for one in &call.args {
                 self.lost(one)?;
             }
@@ -640,7 +628,7 @@ impl Check<'_> {
                 self.value(one)?
             });
         }
-        let is_gone = |value: &Value| matches!(value, Value::Flag | Value::Crate(_));
+        let is_gone = |value: &Value| matches!(value, Value::Flag | Value::Crate);
         let mut names = self.names.iter().filter(|(_, value)| is_gone(value));
         if values.iter().any(is_gone) || names.any(|(name, _)| text.contains(&format!("{{{name}")))
         {
@@ -674,6 +662,13 @@ impl Check<'_> {
         else {
             return no(call, made);
         };
+        if key == "rustc-link-search" || key == "rustc-link-lib" && library(value).is_none() {
+            let why = format!(
+                "it links `{}`, which may not be of the system alone",
+                shown(value)
+            );
+            return no(call, why);
+        }
         self.found.says.push(Say {
             place,
             name: range(&call.path),

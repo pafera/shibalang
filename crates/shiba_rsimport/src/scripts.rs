@@ -1,6 +1,5 @@
 //! R56: a build script becomes `build.shiba`. What it tells cargo becomes what shiba reads,
-//! the C files it compiles with `cc` go to the manifest, and what only cargo or `tauri-build`
-//! needs goes. The script is read, never run.
+//! and what only cargo or `tauri-build` needs goes. The script is read, never run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -9,38 +8,18 @@ use std::sync::Arc;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
-use syn::{Expr, Stmt};
 
 use crate::cargo::{CargoPackage, Dep};
 use crate::edits::Edits;
 use crate::expand::{files_of, Expanded};
 use crate::plain::{self, is_below, Given, Plain};
-use crate::rules::{arguments, range, whole_line};
+use crate::rules::{range, whole_line};
 use crate::tree::{self, Root};
 use crate::{builds, deps, features, layout, paths, shown, values, Finding, Kind};
 
 pub const RULE: &str = "R56 build scripts";
 /// What a build script is in the new package.
 pub const OUT: &str = "build.shiba";
-const TAURI: &str = "tauri-build";
-
-/// An entry of `[dependencies.c]`, with paths from the package's directory.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct CLib {
-    pub name: String,
-    pub header: String,
-    pub sources: Vec<String>,
-    pub include: Vec<String>,
-}
-
-/// What a build script leaves to its package.
-#[derive(Debug, Default)]
-pub struct Left {
-    pub c: Vec<CLib>,
-    /// The files that these or the script need, from the package's directory, and the line
-    /// that names each.
-    pub files: Vec<(usize, String)>,
-}
 
 /// Why a script is left out, and the line, or 0.
 type Refused = (usize, String);
@@ -103,7 +82,7 @@ pub fn run(
         for dep in &package.build {
             let text = format!("build dependency `{}` was left out", shown(&dep.key));
             let found = Finding::new(Kind::Manifest, &manifest, 0, text);
-            let is_done = done.is_converted && (is_std(dep) || own(dep).is_some());
+            let is_done = done.is_converted && (is_std(dep) || is_tauri(dep));
             if !is_done && !findings.contains(&found) {
                 findings.push(found);
             }
@@ -178,12 +157,22 @@ fn copied(source: &Path, dir: &Path, path: &str) -> Result<bool, String> {
             return why("which is or goes through a link, so it is not copied");
         }
         size = kind.len();
+        #[cfg(unix)]
+        if kind.is_file()
+            && std::os::unix::fs::PermissionsExt::mode(&kind.permissions()) & 0o111 != 0
+        {
+            return why("which is a program, and a copy would not be");
+        }
     }
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = layout::lower(Path::new(file.file_name().unwrap_or_default()));
     if !file.is_file() {
         return why("which is no file");
     }
-    if name.ends_with(".rs") || name.starts_with("Cargo.") || name.starts_with("shiba.") {
+    let is_ours = [".rs", ".shiba"].iter().any(|end| name.ends_with(end))
+        || ["cargo.", "shiba.", "port.", "port-rest."]
+            .iter()
+            .any(|start| name.starts_with(start));
+    if is_ours {
         return why("which is another file in the new project");
     }
     if size > layout::MOST_BYTES {
@@ -192,61 +181,9 @@ fn copied(source: &Path, dir: &Path, path: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether a `.gitignore` between the project's top and `file` may name it. When unsure, it does.
-fn may_be_ignored(source: &Path, file: &Path) -> bool {
-    file.ancestors().skip(1).any(|dir| {
-        let rules = source.join(dir).join(".gitignore");
-        if std::fs::symlink_metadata(&rules).is_err() {
-            return false;
-        }
-        let Ok(text) = std::fs::read_to_string(rules) else {
-            return true;
-        };
-        let below = file.strip_prefix(dir).unwrap_or(file).to_string_lossy();
-        let below = below.to_lowercase();
-        text.lines().map(str::trim).any(|rule| {
-            let is_rule = !rule.is_empty() && !rule.starts_with(['#', '!']);
-            let last = rule.trim_end_matches('/').rsplit('/').next();
-            let last = last.unwrap_or_default().to_lowercase();
-            is_rule && below.split(['/', '\\']).any(|name| may_match(&last, name))
-        })
-    })
-}
-
-/// Whether the text of `rule` before its first sign that stands for others, and that after its
-/// last, are in `name`.
-fn may_match(rule: &str, name: &str) -> bool {
-    let signs = ['*', '?', '[', ']', '\\'];
-    match (rule.find(signs), rule.rfind(signs)) {
-        (Some(first), Some(last)) => {
-            name.starts_with(&rule[..first]) && name.ends_with(&rule[last + 1..])
-        }
-        _ => name == rule,
-    }
-}
-
-/// Whether the project's cargo configuration for the package in `dir` may set the variable.
-fn is_configured(source: &Path, dir: &Path, name: &str) -> bool {
-    dir.ancestors().any(|dir| {
-        [".cargo/config.toml", ".cargo/config"].iter().any(|file| {
-            let file = dir.join(file);
-            if std::fs::symlink_metadata(source.join(&file)).is_err() {
-                return false;
-            }
-            let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
-            // A name with an escape cannot be found, and an `include` names another file.
-            let is_plain = paths::inside(source, &file) && !text.contains(['\\']);
-            !is_plain || text.contains(name) || text.contains("include")
-        })
-    })
-}
-
-/// The crate, if it is one of those that a script may use though `std` has none of it.
-fn own(dep: &Dep) -> Option<&'static str> {
-    let known = [TAURI, "cc"];
-    known
-        .into_iter()
-        .find(|name| dep.is_crate() && dep.package == *name)
+/// The crate that a script may use though `std` has none of it.
+fn is_tauri(dep: &Dep) -> bool {
+    dep.is_crate() && dep.package == "tauri-build"
 }
 
 /// Whether `std` has what the crate gives, so that a script, which sees no package, may use it.
@@ -278,15 +215,17 @@ fn unlink(
     impl<'ast> Visit<'ast> for Found<'_> {
         fn visit_item_foreign_mod(&mut self, item: &'ast syn::ItemForeignMod) {
             for attribute in item.attrs.iter().filter(|one| one.path().is_ident("link")) {
-                let mut name = None;
+                let (mut name, mut is_plain) = (None, true);
                 let _ = attribute.parse_nested_meta(|meta| {
                     let value: syn::LitStr = meta.value()?.parse()?;
                     if meta.path.is_ident("name") {
                         name = Some(value.value());
+                    } else {
+                        is_plain &= meta.path.is_ident("kind") && value.value() == "dylib";
                     }
                     Ok(())
                 });
-                if name.is_some_and(|name| self.0.contains(&name)) {
+                if is_plain && name.is_some_and(|name| self.0.contains(&name)) {
                     self.1.push(range(attribute));
                 }
             }
@@ -354,45 +293,6 @@ pub fn string(token: &TokenTree) -> Option<String> {
         .map(|text| text.value())
 }
 
-fn text_of(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Lit(one) => match &one.lit {
-            syn::Lit::Str(text) => Some(text.value()),
-            _ => None,
-        },
-        Expr::Reference(one) => text_of(&one.expr),
-        Expr::Paren(one) => text_of(&one.expr),
-        Expr::Call(call) if ends(&call.func, &["Path", "new"]) => {
-            call.args.first().and_then(text_of)
-        }
-        _ => None,
-    }
-}
-
-/// The strings of a list, if it holds nothing else.
-fn texts_of(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Array(list) => list.elems.iter().map(text_of).collect(),
-        Expr::Reference(one) => texts_of(&one.expr),
-        Expr::Macro(call) if call.mac.path.is_ident("vec") => {
-            arguments(&call.mac).iter().map(text_of).collect()
-        }
-        _ => None,
-    }
-}
-
-/// Whether `expr` is a path that ends in `names`.
-fn ends(expr: &Expr, names: &[&str]) -> bool {
-    let Expr::Path(path) = expr else {
-        return false;
-    };
-    let parts = &path.path.segments;
-    parts.len() >= names.len()
-        && (parts.iter().rev())
-            .zip(names.iter().rev())
-            .all(|(part, name)| part.ident == name)
-}
-
 /// What to do about a crate that a script cannot use here.
 fn advice(package: &str) -> &'static str {
     match package {
@@ -407,22 +307,13 @@ fn advice(package: &str) -> &'static str {
         "pkg-config" | "system-deps" => {
             "; name the library with `pkg-config` in `[dependencies.c]`"
         }
-        "cmake" | "autotools" => {
-            "; build the library by hand and name it with `static` in `[dependencies.c]`"
-        }
+        "cc" | "cmake" | "autotools" => "; name the C files or the library in `[dependencies.c]`",
         "bindgen" => "; `import c` reads a header by itself",
         "winres" | "winresource" | "embed-resource" | "tauri-winres" => {
             "; shiba puts no resources into a Windows program"
         }
         _ => "",
     }
-}
-
-pub fn main_of(file: &syn::File) -> Option<&syn::ItemFn> {
-    file.items.iter().find_map(|item| match item {
-        syn::Item::Fn(item) if item.sig.ident == "main" => Some(item),
-        _ => None,
-    })
 }
 
 /// What becomes of a script.
@@ -434,9 +325,10 @@ struct Done {
     found: Vec<(Kind, usize, String)>,
     /// The variables that it sets for the code.
     given: BTreeMap<String, String>,
-    /// The libraries that it always links or compiles.
+    /// The libraries that it always links.
     links: BTreeSet<String>,
-    left: Left,
+    /// The files that it needs, and the line that names each.
+    left: Vec<(usize, String)>,
 }
 
 struct Work<'a> {
@@ -478,7 +370,7 @@ impl Work<'_> {
                     at.get_or_insert(all[one].span().byte_range().start);
                 }
             });
-            if let Some(at) = at.filter(|_| own(dep).is_none()) {
+            if let Some(at) = at.filter(|_| !is_tauri(dep)) {
                 let why = format!(
                     "it uses `{}`, and `{OUT}` sees no package{}",
                     shown(&dep.package),
@@ -495,9 +387,7 @@ impl Work<'_> {
         let crates = package.build.iter();
         let form = plain::Script {
             text: &old.text,
-            crates: crates
-                .filter_map(|dep| Some((head(dep), own(dep)?)))
-                .collect(),
+            crates: crates.filter(|dep| is_tauri(dep)).map(head).collect(),
             vars: &|name| match variable(package, name) {
                 Some(Variable::Same) => Given::OutDir,
                 Some(Variable::Named("SHIBA_PKG_DIR")) => Given::PackageDir,
@@ -506,10 +396,8 @@ impl Work<'_> {
                 None if is_cargos(name) => {
                     Given::Other("which cargo sets for a build script and shibac does not")
                 }
-                None if is_configured(source, &package.dir, name) => {
-                    Given::Other("which the project's cargo configuration may set")
-                }
-                None => Given::Own,
+                // Cargo may have it from a configuration anywhere above, or of the user.
+                None => Given::Other("which cargo's configuration may set"),
             },
             file: &|path| copied(source, &package.dir, path),
         };
@@ -531,7 +419,6 @@ impl Work<'_> {
         };
         work.done.given = work.plain.given();
         work.tauri();
-        work.cc(&file)?;
         work.directives();
         work.variables();
         work.finish()
@@ -553,16 +440,12 @@ impl Work<'_> {
             let html = 0;
             self.done.text = Some(Expanded { text, lines, html });
         }
-        self.done
-            .left
-            .files
-            .extend(std::mem::take(&mut self.plain.files));
-        let dir = &self.package.dir;
+        self.done.left.append(&mut self.plain.files);
         let mut told = BTreeSet::new();
-        for (line, file) in &self.done.left.files {
-            if may_be_ignored(self.source, &dir.join(file)) && told.insert(file) {
+        for (line, file) in &self.done.left {
+            if told.insert(file) {
                 let text = format!(
-                    "`{}` is copied for the build script, and a `.gitignore` may name it: {}",
+                    "`{}` is copied for the build script: {}",
                     shown(file),
                     builds::MAY_HOLD
                 );
@@ -583,13 +466,11 @@ impl Work<'_> {
         self.gone.push(place);
     }
 
-    /// Takes out what is about `package`, and gives the first place of it.
-    fn drop(&mut self, package: &str) -> Option<usize> {
-        let mut places = Vec::new();
-        for (_, place) in self.plain.imports.iter().filter(|(of, _)| *of == package) {
-            places.push((place.clone(), false));
-        }
-        for own in self.plain.own.iter().filter(|own| own.package == package) {
+    /// Takes out what is about `tauri-build`, and gives the first place of it.
+    fn drop(&mut self) -> Option<usize> {
+        let imports = self.plain.imports.iter();
+        let mut places: Vec<_> = imports.map(|place| (place.clone(), false)).collect();
+        for own in &self.plain.own {
             places.push((own.place.clone(), own.is_value));
         }
         let first = places.iter().map(|(place, _)| place.start).min();
@@ -606,7 +487,7 @@ impl Work<'_> {
 
     /// `tauri_build::build()` and what is only for it.
     fn tauri(&mut self) {
-        let Some(at) = self.drop(TAURI) else {
+        let Some(at) = self.drop() else {
             return;
         };
         let mut text = String::from(
@@ -641,129 +522,6 @@ impl Work<'_> {
         self.done.found.push((Kind::NotConverted, line, text));
     }
 
-    /// `cc::Build` with nothing but what `[dependencies.c]` can say.
-    fn cc(&mut self, file: &syn::File) -> Result<(), Refused> {
-        let mut open: BTreeMap<String, CLib> = BTreeMap::new();
-        let mut libs: Vec<CLib> = Vec::new();
-        let stmts = main_of(file).map_or(&[][..], |main| &main.block.stmts);
-        let mut places = Vec::new();
-        for own in self.plain.own.iter().filter(|own| own.package == "cc") {
-            places.push((own.place.clone(), own.is_sure));
-        }
-        for (place, is_sure) in places {
-            let at = self.line(place.start);
-            let refuse = |why: String| {
-                let why = format!(
-                    "{why}: write an entry of `[dependencies.c]` for the C files, or compile them \
-                     by hand"
-                );
-                (at, why)
-            };
-            let stmt = stmts.iter().find(|stmt| is_sure && range(*stmt) == place);
-            let read = stmt.and_then(builder).and_then(|(name, expr)| {
-                let (base, calls) = chain(expr);
-                match base {
-                    Expr::Call(call) if ends(&call.func, &["Build", "new"]) => {
-                        Some((name, None, calls))
-                    }
-                    Expr::Path(path) => {
-                        let own = path.path.get_ident()?.to_string();
-                        open.contains_key(&own).then_some((name, Some(own), calls))
-                    }
-                    _ => None,
-                }
-            });
-            let Some((name, own, calls)) = read else {
-                let why = "it uses `cc` in another way than plain statements of `main`";
-                return Err(refuse(why.to_string()));
-            };
-            let old = own.as_ref().and_then(|own| open.get(own));
-            let mut lib = old.cloned().unwrap_or_default();
-            for call in calls {
-                if build_call(call, &mut lib).map_err(refuse)? {
-                    let mut made = lib.clone();
-                    self.c_files(&mut made, at).map_err(refuse)?;
-                    if libs.iter().any(|other| other.name == made.name) {
-                        return Err(refuse(format!("`{}` is compiled twice", made.name)));
-                    }
-                    libs.push(made);
-                }
-            }
-            if let Some(name) = own.or(name) {
-                open.insert(name, lib);
-            }
-        }
-        self.drop("cc");
-        (self.done.links).extend(libs.iter().map(|lib| lib.name.clone()));
-        self.done.left.c = libs;
-        Ok(())
-    }
-
-    /// Checks the files of `lib`, and finds the headers they include.
-    fn c_files(&mut self, lib: &mut CLib, line: usize) -> Result<(), String> {
-        let dir = &self.package.dir;
-        let known = |path: &str| {
-            paths::known(&dir.join(path))
-                .filter(|_| is_below(path))
-                .filter(|file| self.source.join(file).exists() && paths::inside(self.source, file))
-        };
-        if lib.sources.is_empty() {
-            return Err("`cc::Build` compiles no file".to_string());
-        }
-        let mut found = Vec::new();
-        let missing = |path: &str| format!("`{}` is not in the project", shown(path));
-        for path in &lib.sources {
-            if Path::new(path).extension().is_none_or(|end| end != "c") {
-                return Err(format!("`{}` is not C", shown(path)));
-            }
-            if !(copied(self.source, dir, path))
-                .map_err(|why| format!("it compiles `{}`, {why}", shown(path)))?
-            {
-                return Err(missing(path));
-            }
-            let file = known(path).ok_or_else(|| missing(path))?;
-            found.push((path.clone(), file));
-        }
-        for path in &lib.include {
-            known(path).ok_or_else(|| missing(path))?;
-        }
-        let mut headers: Vec<String> = Vec::new();
-        let mut at = 0;
-        while let Some((_, file)) = found.get(at).cloned() {
-            at += 1;
-            let bytes = std::fs::read(self.source.join(&file)).unwrap_or_default();
-            for name in String::from_utf8_lossy(&bytes).lines().filter_map(included) {
-                let beside = file.parent().unwrap_or(Path::new("")).join(&name);
-                let below = lib.include.iter().map(|to| dir.join(to).join(&name));
-                let header = std::iter::once(beside).chain(below).find_map(|path| {
-                    let path = paths::known(&path)?;
-                    let is_there = self.source.join(&path).is_file();
-                    (is_there && paths::inside(self.source, &path)).then_some(path)
-                });
-                let Some(header) = header else {
-                    continue;
-                };
-                let path = paths::relative(dir, &header);
-                if !found.iter().any(|(_, known)| *known == header) {
-                    copied(self.source, dir, &path)
-                        .map_err(|why| format!("it includes `{}`, {why}", shown(&path)))?;
-                    headers.push(path.clone());
-                    found.push((path, header));
-                }
-            }
-        }
-        let own = |path: &&String| {
-            Path::new(path)
-                .file_stem()
-                .is_some_and(|stem| stem == &*lib.name)
-        };
-        // Only `import c` reads it, but an entry has to name one that is there.
-        let header = (headers.iter().find(own)).or(headers.first());
-        lib.header = header.unwrap_or(&lib.sources[0]).clone();
-        (self.done.left.files).extend(found.into_iter().map(|(path, _)| (line, path)));
-        Ok(())
-    }
-
     /// `println!("cargo:..")`.
     fn directives(&mut self) {
         let mut again: Vec<Again> = Vec::new();
@@ -791,35 +549,12 @@ impl Work<'_> {
                     continue;
                 }
                 "rerun-if-env-changed" => always = always.or(Some((line, "a variable"))),
-                "rustc-link-lib" => match library(value) {
-                    Some((name, is_static)) => {
-                        if one.is_sure && !name.contains(['{', ' ']) {
-                            self.done.links.insert(name.clone());
-                        }
-                        if is_static {
-                            let text = format!("`{shown}`: the linker takes a shared library of this name if it finds one first");
-                            self.done.found.push((Kind::Check, line, text));
-                        }
-                        new = Some(format!("shiba:link-lib={name}"));
+                "rustc-link-lib" => {
+                    let name = library(value).unwrap_or_default();
+                    if one.is_sure {
+                        self.done.links.insert(name.clone());
                     }
-                    None => lost("`shiba:link-lib=` takes only a name, `-l<name>` or `-framework <name>`"),
-                },
-                "rustc-link-search" => {
-                    let split = value.split_once('=');
-                    let kinds = ["native", "all", "dependency", "crate", "framework"];
-                    let (kind, path) = split
-                        .filter(|(kind, _)| kinds.contains(kind))
-                        .unwrap_or(("all", value));
-                    if matches!(kind, "native" | "all") {
-                        let below = !path.starts_with(['{', '/', '\\']) && !path.contains(":\\");
-                        if below && self.package.dir != self.package.workspace {
-                            let text = format!("`{shown}`: cargo takes this path from the workspace's directory, shiba from the package's");
-                            self.done.found.push((Kind::Check, line, text));
-                        }
-                        new = Some(format!("shiba:link-search={path}"));
-                    } else {
-                        lost("shiba looks for libraries only, in directories without a kind");
-                    }
+                    new = Some(format!("shiba:link-lib={name}"));
                 }
                 // Only for a lint.
                 "rustc-check-cfg" => {}
@@ -877,7 +612,7 @@ impl Work<'_> {
             if new.is_none() {
                 let what = match path {
                     None => "a path that is made when it runs",
-                    Some(_) => "what is no file, or another one in the new project",
+                    Some(_) => "what is no file, or is not copied as it is",
                 };
                 always = always.or(Some((line, what)));
             }
@@ -889,7 +624,7 @@ impl Work<'_> {
                 continue;
             };
             if self.acts && path.as_ref() == Some(&new) {
-                self.done.left.files.push((line, new.clone()));
+                self.done.left.push((line, new.clone()));
             }
             let new = format!("{:?}", format!("shiba:rerun-if-changed={new}"));
             self.edits.replace(literal, new);
@@ -971,8 +706,8 @@ fn variable(package: &CargoPackage, name: &str) -> Option<Variable> {
         ));
     }
     let version = &package.version;
-    let (short, pre) = version.split_once('-').unwrap_or((version, ""));
-    let short = short.split('+').next().unwrap_or_default();
+    let short = version.split('+').next().unwrap_or_default();
+    let (short, pre) = short.split_once('-').unwrap_or((short, ""));
     let part = |at| short.split('.').nth(at).unwrap_or("0");
     let value = match name {
         "CARGO_PKG_NAME" => &package.name,
@@ -980,7 +715,7 @@ fn variable(package: &CargoPackage, name: &str) -> Option<Variable> {
         "CARGO_PKG_VERSION_MAJOR" => part(0),
         "CARGO_PKG_VERSION_MINOR" => part(1),
         "CARGO_PKG_VERSION_PATCH" => part(2),
-        "CARGO_PKG_VERSION_PRE" => pre.split('+').next().unwrap_or_default(),
+        "CARGO_PKG_VERSION_PRE" => pre,
         _ => return None,
     };
     Some(Variable::Value(value.to_string()))
@@ -1120,161 +855,43 @@ fn is_cargos(name: &str) -> bool {
         || !name.contains(' ') && starts.iter().any(|start| name.starts_with(start))
 }
 
-/// The name in a line `#include "x"`, or `<x>`, which may be in a directory of the project too.
-fn included(line: &str) -> Option<String> {
-    let rest = line.trim_start().strip_prefix('#')?.trim_start();
-    let rest = rest.strip_prefix("include")?.trim_start();
-    let end = match rest.chars().next()? {
-        '"' => '"',
-        '<' => '>',
-        _ => return None,
-    };
-    let (name, _) = rest[1..].split_once(end)?;
-    Some(name.to_string())
-}
-
-/// What `rustc-link-lib` names, for `shiba:link-lib=`, and whether it is a static library.
-fn library(value: &str) -> Option<(String, bool)> {
-    let (kind, name) = match value.split_once('=') {
-        Some((kind, _)) if kind.contains(['{', '}']) => return None,
-        Some((kind, name)) => (kind, name),
-        None => ("dylib", value),
-    };
+/// What `rustc-link-lib` names, for `shiba:link-lib=`, if it is a library of the system.
+pub fn library(value: &str) -> Option<String> {
+    let (kind, name) = value.split_once('=').unwrap_or(("dylib", value));
     // `name:other` gives it another name.
     let plain = |ch: char| ch.is_ascii_alphanumeric() || "_.+-".contains(ch);
-    let is_name = name.contains('{') && !name.contains(':') || name.chars().all(plain);
-    if name.is_empty() || !is_name {
+    if name.is_empty() || name.starts_with('-') || !name.chars().all(plain) {
         return None;
     }
     match kind {
-        "dylib" => Some((name.to_string(), false)),
-        "static" => Some((name.to_string(), true)),
-        "framework" => Some((format!("-framework {name}"), false)),
+        "dylib" => Some(name.to_string()),
+        "framework" => Some(format!("-framework {name}")),
         _ => None,
     }
-}
-
-/// The value that calls of methods start with, and those calls.
-fn chain(expr: &Expr) -> (&Expr, Vec<&syn::ExprMethodCall>) {
-    let mut calls = Vec::new();
-    let mut at = expr;
-    while let Expr::MethodCall(call) = at {
-        calls.push(call);
-        at = &call.receiver;
-    }
-    calls.reverse();
-    (at, calls)
-}
-
-/// The value of a statement, and the name it gets.
-fn builder(stmt: &Stmt) -> Option<(Option<String>, &Expr)> {
-    match stmt {
-        Stmt::Local(local) => {
-            let syn::Pat::Ident(name) = &local.pat else {
-                return None;
-            };
-            let init = local.init.as_ref().filter(|init| init.diverge.is_none())?;
-            Some((Some(name.ident.to_string()), &init.expr))
-        }
-        Stmt::Expr(expr, _) => Some((None, expr)),
-        _ => None,
-    }
-}
-
-/// Adds what one call on a `cc::Build` says to `lib`; whether it compiles.
-fn build_call(call: &syn::ExprMethodCall, lib: &mut CLib) -> Result<bool, String> {
-    let method = call.method.to_string();
-    let one = call.args.first().filter(|_| call.args.len() == 1);
-    let made = || format!("`{method}` of `cc::Build` is given what is computed");
-    match method.as_str() {
-        "file" => lib.sources.push(one.and_then(text_of).ok_or_else(made)?),
-        "files" => (lib.sources).extend(one.and_then(texts_of).ok_or_else(made)?),
-        "include" => lib.include.push(one.and_then(text_of).ok_or_else(made)?),
-        "includes" => (lib.include).extend(one.and_then(texts_of).ok_or_else(made)?),
-        "warnings" | "extra_warnings" | "cargo_warnings" => {}
-        "flag" | "flag_if_supported" => {
-            let flag = one.and_then(text_of).ok_or_else(made)?;
-            // One about warnings only.
-            let passes = ["-Wl,", "-Wa,", "-Wp,"]
-                .iter()
-                .any(|to| flag.starts_with(to));
-            if !flag.starts_with("-W") || passes {
-                return Err(format!(
-                    "`[dependencies.c]` has no place for the flag `{}`",
-                    shown(&flag)
-                ));
-            }
-        }
-        "compile" => {
-            let name = one.and_then(text_of).ok_or_else(made)?;
-            let bare = name
-                .strip_prefix("lib")
-                .and_then(|name| name.strip_suffix(".a"));
-            lib.name = bare.unwrap_or(&name).to_string();
-            let plain = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-';
-            if lib.name.is_empty() || !lib.name.chars().all(plain) {
-                return Err(format!("`{}` is no name for an entry", shown(&name)));
-            }
-            return Ok(true);
-        }
-        _ => {
-            return Err(format!(
-                "`[dependencies.c]` cannot say `{method}` of `cc::Build`"
-            ))
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{included, library, may_match};
+    use super::library;
 
     #[test]
-    fn a_library_is_named_as_shiba_does() {
-        let found = |value| library(value).map(|(name, is_static)| format!("{name} {is_static}"));
-        assert_eq!(found("z").as_deref(), Some("z false"));
-        assert_eq!(found("dylib=z").as_deref(), Some("z false"));
-        assert_eq!(found("static=z").as_deref(), Some("z true"));
-        assert_eq!(found("{}").as_deref(), Some("{} false"));
+    fn a_library_of_the_system_is_named_as_shiba_does() {
+        assert_eq!(library("z").as_deref(), Some("z"));
+        assert_eq!(library("dylib=z").as_deref(), Some("z"));
         assert_eq!(
-            found("framework=Cocoa").as_deref(),
-            Some("-framework Cocoa false")
+            library("framework=Cocoa").as_deref(),
+            Some("-framework Cocoa")
         );
         for other in [
+            "static=z",
             "static:-bundle=z",
             "raw-dylib=z",
             "z:y",
-            "{}=z",
-            "{kind}={name}",
+            "{}",
             "",
+            "-L.",
         ] {
-            assert_eq!(found(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn a_line_of_c_names_its_header() {
-        assert_eq!(
-            included("#include \"a/b.h\" // x").as_deref(),
-            Some("a/b.h")
-        );
-        assert_eq!(included("  # include <b.h>").as_deref(), Some("b.h"));
-        assert_eq!(included("// #include \"a.h\""), None);
-        assert_eq!(included("#include NAME"), None);
-    }
-
-    #[test]
-    fn a_rule_of_git_may_match() {
-        for (rule, name, does) in [
-            ("own.txt", "own.txt", true),
-            ("own.txt", "own.txt2", false),
-            ("*.txt", "own.txt", true),
-            ("*.txt", "own.json", false),
-            ("o?n.[tj]*", "own.txt", true),
-            ("a*", "own.txt", false),
-        ] {
-            assert_eq!(may_match(rule, name), does, "{rule} {name}");
+            assert_eq!(library(other), None, "{other}");
         }
     }
 }

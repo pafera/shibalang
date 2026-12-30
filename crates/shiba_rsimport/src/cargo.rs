@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::builds::Made;
-use crate::scripts::Left;
 use crate::{paths, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
@@ -50,8 +49,8 @@ pub struct CargoPackage {
     pub script: Option<PathBuf>,
     /// Its build dependencies.
     pub build: Vec<Dep>,
-    /// What is left of the script, once it was read.
-    pub left: Left,
+    /// The files that the new script needs, from `dir`, and the line that names each.
+    pub left: Vec<(usize, String)>,
     /// Whether this stands for the script of the package of the same directory.
     pub is_script: bool,
     pub deps: Vec<Dep>,
@@ -154,7 +153,7 @@ impl CargoPackage {
             tests: Vec::new(),
             script: self.script.clone(),
             build: Vec::new(),
-            left: Left::default(),
+            left: Vec::new(),
             is_script: true,
             deps,
             features: self.features.clone(),
@@ -745,7 +744,7 @@ impl Reader<'_> {
             tests: self.found(dir, &table, "test", "tests"),
             script,
             build: self.build_dependencies(dir, &table, &place),
-            left: Left::default(),
+            left: Vec::new(),
             is_script: false,
             deps,
             features,

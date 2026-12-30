@@ -726,11 +726,6 @@ fn convert<'env>(
             license: package.license.as_deref(),
             shibac: &options.shibac,
             deps,
-            c: if plan.library || package.lib.is_none() {
-                &package.left.c
-            } else {
-                &[]
-            },
             features,
             bins: plan.bins.clone(),
             profiles: if plan.library { &tests } else { &profiles },
@@ -2015,7 +2010,7 @@ fn reaches(edges: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
 /// What a build of a package runs: no file of the project may take its place.
 const BUILD_SCRIPT: &str = scripts::OUT;
 
-fn lower(path: &Path) -> String {
+pub fn lower(path: &Path) -> String {
     // A Mac's file system takes `ſ` for an `s` too.
     path.to_string_lossy().to_lowercase().replace('ſ', "s")
 }
@@ -2870,12 +2865,12 @@ impl<'a> Files<'a> {
         shared
     }
 
-    /// Copy the files that the entries for C and the build script of `package` name.
+    /// Copy the files that the build script of `package` names.
     fn needed(&mut self, plan: &Plan, package: &CargoPackage) {
         let Some(script) = &package.script else {
             return;
         };
-        for (line, file) in &package.left.files {
+        for (line, file) in &package.left {
             self.named(plan, package, script, *line, file);
         }
     }

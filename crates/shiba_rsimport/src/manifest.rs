@@ -8,7 +8,6 @@ use shiba_pkg::Manifest;
 use shiba_span::SourceMap;
 use toml::{Table, Value};
 
-use crate::scripts::CLib;
 use crate::{Finding, Kind};
 
 /// What one `shiba.toml` says.
@@ -19,8 +18,6 @@ pub struct ManifestOut<'a> {
     pub license: Option<&'a str>,
     pub shibac: &'a str,
     pub deps: Vec<DepOut>,
-    /// C files to compile.
-    pub c: &'a [CLib],
     pub features: Vec<(String, Vec<String>)>,
     /// Extra programs in `src/bin/`.
     pub bins: Vec<String>,
@@ -96,18 +93,6 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
                 text.push_str(", optional = true");
             }
             text.push_str(" }\n");
-        }
-    }
-    for lib in manifest.c {
-        let _ = write!(
-            text,
-            "\n[dependencies.c.{}]\nheader = {}\nsources = {}\n",
-            lib.name,
-            quoted(&lib.header),
-            list(&lib.sources)
-        );
-        if !lib.include.is_empty() {
-            let _ = writeln!(text, "include = {}", list(&lib.include));
         }
     }
     if !manifest.features.is_empty() {
