@@ -1870,6 +1870,43 @@ fn import_ends_its_tests_on_a_signal() {
     }
 }
 
+/// A stopped check leaves no folder, and a `PORT.md` that says what it does not know.
+#[cfg(unix)]
+#[test]
+fn a_stopped_check_leaves_nothing_behind() {
+    let body = "    let a = vec![1, 2].iter().map(|x| x + 1).max();\n".repeat(20);
+    let many: String = (0..1500)
+        .map(|at| format!("pub fn f{at}() {{\n{body}}}\n"))
+        .collect();
+    let dir = tree(&[APP, HELLO, ("rs/src/lib.rs", &many)]);
+    let tmp = dir.path().join("tmp");
+    fs::create_dir(&tmp).expect("mkdir");
+    let mut import = crate::shibac_cmd()
+        .current_dir(dir.path())
+        .args(["import", "rs", "out"])
+        .env("TMPDIR", &tmp)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn");
+    let port = dir.path().join("out/PORT.md");
+    let start = std::time::Instant::now();
+    while !port.is_file() {
+        assert!(start.elapsed().as_secs() < 300, "it never got there");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // SAFETY: signals the process this test started.
+    unsafe { libc::kill(import.id() as i32, libc::SIGINT) };
+    let status = import.wait().expect("wait");
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    assert_eq!(signal, Some(libc::SIGINT));
+    let left: Vec<_> = fs::read_dir(&tmp).expect("read_dir").collect();
+    assert!(left.is_empty(), "{left:?}");
+    let text = fs::read_to_string(&port).expect("PORT.md");
+    assert!(text.contains("**This import was stopped"), "{text}");
+}
+
 /// The target that `rustc` builds for.
 #[cfg(unix)]
 fn host() -> String {
