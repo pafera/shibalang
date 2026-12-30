@@ -10,9 +10,10 @@ edit=10
 daemon_noop=0.17
 # An edit reads 0.38-0.50.
 daemon_edit=0.55
-# Windows (cputime.py, 8 threads): no change 17.62 23.47 19.61, edit 18.67 19.67
-# 18.02. No change costs as much as an edit, probably because a dependency with
-# a `build.shiba` turns the replay record off (`has_build_script`). Lower these
-# when that is fixed.
-noop_windows=26
+# Windows (cputime.py). No change read 1.25-1.42 on an idle machine (2026-12-30, 6 threads)
+# and 2.4-2.6 beside a test run: file times are not trusted there, so every file is hashed.
+# It read 17.62-23.47 with 0.2.2; why is not proven, but not for a `build.shiba` in a
+# dependency: one that names its files replays.
+noop_windows=1.6
+# An edit read 18.67 19.67 18.02 (8 threads).
 edit_windows=26
