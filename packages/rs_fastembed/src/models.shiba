@@ -1,0 +1,608 @@
+//! The models that the crate knows.
+use std::fmt
+use std::fmt::Display
+use std::fmt::Formatter
+use std::str::FromStr
+
+use pkg::Pooling
+
+/// The name of a model. Which of them can be used: see the README.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EmbeddingModel {
+    AllMiniLML6V2
+    AllMiniLML6V2Q
+    AllMiniLML12V2
+    AllMiniLML12V2Q
+    AllMpnetBaseV2
+    BGEBaseENV15
+    BGEBaseENV15Q
+    BGELargeENV15
+    BGELargeENV15Q
+    #[default]
+    BGESmallENV15
+    BGESmallENV15Q
+    NomicEmbedTextV1
+    NomicEmbedTextV15
+    NomicEmbedTextV15Q
+    ParaphraseMLMiniLML12V2
+    ParaphraseMLMiniLML12V2Q
+    ParaphraseMLMpnetBaseV2
+    BGESmallZHV15
+    BGELargeZHV15
+    BGEM3
+    ModernBertEmbedLarge
+    MultilingualE5Small
+    MultilingualE5Base
+    MultilingualE5Large
+    MxbaiEmbedLargeV1
+    MxbaiEmbedLargeV1Q
+    GTEBaseENV15
+    GTEBaseENV15Q
+    GTELargeENV15
+    GTELargeENV15Q
+    ClipVitB32
+    JinaEmbeddingsV2BaseCode
+    JinaEmbeddingsV2BaseEN
+    EmbeddingGemma300M
+    EmbeddingGemma300MQ4
+    EmbeddingGemma300MQ
+    SnowflakeArcticEmbedXS
+    SnowflakeArcticEmbedXSQ
+    SnowflakeArcticEmbedS
+    SnowflakeArcticEmbedSQ
+    SnowflakeArcticEmbedM
+    SnowflakeArcticEmbedMQ
+    SnowflakeArcticEmbedMLong
+    SnowflakeArcticEmbedMLongQ
+    SnowflakeArcticEmbedL
+    SnowflakeArcticEmbedLQ
+}
+
+impl Display for EmbeddingModel {
+    fn fmt(&self, f: &mut Formatter) {
+        f.write_str(&format("{:?}", self))
+    }
+}
+
+impl FromStr for EmbeddingModel {
+    type Err = String
+    /// The model whose variant has this name, in upper or lower case.
+    fn from_str(name: &str) -> Result<EmbeddingModel, String> {
+        MODELS.iter().map(fn(row) { &row.model }).find(
+            fn(model) { model.to_string().eq_ignore_ascii_case(name) },
+        ).cloned().ok_or_else(fn() { format("Unknown embedding model: {name}") })
+    }
+}
+
+impl TryFrom<String> for EmbeddingModel {
+    type Error = String
+    fn try_from(name: String) -> Result<EmbeddingModel, String> {
+        EmbeddingModel::from_str(&name)
+    }
+}
+
+/// How far a model's numbers were made smaller.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantizationMode {
+    #[default]
+    None
+    Static
+    /// Texts of one batch change each other's result, so that all have to be in one.
+    Dynamic
+}
+
+/// Which output of a model holds the embeddings.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum OutputKey {
+    #[default]
+    OnlyOne
+    ByOrder(usize)
+    ByName(&'static str)
+}
+
+/// What is known of a model.
+#[derive(Debug, Clone)]
+pub struct ModelInfo<T> {
+    pub model: T
+    /// How many numbers an embedding has.
+    pub dim: usize
+    pub description: String
+    /// Its name on Hugging Face.
+    pub model_code: String
+    pub model_file: String
+    pub additional_files: Vec<String>
+    pub output_key: Option<OutputKey>
+}
+
+pub(package) struct Row {
+    pub(package) model: EmbeddingModel
+    code: &'static str
+    file: &'static str
+    dim: usize
+    pub(package) pooling: Pooling
+    pub(package) quantization: QuantizationMode
+    more: &'static [&'static str]
+    output: Option<&'static str>
+}
+
+impl Row {
+    pub(package) fn info(&self) -> ModelInfo<EmbeddingModel> {
+        ModelInfo {
+            model: self.model.clone(),
+            dim: self.dim,
+            description: format("{} with {} dimensions", self.code, self.dim),
+            model_code: self.code.to_string(),
+            model_file: self.file.to_string(),
+            additional_files: self.more.iter().map(fn(file) { file.to_string() }).collect(),
+            output_key: self.output.map(fn(name) { OutputKey::ByName(name) }),
+        }
+    }
+}
+
+pub(package) fn row_of(model: &EmbeddingModel) -> &'static Row {
+    // Every variant has a row; a test holds that.
+    MODELS.iter().find(fn(row) { row.model == *model }).unwrap()
+}
+
+pub(package) static MODELS: &[Row] = &[
+    Row {
+        model: EmbeddingModel::AllMiniLML6V2,
+        code: "Qdrant/all-MiniLM-L6-v2-onnx",
+        file: "model.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::AllMiniLML6V2Q,
+        code: "Xenova/all-MiniLM-L6-v2",
+        file: "onnx/model_quantized.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::AllMiniLML12V2,
+        code: "Xenova/all-MiniLM-L12-v2",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::AllMiniLML12V2Q,
+        code: "Xenova/all-MiniLM-L12-v2",
+        file: "onnx/model_quantized.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::AllMpnetBaseV2,
+        code: "Xenova/all-mpnet-base-v2",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGEBaseENV15,
+        code: "Xenova/bge-base-en-v1.5",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGEBaseENV15Q,
+        code: "Qdrant/bge-base-en-v1.5-onnx-Q",
+        file: "model_optimized.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Static,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGELargeENV15,
+        code: "Xenova/bge-large-en-v1.5",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGELargeENV15Q,
+        code: "Qdrant/bge-large-en-v1.5-onnx-Q",
+        file: "model_optimized.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Static,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGESmallENV15,
+        code: "Xenova/bge-small-en-v1.5",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGESmallENV15Q,
+        code: "Qdrant/bge-small-en-v1.5-onnx-Q",
+        file: "model_optimized.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Static,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::NomicEmbedTextV1,
+        code: "nomic-ai/nomic-embed-text-v1",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::NomicEmbedTextV15,
+        code: "nomic-ai/nomic-embed-text-v1.5",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::NomicEmbedTextV15Q,
+        code: "nomic-ai/nomic-embed-text-v1.5",
+        file: "onnx/model_quantized.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::ParaphraseMLMiniLML12V2,
+        code: "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::ParaphraseMLMiniLML12V2Q,
+        code: "Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q",
+        file: "model_optimized.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::Static,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::ParaphraseMLMpnetBaseV2,
+        code: "Xenova/paraphrase-multilingual-mpnet-base-v2",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGESmallZHV15,
+        code: "Xenova/bge-small-zh-v1.5",
+        file: "onnx/model.onnx",
+        dim: 512,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGELargeZHV15,
+        code: "Xenova/bge-large-zh-v1.5",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::BGEM3,
+        code: "BAAI/bge-m3",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &["onnx/model.onnx_data", "onnx/Constant_7_attr__value"],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::ModernBertEmbedLarge,
+        code: "lightonai/modernbert-embed-large",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::MultilingualE5Small,
+        code: "intfloat/multilingual-e5-small",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::MultilingualE5Base,
+        code: "intfloat/multilingual-e5-base",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::MultilingualE5Large,
+        code: "Qdrant/multilingual-e5-large-onnx",
+        file: "model.onnx",
+        dim: 1024,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &["model.onnx_data"],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::MxbaiEmbedLargeV1,
+        code: "mixedbread-ai/mxbai-embed-large-v1",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::MxbaiEmbedLargeV1Q,
+        code: "mixedbread-ai/mxbai-embed-large-v1",
+        file: "onnx/model_quantized.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::GTEBaseENV15,
+        code: "Alibaba-NLP/gte-base-en-v1.5",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::GTEBaseENV15Q,
+        code: "Alibaba-NLP/gte-base-en-v1.5",
+        file: "onnx/model_quantized.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::GTELargeENV15,
+        code: "Alibaba-NLP/gte-large-en-v1.5",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::GTELargeENV15Q,
+        code: "Alibaba-NLP/gte-large-en-v1.5",
+        file: "onnx/model_quantized.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::ClipVitB32,
+        code: "Qdrant/clip-ViT-B-32-text",
+        file: "model.onnx",
+        dim: 512,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::JinaEmbeddingsV2BaseCode,
+        code: "jinaai/jina-embeddings-v2-base-code",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::JinaEmbeddingsV2BaseEN,
+        code: "jinaai/jina-embeddings-v2-base-en",
+        file: "model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::EmbeddingGemma300M,
+        code: "onnx-community/embeddinggemma-300m-ONNX",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &["onnx/model.onnx_data"],
+        output: Some("sentence_embedding"),
+    },
+    Row {
+        model: EmbeddingModel::EmbeddingGemma300MQ4,
+        code: "onnx-community/embeddinggemma-300m-ONNX",
+        file: "onnx/model_q4.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::None,
+        more: &["onnx/model_q4.onnx_data"],
+        output: Some("sentence_embedding"),
+    },
+    Row {
+        model: EmbeddingModel::EmbeddingGemma300MQ,
+        code: "onnx-community/embeddinggemma-300m-ONNX",
+        file: "onnx/model_quantized.onnx",
+        dim: 768,
+        pooling: Pooling::Mean,
+        quantization: QuantizationMode::Dynamic,
+        more: &["onnx/model_quantized.onnx_data"],
+        output: Some("sentence_embedding"),
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedXS,
+        code: "snowflake/snowflake-arctic-embed-xs",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedXSQ,
+        code: "snowflake/snowflake-arctic-embed-xs",
+        file: "onnx/model_quantized.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedS,
+        code: "snowflake/snowflake-arctic-embed-s",
+        file: "onnx/model.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedSQ,
+        code: "snowflake/snowflake-arctic-embed-s",
+        file: "onnx/model_quantized.onnx",
+        dim: 384,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedM,
+        code: "Snowflake/snowflake-arctic-embed-m",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedMQ,
+        code: "Snowflake/snowflake-arctic-embed-m",
+        file: "onnx/model_quantized.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedMLong,
+        code: "snowflake/snowflake-arctic-embed-m-long",
+        file: "onnx/model.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedMLongQ,
+        code: "snowflake/snowflake-arctic-embed-m-long",
+        file: "onnx/model_quantized.onnx",
+        dim: 768,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedL,
+        code: "snowflake/snowflake-arctic-embed-l",
+        file: "onnx/model.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::None,
+        more: &[],
+        output: None,
+    },
+    Row {
+        model: EmbeddingModel::SnowflakeArcticEmbedLQ,
+        code: "snowflake/snowflake-arctic-embed-l",
+        file: "onnx/model_quantized.onnx",
+        dim: 1024,
+        pooling: Pooling::Cls,
+        quantization: QuantizationMode::Dynamic,
+        more: &[],
+        output: None,
+    },
+]

@@ -1,0 +1,180 @@
+//! `TextEmbedding` and its options.
+use std::env
+use std::fs
+use std::path::Path
+use std::path::PathBuf
+
+use rs_anyhow::Error
+
+use pkg::Embedding
+use pkg::hub::Repo
+use pkg::models::EmbeddingModel
+use pkg::models::MODELS
+use pkg::models::ModelInfo
+use pkg::models::OutputKey
+use pkg::models::QuantizationMode
+use pkg::models::row_of
+use pkg::pooling
+use pkg::pooling::Pooling
+use pkg::runtime
+use pkg::runtime::Runner
+use pkg::tokenizer::Files
+use pkg::tokenizer::Tokenizer
+
+const DEFAULT_BATCH_SIZE: usize = 256
+
+const DEFAULT_MAX_LENGTH: usize = 512
+
+/// Which model to load, and how.
+#[derive(Debug, Clone)]
+pub struct TextInitOptions {
+    pub model_name: EmbeddingModel
+    /// Where models are kept. `HF_HOME` goes before it, as in the crate.
+    pub cache_dir: PathBuf
+    pub show_download_progress: bool
+    /// How many tokens of a text count, at most.
+    pub max_length: usize
+    /// How many threads a model may use; `None` leaves it to the runtime.
+    pub intra_threads: Option<usize>
+}
+
+/// The older name of [`TextInitOptions`].
+pub type InitOptions = TextInitOptions
+
+impl TextInitOptions {
+    pub fn new(model_name: EmbeddingModel) -> TextInitOptions {
+        TextInitOptions {
+            model_name,
+            cache_dir: PathBuf::from(get_cache_dir()),
+            show_download_progress: true,
+            max_length: DEFAULT_MAX_LENGTH,
+            intra_threads: None,
+        }
+    }
+    pub fn with_max_length(mut self, max_length: usize) -> TextInitOptions {
+        self.max_length = max_length
+        self
+    }
+    pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> TextInitOptions {
+        self.cache_dir = cache_dir
+        self
+    }
+    pub fn with_show_download_progress(mut self, show: bool) -> TextInitOptions {
+        self.show_download_progress = show
+        self
+    }
+    pub fn with_intra_threads(mut self, threads: usize) -> TextInitOptions {
+        self.intra_threads = Some(threads)
+        self
+    }
+}
+
+impl Default for TextInitOptions {
+    fn default() -> TextInitOptions {
+        TextInitOptions::new(EmbeddingModel::default())
+    }
+}
+
+/// `FASTEMBED_CACHE_DIR`, or `.fastembed_cache` in the current folder.
+pub fn get_cache_dir() -> String {
+    env::var("FASTEMBED_CACHE_DIR").unwrap_or_else(fn(_) { ".fastembed_cache".to_string() })
+}
+
+/// A model that turns texts into embeddings.
+pub struct TextEmbedding {
+    tokenizer: Tokenizer
+    runner: Box<dyn Runner>
+    pooling: Pooling
+    quantization: QuantizationMode
+}
+
+type Open = fn(&Path, Option<usize>, Option<OutputKey>) -> Result<Box<dyn Runner>, Error>
+
+impl TextEmbedding {
+    /// Load a model. It is downloaded if the cache does not have it.
+    pub fn try_new(options: TextInitOptions) -> Result<TextEmbedding, Error> {
+        runtime::ready()?
+        let cache = env::var("HF_HOME").map(fn(home) { PathBuf::from(home) }).unwrap_or(
+            options.cache_dir.clone(),
+        )
+        let endpoint = env::var("HF_ENDPOINT").unwrap_or("https://huggingface.co".to_string())
+        TextEmbedding::load(&options, &cache, &endpoint, runtime::open)
+    }
+    /// [`TextEmbedding::try_new`] with what comes from outside.
+    pub(package) fn load(
+        options: &TextInitOptions,
+        cache: &Path,
+        endpoint: &str,
+        open: Open,
+    ) -> Result<TextEmbedding, Error> {
+        let row = row_of(&options.model_name)
+        let info = row.info()
+        let repo = Repo::new(&info.model_code, cache, endpoint, options.show_download_progress)
+        let read = fn(file: &str) -> Result<Vec<u8>, Error> { Ok(fs::read(repo.get(file)?)?) }
+        // Before the model, which is large, so that a tokenizer of another kind is told at once.
+        let tokenizer = Tokenizer::new(
+            &Files {
+                tokenizer: &read("tokenizer.json")?,
+                config: &read("config.json")?,
+                special_tokens_map: &read("special_tokens_map.json")?,
+                tokenizer_config: &read("tokenizer_config.json")?,
+            },
+            options.max_length,
+        ).map_err(
+            fn(why) { Error::msg(format("cannot use the model {}: {why}", info.model_code)) },
+        )?
+        for file in &info.additional_files {
+            repo.get(file)?
+        }
+        let runner = open(&repo.get(&info.model_file)?, options.intra_threads, info.output_key)?
+        Ok(
+            TextEmbedding {
+                tokenizer,
+                runner,
+                pooling: row.pooling.clone(),
+                quantization: row.quantization,
+            },
+        )
+    }
+    /// One embedding for each of `texts`, in their order; `batch_size` texts at a time, or 256.
+    pub fn embed<S, T>(&mut self, texts: T, batch_size: Option<usize>) -> Result<
+        Vec<Embedding>,
+        Error,
+    > where S: AsRef<str>, T: AsRef<[S]> {
+        let texts = texts.as_ref()
+        let size = if self.quantization == QuantizationMode::Dynamic {
+            if batch_size.is_some_and(fn(size) { size < texts.len() }) {
+                return Err(
+                    Error::msg(
+                        "a model with dynamic quantization takes all texts as one batch: give no batch size, or another model",
+                    ),
+                )
+            }
+            texts.len()
+        } else {
+            batch_size.unwrap_or(DEFAULT_BATCH_SIZE)
+        }
+        if size == 0 {
+            return Err(Error::msg("batch_size must be greater than 0"))
+        }
+        let mut found = Vec::with_capacity(texts.len())
+        for some in texts.chunks(size) {
+            let batch = self.tokenizer.batch(some)
+            let output = self.runner.run(&batch)?
+            found.extend(pooling::embeddings(&output, &batch, &self.pooling)?)
+        }
+        Ok(found)
+    }
+    pub fn list_supported_models() -> Vec<ModelInfo<EmbeddingModel>> {
+        MODELS.iter().map(fn(row) { row.info() }).collect()
+    }
+    pub fn get_model_info(model: &EmbeddingModel) -> Result<ModelInfo<EmbeddingModel>, Error> {
+        Ok(row_of(model).info())
+    }
+    pub fn get_default_pooling_method(model: &EmbeddingModel) -> Option<Pooling> {
+        Some(row_of(model).pooling.clone())
+    }
+    pub fn get_quantization_mode(model: &EmbeddingModel) -> QuantizationMode {
+        row_of(model).quantization
+    }
+}

@@ -1,0 +1,200 @@
+//! Tests of the public API, with a runner made here in place of ONNX Runtime.
+use std::fs
+use std::fs::TempDir
+use std::path::Path
+
+use rs_anyhow::Error
+
+use pkg::EmbeddingModel
+use pkg::InitOptions
+use pkg::OutputKey
+use pkg::Pooling
+use pkg::QuantizationMode
+use pkg::TextEmbedding
+use pkg::TextInitOptions
+use pkg::pooling
+use pkg::pooling::Output
+use pkg::runtime::Runner
+use pkg::tokenizer::Batch
+use pkg::tokenizer_tests::CONFIG
+use pkg::tokenizer_tests::SETTINGS
+use pkg::tokenizer_tests::SPECIAL
+use pkg::tokenizer_tests::tokenizer_json
+
+/// For each token two numbers: its id, and how many texts the batch has.
+struct Fake {}
+
+impl Runner for Fake {
+    fn run(&mut self, batch: &Batch) -> Result<Output, Error> {
+        let mut data = Vec::new()
+        for id in &batch.ids {
+            data.push(*id as f32)
+            data.push(batch.rows as f32)
+        }
+        Ok(Output { shape: vec![batch.rows, batch.columns, 2], data })
+    }
+}
+
+/// A cache that holds the files of `model`.
+fn cache(model: EmbeddingModel, tokenizer: &str) -> TempDir {
+    let info = TextEmbedding::get_model_info(&model).unwrap()
+    let dir = TempDir::new().unwrap()
+    let folder = dir.path().join(format("models--{}", info.model_code.replace("/", "--")))
+    let at = folder.join("snapshots/abc")
+    fs::create_dir_all(folder.join("refs")).unwrap()
+    fs::write(folder.join("refs/main"), "abc").unwrap()
+    for (file, text) in [
+        ("tokenizer.json", tokenizer),
+        ("config.json", CONFIG),
+        ("special_tokens_map.json", SPECIAL),
+        ("tokenizer_config.json", SETTINGS),
+        (info.model_file.as_str(), "model"),
+    ] {
+        let path = at.join(file)
+        fs::create_dir_all(path.parent().unwrap()).unwrap()
+        fs::write(&path, text).unwrap()
+    }
+    dir
+}
+
+/// Nothing listens at the address, so all has to come from the cache.
+fn load(model: EmbeddingModel, tokenizer: &str) -> Result<TextEmbedding, Error> {
+    let dir = cache(model.clone(), tokenizer)
+    TextEmbedding::load(
+        &TextInitOptions::new(model),
+        dir.path(),
+        "http://127.0.0.1:1",
+        fn(file: &Path, _, _) {
+            assert_eq(fs::read_to_string(file).unwrap(), "model")
+            let runner: Box<dyn Runner> = Box::new(Fake {})
+            Ok(runner)
+        },
+    )
+}
+
+fn unit(x: f32, y: f32) -> Vec<f32> {
+    let length = (x * x + y * y).sqrt()
+    vec![x / length, y / length]
+}
+
+fn close(found: &[Vec<f32>], wanted: &[Vec<f32>]) {
+    let same = found.len() == wanted.len() &&
+        found.iter().zip(wanted).all(
+            fn(pair) {
+                pair.0.len() == pair.1.len() &&
+                    pair.0.iter().zip(pair.1).all(fn(two) { (*two.0 - *two.1).abs() < 1e-6 })
+            },
+        )
+    assert(same, &format("{found:?} is not {wanted:?}"))
+}
+
+#[test]
+fn each_text_gets_one_embedding_in_order() {
+    let mut model = load(EmbeddingModel::AllMiniLML6V2, &tokenizer_json(fn(_) {})).unwrap()
+    // The mean of [CLS] 2, hello 5, world 6, [SEP] 3; and of 2, a 13, 3 without what fills up.
+    let found = model.embed(vec!["hello world", "a"], None).unwrap()
+    close(&found, &[unit(4.0, 2.0), unit(6.0, 2.0)])
+    // One at a time, from strings.
+    let texts = vec!["hello world".to_string(), "a".to_string(), "".to_string()]
+    let found = model.embed(&texts, Some(1)).unwrap()
+    close(&found, &[unit(4.0, 1.0), unit(6.0, 1.0), unit(2.5, 1.0)])
+    let none: Vec<String> = Vec::new()
+    assert(model.embed(&none, None).unwrap().is_empty())
+    let error = model.embed(&texts, Some(0)).err().unwrap().to_string()
+    assert_eq(error.as_str(), "batch_size must be greater than 0")
+}
+
+#[test]
+fn the_default_model_takes_the_first_token() {
+    let mut model = load(EmbeddingModel::default(), &tokenizer_json(fn(_) {})).unwrap()
+    close(&model.embed(["hello"], None).unwrap(), &[unit(2.0, 1.0)])
+}
+
+#[test]
+fn a_dynamically_quantized_model_takes_all_texts_at_once() {
+    let mut model = load(EmbeddingModel::AllMiniLML6V2Q, &tokenizer_json(fn(_) {})).unwrap()
+    let texts = vec!["a"; 300]
+    let found = model.embed(&texts, None).unwrap()
+    assert_eq(found.len(), 300)
+    close(&found[..1], &[unit(6.0, 300.0)])
+    assert(model.embed(&texts, Some(300)).is_ok())
+    let error = model.embed(&texts, Some(256)).err().unwrap().to_string()
+    assert(error.contains("dynamic quantization"), &error)
+}
+
+#[test]
+fn a_model_with_another_tokenizer_is_refused_by_name() {
+    let other = tokenizer_json(fn(v) { v["model"]["type"] = json!("Unigram") })
+    let error = load(EmbeddingModel::MultilingualE5Small, &other).err().unwrap().to_string()
+    assert(error.contains("intfloat/multilingual-e5-small") && error.contains("`Unigram`"), &error)
+}
+
+#[test]
+fn without_a_runtime_nothing_is_downloaded() {
+    let dir = TempDir::new().unwrap()
+    let cache = dir.path().join("cache")
+    let options = InitOptions::new(EmbeddingModel::AllMiniLML6V2).with_cache_dir(cache.clone())
+    assert(TextEmbedding::try_new(options).is_err())
+    assert(!cache.exists())
+}
+
+#[test]
+fn options_have_the_defaults_of_the_crate() {
+    let options = TextInitOptions::default()
+    assert_eq(options.model_name, EmbeddingModel::BGESmallENV15)
+    assert_eq(options.max_length, 512)
+    assert(options.show_download_progress && options.intra_threads.is_none())
+    let options = options.with_max_length(9).with_show_download_progress(false).with_intra_threads(
+        2,
+    )
+    assert_eq((options.max_length, options.intra_threads), (9, Some(2)))
+    assert(!options.show_download_progress)
+}
+
+#[test]
+fn every_model_is_listed_and_found_by_name() {
+    let all = TextEmbedding::list_supported_models()
+    assert_eq(all.len(), 46)
+    for info in &all {
+        let name = info.model.to_string()
+        assert_eq(name.to_lowercase().parse::<EmbeddingModel>().unwrap(), info.model)
+        assert_eq(EmbeddingModel::try_from(name).unwrap(), info.model)
+        assert_eq(TextEmbedding::get_model_info(&info.model).unwrap().model_code, info.model_code)
+        // Only what is named as quantized is so.
+        let quantized = TextEmbedding::get_quantization_mode(&info.model) != QuantizationMode::None
+        assert_eq(quantized, info.model.to_string().ends_with("Q"), "{}", info.model)
+    }
+    assert_eq("x".parse::<EmbeddingModel>().err().unwrap(), "Unknown embedding model: x")
+    let info = TextEmbedding::get_model_info(&EmbeddingModel::AllMiniLML6V2).unwrap()
+    assert_eq(
+        (info.model_code.as_str(), info.model_file.as_str(), info.dim),
+        ("Qdrant/all-MiniLM-L6-v2-onnx", "model.onnx", 384),
+    )
+    let info = TextEmbedding::get_model_info(&EmbeddingModel::EmbeddingGemma300M).unwrap()
+    assert_eq(info.output_key, Some(OutputKey::ByName("sentence_embedding")))
+    assert_eq(info.additional_files, vec!["onnx/model.onnx_data"])
+    assert_eq(
+        TextEmbedding::get_default_pooling_method(&EmbeddingModel::AllMiniLML6V2),
+        Some(Pooling::Mean),
+    )
+}
+
+#[test]
+fn an_output_of_another_shape_is_an_error() {
+    let batch = Batch { rows: 1, columns: 2, ids: vec![2, 3], mask: vec![1, 1], types: vec![0, 0] }
+    let made = fn(shape: Vec<usize>, count: usize) {
+        pooling::embeddings(&Output { shape, data: vec![0.0; count] }, &batch, &Pooling::Mean)
+    }
+    for (shape, count) in [
+        (vec![2, 2, 4], 16),
+        (vec![1, 3, 4], 12),
+        (vec![1], 1),
+        (vec![1, 2, 4], 7),
+        (vec![1, 0], 0),
+    ] {
+        assert(made(shape, count).is_err())
+    }
+    // One that has the texts' numbers already; and zeros stay zeros.
+    assert_eq(made(vec![1, 4], 4).unwrap(), vec![vec![0.0f32; 4]])
+    assert_eq(made(vec![1, 2, 4], 8).unwrap(), vec![vec![0.0f32; 4]])
+}
