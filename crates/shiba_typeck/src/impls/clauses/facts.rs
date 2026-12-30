@@ -12,6 +12,8 @@ pub(super) struct Facts {
     pub(super) regions: FxHashSet<(Region, Region)>,
     pub(super) params: FxHashSet<(u32, Region)>,
     pub(super) aliases: FxHashSet<(Ty, Region)>,
+    /// The types were too many to look at each: a fact may be missing.
+    pub(super) cut: bool,
 }
 
 impl Facts {
@@ -48,12 +50,17 @@ impl Facts {
     /// What the well-formed `types` give: `&'a T` says that `T: 'a`.
     pub(super) fn implied(&mut self, ctxt: &GlobalCtxt<'_>, types: Vec<Ty>) {
         let tcx = ctxt.tcx();
+        let std = ctxt.lang_item("Copy").map(|id| ctxt.pkg().package_of(id));
         // Bounded: a polymorphically recursive struct expands without end.
         let mut seen = FxHashSet::default();
         let mut stack = types;
         while let Some(ty) = stack.pop() {
-            if seen.len() > 512 || !seen.insert(ty) {
+            if !seen.insert(ty) {
                 continue;
+            }
+            if seen.len() > 512 {
+                self.cut = true;
+                return;
             }
             match tcx.kind(ty) {
                 TyKind::Ref(region, _, inner) => self.add(tcx, inner, region),
@@ -71,6 +78,16 @@ impl Facts {
                     for (p, short) in ctxt.declared_param_outlives(def) {
                         if let (Some(arg), Some(short)) = (substs.ty(p as usize), region(short)) {
                             self.add(tcx, arg, short);
+                        }
+                    }
+                    // `Ref<'b, T>` of std holds its `T` by a raw pointer and does not say `T: 'b`.
+                    if std == Some(ctxt.pkg().package_of(def)) {
+                        for region in &substs.0 {
+                            if let GenericArg::Region(region) = *region {
+                                for arg in substs.tys() {
+                                    self.add(tcx, arg, region);
+                                }
+                            }
                         }
                     }
                     let statics = (ctxt.predicates_of(def).iter())

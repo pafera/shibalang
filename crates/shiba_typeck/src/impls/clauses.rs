@@ -156,9 +156,10 @@ pub(super) fn check(
         regions.param(want, by_impl(have));
     }
     // An impl for `V<'_>` names no lifetime that a clause could be compared with, and where the
-    // parameters are not told apart no clause is either.
+    // parameters are not told apart, or a fact may be missing, no clause is either.
     let named = |ty: Ty| !leaves_out(tcx, ty);
-    let compares = regions.hold()
+    let compares = !facts.cut
+        && regions.hold()
         && named(reference.self_ty)
         && (reference.substs.0.iter()).all(|arg| match *arg {
             GenericArg::Ty(ty) => named(ty),

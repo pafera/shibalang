@@ -1,0 +1,6 @@
+//! rust: ok
+use std::cell::Ref as Ty;
+struct K;
+trait M<'a> { fn m<A>(&self, x: Ty<'a, A>); }
+impl<'a> M<'a> for K { fn m<A: 'a>(&self, x: Ty<'a, A>) {} }
+fn main() {}

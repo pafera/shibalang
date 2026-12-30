@@ -181,3 +181,8 @@ assoc_type_item_miss E0409 Self::Out::BITS as i64
 
 # std has Rust's path `std::collections::btree_map::Entry` now.
 std_path_elsewhere E0405 use std::collections::btree_map::Entry
+
+# The method's own `where T: 's` is named as the fault: rustc says E0276 there, which is
+# E0756. The borrow checker's E0805 on the same line came from that clause and is not
+# reached any more.
+impl_bounds_of_its_own E0805 fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {

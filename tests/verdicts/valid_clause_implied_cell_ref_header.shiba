@@ -1,0 +1,6 @@
+//! rust: ok
+use std::cell::{Ref, RefMut, RefCell};
+struct K;
+trait M<X> { fn m(&self, x: X); }
+impl<'a, T> M<RefMut<'a, T>> for K { fn m(&self, x: RefMut<'a, T>) where T: 'a {} }
+fn main() {}

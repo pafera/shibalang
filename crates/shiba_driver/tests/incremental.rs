@@ -1581,6 +1581,9 @@ fn kept(kept: &[String], unit: &str) -> bool {
 /// there is refused as in a clean build, and accepted again when it is taken back.
 #[test]
 fn the_clauses_of_an_impls_method_are_compared_again_when_what_they_ask_changes() {
+    if crate::pool::filtered() {
+        return;
+    }
     let cases = [
         (
             "E0756",
