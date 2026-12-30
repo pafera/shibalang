@@ -1,0 +1,36 @@
+// The same without the constant.
+trait Make {
+    type Made
+    const COUNT: usize
+    fn make(self) -> Self::Made
+}
+
+impl Make for i32 {
+    type Made = String
+    fn make(self) -> String {
+        "".to_string()
+    }
+}
+
+struct Holds<A> where A: Make {
+    made: A::Made
+}
+
+fn hold<A>(from: A) -> Holds<A> where A: Make {
+    Holds { made: from.make() }
+}
+
+type Alias = Holds<i32>
+
+fn count<A>(_: &A) -> [u8; 4] where A: Make {
+    [A::COUNT as u8; 4]
+}
+
+fn main() {
+    let held: Alias = hold(1)
+    let count = count(&1)
+    let moved = held
+    let again = Some(moved)
+}
+
+)
