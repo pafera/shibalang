@@ -22,6 +22,8 @@ const EXPECTED: &[(&str, Option<&[&str]>)] = &[
         Some(&["E0010", "E0744"]),
     ),
     ("fz_two_phase_in_loop.shiba", None),
+    // One for each operand; `W0006` fixes that lead to the next one keep it out of tests/ui.
+    ("late_operand_with_a_ref.shiba", Some(&["E0710"; 9])),
 ];
 
 fn fixtures() -> Vec<PathBuf> {
