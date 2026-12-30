@@ -1,0 +1,44 @@
+// A function that never returns may leave a borrow of its own local with the caller only while
+// nothing in it can panic: a panic drops the local, and then the caller's value reads it.
+struct Text { s: String }
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        println("gone {}", self.s)
+    }
+}
+
+fn divides<'a>(out: &mut Option<&'a Text>, n: i32) {
+    let text = Text { s: "text".to_string() }
+    *out = Some(&text)
+//~ E0805 13:17
+    loop {
+        let _k = 1 / n
+    }
+}
+
+// A shift does not panic. If it ever does, this is an error too.
+fn shifts<'a>(out: &mut Option<&'a Text>, n: i32) {
+    let text = Text { s: "text".to_string() }
+    *out = Some(&text)
+    loop {
+        let _k = 1 << n
+    }
+}
+
+fn stays<'a>(out: &mut Option<&'a Text>) {
+    let text = Text { s: "text".to_string() }
+    *out = Some(&text)
+    loop {}
+}
+
+fn main() {
+    let mut out = None
+    if std::env::args().count() > 5 {
+//~ W0006 37:25
+//~ fix: .into_iter()
+        divides(&mut out, 1)
+        shifts(&mut out, 1)
+        stays(&mut out)
+    }
+}
