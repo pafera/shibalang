@@ -394,6 +394,8 @@ pub struct GlobalCtxt<'pkg> {
     /// The functions whose opaque type each body mono instantiated names:
     /// its object depends on their bodies too.
     opaque_uses: Mutex<FxHashMap<DefId, Vec<DefId>>>,
+    /// See [`Self::note_searched`].
+    searched: Mutex<FxHashMap<DefId, FxHashSet<DefId>>>,
     /// Constant values and `const fn` bodies, evaluated once.
     pub(crate) consts: crate::consts::Cache,
     /// The target's pointer width in bytes.
@@ -635,6 +637,7 @@ impl Detached {
             hidden: Mutex::default(),
             written: Mutex::default(),
             opaque_uses: Mutex::default(),
+            searched: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size,
             variances: Mutex::default(),
@@ -1123,6 +1126,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             hidden: Mutex::default(),
             written: Mutex::default(),
             opaque_uses: Mutex::default(),
+            searched: Mutex::default(),
             consts: crate::consts::Cache::default(),
             pointer_size: 8,
             variances: Mutex::default(),
@@ -1163,6 +1167,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
             hidden: _,
             written: _,
             opaque_uses: _,
+            searched: _,
             consts: _,
             pointer_size,
             variances: _,
@@ -1774,6 +1779,23 @@ impl<'pkg> GlobalCtxt<'pkg> {
         known.sort_by_key(|def| def.index);
     }
 
+    /// Record that the check of `body` looked through the impls of `traits` for a type that was
+    /// not known.
+    pub(crate) fn note_searched(&self, body: DefId, traits: &[DefId]) {
+        if !traits.is_empty() {
+            let mut all = self.searched.lock().unwrap_or_else(PoisonError::into_inner);
+            all.entry(body).or_default().extend(traits);
+        }
+    }
+
+    /// Those traits, per body checked so far.
+    pub fn searched(&self) -> FxHashMap<DefId, FxHashSet<DefId>> {
+        self.searched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The functions whose opaque type the body of `user` names, in order.
     pub fn opaque_uses(&self, user: DefId) -> Vec<DefId> {
         self.opaque_uses
@@ -1954,7 +1976,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// Every trait with an impl, in no order, and its impls.
-    pub(crate) fn implemented_traits(&self) -> impl Iterator<Item = (DefId, &[DefId])> {
+    pub fn implemented_traits(&self) -> impl Iterator<Item = (DefId, &[DefId])> {
         self.trait_impls
             .iter()
             .map(|(&trait_, impls)| (trait_, impls.as_slice()))

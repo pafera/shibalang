@@ -37,6 +37,9 @@ pub struct InferCtxt<'a, 'pkg> {
     literals: RefCell<Vec<u32>>,
     /// Those that became `i64` for want of anything that says what they are.
     defaulted: RefCell<FxHashSet<u32>>,
+    /// The traits whose impls were looked through for a type not known yet: another impl may
+    /// change what they decide.
+    pub(crate) searched: RefCell<FxHashSet<DefId>>,
     /// Those that met an error: where nothing else decides one, that error says so.
     erred: RefCell<Vec<InferVar>>,
 }
@@ -49,6 +52,7 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             spans: RefCell::new(FxHashMap::default()),
             literals: RefCell::new(Vec::new()),
             defaulted: RefCell::new(FxHashSet::default()),
+            searched: RefCell::default(),
             erred: RefCell::new(Vec::new()),
         }
     }
@@ -528,6 +532,8 @@ pub struct MethodResolution {
 pub struct TypeckResults {
     /// The integer literals that are `i64` for want of a type.
     pub defaulted: Vec<Span>,
+    /// See [`InferCtxt::searched`].
+    pub(crate) searched: Vec<DefId>,
     pub expr_ty: FxHashMap<HirId, Ty>,
     pub pat_ty: FxHashMap<HirId, Ty>,
     /// The type of each local, indexed by [`LocalId`].

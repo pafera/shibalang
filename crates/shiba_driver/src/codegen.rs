@@ -530,7 +530,12 @@ impl Session {
             return Ok(());
         };
         let mut by: FxHashMap<DefId, FxHashSet<Read>> = FxHashMap::default();
-        for (reader, read) in taken(package) {
+        let reads = taken(package);
+        // An error's own search for a like name reads every item, and nothing is kept of the body.
+        if self.has_errors() {
+            return Ok(());
+        }
+        for (reader, read) in reads {
             if let Reader::Body(def) = reader {
                 by.entry(incremental::owner(package, def))
                     .or_default()
@@ -550,7 +555,9 @@ impl Session {
                 Held::Body(def)
             };
             let name = format!("the body of `{}`", incremental::site_path(package, def));
-            readers.push((name, vec![held], reads));
+            let mut held = vec![held];
+            held.extend(keys.searched_items(ctxt, package, def));
+            readers.push((name, held, reads));
         }
         self.unkeyed(package, keys, &readers)
     }

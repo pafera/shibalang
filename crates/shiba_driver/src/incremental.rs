@@ -18,7 +18,8 @@ use shiba_ast::Symbol;
 use shiba_diag::{Confidence, Diagnostic, Fix, FixKind, Severity};
 use shiba_hir::{DefId, DefKind, Package};
 use shiba_span::{FileId, SourceMap, Span};
-use shiba_typeck::Read;
+use shiba_typeck::{GlobalCtxt, Read};
+use shiba_types::TyKind;
 use siphasher::sip128::{Hasher128, SipHasher13};
 
 use crate::resident::{changed_since, Stamp};
@@ -39,7 +40,8 @@ use crate::Options;
 ///
 /// 14: no part of a key is a sum, so a swap of two items' contents changes it.
 ///
-/// 15: a body's key covers what its code names and its text does not.
+/// 15: a body's key covers what its code names and its text does not, and the impls that decided a
+/// type for it.
 pub const CACHE_FORMAT: u32 = 15;
 
 /// A 256-bit key digest, written as hex in the manifest.
@@ -3197,6 +3199,8 @@ pub struct Manifest {
     /// Shared, so a replayed body's warnings are not copied.
     #[serde(default)]
     pub warned: Vec<(Key, u32, Arc<Vec<StoredDiagnostic>>)>,
+    /// See [`Searches`].
+    pub searches: Vec<(Key, Vec<Key>)>,
     /// The largest length or const argument the last build met.
     #[serde(default)]
     pub widest: u64,
@@ -3518,9 +3522,150 @@ pub struct Keys {
     pub interface: Key,
     pub bodies: FxHashMap<DefId, BodyKey>,
     pub deps: Deps,
+    /// See [`Searches`].
+    pub(crate) searches: Searches,
+}
+
+/// The traits whose impls decided a type no text names, as `Shape::new()` has the one type with
+/// an impl of `Shape`. Only the check of a body tells, so its key is made again after it, and the
+/// next build starts from what the manifest kept.
+#[derive(Default)]
+pub(crate) struct Searches {
+    /// By the check key without them: the traits, by [`trait_key`].
+    of: BTreeMap<Key, BTreeSet<Key>>,
+    /// The keys without them, of the bodies that have any.
+    plain: FxHashMap<DefId, BodyKey>,
+}
+
+/// A trait's name for the manifest.
+fn trait_key(package: &Package, trait_: DefId) -> Key {
+    content_key(site_path(package, trait_).as_bytes())
+}
+
+/// The struct or enum impl `id` is for, behind references.
+fn implementor(ctxt: &GlobalCtxt<'_>, id: DefId) -> Option<DefId> {
+    let mut ty = ctxt.impl_trait_ref(id)?.self_ty;
+    loop {
+        match *ctxt.tcx().kind_ref(ty) {
+            TyKind::Ref(_, _, inner) | TyKind::Ptr(_, inner) => ty = inner,
+            TyKind::Adt(def, _) => return Some(def),
+            _ => return None,
+        }
+    }
 }
 
 impl Keys {
+    /// The user's impls of `trait_` and the types they are for.
+    fn impls<'a>(
+        &'a self,
+        ctxt: &'a GlobalCtxt<'_>,
+        package: &'a Package,
+        trait_: DefId,
+    ) -> impl Iterator<Item = (DefId, Option<DefId>)> + 'a {
+        (ctxt.impls_of_trait(trait_).iter())
+            .filter(|&&id| self.deps.user(package.def(id).span.file))
+            .map(|&id| (id, implementor(ctxt, id)))
+    }
+
+    /// The items a body's searches put into its key, for `SHIBA_MONO_VERIFY`.
+    pub(crate) fn searched_items(
+        &self,
+        ctxt: &GlobalCtxt<'_>,
+        package: &Package,
+        body: DefId,
+    ) -> Vec<Held> {
+        let Some(traits) =
+            (self.searches.plain.get(&body)).and_then(|plain| self.searches.of.get(&plain.check))
+        else {
+            return Vec::new();
+        };
+        (ctxt.implemented_traits())
+            .filter(|&(trait_, _)| traits.contains(&trait_key(package, trait_)))
+            .flat_map(|(trait_, _)| self.impls(ctxt, package, trait_))
+            .flat_map(|(id, on)| [Some(id), on])
+            .flatten()
+            .map(Held::Item)
+            .collect()
+    }
+
+    /// Put the impls of the traits in `of`, and of those the bodies checked so far searched, into
+    /// the keys of the bodies that searched them.
+    pub(crate) fn add_searches(
+        &mut self,
+        ctxt: &GlobalCtxt<'_>,
+        package: &Package,
+        sources: &SourceMap,
+        of: &[(Key, Vec<Key>)],
+    ) {
+        let mut found = ctxt.searched();
+        found.retain(|&body, _| self.deps.user(package.def(body).span.file));
+        if of.is_empty() && found.is_empty() {
+            return;
+        }
+        for (def, plain) in self.searches.plain.drain() {
+            self.bodies.insert(def, plain);
+        }
+        let all = &mut self.searches.of;
+        all.extend(
+            of.iter()
+                .map(|(key, traits)| (*key, traits.iter().copied().collect())),
+        );
+        for (body, traits) in found {
+            if let Some(key) = self.bodies.get(&owner(package, body)) {
+                let traits = traits.iter().map(|&trait_| trait_key(package, trait_));
+                all.entry(key.check).or_default().extend(traits);
+            }
+        }
+        let mut sets: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
+        for traits in self.searches.of.values() {
+            sets.extend(traits.iter().map(|&key| (key, Vec::new())));
+        }
+        for (trait_, _) in ctxt.implemented_traits() {
+            let Some(set) = sets.get_mut(&trait_key(package, trait_)) else {
+                continue;
+            };
+            for (id, on) in self.impls(ctxt, package, trait_) {
+                let mut hasher = KeyHash::new();
+                let span = package.def(id).span;
+                let text = (sources.files().get(span.file.0 as usize))
+                    .and_then(|file| file.text.get(span.lo as usize..span.hi as usize))
+                    .unwrap_or_default();
+                let header = text.split('{').next().unwrap_or_default();
+                field(&mut hasher, header.as_bytes());
+                for def in [Some(id), on].into_iter().flatten() {
+                    field(&mut hasher, site_path(package, def).as_bytes());
+                    if let Some(key) = self.deps.item(package.def(def).span) {
+                        hasher.update(key.0);
+                    }
+                }
+                set.push(finish(hasher));
+            }
+        }
+        let sets: BTreeMap<Key, Key> = (sets.into_iter())
+            .map(|(key, set)| (key, sorted_key(set)))
+            .collect();
+        for (&def, key) in &mut self.bodies {
+            let Some(traits) = self.searches.of.get(&key.check) else {
+                continue;
+            };
+            self.searches.plain.insert(def, *key);
+            let read = set_key(&[], traits.iter().map(|key| &sets[key]));
+            key.check = chain_key([key.check, read]);
+            key.object = chain_key([key.object, read]);
+            key.verdict = chain_key([key.verdict, read]);
+            key.own = key.own.map(|own| chain_key([own, read]));
+        }
+    }
+
+    /// What the next build's [`Keys::add_searches`] takes.
+    pub(crate) fn searches(&self) -> Vec<(Key, Vec<Key>)> {
+        let held: BTreeSet<Key> = self.searches.plain.values().map(|key| key.check).collect();
+        (self.searches.of.iter())
+            .filter(|(key, _)| held.contains(key))
+            .map(|(key, traits)| (*key, traits.iter().copied().collect()))
+            .collect()
+    }
+
     /// The options, the interface and every body.
     pub(crate) fn of_all(&self) -> Key {
         let bodies = self.bodies.values().map(|key| &key.check);

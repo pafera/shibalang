@@ -2327,6 +2327,8 @@ impl Session {
     /// Computes this build's keys, dropping a manifest made for other ones.
     fn record_keys(
         &mut self,
+        ctxt: &GlobalCtxt<'_>,
+        package: &Package,
         loaded: &[Loaded],
         deps: incremental::Deps,
         bodies: FxHashMap<DefId, incremental::BodyKey>,
@@ -2359,13 +2361,17 @@ impl Session {
             let files = loaded.iter().map(|item| self.sources.portable(item.id));
             incremental::shared_global(&self.options, self.uses_llvm(), files.collect())
         });
-        self.keys = Some(incremental::Keys {
+        let mut keys = incremental::Keys {
             global,
             shared,
             interface,
             bodies,
             deps,
-        });
+            searches: incremental::Searches::default(),
+        };
+        let searches = (self.manifest.as_ref()).map_or(&[][..], |old| &old.searches);
+        keys.add_searches(ctxt, package, &self.sources, searches);
+        self.keys = Some(keys);
     }
 
     /// The options the session runs with.
@@ -3226,7 +3232,7 @@ impl Session {
         }
         if let Some((deps, bodies)) = deps {
             let _timing = Timing::start("keys");
-            self.record_keys(&loaded, deps, bodies);
+            self.record_keys(&ctxt, &package, &loaded, deps, bodies);
         }
         // Errors before the bodies may hide a body's own (an `{error}` type
         // unifies with anything), so no body checked now is trusted clean.
@@ -3254,6 +3260,9 @@ impl Session {
                 let millis = nanos.swap(0, Ordering::Relaxed) as f64 / 1e6;
                 eprintln!("  {label:<8} {millis:>9.1} ms cpu");
             }
+        }
+        if let Some(keys) = &mut self.keys {
+            keys.add_searches(&ctxt, &package, &self.sources, &[]);
         }
         self.verify_body_reads(&ctxt, &package)?;
         // Memory by structure; `bodies` is complete here.
@@ -5245,6 +5254,7 @@ impl Session {
         // them, or the next one folds them into a count.
         next.warnings_shown = self.options.warnings_shown;
         next.warned = warned;
+        next.searches = keys.searches();
         if let Some((generation, mut bodies)) = self.verdict_places.take() {
             // Places no body holds any more are dropped now and then.
             if bodies.len() > 2 * keys.bodies.len() {
