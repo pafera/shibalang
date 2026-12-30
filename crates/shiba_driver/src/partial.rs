@@ -915,7 +915,7 @@ fn node_of(
         .into_iter()
         .map(|def| defs.intern(ctxt, def))
         .collect();
-    node.starts = starts(package, instance);
+    node.starts = starts(ctxt, package, instance);
     node
 }
 
@@ -939,10 +939,11 @@ const STARTERS: [&str; 15] = [
 ];
 
 /// Whether `instance`'s body names one of [`STARTERS`].
-fn starts(package: &Package, instance: &Instance) -> bool {
+fn starts(ctxt: &GlobalCtxt<'_>, package: &Package, instance: &Instance) -> bool {
     (shiba_codegen::functions(std::slice::from_ref(instance)).into_iter()).any(|def| {
-        let data = package.def(def);
-        data.kind == DefKind::ExternFn && STARTERS.contains(&data.name.as_str())
+        package.def(def).kind == DefKind::ExternFn
+            && shiba_typeck::raw_name(ctxt, def)
+                .is_some_and(|name| STARTERS.contains(&name.as_str()))
     })
 }
 

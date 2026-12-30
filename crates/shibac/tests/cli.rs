@@ -7185,6 +7185,8 @@ fn a_test_that_can_start_a_program_is_not_forked() {
     fn process_args() -> *mut *mut *mut u8
     fn strlen(text: *const u8) -> usize
     fn system(command: *const u8) -> i32
+    #[export(name = "system")]
+    fn run_shell(command: *const u8) -> i32
 }
 fn started_as(name: &str) {
     let first = unsafe { *(*process_args()).add(1) }
@@ -7216,6 +7218,11 @@ fn in_c() {
     let _ = unsafe { system("true\0".as_ptr()) }
 }
 #[test]
+fn renamed() {
+    started_as("renamed")
+    let _ = unsafe { run_shell("true\0".as_ptr()) }
+}
+#[test]
 fn plain() {
     started_as("plain")
 }
@@ -7233,6 +7240,7 @@ fn names_command() {
             ("direct", "new"),
             ("behind_a_trait", "new"),
             ("in_c", "new"),
+            ("renamed", "new"),
             ("plain", "copy"),
             ("names_command", "copy"),
         ] {
