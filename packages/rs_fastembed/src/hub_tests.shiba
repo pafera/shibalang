@@ -94,13 +94,13 @@ pub(package) fn as_the_hub(request: &Request) -> Response {
             ).header("x-repo-commit", COMMIT).header("etag", "\"0a1b2c\"")
         }
         "/org/model/resolve/main/onnx/model.onnx" => {
-            Response::new(302).header("location", "/store/model").header(
-                "x-repo-commit",
-                COMMIT,
-            ).header("x-linked-etag", &format("\"{}\"", to_hex(&sha256(&large())))).header(
-                "etag",
-                "\"other\"",
-            )
+            Response::new(302).header(
+                "location",
+                &format("http://{}/store/model", request.header("host").unwrap()),
+            ).header("x-repo-commit", COMMIT).header(
+                "x-linked-etag",
+                &format("\"{}\"", to_hex(&sha256(&large()))),
+            ).header("etag", "\"other\"")
         }
         "/store/model" => bytes(200, &large())
         _ => Response::new(404)
@@ -111,7 +111,7 @@ fn repo(hub: &Hub, cache: &Path) -> Repo {
     Repo::new("org/model", cache, &hub.url, false)
 }
 
-/// Every file below `folder`, with `/` between names.
+/// Every file below `folder`, with `/` between names, but the lock.
 fn files(folder: &Path) -> Vec<String> {
     let mut found = Vec::new()
     let mut left = vec![folder.to_path_buf()]
@@ -126,6 +126,7 @@ fn files(folder: &Path) -> Vec<String> {
             }
         }
     }
+    found.retain(fn(name) { !name.ends_with(".lock") })
     found.sort()
     found
 }
@@ -230,14 +231,91 @@ fn a_name_from_the_server_cannot_lead_out_of_the_cache() {
 }
 
 #[test]
-fn a_new_commit_shares_the_content_that_stayed() {
+fn content_that_is_there_is_not_downloaded_again() {
     let dir = TempDir::new().unwrap()
     let hub = Hub::start(as_the_hub)
-    repo(&hub, dir.path()).get("config.json").unwrap()
     let folder = dir.path().join("models--org--model")
-    // The hub went on; the content is the same.
-    fs::write(folder.join("refs/main"), "0000").unwrap()
+    fs::create_dir_all(folder.join("blobs")).unwrap()
+    fs::create_dir_all(folder.join("refs")).unwrap()
+    fs::write(folder.join("blobs/0a1b2c"), "from before").unwrap()
+    fs::write(folder.join("refs/main"), "an-old.commit").unwrap()
     let found = repo(&hub, dir.path()).get("config.json").unwrap()
-    assert_eq(fs::read_to_string(&found).unwrap(), "{\"a\": 1}")
+    assert_eq(fs::read_to_string(&found).unwrap(), "from before")
+    assert_eq(hub.asked().len(), 1)
     assert_eq(fs::read_to_string(folder.join("refs/main")).unwrap(), COMMIT)
+}
+
+#[test]
+fn a_model_that_moved_is_found() {
+    let hub = Hub::start(
+        fn(request) {
+            match request.path.strip_prefix("/old/name/") {
+                Some(rest) => Response::new(307).header("location", &format("/org/model/{rest}"))
+                None => as_the_hub(request)
+            }
+        },
+    )
+    let dir = TempDir::new().unwrap()
+    let moved = Repo::new("old/name", dir.path(), &hub.url, false)
+    assert_eq(fs::read_to_string(moved.get("config.json").unwrap()).unwrap(), "{\"a\": 1}")
+    assert(fs::read(moved.get("onnx/model.onnx").unwrap()).unwrap() == large())
+    // One that leads to itself ends.
+    let hub = Hub::start(fn(request) { Response::new(307).header("location", &request.path) })
+    assert(repo(&hub, dir.path()).get("config.json").is_err())
+}
+
+#[test]
+fn a_short_answer_leaves_no_file() {
+    // The first answer tells the size, the second has less.
+    let hub = Hub::start(
+        fn(request) {
+            if request.header("range").is_some() {
+                as_the_hub(request).header("content-range", "bytes 0-0/8")
+            } else {
+                bytes(200, b"{\"a\"")
+            }
+        },
+    )
+    let dir = TempDir::new().unwrap()
+    let error = repo(&hub, dir.path()).get("config.json").err().unwrap().to_string()
+    assert(error.contains("gives 4 bytes and not 8"), &error)
+    assert_eq(files(dir.path()), Vec::<String>::new())
+}
+
+#[test]
+fn several_at_once_get_whole_files() {
+    let hub = Arc::new(Hub::start(as_the_hub))
+    for _ in 0..10 {
+        let dir = Arc::new(TempDir::new().unwrap())
+        let threads: Vec<JoinHandle<()>> = (0..4).map(
+            fn(_: u32) {
+                let (hub, dir) = (hub.clone(), dir.clone())
+                thread::spawn(
+                    move fn() {
+                        let repo = repo(&hub, dir.path())
+                        let small = repo.get("config.json").unwrap()
+                        assert_eq(fs::read_to_string(&small).unwrap(), "{\"a\": 1}")
+                        assert(fs::read(repo.get("onnx/model.onnx").unwrap()).unwrap() == large())
+                    },
+                )
+            },
+        ).collect()
+        for thread in threads {
+            thread.join().unwrap()
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn other_users_can_read_the_cache() {
+    use std::os::unix::fs::PermissionsExt
+    let hub = Hub::start(as_the_hub)
+    let dir = TempDir::new().unwrap()
+    let found = repo(&hub, dir.path()).get("config.json").unwrap()
+    let beside = dir.path().join("plain")
+    fs::write(&beside, "").unwrap()
+    let mode = fn(path: &Path) { fs::metadata(path).unwrap().permissions().mode() & 0o777 }
+    assert_eq(mode(&found), mode(&beside))
+    assert_eq(mode(&dir.path().join("models--org--model/refs/main")), mode(&beside))
 }

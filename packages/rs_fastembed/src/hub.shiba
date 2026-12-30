@@ -1,7 +1,7 @@
 //! Files of a model on Hugging Face, kept in a folder laid out as `hf-hub` does it:
 //! `models--org--name` with `refs/main`, `blobs` and `snapshots/<commit>`.
 use std::fs
-use std::fs::NamedTempFile
+use std::fs::File
 use std::io
 use std::io::Write
 use std::path::Path
@@ -27,6 +27,7 @@ pub(package) struct Repo {
 struct About {
     commit: String
     etag: String
+    size: Option<u64>
 }
 
 impl Repo {
@@ -76,29 +77,44 @@ impl Repo {
     fn download(&self, file: &str) -> Result<PathBuf, Error> {
         let url = format("{}/{}/resolve/main/{file}", self.endpoint, self.id)
         let about = self.about(&url)?
-        let blobs = self.folder.join("blobs")
-        let blob = blobs.join(&about.etag)
+        let (blobs, refs) = (self.folder.join("blobs"), self.folder.join("refs"))
         let path = self.pointer(&about.commit, file)
+        fs::create_dir_all(&blobs)?
+        fs::create_dir_all(&refs)?
+        fs::create_dir_all(path.parent().unwrap_or(&self.folder))?
+        // Another process may want the same: it waits here, and then finds the file.
+        let lock = File::create(self.folder.join(".lock"))?
+        lock.lock()?
         if !path.is_file() {
+            let blob = blobs.join(&about.etag)
             if !blob.is_file() {
-                fs::create_dir_all(&blobs)?
-                self.fetch(&url, file, &about.etag, &blobs, &blob)?
+                self.fetch(&url, file, &about, &blob)?
             }
-            fs::create_dir_all(path.parent().unwrap_or(&self.folder))?
             point(&path, &blob, file)?
         }
         // Last, so that a commit is named only when it has a file.
-        let refs = self.folder.join("refs")
-        fs::create_dir_all(&refs)?
-        let mut name = NamedTempFile::new_in(&refs)?
-        name.file().write_all(about.commit.as_bytes())?
-        name.persist(refs.join("main"))?
+        let main = refs.join("main")
+        if fs::read_to_string(&main).ok().as_deref() != Some(about.commit.as_str()) {
+            let mut part = Part::new(&main)?
+            part.file.write_all(about.commit.as_bytes())?
+            part.finish(&main)?
+        }
         Ok(path)
     }
-    /// The commit and the name of a file's content. The hub tells them in its first answer,
-    /// which leads elsewhere for a large file.
+    /// What the hub tells of a file in its first answer, which leads to another host for a
+    /// large file. Before it there may be some that lead to another name on the same host.
     fn about(&self, url: &str) -> Result<About, Error> {
-        let response = send(&Request::get(url).header("Range", "bytes=0-0").max_redirects(0))?
+        let mut at = url.to_string()
+        let mut response = first(&at)?
+        for _ in 0..10 {
+            let Some(next) = response.header("location").filter(
+                fn(next) { next.starts_with('/') && !next.starts_with("//") },
+            ) else {
+                break
+            }
+            at = format("{}{next}", host_of(&at))
+            response = first(&at)?
+        }
         let header = fn(name: &str) {
             response.header(name).map(
                 fn(text) { text.trim_start_matches("W/").trim_matches('"') },
@@ -107,51 +123,82 @@ impl Repo {
         let missing = fn(name: &str) {
             Error::msg(format("{url} answers without a usable `{name}`"))
         }
+        let size = response.header("x-linked-size").or_else(
+            fn() {
+                response.header("content-range").and_then(fn(range) { range.split('/').nth(1) })
+            },
+        ).and_then(fn(size) { size.parse::<u64>().ok() })
         Ok(
             About {
                 commit: header("x-repo-commit").ok_or_else(fn() { missing("x-repo-commit") })?,
                 etag: header("x-linked-etag").or_else(fn() { header("etag") }).ok_or_else(
                     fn() { missing("etag") },
                 )?,
+                size,
             },
         )
     }
     /// Download into a file beside `blob`, which gets that name only when it is whole.
-    fn fetch(&self, url: &str, file: &str, etag: &str, blobs: &Path, blob: &Path) -> Result<
-        (),
-        Error,
-    > {
+    fn fetch(&self, url: &str, file: &str, about: &About, blob: &Path) -> Result<(), Error> {
         let mut response = send(&Request::get(url))?
         if !response.ok() {
             return Err(Error::msg(format("{url} answers {}", response.status)))
         }
-        let size = response.body.declared_length()
-        let mut part = NamedTempFile::new_in(blobs)?
+        let size = about.size.or(response.body.declared_length())
+        let mut part = Part::new(blob)?
         let mut sum = Sha256::new()
         let mut buffer = vec![0u8; 1 << 16]
         let mut shown = Shown { on: self.progress && io::stderr_is_terminal(), last: None }
         let mut seen: u64 = 0
         loop {
             let count = response.body.read_some(&mut buffer)?
-            if count == 0 {
+            seen += count as u64
+            if count == 0 || size.is_some_and(fn(size) { seen > size }) {
                 break
             }
-            part.file().write_all(&buffer[..count])?
+            part.file.write_all(&buffer[..count])?
             sum.update(&buffer[..count])
-            seen += count as u64
             shown.at(file, seen, size)
         }
         shown.end()
-        if size.is_some_and(fn(size) { size != seen }) {
-            return Err(Error::msg(format("{url} ended after {seen} bytes")))
+        if let Some(size) = size.filter(fn(size) { *size != seen }) {
+            return Err(Error::msg(format("{url} gives {seen} bytes and not {size}")))
         }
         // The name of a large file is its sum; that of a small one is git's.
-        if etag.len() == 64 && to_hex(&sum.finish()) != etag {
+        if about.etag.len() == 64 && to_hex(&sum.finish()) != about.etag {
             return Err(Error::msg(format("what came from {url} is damaged")))
         }
-        part.file().sync_all()?
-        part.persist(blob)?
+        part.finish(blob)
+    }
+}
+
+/// A file while it is written, beside the one it will be. One that is not finished goes away.
+/// A `NamedTempFile` would be for its owner only, and other users may share the cache.
+struct Part {
+    path: PathBuf
+    file: File
+    done: bool
+}
+
+impl Part {
+    fn new(of: &Path) -> Result<Part, Error> {
+        let path = PathBuf::from(format("{}.partial", of.display()))
+        let file = File::create(&path)?
+        Ok(Part { path, file, done: false })
+    }
+    fn finish(mut self, to: &Path) -> Result<(), Error> {
+        self.file.sync_all()?
+        fs::rename(&self.path, to)?
+        self.done = true
         Ok(())
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = fs::remove_file(&self.path)
+        }
     }
 }
 
@@ -179,9 +226,32 @@ impl Shown {
     }
 }
 
-/// Whether `text` can be a commit or the name of a file's content, and so a name in the cache.
+/// Whether `text` can be a commit or the name of a file's content, and so a name in the cache:
+/// it names no other folder and no file that begins with a dot.
 fn is_name(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 128 && text.chars().all(fn(c) { c.is_ascii_alphanumeric() })
+    let ends = fn(c: Option<char>) { c.is_some_and(fn(c) { c.is_ascii_alphanumeric() }) }
+    text.len() <= 128 && ends(text.chars().next()) && ends(text.chars().next_back()) &&
+        text.chars().all(
+            fn(c) {
+                c.is_ascii_alphanumeric() ||
+                    match c {
+                        '-' | '_' | '.' => true
+                        _ => false
+                    }
+            },
+        )
+}
+
+/// `https://host:1` of `https://host:1/a/b`.
+fn host_of(url: &str) -> &str {
+    let start = url.find("://").map_or(0, fn(at) { at + 3 })
+    let end = url[start..].find('/').map_or(url.len(), fn(at) { start + at })
+    &url[..end]
+}
+
+/// The first answer for `url`, with next to nothing of the file.
+fn first(url: &str) -> Result<Response, Error> {
+    send(&Request::get(url).header("Range", "bytes=0-0").max_redirects(0))
 }
 
 fn send(request: &Request) -> Result<Response, Error> {
@@ -202,7 +272,7 @@ fn point(path: &Path, blob: &Path, file: &str) -> Result<(), Error> {
     if cfg(windows) {
         target = target.replace("/", "\\")
     }
-    // One that leads nowhere is left from a cache that was cleared by hand.
+    // It leads nowhere, as is left when a cache was cleared by hand.
     if path.is_symlink() {
         fs::remove_file(path)?
     }

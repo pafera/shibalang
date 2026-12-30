@@ -254,11 +254,14 @@ impl Tokenizer {
         }
         if let Some(tokens) = from["added_tokens"].as_array() {
             for token in tokens {
-                made.add(token, id_of(&token["id"]))
+                made.add(token)
             }
         }
         if let Some(tokens) = special.as_object() {
-            for token in tokens.values() {
+            // By name, as the crate's map gives them.
+            let mut names: Vec<&String> = tokens.keys().collect()
+            names.sort()
+            for token in names.iter().map(fn(name) { &special[name.as_str()] }) {
                 match token {
                     // The crate's default for one that is only a name is to look for it after
                     // the normalizer.
@@ -270,17 +273,17 @@ impl Tokenizer {
                             "rstrip": false,
                             "normalized": true,
                         }),
-                        None,
                     )
-                    _ => made.add(token, None)
+                    _ => made.add(token)
                 }
             }
         }
         Ok(made)
     }
-    /// One more token to look for in a text. One that is known already stays as it was, and one
+    /// One more token to look for in a text. Its number is that of the vocab, else the next free
+    /// one: the crate passes over the one in the file. One that is known already stays as it was, and one
     /// that lacks a field is left out, as in the crate.
-    fn add(&mut self, token: &Value, id: Option<u32>) {
+    fn add(&mut self, token: &Value) {
         let flag = fn(name: &str) { token[name].as_bool() }
         let (Some(text), Some(single_word), Some(lstrip), Some(rstrip), Some(normalized)) = (
             token["content"].as_str(),
@@ -295,10 +298,10 @@ impl Tokenizer {
         if text.is_empty() || known.clone().any(fn(old) { old.name == text }) {
             return
         }
-        let next = known.map(fn(old) { old.id + 1 }).max().unwrap_or(0).max(
+        let next = known.map(fn(old) { old.id.saturating_add(1) }).max().unwrap_or(0).max(
             u32::saturating_from(self.vocab.len()),
         )
-        let id = self.vocab.get(text).copied().or(id).unwrap_or(next)
+        let id = self.vocab.get(text).copied().unwrap_or(next)
         let mut added = Added {
             name: text.to_string(),
             text: text.to_string(),
@@ -427,13 +430,23 @@ impl Tokenizer {
     }
 }
 
+/// Whether `c` is part of a word, as `\w` of a regular expression.
+fn in_word(c: char) -> bool {
+    let joins = match c {
+        '_' | '\u{200c}' | '\u{200d}' | '\u{203f}' | '\u{2040}' | '\u{2054}' | '\u{fe33}' | '\u{fe34}' | '\u{fe4d}'..='\u{fe4f}' | '\u{ff3f}' => true
+        _ => false
+    }
+    joins || in_table(tables::MARKS, c) || (c.is_alphanumeric() && !in_table(tables::NUMBERS, c))
+}
+
 /// `text` cut at each of `tokens` in it: the first there is, and of several there the longest.
 fn split<'a>(text: &'a str, tokens: &[Added]) -> Vec<Part<'a>> {
     let mut parts = Vec::new()
     let bytes = text.as_bytes()
     let (mut done, mut at) = (0, 0)
     while at < bytes.len() && !tokens.is_empty() {
-        let found = tokens.iter().filter(
+        // Of equal ones the first: `max_by_key` takes the last.
+        let found = tokens.iter().rev().filter(
             fn(token) { bytes[at..].starts_with(token.text.as_bytes()) },
         ).max_by_key(fn(token) { token.text.len() })
         let Some(token) = found else {
@@ -443,7 +456,6 @@ fn split<'a>(text: &'a str, tokens: &[Added]) -> Vec<Part<'a>> {
         let (mut start, mut end) = (at, at + token.text.len())
         at = end
         if token.single_word {
-            let in_word = fn(c: char) { c.is_alphanumeric() || c == '_' }
             if text[..start].chars().next_back().is_some_and(in_word) ||
                 text[end..].chars().next().is_some_and(in_word) {
                 continue

@@ -31,7 +31,9 @@ def main():
         out.write(table("OTHER", "Control, format and private use: `Cc`, `Cf` and `Co`.",
                         lambda c: c in ("Cc", "Cf", "Co")) + "\n")
         out.write(table("MARKS", "Marks that take no room: `Mn`.", lambda c: c == "Mn") + "\n")
-        out.write(table("PUNCTUATION", "Punctuation: every `P*`.", lambda c: c[0] == "P"))
+        out.write(table("PUNCTUATION", "Punctuation: every `P*`.", lambda c: c[0] == "P") + "\n")
+        out.write(table("NUMBERS", "Numbers that are neither digits nor letters: `No`.",
+                        lambda c: c == "No"))
 
 
 main()
