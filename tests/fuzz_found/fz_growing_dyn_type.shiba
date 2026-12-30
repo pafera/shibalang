@@ -1,0 +1,17 @@
+// A type that doubles at each step, with a lifetime of its own in each `dyn`: after another
+// error the borrow checker looked at every part of it.
+trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+struct Call<T>(Box<T>) where T: ?Sized
+impl<T> Give for Call<T> where T: ?Sized {
+    type Out = <Call<dyn Fn(T) -> Call<T>> as Give>::Out
+    fn give(&self) -> Self::Out {
+        loop {}
+    }
+}
+
+fn main() {
+    nothing()
+}

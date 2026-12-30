@@ -10,11 +10,10 @@ impl<T> Give for Call<T> where T: ?Sized {
     type Out = <Call<dyn Fn(&T) -> Call<T>> as Give>::Out
 //~ E0723 10:5
     fn give(&self) -> Self::Out {
-//~ E0805 12:5
         loop {}
     }
 }
 ((()))
-//~ E0010 17:1
+//~ E0010 16:1
 
 fn main() {}

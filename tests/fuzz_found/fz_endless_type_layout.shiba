@@ -1,0 +1,23 @@
+// After another error a value of a type that has no end was given a layout.
+trait Give {
+    type Out
+}
+
+struct Call<T>(Box<T>)
+
+impl<T> Give for Call<T> {
+    type Out = <Call<(T, T)> as Give>::Out
+}
+
+struct Holds {
+    x: <Call<u8> as Give>::Out
+}
+
+fn move_it(a: Holds) -> Holds {
+    let b = a
+    b
+}
+
+fn main() {
+    nothing()
+}

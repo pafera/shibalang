@@ -17,6 +17,9 @@ use shiba_driver::{Emit, Options, PackageSource, Session, StdCache};
 /// runs, prints nothing and exits 0.
 const EXPECTED: &[(&str, Option<&[&str]>)] = &[
     ("fz_bodyless_fn_codegen_panic.shiba", Some(&["E0010"])),
+    ("fz_endless_type_in_call.shiba", Some(&["E0409", "E0723"])),
+    ("fz_endless_type_layout.shiba", Some(&["E0409", "E0723"])),
+    ("fz_growing_dyn_type.shiba", Some(&["E0409", "E0723"])),
     (
         "fz_impl_type_without_value.shiba",
         Some(&["E0010", "E0740"]),
