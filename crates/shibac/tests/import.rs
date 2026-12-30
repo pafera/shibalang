@@ -1526,6 +1526,23 @@ fn import_notes_keep_what_is_told_of_waits() {
     }
 }
 
+/// A trait of the package that is not in scope takes no call from the type's own method.
+#[test]
+fn import_tells_of_no_work_of_a_trait_that_is_not_in_scope() {
+    let far = format!(
+        "{FAR_WORK}\npub trait Runs {{\n    fn len(&self) -> Job\n    fn runs(&self) -> Job\n}}\n\n\
+         impl<T> Runs for T {{\n    fn len(&self) -> Job {{\n        go()\n    }}\n    \
+         fn runs(&self) -> Job {{\n        go()\n    }}\n}}\n"
+    );
+    let main = "fn own(s: &String) {\n    let _ = s.len();\n}\n\
+                fn theirs(s: &String) {\n    use far::Runs;\n    let _ = s.runs();\n}\nfn main() {}\n";
+    let (lines, data, all) = with_far(TOKIO, main, &far, &[]);
+    assert_eq!(data["errors"], 0, "{all}");
+    let line = lines.iter().position(|line| line.contains("s.runs()"));
+    let wanted = [(line.expect("the call") + 1).to_string()];
+    assert_eq!(told_at(&data, LEFT), wanted, "{all}");
+}
+
 /// Also where the function is a pointer, a constant's, or gives its work inside a type.
 #[test]
 fn import_tells_of_work_inside_types_and_tables() {

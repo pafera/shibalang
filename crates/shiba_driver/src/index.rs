@@ -7,10 +7,10 @@ use shiba_ast::{Symbol, Vis};
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{
     Body, DefId, DefKind, ExprKind, HirExpr, HirId, HirPat, HirType, Package, PatKind, Res,
-    TypeKind,
+    TypeKind, VariantKind,
 };
 use shiba_span::{SourceMap, Span};
-use shiba_typeck::{FieldDef, GlobalCtxt, TypeckResults};
+use shiba_typeck::{AdtKind, FieldDef, GlobalCtxt, TypeckResults};
 use shiba_types::{Substs, Ty, TyKind};
 
 /// What a type is made of.
@@ -38,9 +38,10 @@ impl Holds {
     pub const FLOAT: Holds = Holds(8);
     /// It is an integer, or one of `std`'s types around one, but for lists and `Wrapping`.
     pub const IS_INT: Holds = Holds(16);
-    /// A `HashMap` or a `HashSet`, which are `Map` and `Set` in `std`, and one with JSON in its keys.
+    /// A `HashMap` or a `HashSet`, which are `Map` and `Set` in `std`.
     pub const MAP: Holds = Holds(32);
-    pub const KEYED: Holds = Holds(64);
+    /// An enum of a package with a variant that has named fields.
+    pub const NAMED: Holds = Holds(64);
     /// It is a value of `std::json` or may give one as if it were it: a pointer, a guard, an
     /// `Option`, or what has one in a field. A list is no such type.
     pub const IS_JSON: Holds = Holds(128);
@@ -614,6 +615,11 @@ impl Indexer<'_, '_> {
                     };
                     let file = self.ctxt.pkg().def(id).span.file.0 as usize;
                     let is_own = self.project.get(file) == Some(&true);
+                    if adt.kind == AdtKind::Enum
+                        && (adt.variants.iter()).any(|one| one.kind == VariantKind::Struct)
+                    {
+                        held.add(Holds::NAMED);
+                    }
                     let mut fields = adt.variants.iter().flat_map(|one| &one.fields).peekable();
                     if fields.peek().is_none() {
                         held.add(Holds::VOID);
@@ -696,9 +702,6 @@ impl Indexer<'_, '_> {
         ];
         if WALKS.contains(&name) && module.is_some_and(|of| of.as_str() == "collections") {
             held.add(Holds::WALKS);
-        }
-        if is_map && (all.first()).is_some_and(|key| self.holds(*key).has(Holds::JSON)) {
-            held.add(Holds::KEYED);
         }
         // Lists, whose items are reached by their place or key only.
         const LISTS: [&str; 7] = [

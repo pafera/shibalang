@@ -39,9 +39,8 @@ struct Named {
     origin: Origin,
     /// There, not where it is used.
     name: String,
-    /// Of `std::json`, and of `std::collections`.
+    /// Of `std::json`.
     in_json: bool,
-    in_lists: bool,
     says: Says,
     /// What a `type` stands for.
     alias: Option<String>,
@@ -53,8 +52,6 @@ struct Named {
 struct Says(u16);
 
 impl Says {
-    const EQUAL: Says = Says(1);
-    const HASH: Says = Says(2);
     /// It makes a value of another.
     const CONVERTS: Says = Says(4);
     /// It puts items together.
@@ -87,8 +84,6 @@ impl Says {
         let words = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
         let all = words.fold(0, |all, word| {
             all | match word {
-                "PartialEq" => Says::EQUAL.0,
-                "Hash" => Says::HASH.0,
                 "From" | "Into" | "IntoValue" | "TryFrom" | "TryInto" => Says::CONVERTS.0,
                 "Serialize" => Says::CONVERTS.0 | Says::SHOWS.0,
                 "Extend" | "FromIterator" => Says::COLLECTS.0,
@@ -262,7 +257,6 @@ fn defined(report: &Report, def: Span, origin: Origin) -> Named {
         origin,
         name: text[lo..hi].to_string(),
         in_json: is_in("json"),
-        in_lists: is_in("collections"),
         says: Says::of(&says),
         alias: alias.then(|| line.lines().next().unwrap_or_default().to_string()),
     }
@@ -489,23 +483,6 @@ struct Look<'a> {
     /// Who calls the functions of the `impl` around: whose trait it is of.
     called_by: Origin,
 }
-
-/// Functions of packages that keep, send or write a JSON value and compare it with no other.
-const QUIET: [&str; 13] = [
-    "Json",
-    "bind",
-    "emit",
-    "emit_to",
-    "expect",
-    "json",
-    "push_bind",
-    "send",
-    "send_text",
-    "set",
-    "text",
-    "try_send",
-    "unwrap",
-];
 
 /// Functions of `std::json` that make no object and put no key into one, but in the closure or
 /// the value they are given.
@@ -865,36 +842,6 @@ impl Look<'_> {
         }
     }
 
-    /// Whether there is surely no number in the JSON value `expr`, nor one that it is.
-    fn has_no_number(&self, expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Ref(_, inner) => self.has_no_number(inner),
-            ExprKind::Array(all) | ExprKind::Tuple(all) => {
-                all.iter().all(|one| self.has_no_number(one))
-            }
-            ExprKind::MethodCall(on, name, _, _) if name.name.as_str() == "to_json" => {
-                self.has_no_number(on)
-            }
-            ExprKind::Call(..) if is_json(expr) => {
-                let given = self.call(expr).map(|call| call.given).unwrap_or_default();
-                given.into_iter().all(|one| self.has_no_number(one))
-            }
-            ExprKind::Path(path, _) if ends(&names(path), &["Value", "Null"]) => true,
-            _ => !self.has(expr, Holds::JSON.with(Holds::INT).with(Holds::FLOAT)),
-        }
-    }
-
-    /// Two values are compared.
-    fn compared(&mut self, left: &Expr, right: &Expr, at: Span) {
-        if self.is_unread(&[left, right]) {
-            return;
-        }
-        let may = self.has(left, Holds::JSON) || self.has(right, Holds::JSON);
-        if may && !self.has_no_number(left) && !self.has_no_number(right) {
-            self.say(Concern::Equal, at);
-        }
-    }
-
     /// Whether `expr` is a float that may be no finite one, or has one.
     fn is_open(&self, expr: &Expr) -> bool {
         match &expr.kind {
@@ -1040,43 +987,6 @@ impl Look<'_> {
             },
             None => name.contains("Json"),
         })
-    }
-
-    /// Whether `call` may ask if two JSON values are equal.
-    fn compares(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
-        let given = &call.given[..];
-        let counts = |one: &&Expr| self.has(one, Holds::JSON) && !self.has_no_number(one);
-        let args = &given[usize::from(is_method)..];
-        let Some(to) = &call.to else {
-            return args.iter().any(counts) && !call.name.starts_with(char::is_uppercase);
-        };
-        match to.origin {
-            Origin::Own => false,
-            Origin::Other => {
-                let quiet = [&QUIET[..], &PASSES[..], ROUTES, VERBS];
-                !quiet.iter().any(|all| all.contains(&call.name)) && args.iter().any(counts)
-            }
-            Origin::Std => {
-                let is_equal = matches!(call.name, "eq" | "ne");
-                // A key of a map.
-                let puts = Says::HASH.with(Says::COLLECTS);
-                let makes = puts.with(Says::CONVERTS).with(Says::READS);
-                if to.says.has(makes) && self.has(expr, Holds::KEYED)
-                    || to.says.has(puts) && self.any(given, Holds::KEYED)
-                {
-                    return true;
-                }
-                if to.in_lists && to.says.has(Says::HASH) && !is_equal
-                    || !to.says.has(Says::EQUAL.with(Says::HASH))
-                {
-                    return false;
-                }
-                let may = Holds::JSON.with(Holds::HIDDEN);
-                let rest = given.get(1..).unwrap_or_default();
-                given.first().is_none_or(|one| self.has(one, may))
-                    && (rest.is_empty() || !rest.iter().all(|one| self.has_no_number(one)))
-            }
-        }
     }
 
     /// Whether `call` puts items into a JSON object, or into what may be one.
@@ -1312,13 +1222,6 @@ impl Look<'_> {
             self.say(Concern::Overflow, at);
         }
 
-        let is_equal = matches!(name, "assert_eq" | "assert_ne") && !is_method;
-        if let (true, [left, right, ..]) = (is_equal, given) {
-            self.compared(left, right, at);
-        } else if self.compares(expr, call, is_method) {
-            self.say(Concern::Equal, at);
-        }
-
         // `ids.map(Value::from)`
         let any = (Holds::FLOAT.with(Holds::OBJECT).with(Holds::JSON))
             .with(Holds::MAP)
@@ -1351,6 +1254,12 @@ impl Look<'_> {
         }
         if self.fails(expr, call) {
             self.say(Concern::Faults, at);
+        }
+        if name.starts_with("from_value") && !call.is_of(Origin::Other) {
+            // Of an enum that has a variant with named fields.
+            if self.has(expr, Holds::NAMED) {
+                self.say(Concern::Variants, at);
+            }
         }
     }
 
@@ -1537,9 +1446,6 @@ impl<'ast> Visitor<'ast> for Look<'_> {
             }
         }
         match &expr.kind {
-            ExprKind::Binary(BinOp::Eq | BinOp::Ne, left, right) => {
-                self.compared(left, right, expr.span);
-            }
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, left, right) => {
                 let fits =
                     (self.most(expr)).is_some_and(|(most, of)| of && most <= u64::MAX.into());
@@ -1576,7 +1482,6 @@ impl<'ast> Visitor<'ast> for Look<'_> {
             }
             ExprKind::Match(value, arms) => {
                 if let Some([left, right, said]) = asserted(value, arms) {
-                    self.compared(left, right, expr.span);
                     for one in [left, right, said] {
                         self.walk_expr(one);
                     }
@@ -1708,9 +1613,6 @@ impl Look<'_> {
             None => (of == "json", Says::default()),
         };
         let mut found = Vec::new();
-        if says.has(Says::EQUAL.with(Says::HASH)) || ["eq", "hash", "ne"].contains(&name) {
-            found.push(Concern::Equal);
-        }
         let is_plain = ["String", "f32", "f64", "i64", "str", "u64"].contains(&of);
         let converts = says.has(Says::CONVERTS) || CONVERT.contains(&name);
         let is_settled = self.settled.contains(&place(expr.span));
@@ -1734,6 +1636,11 @@ impl Look<'_> {
         }
         if in_json && says.has(Says::READS) || READS.contains(&name) && of == "json" {
             found.extend([Concern::Order, Concern::Faults]);
+        }
+        if name.starts_with("from_value")
+            && !to.as_ref().is_some_and(|to| to.origin == Origin::Other)
+        {
+            found.push(Concern::Variants);
         }
         if in_json && says.has(Says::CHANGES) && !LOOKS.contains(&name) {
             found.push(Concern::Order);

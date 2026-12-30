@@ -32,7 +32,7 @@ notes = [
     { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written: test it with `is_finite` before", when = ["Value", "Number", "json!", "json", "to_value"], concern = "float" },
     { text = "Of two faults in one JSON text, a typed read may report the other one", when = ["Deserialize"] },
     { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"], concern = "faults" },
-    { text = "`from_value` also reads a struct variant of an enum from an array, `{\"V\": [1, 2]}`; serde_json does so only from text", when = ["from_value"] },
+    { text = "`from_value` also reads a struct variant of an enum from an array, `{\"V\": [1, 2]}`; serde_json does so only from text", when = ["from_value"], concern = "variants" },
     { text = "A `RawValue` holds the value without the spaces it was written with", when = ["RawValue"] },
 ]
 

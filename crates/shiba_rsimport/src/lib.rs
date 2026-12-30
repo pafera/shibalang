@@ -101,8 +101,6 @@ pub fn is_general(text: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Concern {
-    /// JSON values are compared.
-    Equal,
     /// A float becomes a JSON value.
     Float,
     /// The keys of a JSON object are put in order.
@@ -112,6 +110,8 @@ pub enum Concern {
     Overflow,
     /// A `HashMap` or a `HashSet` is gone through.
     Hashed,
+    /// A JSON value is read as an enum that has a variant with named fields.
+    Variants,
 }
 
 /// What the check can tell of, by the text of its finding.

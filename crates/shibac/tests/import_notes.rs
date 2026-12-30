@@ -53,25 +53,21 @@ fn check_with(more: &str, code: &str, text: &str) {
 }
 
 #[test]
-fn json_numbers_matter_where_values_are_compared() {
+fn a_variant_matters_where_a_value_is_read_as_one() {
     check(
-        "#[derive(PartialEq)]\nstruct Row { id: u8, extra: Option<Value> }\n\
-         #[derive(PartialEq)]\nstruct Plain { id: u8 }\n\
-         fn yes_values(a: &Value, b: &Value) -> bool { a == b }\n\
-         fn yes_number(a: &Value) -> bool { a[\"n\"] == 1 }\n\
-         fn yes_literal(a: Value) { assert_eq!(a, json!({\"n\": 1})); }\n\
-         fn yes_rows(a: &Row, b: &Row) -> bool { a != b }\n\
-         fn yes_list(a: &[Value], b: &Value) -> bool { a.contains(b) }\n\
-         fn yes_any<T: PartialEq>(a: T, b: T) -> bool { a == b }\n\
-         fn yes_objects(a: &Map<String, Value>, b: &Map<String, Value>) -> bool { a == b }\n\
-         fn yes_eq(a: &Value, b: &Value) -> bool { a.eq(b) }\n\
-         fn no_text(a: &Value) -> bool { a[\"kind\"] == \"x\" }\n\
-         fn no_literal(a: Value) { assert_eq!(a, json!({\"kind\": [\"x\", null, true]})); }\n\
-         fn no_made(n: u8) -> Value { json!({\"n\": n}) }\n\
-         fn no_plain(a: &Plain, b: &Plain) -> bool { a == b }\n\
-         fn no_inside(a: &Value) -> bool { a[\"n\"].as_i64() == Some(1) }\n\
-         fn no_read(a: &Value) -> Option<&Value> { a.get(\"json\") }\n",
-        "`1` and `1.0`",
+        "use serde_json::from_value as fv;\n\
+         #[derive(Deserialize)]\nenum Kind { One { a: u8 }, Two(u8) }\n\
+         #[derive(Deserialize)]\nenum Plain { One(u8), Two }\n\
+         #[derive(Deserialize)]\nstruct Has { kinds: Vec<Option<Kind>> }\n\
+         #[derive(Deserialize)]\nstruct Flat { a: u8, plain: Plain }\n\
+         fn yes_enum(a: Value) -> Kind { serde_json::from_value(a).unwrap() }\n\
+         fn yes_inside(a: Value) -> Option<Has> { serde_json::from_value::<Has>(a).ok() }\n\
+         fn yes_any<T: serde::de::DeserializeOwned>(a: Value) -> T { serde_json::from_value(a).unwrap() }\n\
+         fn yes_named(a: Value) -> Kind { fv(a).unwrap() }\n\
+         fn no_struct(a: Value) -> Flat { serde_json::from_value(a).unwrap() }\n\
+         fn no_plain(a: Value) -> Vec<Plain> { serde_json::from_value(a).unwrap() }\n\
+         fn no_text(a: &str) -> Kind { serde_json::from_str(a).unwrap() }\n",
+        "struct variant of an enum",
     );
 }
 
@@ -216,19 +212,23 @@ fn the_order_of_a_map_matters_where_it_is_gone_through() {
 /// What the check does not know stays: here a function has an error.
 #[test]
 fn what_is_not_known_stays() {
-    let code = "fn bad(a: &serde_json::Value) -> bool {\n    let b = missing(a);\n    b == *a\n}\n\
+    let code = "use serde_json::json;\nfn bad(a: &serde_json::Value) -> bool {\n    let b = missing(a);\n    b == json!({\"b\": a, \"a\": b})\n}\n\
                 fn main() {}\n";
     let dir = tree(&[
         ("rs/Cargo.toml", &manifest("serde_json = \"1\"\n")),
         ("rs/src/main.rs", code),
     ]);
-    let (data, _) = import(&dir);
+    let (data, files) = import(&dir);
     assert_ne!(data["errors"], 0, "{data:#}");
+    let bad = files["src/main.shiba"]
+        .lines()
+        .position(|line| line.contains("b == "));
+    let bad = bad.expect("it is there") + 1;
     let found = data["findings"].as_array().expect("findings");
     assert!(
         found.iter().any(|one| {
             let text = one["text"].as_str().unwrap_or_default();
-            text.contains("`1` and `1.0`") && one["shiba"]["line"] == 3
+            text.contains("insertion order; serde_json") && one["shiba"]["line"] == bad
         }),
         "{data:#}"
     );
@@ -244,7 +244,7 @@ fn the_notes_of_a_file_are_printed() {
         ),
         (
             "rs/src/a.rs",
-            "use serde_json::Value;\n\npub fn same(a: &Value, b: i64) -> bool {\n    *a == b + 1\n}\n",
+            "use serde_json::Value;\n\npub fn same(a: &Value, b: i64) -> bool {\n    *a == serde_json::json!({\"b\": b + 1, \"a\": 2})\n}\n",
         ),
         ("rs/src/plain.rs", "pub fn one() -> bool {\n    true\n}\n"),
     ]);
@@ -255,7 +255,10 @@ fn the_notes_of_a_file_are_printed() {
     let (code, _, text) = notes("src/a.shiba");
     assert_eq!(code, 0, "{text}");
     assert!(text.starts_with("src/a.shiba:\n  4: "), "{text}");
-    assert!(text.contains("  4: `1` and `1.0` are equal"), "{text}");
+    assert!(
+        text.contains("  4: JSON objects keep insertion order"),
+        "{text}"
+    );
     assert_eq!(text.lines().count(), 3, "{text}");
     // A folder has those of its files.
     let (_, _, whole) = notes("src");
@@ -277,6 +280,44 @@ fn the_notes_of_a_file_are_printed() {
     assert_eq!(code, 2, "{all}");
     let (_, data, _) = shibac(&out, &["import", "--notes", "src", "--json"]);
     assert_eq!(data["data"]["notes"][0]["line"], 4, "{data:#}");
+}
+
+/// What only the importer finds is noted too, and each path is written with `/`.
+#[test]
+fn a_note_of_the_importer_is_kept() {
+    let deep = "pub fn cut(a: &mut Vec<u8>) {\n    let _ = a.splice(..1, [2]);\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("")),
+        (
+            "rs/src/main.rs",
+            "mod inner;\nfn main() {\n    inner::deep::cut(&mut vec![1]);\n}\n",
+        ),
+        ("rs/src/inner/mod.rs", "pub mod deep;\n"),
+        ("rs/src/inner/deep.rs", deep),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let record = &files["PORT-notes.json"];
+    assert!(record.contains("\"src/inner/deep.shiba\""), "{record}");
+    let out = dir.path().join("out");
+    let (code, _, text) = shibac(&out, &["import", "--notes", "src/inner"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.starts_with("src/inner/deep.shiba:\n  2: "), "{text}");
+    assert!(text.contains("`Vec::splice`"), "{text}");
+}
+
+/// A method of a trait counts only where the trait is in scope.
+#[test]
+fn a_trait_that_is_not_in_scope_changes_no_note() {
+    check(
+        "mod far {\n    use std::collections::HashMap;\n    \
+         pub trait Quiet { fn keys(self) -> u8; fn quiet(self) -> u8; }\n    \
+         impl Quiet for &HashMap<u8, u8> { fn keys(self) -> u8 { 0 } fn quiet(self) -> u8 { 1 } }\n    \
+         impl Quiet for &&HashMap<u8, u8> { fn keys(self) -> u8 { 0 } fn quiet(self) -> u8 { 1 } }\n}\n\
+         fn yes_std(a: &HashMap<u8, u8>) -> usize { a.keys().count() }\n\
+         fn no_own(a: &HashMap<u8, u8>) -> u8 { use far::Quiet; a.quiet() }\n",
+        "iterate in the order",
+    );
 }
 
 /// What a package calls, and what the check does not read.
