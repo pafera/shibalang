@@ -727,7 +727,7 @@ impl Rule<'_> {
             let name = if named.contains(name) { "" } else { name };
             self.hole(place.start + start, name);
             // `{:>width$.precision$}`.
-            let end = source[at..].find('}').map_or(source.len(), |len| at + len);
+            let end = shiba_ast::hole_end(&source[at..]).map_or(source.len(), |len| at + len);
             let spec = &source[at..end];
             for (dollar, _) in spec.match_indices('$') {
                 let before = &spec[..dollar];

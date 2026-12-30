@@ -426,7 +426,7 @@ impl Case {
             if !raw && slashes % 2 == 1 {
                 continue;
             }
-            let end = rest.find('}')?;
+            let end = shiba_ast::hole_end(rest)?;
             let (name, spec) = rest[..end].split_at(rest[..end].find(':').unwrap_or(end));
             // A width that is an argument, a raw name.
             if spec.contains('$') || name.contains('#') {

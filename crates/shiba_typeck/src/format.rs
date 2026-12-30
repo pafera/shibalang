@@ -1,6 +1,6 @@
 //! The format template a `format`/`println`/`panic` call carries.
 
-use shiba_ast::Symbol;
+use shiba_ast::{hole_end, Symbol};
 use shiba_diag::{codes, Diagnostic, Fix};
 use shiba_span::Span;
 
@@ -225,7 +225,7 @@ pub fn parse_template(template: &str, span: Span) -> (Vec<Piece>, Option<Diagnos
             }
             b'{' => {
                 let rest = &template[at..];
-                let Some(end) = rest.find('}') else {
+                let Some(end) = hole_end(&rest[1..]).map(|end| end + 1) else {
                     return (
                         finish(pieces, text),
                         Some(literal_brace(template, span, at, true)),
@@ -481,8 +481,8 @@ fn lone_brace(template: &str) -> Option<usize> {
     while at < bytes.len() {
         match (bytes[at], bytes.get(at + 1)) {
             (b'{', Some(b'{')) | (b'}', Some(b'}')) => at += 2,
-            (b'{', _) => match template[at..].find('}') {
-                Some(end) => at += end + 1,
+            (b'{', _) => match hole_end(&template[at + 1..]) {
+                Some(end) => at += end + 2,
                 None => return Some(at),
             },
             (b'}', _) => return Some(at),
@@ -538,7 +538,7 @@ pub fn holes_after_doubling(template: &str) -> Option<usize> {
             plain.push_str(&rest[..2]);
             at += 2;
         } else if let Some(after) = rest.strip_prefix('{') {
-            let end = after.find('}')?;
+            let end = hole_end(after)?;
             let body = &after[..end];
             let name = body.split(':').next().unwrap_or_default();
             if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
@@ -582,7 +582,7 @@ fn doubled(template: &str) -> Option<(String, bool)> {
             out.push_str(&rest[..2]);
             at += 2;
         } else if let Some(after) = rest.strip_prefix('{') {
-            let body = after.find('}').map(|end| &after[..end]);
+            let body = hole_end(after).map(|end| &after[..end]);
             match body.filter(|body| !body.contains('{')) {
                 Some(body)
                     if !body.starts_with(|c: char| c.is_whitespace() || c == '"' || c == '\'') =>

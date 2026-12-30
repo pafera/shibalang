@@ -313,6 +313,22 @@ impl<'ast> Visitor<'ast> for Changed<'_> {
     }
 }
 
+/// Whether `pattern` binds a name.
+fn binds(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatKind::Bind(..) => true,
+        PatKind::Wild | PatKind::Rest | PatKind::Path(_) | PatKind::Lit(_) | PatKind::Range(..) => {
+            false
+        }
+        PatKind::Ref(_, one) => binds(one),
+        PatKind::Or(all)
+        | PatKind::Tuple(all)
+        | PatKind::Slice(all)
+        | PatKind::TupleStruct(_, all) => all.iter().any(binds),
+        PatKind::Struct(_, all, _) => all.iter().any(|(_, one)| binds(one)),
+    }
+}
+
 /// The names that the place `expr` starts with.
 fn roots(expr: &Expr, names: &mut Vec<&'static str>) {
     match &expr.kind {
@@ -356,12 +372,8 @@ fn holes(text: &str) -> Option<Vec<(Hole<'_>, bool)>> {
         rest = &rest[name.len()..];
         let mut how = "";
         if let Some(after) = rest.strip_prefix(':') {
-            // Any character may fill the place, a brace too.
-            let mut chars = after.char_indices().skip(1);
-            let filled = chars.next().filter(|(_, ch)| "<^>".contains(*ch));
-            let from = filled.map_or(0, |(at, _)| at);
-            let end = from + after[from..].find('}')?;
-            how = after[from..end].trim_end();
+            let end = shiba_ast::hole_end(rest)? - 1;
+            how = after[..end].trim_end();
             rest = &after[end..];
         }
         rest = &rest[1..];
@@ -444,6 +456,8 @@ fn result(op: BinOp, a: Bounds, b: Bounds) -> Bounds {
             let all = by.flat_map(|by| [a.0 / by, a.1 / by]).chain([0]);
             hull(all)
         }
+        // It has no result.
+        BinOp::Rem if a.0 <= WHOLE.0 && b.0 <= -1 && b.1 >= -1 => (0, WHOLE.1 + 1),
         BinOp::Rem => {
             let most = (b.0.abs().max(b.1.abs()) - 1).max(0);
             let low = if a.0 < 0 { -most } else { 0 };
@@ -735,7 +749,16 @@ impl Flow<'_> {
                 self.bind(high, value);
             }
             PatKind::Ref(_, inner) => self.bind(inner, value),
-            PatKind::Or(all) => all.iter().for_each(|one| self.bind(one, value.clone())),
+            PatKind::Or(all) => {
+                if all.iter().any(binds) {
+                    // Which of the alternatives gives a name its value is not followed.
+                    self.apart(all, &value);
+                } else {
+                    for one in all {
+                        self.bind(one, value.clone());
+                    }
+                }
+            }
             PatKind::Tuple(all) => match value {
                 Value::Tuple(values)
                     if values.len() == all.len()
@@ -887,14 +910,22 @@ impl Flow<'_> {
                 }
                 _ => Value::Other,
             },
-            ExprKind::Unary(op, inner) => match (op, self.open(inner)) {
-                (UnOp::Neg, Value::Int(class, (low, high))) => Value::Int(class, (-high, -low)),
-                (UnOp::Not, Value::Int(class, (low, high))) => Value::Int(class, (!high, !low)),
-                (_, value) => {
-                    self.unsure(&value);
-                    Value::Other
+            ExprKind::Unary(op, inner) => {
+                // `-2147483648` is one number.
+                let value = if matches!(inner.kind, ExprKind::Lit(_)) {
+                    self.open(inner)
+                } else {
+                    self.expr(inner)
+                };
+                match (op, value) {
+                    (UnOp::Neg, Value::Int(class, (low, high))) => Value::Int(class, (-high, -low)),
+                    (UnOp::Not, Value::Int(class, (low, high))) => Value::Int(class, (!high, !low)),
+                    (_, value) => {
+                        self.unsure(&value);
+                        Value::Other
+                    }
                 }
-            },
+            }
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b),
             ExprKind::Assign(op, place, value) => {
                 let shape = self.shape(place);
@@ -1126,7 +1157,11 @@ impl Flow<'_> {
                 let most = if closed { y.1 } else { y.1 - 1 };
                 Value::Int(self.join(a, b), (x.0, most.max(x.0))).of()
             }
-            (Some(Value::Int(a, x)), None) => Value::Int(a, (x.0, WHOLE.1)).of(),
+            (Some(Value::Int(a, x)), None) => {
+                // Its type says where it ends.
+                self.matters(a);
+                Value::Int(a, (x.0, WHOLE.1)).of()
+            }
             (low, high) => {
                 for end in [low, high].into_iter().flatten() {
                     self.unsure(&end);
@@ -1390,9 +1425,9 @@ impl Flow<'_> {
             ("clamp", [(_, low), (_, high)]) => Value::Int(class, (low.0, high.1.max(low.0))),
             ("to_string" | "to_json", []) => Value::Other,
             ("cmp" | "partial_cmp" | "eq" | "ne", [_]) => Value::Other,
-            // A type of `std` that takes both has the same value from both.
-            ("into", []) if matches!(made, Some(Shape::Std | Shape::Integer)) => Value::Other,
-            ("into", []) if made == Some(Shape::Other) => {
+            // A type of `std` that holds no `i64` has the same value from both.
+            ("into", []) if made == Some(Shape::Std) => Value::Other,
+            ("into", []) if made.is_some() => {
                 self.matters(class);
                 Value::Other
             }
@@ -1436,7 +1471,14 @@ impl Flow<'_> {
                     _ => inner.of(),
                 }
             }
-            ("unwrap" | "unwrap_or_default", []) => inner,
+            ("unwrap", []) => inner,
+            ("unwrap_or_default", []) => match inner {
+                Value::Int(class, (low, high)) => Value::Int(class, (low.min(0), high.max(0))),
+                inner => {
+                    self.unsure(&inner);
+                    Value::Other
+                }
+            },
             ("unwrap_or", [one]) => {
                 let one = self.expr(one);
                 self.either(inner, one)
@@ -1668,7 +1710,17 @@ mod tests {
             "let mut n = @1\n    n <<= @31",
             "let mut n = 1i32\n    n <<= 31",
         );
+        changes(
+            "for (a, b) in (@0..).zip(l) {\n    }",
+            "for (a, b) in (0i32..).zip(l) {\n    }",
+        );
+        changes(
+            "for i in @0..=@65536 {\n        g(-(i * @32768))\n    }",
+            "for i in 0i32..=65536 {\n        g(-(i * 32768))\n    }",
+        );
+        changes("let a = -@2147483648 % -@1", "let a = -2147483648i32 % -1");
         for text in [
+            "match (-@2, @3) {\n        (x, @3) | (@3, x) => println(\"{:x}\", x),\n        _ => {}\n    }",
             "let a = @5.into()",
             "let a = ‹v› == @5",
             "let a = @5 < ‹v›",
@@ -1711,6 +1763,7 @@ mod tests {
             "assert_eq(«a[\"n\"]», @3, \"n is {}\", @4)",
             "let a = if b { vec![@1] } else { vec![] }",
             "let v: Value = «@5.into()»",
+            "let n = @3\n    match n {\n        @1 | @2 => g(),\n        _ => return,\n    }",
             "let a = Some(@5) == None",
             "let a = (@0..@1536).map(fn(i) { ((i * @7 % @13) as f32 - 6.0) / 40.0 }).collect()",
             "let rows = [(\"a\", @100), (\"b\", @200)]\n    for (k, n) in rows {\n        \

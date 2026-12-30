@@ -3398,7 +3398,7 @@ fn indexed_holes(text: &str) -> Vec<usize> {
             rest = &rest[1..];
             continue;
         }
-        let Some(close) = rest.find('}') else {
+        let Some(close) = shiba_ast::hole_end(rest) else {
             break;
         };
         let body = &rest[..close];
@@ -3456,7 +3456,7 @@ fn substitute_named_holes(
             rest = &rest[1..];
             continue;
         }
-        let Some(close) = rest.find('}') else {
+        let Some(close) = shiba_ast::hole_end(rest) else {
             break;
         };
         let body = &rest[..close];
@@ -3579,7 +3579,7 @@ fn inline_holes(text: &str, source: bool) -> Option<(String, Vec<Option<String>>
             out.push_str(&rest[..2]);
             rest = &rest[2..];
         } else if ch == '{' {
-            let end = rest.find('}')?;
+            let end = shiba_ast::hole_end(&rest[1..])? + 1;
             let body = rest[1..end].trim_end();
             let name_len = body
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -3628,7 +3628,7 @@ fn explicit_index(text: &str) -> bool {
             rest = after;
             continue;
         }
-        let Some(close) = rest.find('}') else {
+        let Some(close) = shiba_ast::hole_end(rest) else {
             return false;
         };
         let body = &rest[..close];
@@ -3663,7 +3663,7 @@ fn dollar_names(text: &str, base: usize, holes: bool) -> (String, Vec<String>) {
             rest = &rest[1..];
             continue;
         }
-        let Some(close) = rest.find('}') else {
+        let Some(close) = shiba_ast::hole_end(rest) else {
             break;
         };
         let mut body = &rest[..close];

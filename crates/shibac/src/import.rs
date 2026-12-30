@@ -21,7 +21,7 @@ use crate::import_tests::{self, Results};
 use crate::integers;
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
-use crate::settle;
+use crate::{settle, stopped};
 
 /// `shibac import`.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -68,6 +68,8 @@ pub fn import(
         macros: macros.then_some(crate::import_macros::run),
         builds: macros.then_some(crate::import_macros::build),
     };
+    // Before the first folder.
+    let guard = stopped::guard();
     let mut imported = match shiba_rsimport::import(&source, &options) {
         Ok(imported) => imported,
         Err(shiba_rsimport::Error::Project(why)) => return Report::usage(lines(&why)),
@@ -105,7 +107,7 @@ pub fn import(
             Err(_) if imported.linked => Ok(()),
             done => done,
         })
-        .and_then(|()| install(staging.path(), &dest));
+        .and_then(|()| stopped::whole(|| install(staging.path(), &dest)));
     if let Err(why) = written {
         return Report::internal(lines(&why));
     }
@@ -120,7 +122,6 @@ pub fn import(
             started.elapsed(),
         );
     };
-    let guard = remove_if_stopped(kept.path());
     // A compiler crash from here on leaves a whole project.
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
@@ -129,8 +130,8 @@ pub fn import(
         Ok(checked) => checked,
         Err(why) => return Report::internal(format!("the new files could not be changed: {why}")),
     };
-    drop(guard);
     drop(kept);
+    drop(guard);
     integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
@@ -149,84 +150,6 @@ pub fn import(
     }
     report(&dest, &imported, &checked, ran.as_ref(), started.elapsed())
 }
-
-/// While it is there, a signal that stops the process first removes `dir`.
-#[cfg(unix)]
-struct Stopped {
-    before: Vec<(libc::c_int, libc::sigaction)>,
-}
-
-/// Where the number of the signal is written to.
-#[cfg(unix)]
-static STOPPED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-
-#[cfg(unix)]
-extern "C" fn on_stop(signal: libc::c_int) {
-    let byte = signal as u8;
-    let to = STOPPED.load(std::sync::atomic::Ordering::SeqCst);
-    // SAFETY: `write` is async-signal-safe, and `byte` lives until it is done.
-    unsafe { libc::write(to, std::ptr::from_ref(&byte).cast(), 1) };
-}
-
-#[cfg(unix)]
-fn remove_if_stopped(dir: &Path) -> Option<Stopped> {
-    use std::io::Read as _;
-    use std::os::fd::IntoRawFd as _;
-
-    let (mut from, to) = std::io::pipe().ok()?;
-    let dir = dir.to_path_buf();
-    let work = move || {
-        let mut byte = [0];
-        if from.read_exact(&mut byte).is_err() {
-            return;
-        }
-        // The check may still write into it.
-        for _ in 0..3 {
-            if fs::remove_dir_all(&dir).is_ok() {
-                break;
-            }
-        }
-        let signal = libc::c_int::from(byte[0]);
-        // SAFETY: the signal does what it does by default.
-        unsafe {
-            libc::signal(signal, libc::SIG_DFL);
-            libc::kill(libc::getpid(), signal);
-        }
-    };
-    std::thread::Builder::new().spawn(work).ok()?;
-    STOPPED.store(to.into_raw_fd(), std::sync::atomic::Ordering::SeqCst);
-    let mut before = Vec::new();
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: a zeroed sigaction is valid; `on_stop` only calls `write`.
-        unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            // One that is ignored (`nohup`) stays so.
-            if libc::sigaction(signal, std::ptr::null(), &raw mut old) == 0
-                && old.sa_sigaction != libc::SIG_IGN
-            {
-                libc::signal(signal, on_stop as *const () as libc::sighandler_t);
-                before.push((signal, old));
-            }
-        }
-    }
-    Some(Stopped { before })
-}
-
-#[cfg(unix)]
-impl Drop for Stopped {
-    fn drop(&mut self) {
-        for (signal, old) in &self.before {
-            // SAFETY: `old` is what was there.
-            unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
-        }
-        let to = STOPPED.swap(-1, std::sync::atomic::Ordering::SeqCst);
-        // SAFETY: it is open, and this owns it. The thread ends with it.
-        unsafe { libc::close(to) };
-    }
-}
-
-#[cfg(not(unix))]
-fn remove_if_stopped(_dir: &Path) {}
 
 const WRITING: &str = "writing the new project";
 const REPORTING: &str = "writing PORT.md";
@@ -320,7 +243,7 @@ fn staging(dest: &Path) -> Result<tempfile::TempDir, Failure> {
     let parent = dest.parent().unwrap_or(Path::new("."));
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".import-");
-    let made = tempfile::Builder::new().prefix(&name).tempdir_in(parent);
+    let made = stopped::folder(|| tempfile::Builder::new().prefix(&name).tempdir_in(parent));
     made.map_err(|why| failure(parent, why))
 }
 
@@ -343,10 +266,14 @@ fn write(
             return Err(failure(&file.path, "leads out of the new project"));
         }
         let path = staging.join(&file.path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
-        }
-        let made = fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents));
+        let made = stopped::whole(|| {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+            }
+            Ok::<_, String>(
+                fs::File::create_new(&path).and_then(|mut new| new.write_all(&file.contents)),
+            )
+        })?;
         match made {
             Err(why) if why.kind() == ErrorKind::AlreadyExists => {
                 if !fs::read(&path).is_ok_and(|there| there == file.contents) {
@@ -360,7 +287,7 @@ fn write(
     for (from, place) in &imported.copies {
         let path = staging.join(place);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+            stopped::whole(|| fs::create_dir_all(parent)).map_err(|why| failure(parent, why))?;
         }
         let mut old = match fs::File::open(from) {
             Ok(old) => old,
@@ -382,7 +309,7 @@ fn write(
     for (place, to) in &imported.links {
         let path = staging.join(place);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
+            stopped::whole(|| fs::create_dir_all(parent)).map_err(|why| failure(parent, why))?;
         }
         std::os::unix::fs::symlink(to, &path).map_err(|why| failure(&path, why))?;
     }

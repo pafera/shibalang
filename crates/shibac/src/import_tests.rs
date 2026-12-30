@@ -187,7 +187,7 @@ pub fn private(prefix: &str, dir: &Path) -> std::io::Result<tempfile::TempDir> {
         use std::os::unix::fs::PermissionsExt;
         made.permissions(fs::Permissions::from_mode(0o700));
     }
-    made.tempdir_in(dir)
+    crate::stopped::folder(|| made.tempdir_in(dir))
 }
 
 impl Results {

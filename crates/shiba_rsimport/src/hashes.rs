@@ -61,8 +61,8 @@ fn holes(source: &str) -> Option<Vec<Hole<'_>>> {
             at += 2;
             continue;
         }
-        let end = at + source[at..].find('}')?;
-        let inside = source[at..end].strip_prefix('{')?;
+        let end = at + 1 + shiba_ast::hole_end(source[at..].strip_prefix('{')?)?;
+        let inside = &source[at + 1..end];
         let (name, spec) = inside.split_once(':').unwrap_or((inside, ""));
         found.push(Hole {
             start: at + 1,
