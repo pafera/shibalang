@@ -2101,6 +2101,13 @@ fn assets(whole: &Path, bytes: u64, count: usize) -> (Vec<PathBuf>, u64, bool) {
     let mut size = 0;
     let mut pending = vec![whole.to_path_buf()];
     let mut all = true;
+    // Some file systems take these in any case.
+    let manifests = [
+        "cargo.toml",
+        "cargo.lock",
+        shiba_pkg::MANIFEST,
+        shiba_pkg::LOCKFILE,
+    ];
     while let Some(at) = pending.pop() {
         let Ok(kind) = std::fs::symlink_metadata(&at) else {
             continue;
@@ -2116,8 +2123,7 @@ fn assets(whole: &Path, bytes: u64, count: usize) -> (Vec<PathBuf>, u64, bool) {
             && !name.starts_with('.')
             && !name.ends_with(".rs")
             && !name.starts_with("Cargo.")
-            && name != "shiba.toml"
-            && name != "shiba.lock"
+            && !manifests.contains(&lower(Path::new(&*name)).as_str())
         {
             size += kind.len();
             files.push(at);
@@ -2131,9 +2137,14 @@ fn assets(whole: &Path, bytes: u64, count: usize) -> (Vec<PathBuf>, u64, bool) {
     (files, size, all)
 }
 
-/// `text` as one word of a shell.
-fn word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+/// A name of the project in a line of `PORT.md`, between backquotes.
+fn shown(name: &str) -> String {
+    let plain = |ch: char| match ch {
+        '`' => '\'',
+        ch if ch.is_control() || "\u{2028}\u{2029}".contains(ch) => '?',
+        ch => ch,
+    };
+    name.chars().map(plain).collect()
 }
 
 /// Whether nothing in the directory `whole`, itself included, is a link that leaves `root`.
@@ -2928,6 +2939,18 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// Say so if `file` stays out since its place is that of a build script.
+    fn no_script(&mut self, rust: &Path, line: usize, file: &Path, place: &Path) {
+        let name = place.file_name().unwrap_or_default();
+        if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(file) {
+            let text = format!(
+                "`{}` was not copied: a build runs a file of that name",
+                paths::slashed(file)
+            );
+            self.finding(rust, line, text);
+        }
+    }
+
     /// Copy what is in a directory that is large, however much; whether that can be done.
     fn copy_large(&mut self, large: &Large) -> bool {
         let whole = self.source.join(&large.path);
@@ -2938,14 +2961,19 @@ impl<'a> Files<'a> {
             };
             let place = large.place.join(below);
             let hidden = |part: Component| part.as_os_str().to_string_lossy().starts_with('.');
-            if below.components().any(hidden) || !self.taken.insert(lower(&place)) {
+            if below.components().any(hidden) {
+                continue;
+            }
+            let path = large.path.join(below);
+            if !self.taken.insert(lower(&place)) {
+                self.no_script(&large.rust, large.line, &path, &place);
                 continue;
             }
             if is_key(file) {
                 let text = format!(
                     "`{}` may hold a private key: it was copied because `{}` names it",
-                    paths::slashed(&large.path.join(below)),
-                    large.value
+                    shown(&paths::slashed(&path)),
+                    shown(&large.value)
                 );
                 self.finding(&large.rust, large.line, text);
             }
@@ -2954,7 +2982,8 @@ impl<'a> Files<'a> {
         all
     }
 
-    /// What of the directory `path` is not at `place`, and the command that copies it.
+    /// What of the directory `path` is not at `place`. An import with the option copies it: a
+    /// command for that would have to leave out what [`assets`] does.
     fn missing(&self, path: &Path, place: &Path, linked: bool) -> String {
         use std::fmt::Write as _;
         const MOST: usize = 8;
@@ -2980,7 +3009,7 @@ impl<'a> Files<'a> {
                 count += 1;
                 size += std::fs::metadata(file).map_or(0, |file| file.len());
                 if is_key(file) {
-                    keys.push(format!("`{}`", paths::slashed(below)));
+                    keys.push(format!("`{}`", shown(&paths::slashed(below))));
                 }
             }
             if let [folder, _, ..] = parts.as_slice() {
@@ -2990,7 +3019,7 @@ impl<'a> Files<'a> {
             }
         }
         let gone: Vec<String> = (folders.iter().filter(|(_, there)| !**there))
-            .map(|(folder, _)| format!("`{folder}/`"))
+            .map(|(folder, _)| format!("`{}/`", shown(folder)))
             .collect();
         #[allow(clippy::cast_precision_loss)]
         let megabytes = size as f64 / 1_000_000.0;
@@ -3008,24 +3037,7 @@ impl<'a> Files<'a> {
                 let _ = write!(text, " and {} more folders", gone.len() - MOST);
             }
         }
-        if cfg!(unix) {
-            let to = paths::slashed(place);
-            let mut before = String::new();
-            if linked {
-                before = format!("rm {} && ", word(&to));
-            } else if let Some(parent) = place.parent().filter(|dir| *dir != Path::new("")) {
-                before = format!("mkdir -p {} && ", word(&paths::slashed(parent)));
-            }
-            let _ = write!(
-                text,
-                "; in the new project's directory: `{before}rsync -rt --ignore-existing \
-                 --exclude '.*' --exclude '*.rs' --exclude 'Cargo.*' --exclude target \
-                 --exclude node_modules {}/ {}/`",
-                word(&whole.to_string_lossy()),
-                word(&to)
-            );
-        }
-        text.push_str(", or import with `--copy-assets`");
+        text.push_str(". An import with `--copy-assets` copies them");
         if !keys.is_empty() {
             let _ = write!(text, ". A private key may be in {}", keys.join(", "));
         }
@@ -3089,12 +3101,16 @@ impl<'a> Files<'a> {
             });
             let missing = match around {
                 Some((from, _)) => {
-                    format!("the command for `{}` copies it too", paths::slashed(from))
+                    format!(
+                        "It is in `{}`, which is told of too",
+                        shown(&paths::slashed(from))
+                    )
                 }
                 None => self.missing(&path, &place, done || fits),
             };
             told.push((path.clone(), place.clone()));
-            let (value, path, place_) = (value, paths::slashed(&path), paths::slashed(&place));
+            let [value, path, place_] =
+                [value, paths::slashed(&path), paths::slashed(&place)].map(|name| shown(&name));
             let text = if done || fits {
                 format!(
                     "`{value}` is too much to copy, so `{place_}` is a link to `{path}` in the \
@@ -3562,14 +3578,7 @@ impl<'a> Files<'a> {
             };
             // An `include_str!` may have put it there.
             if !self.taken.insert(lower(&place)) {
-                let name = place.file_name().unwrap_or_default();
-                if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(&file) {
-                    let text = format!(
-                        "`{}` was not copied: a build runs a file of that name",
-                        paths::slashed(&file)
-                    );
-                    self.finding(rust, line, text);
-                }
+                self.no_script(rust, line, &file, &place);
                 continue;
             }
             if let Ok(contents) = std::fs::read(self.source.join(&file)) {
