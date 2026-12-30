@@ -287,6 +287,10 @@ pub enum Command {
         /// wherever Cargo takes it from. It needs no `--with`.
         #[arg(long = "use", value_name = "CRATE=DIR")]
         stand_ins: Vec<String>,
+        /// All functions of the shiba package for this crate are done when they return, so
+        /// an `.await` after one that gives no task is dropped (repeatable).
+        #[arg(long = "done", value_name = "CRATE")]
+        done: Vec<String>,
         /// Asked for what is the default now.
         #[arg(long, hide = true, conflicts_with = "no_fix")]
         fix: bool,
@@ -712,6 +716,7 @@ pub fn run(cli: Cli) -> u8 {
             members,
             with,
             stand_ins,
+            done,
             fix: _,
             no_fix,
             no_check,
@@ -726,6 +731,7 @@ pub fn run(cli: Cli) -> u8 {
                 members,
                 with,
                 stand_ins,
+                done,
                 !*no_fix,
                 !*no_check,
                 *run_macros,

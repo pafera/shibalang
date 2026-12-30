@@ -2141,6 +2141,7 @@ pub const NAME: windows_sys::core::PCWSTR = windows_sys::core::w!("a");
             bundled: Vec::new(),
             with: Vec::new(),
             stand_ins: std::collections::BTreeMap::new(),
+            done: Vec::new(),
             dest: root.join("out"),
             cargo_home: Some(root.join("home")),
             macros: None,

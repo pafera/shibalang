@@ -115,6 +115,8 @@ pub struct Options {
     /// Shiba packages to use for crates: the crate's name, and a physical directory that
     /// `with` covers.
     pub stand_ins: BTreeMap<String, PathBuf>,
+    /// Crates whose shiba package leaves no work behind when a function returns.
+    pub done: Vec<String>,
     /// Where the new project goes, physical.
     pub dest: PathBuf,
     /// Where Cargo keeps its files. Only the source of `windows-sys` is read there.
@@ -140,13 +142,25 @@ pub struct Imported {
     pub asyncs: BTreeMap<PathBuf, BTreeSet<String>>,
     /// What `with` needs for the path dependencies that were left out.
     pub outside: Vec<PathBuf>,
-    /// Whether it uses shiba packages that were there before, and where they are.
+    /// Whether it uses shiba packages that were there before, and which.
     pub linked: bool,
-    pub there: Vec<PathBuf>,
+    pub there: Vec<There>,
+    /// With those, the names of the calls that each shiba file awaits in Rust.
+    pub awaited: BTreeMap<PathBuf, BTreeSet<String>>,
     /// Where the bundled packages are.
     pub bundled: Vec<PathBuf>,
     /// `shibac check` would never end.
     pub hangs: bool,
+}
+
+/// A shiba package that was there before.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct There {
+    pub dir: PathBuf,
+    /// The crate it stands for.
+    pub name: String,
+    /// Nothing is left to wait for when a function of it returns.
+    pub done: bool,
 }
 
 /// One shiba package.
@@ -318,9 +332,21 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let left = std::mem::take(&mut project.left);
     let mut deps = project.packages.iter().flat_map(|package| &package.deps);
     let linked = deps.any(|dep| dep.shiba.is_some());
-    let there: BTreeSet<PathBuf> = (project.packages.iter().flat_map(|package| &package.deps))
-        .filter_map(|dep| shiba_pkg::physical(&source.join(&dep.shiba.as_ref()?.dir)).ok())
+    let there: BTreeSet<There> = (project.packages.iter().flat_map(|package| &package.deps))
+        .filter_map(|dep| {
+            Some(There {
+                dir: shiba_pkg::physical(&source.join(&dep.shiba.as_ref()?.dir)).ok()?,
+                name: dep.package.clone(),
+                done: options.done.contains(&dep.package),
+            })
+        })
         .collect();
+    let is_there = |name: &&String| there.iter().any(|one| one.name == **name);
+    if let Some(name) = options.done.iter().find(|name| !is_there(name)) {
+        return Err(Error::Project(format!(
+            "`--done {name}`: no package that is imported uses a shiba package for a crate `{name}`"
+        )));
+    }
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
@@ -363,6 +389,9 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.asyncs = asyncs(source, &imported.packages);
     imported.outside = left;
     imported.linked = linked;
+    if !there.is_empty() {
+        imported.awaited = awaits(source, &imported.packages);
+    }
     imported.there = there.into_iter().collect();
     imported.bundled.clone_from(&options.bundled);
     // Lines are those of the files as they are, not as expanded.
@@ -398,6 +427,52 @@ fn asyncs(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<Str
                 let name = &name[..end.unwrap_or(name.len())];
                 names.insert(name.trim_start_matches("r#").to_string());
             }
+        }
+    }
+    found
+}
+
+/// The names of the calls that are awaited, by shiba file; also those in macros.
+fn awaits(source: &Path, packages: &[Package]) -> BTreeMap<PathBuf, BTreeSet<String>> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    fn read(tokens: TokenStream, into: &mut BTreeSet<String>) {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let is =
+            |at: usize, ch: char| matches!(&tokens[at], TokenTree::Punct(p) if p.as_char() == ch);
+        for (at, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Group(group) => read(group.stream(), into),
+                TokenTree::Ident(word) if word == "await" && at > 2 && is(at - 1, '.') => {
+                    let mut at = at - 2;
+                    // `f(x)?.await` too.
+                    while at > 0 && is(at, '?') {
+                        at -= 1;
+                    }
+                    let called = matches!(&tokens[at], TokenTree::Group(group)
+                        if group.delimiter() == Delimiter::Parenthesis);
+                    if !called {
+                        continue;
+                    }
+                    // The nearest name, or all before it in a `::<..>`.
+                    let names = tokens[..at].iter().rev().take_while(|token| {
+                        !matches!(token, TokenTree::Group(_))
+                            && !matches!(token, TokenTree::Punct(p) if ";=.".contains(p.as_char()))
+                    });
+                    for token in names {
+                        if let TokenTree::Ident(name) = token {
+                            into.insert(name.to_string().trim_start_matches("r#").to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for file in packages.iter().flat_map(|package| &package.sources) {
+        let text = tree::read(source, &file.rust).unwrap_or_default();
+        if let Ok(tokens) = text.parse() {
+            read(tokens, found.entry(file.out.clone()).or_default());
         }
     }
     found

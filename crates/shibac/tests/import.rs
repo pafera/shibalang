@@ -960,7 +960,10 @@ fn import_uses_a_named_shiba_package_for_a_crate() {
     ]);
     let run = |uses: &[&str]| {
         let mut args = vec!["import", "rs", "new", "--json"];
-        args.extend(uses.iter().flat_map(|one| ["--use", *one]));
+        args.extend(uses.iter().flat_map(|one| match one.strip_prefix("done:") {
+            Some(name) => ["--done", name],
+            None => ["--use", *one],
+        }));
         shibac(dir.path(), &args)
     };
     for (uses, why) in [
@@ -976,7 +979,7 @@ fn import_uses_a_named_shiba_package_for_a_crate() {
         assert!(all.contains(why), "{uses:?}: {all}");
         assert!(!dir.path().join("new").exists());
     }
-    let (code, json, all) = run(&["far-off=x/far", "long-name=y"]);
+    let (code, json, all) = run(&["far-off=x/far", "long-name=y", "done:far-off"]);
     assert_eq!(code, 0, "{all}");
     assert_eq!(json["data"]["errors"], 0, "{all}");
     let new = dir.path().join("new");
@@ -996,7 +999,7 @@ fn import_uses_a_named_shiba_package_for_a_crate() {
     let found = findings(&json["data"]);
     has(
         &found,
-        "`deep::name` of a shiba package gives `i64` when it returns, so the `.await` after it was dropped (new file, line ",
+        "`deep::name` gives `i64`; the `.await` after it was dropped, as `--done` says",
     );
     has(
         &found,
@@ -1059,27 +1062,28 @@ fn import_keeps_each_wait_for_work_of_a_shiba_package() {
     let main = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
     let lines: Vec<&str> = main.lines().filter(|line| line.contains("far::")).collect();
     assert_eq!(lines.len(), calls.len(), "{main}");
-    let (plain, waits) = lines.split_last().expect("lines");
-    assert!(!plain.contains("wait_task"), "{main}");
     // `same` gives the closure back, which is waited for or run.
-    for line in waits {
+    for line in lines {
         let runs = line.contains("same") && line.contains(")()");
         assert!(line.contains("wait_task()") || runs, "{line}\n{main}");
     }
-    // A handle in a result, and a closure that a generic function gives back, cannot be
-    // waited for so: those stay errors, and are not lost.
+    // A handle in a result, a closure that a generic function gives back and a plain value
+    // cannot be waited for so: those stay errors, and are not lost.
     let (_, _, all) = shibac(&dir.path().join("new"), &["check"]);
     for line in all.lines().filter(|line| line.contains("E0715")) {
         assert!(
-            ["Result<", "closure"].iter().any(|ty| line.contains(ty)),
+            ["Result<", "closure", "`i64`"]
+                .iter()
+                .any(|ty| line.contains(ty)),
             "{line}"
         );
     }
-    assert_eq!(json["data"]["errors"], 2, "{all}");
+    assert_eq!(json["data"]["errors"], 3, "{all}");
 }
 
-/// What `calls` in `main` becomes with the package `far`: its lines, errors and findings.
-fn with_far(place: &str, cargo: &str, main: &str, far: &str) -> (Vec<String>, i64, String) {
+/// What `main` becomes with the package `far`, also told that it is `done`: the lines, the
+/// errors and all output.
+fn with_far(cargo: &str, main: &str, far: &str, done: bool) -> (Vec<String>, i64, String) {
     let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
     let cargo = format!(
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
@@ -1092,110 +1096,104 @@ fn with_far(place: &str, cargo: &str, main: &str, far: &str) -> (Vec<String>, i6
     let dir = tree(&[
         ("rs/Cargo.toml", &cargo),
         ("rs/src/main.rs", main),
-        (&format!("{place}/shiba.toml"), &needs),
-        (&format!("{place}/src/lib.shiba"), far),
+        ("far/shiba.toml", &needs),
+        ("far/src/lib.shiba", far),
     ]);
-    let given = format!("far={place}");
-    let args = ["import", "rs", "new", "--json", "--use", &given];
+    let mut args = vec!["import", "rs", "new", "--json", "--use", "far=far"];
+    if done {
+        args.extend(["--done", "far"]);
+    }
     let (_, json, all) = shibac(dir.path(), &args);
     let text = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
     let lines = text.lines().map(|line| line.trim().to_string()).collect();
-    // None if the errors are put down to `far`.
     (lines, json["data"]["errors"].as_i64().unwrap_or(-1), all)
 }
 
 const TOKIO: &str = "tokio = { version = \"1\", features = [\"full\"] }\n";
 
-/// A wait for what may hold work, or differ in another build, is an error and not dropped.
+const DONE_FAR: &str = "use rs_tokio::task::JoinHandle\n\n\
+    pub struct Job {\n    id: i64\n}\n\npub struct Client {}\n\nimpl Client {\n    \
+    pub fn new() -> Client {\n        Client {}\n    }\n    \
+    pub fn send(&self) -> JoinHandle<i64> {\n        rs_tokio::spawn(move || 5)\n    }\n}\n\n\
+    pub fn one() -> i64 {\n    1\n}\n\npub fn job() -> Job {\n    Job { id: 1 }\n}\n\n\
+    pub fn go() -> JoinHandle<i64> {\n    rs_tokio::spawn(move || 5)\n}\n\n\
+    pub fn lazy() -> impl FnOnce() -> i64 {\n    move || 5\n}\n";
+
+/// Without `--done` no wait is dropped, whatever the value: it may stand for work.
 #[test]
-fn import_drops_no_wait_for_what_may_hold_work() {
-    let handle = "rs_tokio::task::JoinHandle<i64>";
-    for (call, far) in [
-        (
-            "far::get().await",
-            format!(
-                "pub struct Get {{ task: {handle} }}\n\npub fn get() -> Get {{\n    \
-                 Get {{ task: rs_tokio::spawn(move || 5) }}\n}}\n"
-            ),
-        ),
-        (
-            "far::lazy().await",
-            "pub struct Lazy { run: Box<dyn Fn() -> i64> }\n\npub fn lazy() -> Lazy {\n    \
-             Lazy { run: Box::new(|| 5) }\n}\n"
-                .to_string(),
-        ),
-        (
-            "far::deep().await",
-            format!(
-                "pub enum Deep {{\n    One(Vec<In>)\n}}\n\npub struct In {{ task: Option<{handle}> }}\n\n\
-                 pub fn deep() -> Result<Deep, String> {{\n    Ok(Deep::One(vec![]))\n}}\n"
-            ),
-        ),
-        (
-            "far::stop().await",
-            format!(
-                "#[cfg(windows)]\npub fn stop() -> {handle} {{\n    rs_tokio::spawn(move || 5)\n}}\n\n\
-                 #[cfg(not(windows))]\npub fn stop() -> i64 {{\n    5\n}}\n"
-            ),
-        ),
-        (
-            "far::imp::go().await",
-            format!(
-                "pub mod a {{\n    pub fn go() -> i64 {{\n        1\n    }}\n}}\n\n\
-                 pub mod b {{\n    pub fn go() -> {handle} {{\n        rs_tokio::spawn(move || 5)\n    }}\n}}\n\n\
-                 #[cfg(windows)]\npub use b as imp\n#[cfg(not(windows))]\npub use a as imp\n"
-            ),
-        ),
-    ] {
-        let main = format!("#[tokio::main]\nasync fn main() {{\n    let _ = {call};\n}}\n");
-        let (lines, errors, all) = with_far("far", TOKIO, &main, &far);
-        assert_eq!(errors, 1, "{call}: {all}");
-        let wait = format!("let _ = {}", call.replace(".await", ".wait_task()"));
-        assert!(lines.iter().any(|line| line.starts_with(&wait)), "{lines:?}");
+fn import_drops_no_wait_by_itself() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n    \
+                let _ = far::job().await;\n    let _ = far::go().await;\n}\n";
+    let (lines, errors, all) = with_far(TOKIO, main, DONE_FAR, false);
+    assert_eq!(errors, 2, "{all}");
+    for name in ["one", "job", "go"] {
+        let wait = format!("let _ = far::{name}().wait_task()");
+        assert!(lines.contains(&wait), "{name}: {lines:?}");
     }
-    // The type is the caller's, and what `imp` is differs by build.
-    let far = format!(
-        "pub trait Fetch {{\n    type Out\n    fn fetch(&self) -> Self::Out\n}}\n\n\
-         pub mod a {{\n    pub fn go() -> i64 {{\n        1\n    }}\n}}\n\n\
-         pub mod b {{\n    pub fn go() -> {handle} {{\n        rs_tokio::spawn(move || 5)\n    }}\n}}\n"
-    );
-    let main = "#[cfg(test)]\nuse far::a;\n#[cfg(not(test))]\nuse far::a as imp;\n#[cfg(test)]\nuse far::b as imp;\n\n\
-                struct Mine;\n\nfn mine() -> Mine {\n    Mine\n}\n\n\
-                async fn all<F: far::Fetch>(f: F) {\n    let _ = f.fetch().await;\n}\n\n\
-                #[tokio::main]\nasync fn main() {\n    let _ = imp::go().await;\n    \
-                let _ = far::a::go().await;\n    let _ = mine().await;\n}\n";
-    // The new project is below the package it uses.
-    let (lines, _, all) = with_far(".", TOKIO, main, &far);
-    let waits = |of: &str| {
-        let line = lines
-            .iter()
-            .find(|line| line.contains(of) && line.starts_with("let _"));
-        line.unwrap_or_else(|| panic!("{of}: {lines:?}"))
-            .contains(".wait_task()")
-    };
-    assert!(
-        waits("f.fetch()") && waits("imp::go()") && waits("mine()"),
-        "{lines:?}\n{all}"
-    );
-    assert!(!waits("far::a::go()"), "{lines:?}\n{all}");
+    assert!(all.contains("with `--done far`"), "{all}");
 }
 
-/// Without `tokio` no wait for a shiba package's work is lost.
+/// With it those that the check refuses go, but not of a task or a closure.
 #[test]
-fn import_keeps_a_wait_for_a_shiba_package_without_tokio() {
-    let main =
-        "pub async fn all() -> i64 {\n    let _ = far::go().await;\n    far::one().await\n}\n\n\
-                fn main() {}\n";
-    let far =
-        "pub fn go() -> rs_tokio::task::JoinHandle<i64> {\n    rs_tokio::spawn(move || 5)\n}\n\n\
-               pub fn one() -> i64 {\n    1\n}\n";
-    let (lines, errors, all) = with_far("far", "", main, far);
-    assert_eq!(errors, 0, "{all}");
-    let has = |text: &str| lines.iter().any(|line| line == text);
+fn import_drops_waits_of_a_package_that_is_done() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n    \
+                let _ = far::job()\n        .await;\n    let _ = far::go().await;\n    \
+                let _ = far::lazy().await;\n    let _ = mine().await;\n}\n\n\
+                struct Mine;\n\nfn mine() -> Mine {\n    Mine\n}\n";
+    let (lines, errors, all) = with_far(TOKIO, main, DONE_FAR, true);
+    assert_eq!(errors, 2, "{all}");
+    for line in [
+        "let _ = far::one()",
+        "let _ = far::job()",
+        "let _ = far::go().wait_task()",
+    ] {
+        assert!(lines.iter().any(|one| one == line), "{line}: {lines:?}");
+    }
+    for name in ["far::lazy()", "mine()"] {
+        let wait = format!("let _ = {name}.wait_task()");
+        assert!(lines.contains(&wait), "{name}: {lines:?}");
+    }
+    assert!(all.contains("as `--done` says"), "{all}");
+}
+
+/// A call whose wait the importer left out by its name is told of.
+#[test]
+fn import_tells_of_a_call_without_its_wait() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let c = far::Client::new();\n    \
+                let _ = c.send().await;\n}\n";
+    let (lines, _, all) = with_far(TOKIO, main, DONE_FAR, false);
+    let kept = lines
+        .iter()
+        .any(|line| line.contains("c.send().wait_task()"));
     assert!(
-        has("let _ = far::go().wait_task()") && has("far::one()"),
-        "{lines:?}"
+        kept || all.contains("`send` of the shiba package for `far` is called without a wait"),
+        "{all}"
     );
+    // Without `tokio` it is kept.
+    let main = "pub async fn all() {\n    far::go().await;\n}\n\nfn main() {}\n";
+    let (lines, errors, all) = with_far("", main, DONE_FAR, false);
+    assert_eq!(errors, 0, "{all}");
+    let wait = "far::go().wait_task()";
+    assert!(lines.iter().any(|line| line.contains(wait)), "{lines:?}");
+}
+
+/// `--done` names a crate for which a shiba package is used.
+#[test]
+fn import_refuses_done_for_another_crate() {
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("rs/src/main.rs", "fn main() {}\n"),
+    ]);
+    let (code, _, all) = shibac(dir.path(), &["import", "rs", "new", "--done", "far"]);
+    assert_eq!(code, 2, "{all}");
+    assert!(
+        all.contains("`--done far`: no package that is imported uses a shiba package"),
+        "{all}"
+    );
+    assert!(!dir.path().join("new").exists());
 }
 
 /// Many refused waits in one file take no time worth telling.
@@ -1204,17 +1202,12 @@ fn import_reads_many_waits_once() {
     let calls = "    let _ = far::one().await;\n".repeat(1500);
     let main = format!("#[tokio::main]\nasync fn main() {{\n{calls}}}\n");
     let started = std::time::Instant::now();
-    let (lines, errors, _) = with_far("far", TOKIO, &main, "pub fn one() -> i64 {\n    1\n}\n");
-    assert_eq!(
-        (
-            errors,
-            lines
-                .iter()
-                .filter(|line| line.contains("wait_task"))
-                .count()
-        ),
-        (0, 0)
-    );
+    let (lines, errors, _) = with_far(TOKIO, &main, DONE_FAR, true);
+    let waits = lines
+        .iter()
+        .filter(|line| line.contains("wait_task"))
+        .count();
+    assert_eq!((errors, waits), (0, 0));
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 

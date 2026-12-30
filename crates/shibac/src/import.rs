@@ -30,6 +30,7 @@ pub fn import(
     members: &[String],
     with: &[PathBuf],
     stand_ins: &[String],
+    done: &[String],
     fix: bool,
     check: bool,
     macros: bool,
@@ -76,6 +77,7 @@ pub fn import(
             .collect(),
         with,
         stand_ins: named,
+        done: done.to_vec(),
         dest: dest.clone(),
         cargo_home: import_tests::cargo_home(),
         macros: macros.then_some(crate::import_macros::run),
@@ -136,7 +138,7 @@ pub fn import(
         }
         checked = port::check(&dest, &imported, &own, fix, true);
     }
-    waits::tell(&mut imported, &gone);
+    waits::tell(&mut imported, &checked, &gone);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {

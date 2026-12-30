@@ -46,9 +46,6 @@ pub fn range(node: &impl Spanned) -> Range<usize> {
 pub const APART: &str =
     "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what the lock held";
 
-const UNKNOWN: &str = "`.await` was dropped: if a shiba package gave work here, or a handle of \
-                       it, wait for that by a call of its own";
-
 type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
 #[cfg(test)]
@@ -997,8 +994,6 @@ impl<'ast> Visit<'ast> for Names<'_> {
                     self.count("R13 async");
                     return;
                 }
-                Called::Unknown => (self.out.differ)
-                    .push((wait.await_token.span.start().line, UNKNOWN.to_string())),
                 _ => {}
             }
         }

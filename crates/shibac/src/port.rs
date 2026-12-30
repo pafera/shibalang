@@ -59,8 +59,8 @@ pub struct Checked {
     pub defaulted: BTreeSet<(PathBuf, usize)>,
     /// Where `into_inner` is called, and whether that is of a lock.
     pub inner: settle::Inner,
-    /// Waits for what is done already.
-    pub done: BTreeSet<waits::Done>,
+    /// Calls of shiba packages that were there before.
+    pub waits: waits::Waits,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
 }
@@ -238,12 +238,12 @@ fn check_one(
             &mut out.calls,
         );
         settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
-        waits::done(
+        waits::read(
             dest,
             ctx.std_path.as_deref(),
             imported,
             &report,
-            &mut out.done,
+            &mut out.waits,
         );
         let found = problems(dest, &ctx, &report);
         let mut count = Ok(found.len());
@@ -294,12 +294,12 @@ fn check_one(
                 &mut out.calls,
             );
             settle::values(dest, ctx.std_path.as_deref(), &report, &mut out);
-            waits::done(
+            waits::read(
                 dest,
                 ctx.std_path.as_deref(),
                 imported,
                 &report,
-                &mut out.done,
+                &mut out.waits,
             );
             let found = problems(dest, &ctx, &report);
             known &= !found.is_empty() || !report.has_errors();
