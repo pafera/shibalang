@@ -2972,7 +2972,13 @@ impl<'a> Files<'a> {
 
     /// The place of the child `name` of the module in `out`, if it can have one.
     fn child(&self, plan: &Plan, out: &Path, name: &str) -> Option<PathBuf> {
+        // Every other program has what is beside `src/main.shiba` as a module of its own.
+        let is_shared = || {
+            let mut outs = plan.modules.iter().map(|one| &one.module.out);
+            outs.any(|one| one.starts_with("src/bin") || one == Path::new("src/lib.shiba"))
+        };
         let dir = match out.file_name()?.to_str()? {
+            "main.shiba" if out.parent()? == Path::new("src") && is_shared() => return None,
             "mod.shiba" => out.parent()?.to_path_buf(),
             "lib.shiba" | "main.shiba" if out.parent()? == Path::new("src") => PathBuf::from("src"),
             // The children of a program there are not beside it.

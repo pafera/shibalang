@@ -741,6 +741,36 @@ fn the_bindings_of_a_bench_go_with_it() {
     }
 }
 
+/// Each program has the files beside `src/main.shiba` as its modules.
+#[test]
+fn the_bindings_of_one_of_two_programs_stay_in_it() {
+    let rest = "[[bin]]\nname = \"app\"\npath = \"src/main.rs\"\n\
+                [[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n[dependencies]\ntauri = \"2\"\n";
+    let main = "mod data;\n#[tauri::command]\nfn one() -> u64 {\n    1\n}\n\
+                fn main() {\n    tauri::generate_handler![one, data::two];\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", rest)),
+        ("rs/src/main.rs", main),
+        (
+            "rs/src/data.rs",
+            "#[tauri::command]\npub fn two() -> u64 {\n    2\n}\n",
+        ),
+        ("rs/src/tool.rs", "fn main() {}\n"),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    assert!(
+        !files.contains_key("src/bindings.shiba"),
+        "{:?}",
+        files.keys()
+    );
+    assert!(
+        files.contains_key("src/data/bindings.shiba"),
+        "{:?}",
+        files.keys()
+    );
+}
+
 #[test]
 fn what_a_profile_only_changes_for_a_build_is_one_line() {
     let rest = "default-run = \"side\"\n\
