@@ -18,6 +18,24 @@ use shiba_driver::{Emit, Options, PackageSource, Session, StdCache};
 const EXPECTED: &[(&str, Option<&[&str]>)] = &[
     ("fz_bodyless_fn_codegen_panic.shiba", Some(&["E0010"])),
     (
+        "fz_impl_type_without_value.shiba",
+        Some(&["E0010", "E0740"]),
+    ),
+    ("fz_impl_without_const.shiba", Some(&["E0010", "E0740"])),
+    ("fz_impl_without_method.shiba", Some(&["E0010", "E0740"])),
+    (
+        "fz_impl_without_opaque_method.shiba",
+        Some(&["E0010", "E0740"]),
+    ),
+    (
+        "fz_impl_without_type.shiba",
+        Some(&["E0010", "E0741", "E0740"]),
+    ),
+    (
+        "fz_impl_without_type_unresolved.shiba",
+        Some(&["E0409", "E0741", "E0740"]),
+    ),
+    (
         "fz_projection_field_layout.shiba",
         Some(&["E0010", "E0744"]),
     ),
@@ -115,4 +133,6 @@ fn check(fixture: &Path) {
         found.as_slice(),
         "{name}: the finding no longer reports the codes it was saved for"
     );
+    let (_, binary) = codes(&text, Emit::Exe, dir.path());
+    assert!(binary.is_none(), "{name}: a refused program was built");
 }

@@ -1878,7 +1878,8 @@ impl<'pkg> GlobalCtxt<'pkg> {
 
     /// The impl's value for its trait's associated type `name`: its `type
     /// name = T`, or for a method's hidden `-> impl Trait` type, the return
-    /// type of the impl's method.
+    /// type of the impl's method. The error type when the impl lacks it, which `E0740` or the
+    /// parser tells: after an earlier error the bodies that use it are checked all the same.
     pub fn impl_assoc_ty(&self, impl_id: DefId, name: Symbol) -> Option<Ty> {
         let pkg = self.pkg();
         let children = pkg.children(impl_id);
@@ -1886,25 +1887,29 @@ impl<'pkg> GlobalCtxt<'pkg> {
             let data = pkg.def(item);
             data.kind == DefKind::AssocType && data.name == name
         }) {
-            return self.type_of(item);
+            return Some(self.type_of(item).unwrap_or_else(|| self.tcx.error()));
         }
         // The trait's `type Name = Default`, for the impl's self type.
+        let mut declared = false;
         if let Some(reference) = self.impl_trait_ref(impl_id) {
             let default = pkg.children(reference.trait_).iter().find(|&&item| {
                 let data = pkg.def(item);
                 data.kind == DefKind::AssocType && data.name == name
             });
+            declared = default.is_some();
             if let Some(value) = default.and_then(|&item| self.type_of(item)) {
                 let substs = crate::check::trait_substs(self, reference);
                 return Some(substs.subst(&self.tcx, value));
             }
         }
-        let method = shiba_hir::opaque_assoc_method(name)?;
-        let item = children.iter().copied().find(|&item| {
-            let data = pkg.def(item);
-            data.kind == DefKind::AssocFn && data.name == method
-        })?;
-        Some(self.fn_sig(item)?.output)
+        let output = shiba_hir::opaque_assoc_method(name).and_then(|method| {
+            let item = children.iter().copied().find(|&item| {
+                let data = pkg.def(item);
+                data.kind == DefKind::AssocFn && data.name == method
+            })?;
+            Some(self.fn_sig(item)?.output)
+        });
+        output.or_else(|| declared.then(|| self.tcx.error()))
     }
 
     /// The value the impl `impl_id` gives `type name<'x>` of its trait, with the

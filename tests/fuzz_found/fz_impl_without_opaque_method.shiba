@@ -1,0 +1,28 @@
+// An impl that lacks a method which gives an `impl Trait`, which another error does not let stop
+// the check.
+use std::fmt::Display
+
+trait Make {
+    fn make(self) -> impl Display
+}
+
+impl Make for i32 {
+}
+
+struct Holds<T> {
+    made: T
+}
+
+fn hold<A>(from: A) -> usize where A: Make {
+    let held = Holds { made: from.make() }
+    let moved = Some(held)
+    moved.is_some() as usize
+}
+
+fn main() {
+    let held = Holds { made: 1.make() }
+    let moved = Some(held)
+    hold(1)
+}
+
+)

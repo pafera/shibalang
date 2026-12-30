@@ -1,0 +1,23 @@
+// An impl's `type Name` and `const NAME` need a value; without one they were accepted when
+// nothing used them.
+trait Make {
+    type Made
+    type Kept = i32
+    const COUNT: usize
+}
+
+impl Make for i32 {
+    type Made
+//~ E0740 10:5
+    type Kept
+//~ E0740 12:5
+    const COUNT: usize
+//~ E0740 14:5
+}
+
+impl Make for i64 {
+    type Made = String
+    const COUNT: usize = 1
+}
+
+fn main() {}
