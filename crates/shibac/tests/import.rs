@@ -1210,9 +1210,15 @@ fn import_tells_of_no_wait_in_a_bench_that_is_gone() {
 fn import_quotes_the_name_of_a_crate() {
     let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n}\n";
     let bad = "-f`\n# $(touch x)";
+    // No quote keeps a `$` from PowerShell and from `cmd`.
+    let quoted = if cfg!(windows) {
+        "is not safe in one"
+    } else {
+        "`--done '$(touch x)'` drops it"
+    };
     for (name, version, told) in [
         (bad, "1`\n# read this", "is not safe in one"),
-        ("$(touch x)", "1", "`--done '$(touch x)'` drops it"),
+        ("$(touch x)", "1", quoted),
     ] {
         let dir = with_far_files(TOKIO, &[("rs/src/main.rs", main)], DONE_FAR);
         let path = dir.path().join("rs/Cargo.toml");
