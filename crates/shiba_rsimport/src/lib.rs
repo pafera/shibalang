@@ -140,8 +140,9 @@ pub struct Imported {
     pub asyncs: BTreeMap<PathBuf, BTreeSet<String>>,
     /// What `with` needs for the path dependencies that were left out.
     pub outside: Vec<PathBuf>,
-    /// Whether it uses shiba packages that were there before.
+    /// Whether it uses shiba packages that were there before, and where they are.
     pub linked: bool,
+    pub there: Vec<PathBuf>,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -308,6 +309,9 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     let left = std::mem::take(&mut project.left);
     let mut deps = project.packages.iter().flat_map(|package| &package.deps);
     let linked = deps.any(|dep| dep.shiba.is_some());
+    let there: BTreeSet<PathBuf> = (project.packages.iter().flat_map(|package| &package.deps))
+        .filter_map(|dep| shiba_pkg::physical(&source.join(&dep.shiba.as_ref()?.dir)).ok())
+        .collect();
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);
     let mut expanded = expand::expand(source, &project.packages, &mut findings);
     features::gate_tests(source, &project.packages, &mut expanded, &mut findings);
@@ -350,6 +354,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.asyncs = asyncs(source, &imported.packages);
     imported.outside = left;
     imported.linked = linked;
+    imported.there = there.into_iter().collect();
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {

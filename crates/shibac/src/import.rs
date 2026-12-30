@@ -128,6 +128,13 @@ pub fn import(
     if settle::unlock(&dest, &mut imported, &checked) {
         checked = port::check(&dest, &imported, &own, fix, true);
     }
+    // Without one wait the type of the next is known.
+    for _ in 0..4 {
+        if !settle::unwait(&dest, &mut imported, &checked) {
+            break;
+        }
+        checked = port::check(&dest, &imported, &own, fix, true);
+    }
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {

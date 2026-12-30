@@ -993,6 +993,89 @@ fn import_uses_a_named_shiba_package_for_a_crate() {
     let main = fs::read_to_string(new.join("src/main.shiba")).expect("read");
     assert_eq!(main.matches("wait_task").count(), 1, "{main}");
     assert!(all.starts_with("3 4\n5\n"), "{all}");
+    let found = findings(&json["data"]);
+    has(
+        &found,
+        "`name` of a shiba package gives `i64` when it returns, so its `.await` was dropped",
+    );
+    has(
+        &found,
+        "`far-off` is the shiba package `faraway`, as `--use` says",
+    );
+}
+
+/// The wait after a call that gives work, or a handle of it, is never dropped.
+#[test]
+fn import_keeps_each_wait_for_work_of_a_shiba_package() {
+    let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
+    let calls = [
+        "alias().await.unwrap();",
+        "maker().await.is_err();",
+        "work().await;",
+        "same(async { 1 }).await;",
+        "renamed(async { 2 }).await.unwrap();",
+        "told().await.unwrap();",
+        "plain().await;",
+    ];
+    let body: String = calls
+        .iter()
+        .map(|call| format!("    let _ = far::{call}\n"))
+        .collect();
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             far = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            &format!("#[tokio::main]\nasync fn main() {{\n{body}}}\n"),
+        ),
+        (
+            "far/shiba.toml",
+            &format!(
+                "[package]\nname = \"far\"\nversion = \"0.1.0\"\n[dependencies]\n\
+                 rs_tokio = {{ path = {tokio:?} }}\n"
+            ),
+        ),
+        (
+            "far/src/lib.shiba",
+            "use rs_tokio::task::JoinHandle\n\npub use rs_tokio::spawn as renamed\n\n\
+             pub type Job = JoinHandle<i64>\n\npub struct Work {}\n\nimpl Work {\n    \
+             pub fn wait_task(self) -> i64 {\n        7\n    }\n}\n\n\
+             pub fn alias() -> Job {\n    rs_tokio::spawn(move || 5)\n}\n\n\
+             pub fn maker() -> Result<Job, String> {\n    Ok(alias())\n}\n\n\
+             pub fn work() -> Work {\n    Work {}\n}\n\n\
+             pub fn same<Fut>(from: Fut) -> Fut {\n    from\n}\n\n\
+             pub fn told() -> rs_tokio::sync::oneshot::Receiver<i64> {\n    \
+             let (tx, rx) = rs_tokio::sync::oneshot::channel()\n    \
+             let _ = tx.send(1)\n    rx\n}\n\n\
+             pub fn plain() -> i64 {\n    1\n}\n",
+        ),
+    ]);
+    let args = ["import", "rs", "new", "--json", "--use", "far=far"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let main = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
+    let lines: Vec<&str> = main.lines().filter(|line| line.contains("far::")).collect();
+    assert_eq!(lines.len(), calls.len(), "{main}");
+    let (plain, waits) = lines.split_last().expect("lines");
+    assert!(!plain.contains("wait_task"), "{main}");
+    // `same` gives the closure back, which is waited for or run.
+    for line in waits {
+        let runs = line.contains("same") && line.contains(")()");
+        assert!(line.contains("wait_task()") || runs, "{line}\n{main}");
+    }
+    // A handle in a result, and a closure that a generic function gives back, cannot be
+    // waited for so: those stay errors, and are not lost.
+    let (_, _, all) = shibac(&dir.path().join("new"), &["check"]);
+    for line in all.lines().filter(|line| line.contains("E0715")) {
+        assert!(
+            ["Result<", "closure"].iter().any(|ty| line.contains(ty)),
+            "{line}"
+        );
+    }
+    assert_eq!(json["data"]["errors"], 2, "{all}");
 }
 
 /// A member gives way to a package that the used one needs.

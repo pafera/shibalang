@@ -1444,8 +1444,6 @@ impl Futures<'_> {
         let own = &self.crates.asyncs;
         let runs = match (self.called(call), call) {
             (Called::Own(_), _) => false,
-            // Shiba has no `async`: this function of a shiba package is done when it returns.
-            (Called::Outside(path), Expr::Call(_)) if self.crates.is_done(&path) => true,
             (Called::Outside(path), _) => {
                 let name = path.last().map_or("", String::as_str);
                 let from = path.first().and_then(|head| self.crates.package(head));

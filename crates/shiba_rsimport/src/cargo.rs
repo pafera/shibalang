@@ -168,8 +168,6 @@ pub struct Shiba {
     pub features: BTreeSet<String>,
     /// The packages it needs, and what those need.
     pub uses: BTreeSet<String>,
-    /// Its functions whose calls are done when they return: there is nothing to wait for.
-    pub done: BTreeSet<String>,
 }
 
 impl Dep {
@@ -400,67 +398,13 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
         .unwrap_or(key);
     let mut uses = BTreeSet::new();
     needs(source, &dir, &parsed, &mut BTreeSet::new(), &mut uses);
-    let done = done(&files_below(&source.join(&dir).join("src")));
     Some(Ok(Shiba {
         dir,
-        done,
         uses,
         name: parsed.package.name,
         library: library.replace('-', "_"),
         features: parsed.features.into_iter().collect(),
     }))
-}
-
-/// The text of the shiba files below `dir`. No link is followed.
-fn files_below(dir: &Path) -> Vec<String> {
-    let (mut found, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => dirs.push(path),
-                Ok(kind) if kind.is_file() && path.extension().is_some_and(|e| e == "shiba") => {
-                    found.extend(std::fs::read_to_string(path));
-                }
-                _ => {}
-            }
-        }
-    }
-    found
-}
-
-/// The free and associated functions in `files` that give a plain value, whichever of that
-/// name is meant: no task, closure or type of the caller's choice.
-fn done(files: &[String]) -> BTreeSet<String> {
-    let (mut plain, mut other) = (BTreeSet::new(), BTreeSet::new());
-    for text in files {
-        let code = crate::comments::code_only(text);
-        for part in code.split("pub fn ").skip(1) {
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            let name = part.split(|c| !word(c)).next().unwrap_or_default();
-            let head = part.split(['{', ';']).next().unwrap_or_default();
-            // After the parameters: a closure among them has an arrow too.
-            let mut depth = 0;
-            let end = head.char_indices().find(|(_, c)| {
-                depth += i32::from(*c == '(') - i32::from(*c == ')');
-                *c == ')' && depth == 0
-            });
-            let Some((end, _)) = end else { continue };
-            let gives = &head[end + 1..];
-            let mut words = gives.split(|c| !word(c));
-            let late = words.any(|word| {
-                [
-                    "Task", "Handle", "Future", "Stream", "Fn", "fn", "impl", "dyn",
-                ]
-                .iter()
-                .any(|late| word.ends_with(late))
-                    || word.len() == 1 && word.starts_with(char::is_uppercase)
-            });
-            let names = if late { &mut other } else { &mut plain };
-            names.insert(name.to_string());
-        }
-    }
-    plain.difference(&other).cloned().collect()
 }
 
 /// Whether `file` is one that may be read: not a pipe, say.
@@ -1020,9 +964,17 @@ impl Reader<'_> {
             let mut found = shiba(self.source, Path::new(""), &text, key)
                 .unwrap_or_else(|| Err(format!("it holds no `{MANIFEST}` that may be read")))
                 .map_err(|why| format!("`--use {}={text}`: {why}", package.unwrap_or(key)))?;
+            let known = crate::deps::table().get(key);
             if package.is_some() {
                 found.library = key.replace('-', "_");
+            } else if let Some(own) = known.and_then(|entry| entry.library.clone()) {
+                found.library = own;
             }
+            let text = format!(
+                "`{key}` is the shiba package `{}`, as `--use` says",
+                found.name
+            );
+            findings.push(note(dir, text));
             ready = Some(found);
         }
         let named = of("path").and_then(Value::as_str);

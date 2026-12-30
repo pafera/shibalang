@@ -330,9 +330,6 @@ pub struct Crate {
     pub others: Shared<BTreeMap<String, std::sync::Arc<Crate>>>,
     /// The Cargo packages that a bundled package stands in for.
     pub standing: Shared<BTreeSet<String>>,
-    /// The functions of a shiba package that was there before that leave nothing to wait
-    /// for, by the package's name in the code.
-    pub done: Shared<BTreeMap<String, BTreeSet<String>>>,
     /// Those that `std` stands in for, and a bundled package for the rest.
     pub beside: Shared<BTreeSet<String>>,
     /// The functions that a `serialize_with` or `deserialize_with` of the
@@ -681,14 +678,6 @@ impl Crate {
             own.imported.remove(head);
         }
         (Some(own), unsure)
-    }
-
-    /// Whether `path` is a function of `done`.
-    pub fn is_done(&self, path: &[String]) -> bool {
-        let [head, .., name] = path else { return false };
-        self.done
-            .get(head)
-            .is_some_and(|names| names.contains(name))
     }
 
     /// The Cargo package a path's first name stands for.
