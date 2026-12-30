@@ -27,8 +27,9 @@ type Refused = (usize, String);
 /// A `rerun-if-changed`: its line, the path if it is a literal, the statement and the literal.
 type Again = (usize, Option<String>, Range<usize>, Range<usize>);
 
-/// The paths in `files` of new scripts whose own is another file's too, and that.
-pub type Renamed = HashMap<PathBuf, PathBuf>;
+/// The paths in `files` of new scripts whose own is another file's too, that, and the package if
+/// others have the script.
+pub type Renamed = HashMap<PathBuf, (PathBuf, Option<String>)>;
 
 /// Reads each package's build script. One that is to be `build.shiba` is a package of its own
 /// at the end of `packages`, with the new text in `files`.
@@ -45,6 +46,7 @@ pub fn run(
     // Scripts that are something else too: a module, or the script of another package.
     let mut taken: BTreeSet<PathBuf> = BTreeSet::new();
     let mut known: BTreeSet<&PathBuf> = BTreeSet::new();
+    let mut shared: BTreeSet<PathBuf> = BTreeSet::new();
     let mut texts = Vec::new();
     for package in packages.iter() {
         let modules = modules_of(source, package);
@@ -54,14 +56,17 @@ pub fn run(
         taken.extend(modules);
         // Before any of them changes.
         let script = package.script.as_ref();
-        taken.extend(script.filter(|script| !known.insert(script)).cloned());
+        shared.extend(script.filter(|script| !known.insert(script)).cloned());
         let read = script.filter(|script| paths::inside(source, script));
         texts.push(read.and_then(|script| features::read(source, &source.join(script), files)));
     }
+    taken.extend(shared.iter().cloned());
     for (package, read) in packages.iter_mut().zip(texts) {
         let manifest = package.dir.join("Cargo.toml");
         let script = package.script.clone();
         let is_inside = (script.as_ref()).is_some_and(|script| paths::inside(source, script));
+        let is_shared = (script.as_ref()).is_some_and(|script| shared.contains(script));
+        let whose = is_shared.then(|| package.name.clone());
         let mut done = Done::default();
         let mut has_more = false;
         if let (Some(script), false) = (&script, is_inside) {
@@ -83,8 +88,12 @@ pub fn run(
                     has_more = false;
                 }
                 Err((line, why)) => {
-                    let text = format!("build script, {size} lines, not converted: {why}");
-                    done.found.push((Kind::NotConverted, line, text));
+                    let to = (whose.as_ref())
+                        .map_or(String::new(), |name| format!(" for `{}`", shown(name)));
+                    let text = format!("build script, {size} lines, not converted{to}: {why}");
+                    let mut found = Finding::new(Kind::NotConverted, script, line, text);
+                    found.is_apart = taken.contains(script);
+                    findings.push(found);
                 }
             }
             let given = std::mem::take(&mut done.given_at);
@@ -97,9 +106,11 @@ pub fn run(
             }
             let at_run_time = values::at_run_time(&texts, given);
             done.found.extend(at_run_time);
+            let mut seen = BTreeSet::new();
             for (kind, line, text) in done.found {
-                let found = Finding::new(kind, script, line, text);
-                if !findings.contains(&found) {
+                if seen.insert((line, text.clone())) {
+                    let mut found = Finding::new(kind, script, line, of(whose.as_deref(), &text));
+                    found.is_apart = taken.contains(script);
                     findings.push(found);
                 }
             }
@@ -139,7 +150,7 @@ pub fn run(
             if taken.contains(&script) {
                 let name = script.file_name().unwrap_or_default().to_string_lossy();
                 place.set_file_name(format!("{name}#{}", renamed.len()));
-                renamed.insert(place.clone(), script);
+                renamed.insert(place.clone(), (script, whose));
                 new.script = Some(place.clone());
             }
             scripts.push(new);
@@ -148,6 +159,14 @@ pub fn run(
     }
     packages.extend(scripts);
     (findings, renamed)
+}
+
+/// A finding on a script that others have too, for the package that it is about.
+pub fn of(package: Option<&str>, text: &str) -> String {
+    match package {
+        Some(name) => format!("for `{}`: {text}", shown(name)),
+        None => text.to_string(),
+    }
 }
 
 /// The files of the package's modules.
@@ -481,7 +500,7 @@ impl Work<'_> {
             if told.insert(file) {
                 let text = format!(
                     "`{}` is copied for the build script: {}",
-                    shown(file),
+                    shown(&paths::slashed(&self.package.dir.join(file))),
                     builds::MAY_HOLD
                 );
                 self.done.found.push((Kind::Check, *line, text));
@@ -569,12 +588,19 @@ impl Work<'_> {
             } else {
                 "cargo:"
             };
-            let name = value.split_once('=').map(|(name, _)| name);
+            let (name, rest) = value.split_once('=').unwrap_or((value, ""));
+            let plain = |ch: char| ch == '_' || ch.is_alphanumeric();
             // A value may be a secret.
-            let shown = match name.filter(|name| one.key == "rustc-env" && !name.contains('{')) {
-                Some(name) => shown(&format!("{start}rustc-env={name}=..")),
-                None => shown(&format!("{start}{}=..", one.key)),
-            };
+            let shown = shown(&match one.key.as_str() {
+                "rustc-cfg" if rest.is_empty() && value.chars().all(plain) => {
+                    format!("{start}rustc-cfg={value}")
+                }
+                "rustc-cfg" if name.trim().chars().all(plain) => {
+                    format!("{start}rustc-cfg={} = ..", name.trim())
+                }
+                "rustc-env" if !name.contains('{') => format!("{start}rustc-env={name}=.."),
+                key => format!("{start}{key}=.."),
+            });
             let mut new = None;
             let mut lost = |why: &str| {
                 let text = format!("`{shown}`: {why}");
@@ -598,7 +624,6 @@ impl Work<'_> {
                 "rustc-check-cfg" => {}
                 "rustc-cfg" => lost("a build script cannot set a `cfg` in shiba: make it a feature, or write the condition it stands for"),
                 "rustc-env" => {
-                    let name = name.unwrap_or_default();
                     if self.done.given.contains_key(name) {
                         self.done.given_at.insert(name.to_string(), line);
                     } else {

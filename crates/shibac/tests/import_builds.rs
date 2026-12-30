@@ -266,7 +266,7 @@ fn what_only_cargo_does_is_told() {
     let (data, files) = import(&dir);
     let found = findings(&data);
     for wanted in [
-        "build.rs:2 `cargo:rustc-cfg=..`: a build script cannot set a `cfg`",
+        "build.rs:2 `cargo:rustc-cfg=has_x`: a build script cannot set a `cfg`",
         "build.rs:3 `cargo:rustc-env=STAMP=..`: a build script cannot set a variable",
         "build.rs:4 `cargo:warning=..`: shiba shows",
         "build.rs:6 `cargo:root=..`: it is for the build scripts of packages",
@@ -1529,10 +1529,12 @@ fn a_script_that_is_something_else_too_is_converted_each_time() {
         );
     }
     let found = findings(&data);
-    let cfgs = found
-        .iter()
-        .filter(|one| one.starts_with("build.rs:5 `cargo:rustc-cfg=..`"));
-    assert_eq!(cfgs.count(), 1, "{found:#?}");
+    for name in ["a", "b"] {
+        has(
+            &found,
+            &format!("build.rs:5 for `{name}`: `cargo:rustc-cfg=x`: a build script"),
+        );
+    }
     assert!(!data.to_string().contains("build.rs#"), "{data:#}");
     assert!(!files["PORT.md"].contains("build.rs#"));
 
@@ -1558,6 +1560,64 @@ fn a_script_that_is_something_else_too_is_converted_each_time() {
         "{text}"
     );
     assert!(!data.to_string().contains("build.rs#"), "{data:#}");
+}
+
+/// What is said of a script that several packages have names the package.
+#[test]
+fn the_findings_of_a_shared_script_name_the_package() {
+    let member = |name: &str, more: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"../build.rs\"\n{more}"
+        )
+    };
+    let fast = "[features]\nfast = []\n";
+    let script = "fn main() {\n    std::fs::read(\"data/in.txt\").unwrap();\n    \
+                  if std::env::var(\"CARGO_FEATURE_FAST\").is_ok() {\n        \
+                  println!(\"cargo:rustc-link-lib=z\");\n    }\n}\n";
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n",
+        ),
+        ("rs/build.rs", script),
+        ("rs/a/Cargo.toml", &member("a", fast)),
+        ("rs/a/data/in.txt", "of a"),
+        ("rs/a/src/main.rs", MAIN.1),
+        ("rs/b/Cargo.toml", &member("b", fast)),
+        ("rs/b/data/in.txt", "of b"),
+        ("rs/b/src/main.rs", MAIN.1),
+        ("rs/c/Cargo.toml", &member("c", "")),
+        ("rs/c/data/in.txt", "of c"),
+        ("rs/c/src/main.rs", MAIN.1),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let found = findings(&data);
+    let port = &files["PORT.md"];
+    for name in ["a", "b"] {
+        assert_eq!(files[&format!("{name}/data/in.txt")], format!("of {name}"));
+        assert!(files.contains_key(&format!("{name}/build.shiba")));
+        let copied = format!("for `{name}`: `{name}/data/in.txt` is copied for the build script");
+        has(&found, &format!("build.rs:2 {copied}"));
+        assert!(port.contains(&copied), "{port}");
+        has(
+            &found,
+            &format!("build.rs:3 for `{name}`: `CARGO_FEATURE_FAST`: `[env]`"),
+        );
+    }
+    assert!(!files.contains_key("c/build.shiba") && !files.contains_key("c/data/in.txt"));
+    let left = "build script, 6 lines, not converted for `c`: it reads `CARGO_FEATURE_FAST`";
+    has(&found, &format!("build.rs:3 {left}"));
+    let line = port.lines().find(|line| line.contains(left)).expect("c");
+    assert!(
+        line.contains("`build.rs:3` (Rust)") && !line.contains(".shiba:"),
+        "{line}"
+    );
+    for one in data["findings"].as_array().expect("findings") {
+        if one["file"] == "build.rs" {
+            assert!(one["shiba"].is_null(), "{one}");
+        }
+    }
 }
 
 /// Cargo gives the variables of a script to the program it starts too.
@@ -1647,7 +1707,7 @@ fn no_value_of_a_line_is_quoted() {
                   println!(\"cargo:rustc-env=A=zzsecret{target}\");\n    \
                   println!(\"cargo:token=zzsecret\");\n    \
                   println!(\"cargo:warning=zzsecret\");\n    \
-                  println!(\"cargo:rustc-cfg=zzsecret\");\n    \
+                  println!(\"cargo:rustc-cfg=level = \\\"zzsecret\\\"\");\n    \
                   println!(\"cargo:rustc-env=B=zzsecret\");\n    LAST\n}\n";
     for last in ["", "println!(\"cargo:rustc-link-lib=static=zzsecret\");"] {
         let own = manifest("");
@@ -1662,7 +1722,12 @@ fn no_value_of_a_line_is_quoted() {
             "{}",
             files["PORT.md"]
         );
-        assert_ne!(findings(&data), Vec::<String>::new());
+        if last.is_empty() {
+            has(
+                &findings(&data),
+                "build.rs:6 `cargo:rustc-cfg=level = ..`: a",
+            );
+        }
     }
 }
 

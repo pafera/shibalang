@@ -1270,6 +1270,9 @@ impl<'a> Places<'a> {
     /// The shiba file of `found`, and the line when it is known: in the
     /// function of that name, the line that has its words.
     pub fn line(&self, found: &Finding) -> Option<(&'a Source, Option<usize>)> {
+        if found.is_apart {
+            return None;
+        }
         let source = *self.files.get(found.file.as_path())?;
         Some((source, self.place(source, found)))
     }

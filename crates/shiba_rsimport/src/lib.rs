@@ -243,6 +243,8 @@ pub struct Finding {
     pub line: usize,
     pub text: String,
     pub within: Option<Within>,
+    /// Whether it is about a build script whose file is another shiba file too, or several.
+    pub is_apart: bool,
 }
 
 /// A method of a trait of the project, on another's type.
@@ -299,6 +301,7 @@ impl Finding {
             line,
             text: visible(&text.into()),
             within: None,
+            is_apart: false,
         }
     }
 }
@@ -388,17 +391,22 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         .map(|extension| &mut extension.finding)
         .for_each(line);
     hide(&mut imported.findings, &pastes, &known);
+    let extensions = imported.extensions.iter_mut();
+    let extensions = extensions.map(|extension| &mut extension.finding);
+    for finding in imported.findings.iter_mut().chain(extensions) {
+        if let Some((script, package)) = renamed.get(&finding.file) {
+            finding.file.clone_from(script);
+            finding.is_apart = true;
+            if !is_general(&finding.text) {
+                finding.text = scripts::of(package.as_deref(), &finding.text);
+            }
+        }
+    }
     let own = |file: &mut PathBuf| {
-        if let Some(script) = renamed.get(file) {
+        if let Some((script, _)) = renamed.get(file) {
             file.clone_from(script);
         }
     };
-    for finding in &mut imported.findings {
-        own(&mut finding.file);
-    }
-    for extension in &mut imported.extensions {
-        own(&mut extension.finding.file);
-    }
     let sources = imported
         .packages
         .iter_mut()

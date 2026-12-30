@@ -294,6 +294,7 @@ fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<
             line: 0,
             text,
             within: None,
+            is_apart: false,
         });
     }
     write_port(staging, imported, None, std, None)
