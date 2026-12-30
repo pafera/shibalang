@@ -1,8 +1,9 @@
 // `std::os::unix::fs`, as Rust spells it. The methods these traits name
 // are inherent on `Permissions`, `Metadata` and `OpenOptions`, so importing a
 // trait is harmless. Most are empty; one with methods can be called by its path.
-use std::fs::OpenOptions
 pub use std::fs::symlink
+use std::fs::{File, OpenOptions}
+use std::io
 
 /// `Permissions::mode`, `set_mode`, `from_mode`.
 pub trait PermissionsExt {}
@@ -31,3 +32,53 @@ pub trait DirBuilderExt {}
 
 /// `FileType::is_fifo`, `is_socket`, `is_block_device`, `is_char_device`.
 pub trait FileTypeExt {}
+
+/// `File::read_at` and `write_at`, and their forms that go on until all is done.
+#[not_prelude]
+pub trait FileExt {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<usize, io::Error>
+    fn write_at(&self, buffer: &[u8], offset: u64) -> Result<usize, io::Error>
+    /// Fill `buffer` from `offset`, or fail with `UnexpectedEof`.
+    fn read_exact_at(&self, buffer: &mut [u8], offset: u64) -> Result<(), io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            match self.read_at(&mut buffer[done..], offset + done as u64) {
+                Ok(0) => {
+                    return Err(
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer"),
+                    )
+                }
+                Ok(count) => done += count
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error)
+            }
+        }
+        Ok(())
+    }
+    /// Write all of `buffer` at `offset`.
+    fn write_all_at(&self, buffer: &[u8], offset: u64) -> Result<(), io::Error> {
+        let mut done = 0
+        while done < buffer.len() {
+            match self.write_at(&buffer[done..], offset + done as u64) {
+                Ok(0) => {
+                    return Err(
+                        io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"),
+                    )
+                }
+                Ok(count) => done += count
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error)
+            }
+        }
+        Ok(())
+    }
+}
+
+impl FileExt for File {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<usize, io::Error> {
+        File::read_at(self, buffer, offset)
+    }
+    fn write_at(&self, buffer: &[u8], offset: u64) -> Result<usize, io::Error> {
+        File::write_at(self, buffer, offset)
+    }
+}
