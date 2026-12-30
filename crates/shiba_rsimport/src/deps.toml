@@ -164,7 +164,7 @@ differs = "`rusqlite`: `FromSql::column_result` takes a `Value`, and `ToSql` has
 package = "sqlite"
 
 [sqlx]
-differs = "`sqlx`: PostgreSQL only, over TCP; a hook of a pool is a plain closure; `Decimal` and the types of `chrono` are no columns yet; the text of some errors differs"
+differs = "`sqlx`: PostgreSQL only, over TCP; a hook of a pool is a plain closure; the text of some errors differs"
 
 [apple-native-keyring-store]
 differs = "`apple-native-keyring-store`: reads all open keychains, not the login keychain alone; a cancelled dialog is `NoStorageAccess`, not `PlatformFailure`; `keychain` may be `User` only"
