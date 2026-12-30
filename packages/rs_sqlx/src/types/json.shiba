@@ -68,6 +68,9 @@ impl<T> Serialize for Json<T> where T: Serialize {
 }
 
 impl<T> Deserialize for Json<T> where T: Deserialize {
+    fn __json_read(input: &mut json::Reader) -> Result<Json<T>, JsonError> {
+        Ok(Json(input.read()?))
+    }
     fn from_json(value: &Value) -> Result<Json<T>, JsonError> {
         Ok(Json(T::from_json(value)?))
     }

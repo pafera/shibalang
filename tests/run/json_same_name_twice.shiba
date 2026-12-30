@@ -1,0 +1,204 @@
+//! stdout:
+//! {"a": 1, "a": 2} => error: duplicate field `a`
+//! {"a": 1, "b": 1, "b": 2} => error: duplicate field `b`
+//! {"a": 1, "b": null, "b": 2} => error: duplicate field `b`
+//! {"a": 1, "z": 1, "z": 2} => A { a: 1, b: None }
+//! {"a": 1, "a": "x"} => error: duplicate field `a`
+//! {"a": 1, "\u0061": 2} => error: duplicate field `a`
+//! {"x": 1, "y": 2} => error: duplicate field `x`
+//! {"y": 1, "y": 2} => error: duplicate field `y`
+//! {"x": 1, "x": 2} => error: duplicate field `x`
+//! {"a": 1, "b": 2} => error: duplicate field `a`
+//! {"b": 2} => Both { a: 2, b: 0 }
+//! {"b": 1, "a": 2} => After { b: 1, a: 2 }
+//! {"b": 1} => error: missing field `a`
+//! {"V": {"a": 1, "a": 2}} => error: duplicate field `a`
+//! {"i": {"a": 1, "a": 2}, "n": 1} => error: field `i`: duplicate field `a`
+//! {"i": {"a": 1}, "n": 1, "i": {"a": 1}} => error: duplicate field `i`
+//! [{"a": 1, "a": 2}] => error: field `[0]`: duplicate field `a`
+//! {"a": 1, "s": 2, "s": 3} => Skips { a: 1, s: 0 }
+//! {"a": 1, "a": 2} => {"a":2}
+//! {"a": 1, "a": 2} => Flat { a: 2, rest: {} }
+//! {"one": {"a": 1, "a": 2}} => Below { inner: A { a: 2, b: None } }
+//! {"b": 1, "c": 2} => Later { a: 1, b: 2 }
+//! {"b": 1} => error: missing field `b`
+//! [1, 2] => Later { a: 1, b: 2 }
+//! [1, 2] => Same { b: 1, c: 2 }
+//! [1] => Same { b: 1, c: 0 }
+//! {"b": 2} => Same { b: 2, c: 0 }
+//! [1, 2, 3] => Three { a: 1, b: 2, c: 3 }
+//! {"b": 2} => Any { a: 2, b: 0 }
+//! {"t": "V", "b": 2} => V { a: 2, b: 0 }
+//! {"Ok": {"a": 1, "a": 2}} => error: duplicate field `a`
+//! {"Ok": {"a": 1}} => Ok(A { a: 1, b: None })
+//! {"Err": 1} => Err(1)
+//! {"Ok": {"a": 1}, "x": 1} => error: expected an object with one member, `Ok` or `Err`
+//! {} => error: expected an object with one member, `Ok` or `Err`
+//! 1 => error: expected an object with one member, `Ok` or `Err`
+//! from a value: Ok(Both { a: 2, b: 0 }) Ok(Later { a: 1, b: 2 })
+//! exit: 0
+// A struct refuses a member that is there twice, as in serde.
+use std::json
+use std::json::Deserialize
+use std::json::Value
+
+#[derive(Deserialize, Debug)]
+struct A {
+    a: i32
+    #[json(default)]
+    b: Option<i32>
+}
+
+#[derive(Deserialize, Debug)]
+struct Alias {
+    #[json(alias = "y")]
+    x: i32
+}
+
+// A name of two fields is the earlier one's.
+#[derive(Deserialize, Debug)]
+struct Both {
+    #[json(alias = "b")]
+    a: i32
+    #[json(default)]
+    b: i32
+}
+
+#[derive(Deserialize, Debug)]
+struct After {
+    b: i32
+    #[json(alias = "b")]
+    a: i32
+}
+
+#[derive(Deserialize, Debug)]
+enum E {
+    V { a: i32 }
+}
+
+#[derive(Deserialize, Debug)]
+struct Outer { i: A, n: i32 }
+
+#[derive(Deserialize, Debug)]
+struct Skips {
+    a: i32
+    #[json(skip)]
+    s: i32
+}
+
+#[derive(Deserialize, Debug)]
+struct Flat {
+    a: i32
+    #[json(flatten)]
+    rest: json::Object
+}
+
+#[derive(Deserialize, Debug)]
+struct Below {
+    #[json(alias = "one")]
+    inner: A
+}
+
+// `b` reads only as `c`: `a` has its name.
+#[derive(Deserialize, Debug)]
+struct Later {
+    #[json(alias = "b")]
+    a: i32
+    #[json(alias = "c")]
+    b: i32
+}
+
+// The second one reads only from an array.
+#[derive(Deserialize, Debug)]
+struct Same {
+    b: i32
+    #[json(rename = "b", default)]
+    c: i32
+}
+
+#[derive(Deserialize, Debug)]
+struct Three {
+    #[json(alias = "n")]
+    a: i32
+    #[json(rename = "n")]
+    b: i32
+    #[json(rename = "n")]
+    c: i32
+}
+
+#[derive(Deserialize, Debug)]
+#[json(untagged)]
+enum Untagged {
+    Any {
+        #[json(alias = "b")]
+        a: i32,
+        #[json(default)]
+        b: i32,
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[json(tag = "t")]
+enum Tagged {
+    V {
+        #[json(alias = "b")]
+        a: i32,
+        #[json(default)]
+        b: i32,
+    }
+}
+
+fn show<T>(text: &str) where T: Deserialize + std::fmt::Debug {
+    match json::from_str::<T>(text) {
+        Ok(value) => println("{text} => {value:?}")
+        Err(error) => {
+            let error = error.to_string()
+            println("{text} => error: {}", error.split(" at line").next().unwrap())
+        }
+    }
+}
+
+fn main() {
+    show::<A>("{\"a\": 1, \"a\": 2}")
+    show::<A>("{\"a\": 1, \"b\": 1, \"b\": 2}")
+    show::<A>("{\"a\": 1, \"b\": null, \"b\": 2}")
+    show::<A>("{\"a\": 1, \"z\": 1, \"z\": 2}")
+    show::<A>("{\"a\": 1, \"a\": \"x\"}")
+    show::<A>("{\"a\": 1, \"\\u0061\": 2}")
+    show::<Alias>("{\"x\": 1, \"y\": 2}")
+    show::<Alias>("{\"y\": 1, \"y\": 2}")
+    show::<Alias>("{\"x\": 1, \"x\": 2}")
+    show::<Both>("{\"a\": 1, \"b\": 2}")
+    show::<Both>("{\"b\": 2}")
+    show::<After>("{\"b\": 1, \"a\": 2}")
+    show::<After>("{\"b\": 1}")
+    show::<E>("{\"V\": {\"a\": 1, \"a\": 2}}")
+    show::<Outer>("{\"i\": {\"a\": 1, \"a\": 2}, \"n\": 1}")
+    show::<Outer>("{\"i\": {\"a\": 1}, \"n\": 1, \"i\": {\"a\": 1}}")
+    show::<Vec<A>>("[{\"a\": 1, \"a\": 2}]")
+    show::<Skips>("{\"a\": 1, \"s\": 2, \"s\": 3}")
+    // The last one wins where no struct says which names there are.
+    println("{{\"a\": 1, \"a\": 2}} => {}", json::from_str::<Value>("{\"a\": 1, \"a\": 2}").unwrap())
+    show::<Flat>("{\"a\": 1, \"a\": 2}")
+    show::<Below>("{\"one\": {\"a\": 1, \"a\": 2}}")
+    show::<Later>("{\"b\": 1, \"c\": 2}")
+    show::<Later>("{\"b\": 1}")
+    show::<Later>("[1, 2]")
+    show::<Same>("[1, 2]")
+    show::<Same>("[1]")
+    show::<Same>("{\"b\": 2}")
+    show::<Three>("[1, 2, 3]")
+    show::<Untagged>("{\"b\": 2}")
+    show::<Tagged>("{\"t\": \"V\", \"b\": 2}")
+    show::<Result<A, i32>>("{\"Ok\": {\"a\": 1, \"a\": 2}}")
+    show::<Result<A, i32>>("{\"Ok\": {\"a\": 1}}")
+    show::<Result<A, i32>>("{\"Err\": 1}")
+    show::<Result<A, i32>>("{\"Ok\": {\"a\": 1}, \"x\": 1}")
+    show::<Result<A, i32>>("{}")
+    show::<Result<A, i32>>("1")
+    println(
+        "from a value: {:?} {:?}",
+        json::from_value::<Both>(&json!({ "b": 2 })),
+        json::from_value::<Later>(&json!({ "b": 1, "c": 2 })),
+    )
+}
