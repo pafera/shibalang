@@ -1,0 +1,243 @@
+//! Tests of the cache and the downloads, with a server on this machine in place of the hub.
+use std::fs
+use std::fs::TempDir
+use std::path::Path
+use std::sync::Arc
+use std::sync::CancelToken
+use std::sync::Mutex
+use std::thread
+use std::thread::JoinHandle
+
+use digest::sha256::sha256
+use digest::to_hex
+use http::server::Request
+use http::server::Response
+use http::server::Server
+
+use pkg::hub::Repo
+
+const COMMIT: &str = "5f1b8cd78bc4fb444dd171e59b18f3a3af89a079"
+
+/// A hub that writes down what it is asked.
+pub(package) struct Hub {
+    pub(package) url: String
+    asked: Arc<Mutex<Vec<String>>>
+    cancel: CancelToken
+    thread: Option<JoinHandle<()>>
+}
+
+impl Hub {
+    pub(package) fn start<F>(
+        answer: F,
+    ) -> Hub where F: Fn(&Request) -> Response + Send + Sync + 'static {
+        let server = Server::bind("127.0.0.1:0").unwrap()
+        let url = format("http://{}", server.local_addr().unwrap())
+        let asked = Arc::new(Mutex::new(Vec::new()))
+        let cancel = CancelToken::new()
+        let (log, stop) = (asked.clone(), cancel.clone())
+        let thread = thread::spawn(
+            move fn() {
+                server.serve(
+                    Arc::new(
+                        move fn(request: &Request) {
+                            log.lock().push(request.path.clone())
+                            answer(request)
+                        },
+                    ),
+                    &stop,
+                ).unwrap()
+            },
+        )
+        Hub { url, asked, cancel, thread: Some(thread) }
+    }
+    pub(package) fn asked(&self) -> Vec<String> {
+        self.asked.lock().clone()
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.cancel.cancel()
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join()
+        }
+    }
+}
+
+fn large() -> Vec<u8> {
+    (0..200_000).map(fn(n: u32) { (n % 251) as u8 }).collect()
+}
+
+fn bytes(status: u16, body: &[u8]) -> Response {
+    let mut response = Response::new(status)
+    response.body = body.to_vec()
+    response
+}
+
+/// As the hub answers: a small file itself, a large one from another address, both with the commit.
+pub(package) fn as_the_hub(request: &Request) -> Response {
+    let first = request.header("range").is_some()
+    match request.route() {
+        "/org/model/resolve/main/config.json" => {
+            let body: &[u8] = if first {
+                b"{"
+            } else {
+                b"{\"a\": 1}"
+            }
+            bytes(
+                if first {
+                    206
+                } else {
+                    200
+                },
+                body,
+            ).header("x-repo-commit", COMMIT).header("etag", "\"0a1b2c\"")
+        }
+        "/org/model/resolve/main/onnx/model.onnx" => {
+            Response::new(302).header("location", "/store/model").header(
+                "x-repo-commit",
+                COMMIT,
+            ).header("x-linked-etag", &format("\"{}\"", to_hex(&sha256(&large())))).header(
+                "etag",
+                "\"other\"",
+            )
+        }
+        "/store/model" => bytes(200, &large())
+        _ => Response::new(404)
+    }
+}
+
+fn repo(hub: &Hub, cache: &Path) -> Repo {
+    Repo::new("org/model", cache, &hub.url, false)
+}
+
+/// Every file below `folder`, with `/` between names.
+fn files(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new()
+    let mut left = vec![folder.to_path_buf()]
+    while let Some(next) = left.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path()
+            if path.is_dir() {
+                left.push(path)
+            } else {
+                let name = path.strip_prefix(folder).unwrap().to_string()
+                found.push(name.replace("\\", "/"))
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+#[test]
+fn a_file_is_downloaded_once() {
+    let hub = Hub::start(as_the_hub)
+    let dir = TempDir::new().unwrap()
+    let cache = dir.path().join("not/yet/there")
+    let repo = repo(&hub, &cache)
+    let small = repo.get("config.json").unwrap()
+    assert_eq(fs::read_to_string(&small).unwrap(), "{\"a\": 1}")
+    let big = repo.get("onnx/model.onnx").unwrap()
+    assert(fs::read(&big).unwrap() == large(), "the bytes of the model")
+    let folder = cache.join("models--org--model")
+    assert_eq(fs::read_to_string(folder.join("refs/main")).unwrap(), COMMIT)
+    let at = folder.join("snapshots").join(COMMIT)
+    assert(small == at.join("config.json") && big == at.join("onnx/model.onnx"), &format("{big:?}"))
+    assert_eq(hub.asked().len(), 5)
+    // From here on the cache answers.
+    assert(repo.get("config.json").unwrap() == small && repo.get("onnx/model.onnx").unwrap() == big)
+    assert_eq(hub.asked().len(), 5)
+}
+
+#[test]
+fn a_cache_with_the_files_is_only_read() {
+    let dir = TempDir::new().unwrap()
+    let folder = dir.path().join("models--org--model")
+    let at = folder.join("snapshots/abc")
+    fs::create_dir_all(&at).unwrap()
+    fs::create_dir_all(folder.join("refs")).unwrap()
+    fs::write(folder.join("refs/main"), "abc\n").unwrap()
+    fs::write(at.join("config.json"), "{}").unwrap()
+    let before = files(dir.path())
+    // Nothing listens there.
+    let repo = Repo::new("org/model", dir.path(), "http://127.0.0.1:1", true)
+    assert_eq(fs::read_to_string(repo.get("config.json").unwrap()).unwrap(), "{}")
+    assert_eq(files(dir.path()), before)
+}
+
+#[test]
+fn a_missing_file_is_named_with_its_place() {
+    let dir = TempDir::new().unwrap()
+    let cache = dir.path().join("cache")
+    let error = Repo::new("org/model", &cache, "http://127.0.0.1:1/", false).get(
+        "model.onnx",
+    ).err().unwrap().to_string()
+    let place = cache.join("models--org--model").display().to_string()
+    assert(error.contains("`model.onnx`") && error.contains(&place), &error)
+    assert(!cache.exists(), "nothing is written")
+    let hub = Hub::start(as_the_hub)
+    let error = repo(&hub, &cache).get("other.json").err().unwrap().to_string()
+    assert(error.contains("other.json answers 404"), &error)
+    assert(!cache.exists(), "nothing is written")
+}
+
+#[test]
+fn a_damaged_download_leaves_no_file() {
+    let dir = TempDir::new().unwrap()
+    let hub = Hub::start(
+        fn(request) {
+            if request.route() == "/store/model" {
+                bytes(200, b"something else")
+            } else {
+                as_the_hub(request)
+            }
+        },
+    )
+    let error = repo(&hub, dir.path()).get("onnx/model.onnx").err().unwrap().to_string()
+    assert(error.contains("is damaged"), &error)
+    assert_eq(files(dir.path()), Vec::<String>::new())
+    // The next try gets the whole of it.
+    let good = Hub::start(as_the_hub)
+    assert(fs::read(repo(&good, dir.path()).get("onnx/model.onnx").unwrap()).unwrap() == large())
+}
+
+#[test]
+fn a_name_from_the_server_cannot_lead_out_of_the_cache() {
+    for (commit, etag) in [("../../x", "abc"), ("abc", "../../../x"), ("", "abc"), ("abc", "a/b")] {
+        let dir = TempDir::new().unwrap()
+        let hub = Hub::start(
+            move fn(_) {
+                bytes(200, b"{}").header("x-repo-commit", commit).header(
+                    "etag",
+                    &format("\"{etag}\""),
+                )
+            },
+        )
+        let error = repo(&hub, dir.path()).get("config.json").err().unwrap().to_string()
+        assert(error.contains("without a usable"), &error)
+        assert_eq(files(dir.path()), Vec::<String>::new())
+    }
+    // Nor one in the cache itself.
+    let dir = TempDir::new().unwrap()
+    let refs = dir.path().join("models--org--model/refs")
+    fs::create_dir_all(&refs).unwrap()
+    fs::write(refs.join("main"), "..").unwrap()
+    fs::write(dir.path().join("models--org--model/config.json"), "{}").unwrap()
+    assert(
+        Repo::new("org/model", dir.path(), "http://127.0.0.1:1", false).get("config.json").is_err(),
+    )
+}
+
+#[test]
+fn a_new_commit_shares_the_content_that_stayed() {
+    let dir = TempDir::new().unwrap()
+    let hub = Hub::start(as_the_hub)
+    repo(&hub, dir.path()).get("config.json").unwrap()
+    let folder = dir.path().join("models--org--model")
+    // The hub went on; the content is the same.
+    fs::write(folder.join("refs/main"), "0000").unwrap()
+    let found = repo(&hub, dir.path()).get("config.json").unwrap()
+    assert_eq(fs::read_to_string(&found).unwrap(), "{\"a\": 1}")
+    assert_eq(fs::read_to_string(folder.join("refs/main")).unwrap(), COMMIT)
+}
