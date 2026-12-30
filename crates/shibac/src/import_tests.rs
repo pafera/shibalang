@@ -97,6 +97,7 @@ pub fn run(
     imported: &Imported,
     checked: &[Checked],
     std: Option<&Path>,
+    bare_scripts: bool,
 ) -> Results {
     // A signal ends what runs first, then this.
     outlive_signals();
@@ -137,6 +138,7 @@ pub fn run(
                     dest,
                     imported,
                     std,
+                    bare_scripts,
                     limit: crate::watchdog::hard_limit()
                         .filter(|_| std::env::var_os("SHIBA_TEST_TIMEOUT_SECS").is_some())
                         .unwrap_or(TEST),
@@ -379,6 +381,8 @@ struct Run<'a> {
     dest: &'a Path,
     imported: &'a Imported,
     std: Option<&'a Path>,
+    /// Whether the user allowed a `build.shiba` without a sandbox.
+    bare_scripts: bool,
     limit: Duration,
     /// A temporary directory, physical.
     at: PathBuf,
@@ -1009,6 +1013,9 @@ impl Run<'_> {
             .env("SHIBA_TEST_TIMEOUT_SECS", self.limit.as_secs().to_string());
         if let Some(std) = self.std {
             command.arg("--std-path").arg(std);
+        }
+        if self.bare_scripts {
+            command.arg("--allow-unsandboxed-build");
         }
         if let Some(name) = only {
             command.args(["--exact", "--", name]);

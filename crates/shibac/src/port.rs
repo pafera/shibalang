@@ -42,6 +42,28 @@ pub struct Problem {
     source: String,
 }
 
+/// The option that runs a `build.shiba` here, and why it is needed.
+const NO_SANDBOX: &str = "`--allow-unsandboxed-build`, as this machine has no sandbox for it \
+                          (`sandbox-exec` or `bwrap`)";
+
+/// Whether a `build.shiba` cannot run here, and the user did not allow it without a sandbox.
+pub fn no_sandbox(globals: &Globals) -> bool {
+    !globals.allow_unsandboxed_build && shiba_driver::sandbox().is_none()
+}
+
+/// The `build.shiba` that did not run for want of a sandbox.
+pub fn not_run(checked: &[Checked]) -> Option<String> {
+    let left = checked.iter().filter(|one| one.unsafe_here);
+    let names: BTreeSet<&String> = left.flat_map(|one| &one.scripts).collect();
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "the `build.shiba` of {} was not run: it needs {NO_SANDBOX}",
+            names.join(", ")
+        )
+    })
+}
+
 /// What `shibac check` says of one package.
 #[derive(Debug, Clone, Default)]
 pub struct Checked {
@@ -60,6 +82,8 @@ pub struct Checked {
     pub inner: settle::Inner,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
+    /// Whether that is so because there is no sandbox to run them in.
+    pub unsafe_here: bool,
 }
 
 /// The steps of [`check`], as the progress line names them.
@@ -207,6 +231,7 @@ fn check_one(
     ctx.names.set(true);
     let mut out = Checked {
         scripts: ctx.scripts_left_out(),
+        unsafe_here: no_sandbox(globals),
         ..Checked::default()
     };
     let mut all = BTreeSet::new();
@@ -1046,6 +1071,9 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
              `--run-macros`.",
             names.join(", ")
         );
+        if checked.is_some_and(|all| all.iter().any(|one| one.unsafe_here)) {
+            let _ = write!(intro, " Here they do so only with {NO_SANDBOX}.");
+        }
     }
     Section {
         title: "State",

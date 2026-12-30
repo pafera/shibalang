@@ -16,7 +16,7 @@ use crate::edits::Edits;
 use crate::expand::{files_of, Expanded};
 use crate::rules::{arguments, range, whole_line};
 use crate::tree::{self, Root};
-use crate::{deps, features, paths, Finding, Kind};
+use crate::{deps, features, paths, values, Finding, Kind};
 
 pub const RULE: &str = "R56 build scripts";
 /// What a build script is in the new package.
@@ -47,11 +47,13 @@ type Again = (usize, Option<String>, Range<usize>, Range<usize>);
 type Refused = (usize, String);
 
 /// Reads each package's build script. One that is to be `build.shiba` is a package of its own
-/// at the end of `packages`, with the new text in `files`.
+/// at the end of `packages`, with the new text in `files`. If they `were_run`, the code
+/// has what they set for it.
 pub fn run(
     source: &Path,
     packages: &mut Vec<CargoPackage>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
+    were_run: bool,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut scripts = Vec::new();
@@ -73,6 +75,7 @@ pub fn run(
             continue;
         };
         let size = text.text.lines().count();
+        let may_set = values::may_set(package, &text.text);
         let mut work = Work {
             source,
             package,
@@ -88,6 +91,7 @@ pub fn run(
             watched: Vec::new(),
             asked: Vec::new(),
             left: Left::default(),
+            were_run,
         };
         let kept = work.convert();
         let Work {
@@ -110,7 +114,7 @@ pub fn run(
             Ok(kept) => kept,
             Err((line, why)) => {
                 found.clear();
-                gives_any = true;
+                gives_any = may_set;
                 links.clear();
                 left = Left::default();
                 let text = format!("build script, {size} lines, not converted: {why}");
@@ -125,11 +129,15 @@ pub fn run(
             }
         }
         for file in files_of(source, &package.dir) {
-            if file != script {
-                uses(source, &file, &script, (&gives, gives_any), &mut findings);
-                if !links.is_empty() {
-                    unlink(source, &file, &links, files);
-                }
+            if file == script {
+                continue;
+            }
+            if !were_run {
+                let gives = (&gives, gives_any);
+                uses(source, &file, &script, gives, &mut findings);
+            }
+            if !links.is_empty() {
+                unlink(source, &file, &links, files);
             }
         }
         package.left = left;
@@ -148,7 +156,7 @@ pub fn run(
 }
 
 /// Whether `std` has what the crate gives, so that a script, which sees no package, may use it.
-fn is_std(dep: &Dep) -> bool {
+pub fn is_std(dep: &Dep) -> bool {
     dep.is_crate()
         && (deps::table().get(&dep.package))
             .and_then(|entry| entry.to.as_ref())
@@ -179,15 +187,16 @@ fn uses(
             let Some((name, _)) = name.flatten() else {
                 return;
             };
+            let line = word.span().start().line;
             let sure = gives.contains(&name);
             if sure || gives_any && !is_cargos(&name) {
                 let may = if sure { "sets" } else { "may set" };
                 let text = format!(
                     "`option_env!(\"{name}\")`: `{}` {may} it for this code, which `{OUT}` cannot: \
-                     it is `None` unless it is set where `shibac` is started",
+                     it is `None` unless it is set where `shibac` is started; `shibac import \
+                     --run-macros` writes the value here",
                     paths::slashed(script)
                 );
-                let line = word.span().start().line;
                 findings.push(Finding::new(Kind::NotConverted, file, line, text));
             }
         }
@@ -246,7 +255,7 @@ fn unlink(
 
 /// `place` with its line if nothing else is on it: with the line break before, not after, so
 /// that the next line keeps its number.
-fn line_of(text: &str, place: Range<usize>) -> Range<usize> {
+pub fn line_of(text: &str, place: Range<usize>) -> Range<usize> {
     let line = whole_line(text, place);
     if line.start > 0 && text[..line.end].ends_with('\n') {
         line.start - 1..line.end - 1
@@ -268,7 +277,7 @@ fn apply(text: &mut String, lines: &mut Vec<usize>, edits: Edits) -> bool {
 }
 
 /// Calls `each` with every list of tokens and each place in it.
-fn walk(tokens: TokenStream, each: &mut dyn FnMut(&[TokenTree], usize)) {
+pub fn walk(tokens: TokenStream, each: &mut dyn FnMut(&[TokenTree], usize)) {
     let all: Vec<TokenTree> = tokens.into_iter().collect();
     for at in 0..all.len() {
         each(&all, at);
@@ -278,7 +287,7 @@ fn walk(tokens: TokenStream, each: &mut dyn FnMut(&[TokenTree], usize)) {
     }
 }
 
-fn string(token: &TokenTree) -> Option<String> {
+pub fn string(token: &TokenTree) -> Option<String> {
     let TokenTree::Literal(literal) = token else {
         return None;
     };
@@ -419,12 +428,13 @@ fn bound(tree: &syn::UseTree, names: &mut BTreeSet<String>) {
 fn advice(package: &str) -> &'static str {
     match package {
         "built" | "shadow-rs" => {
-            "; it writes facts of the build, such as the time and the versions, as code, which has \
-             no counterpart"
+            "; it writes facts of the build, such as the time and the versions, as code: \
+             `shibac import --run-macros` puts that where it is included"
         }
         name if name.starts_with("vergen") => {
             "; it sets variables that the code reads with `env!`, which shiba takes from where \
-             `shibac` is started: set them there"
+             `shibac` is started: set them there, or `shibac import --run-macros` writes the \
+             values"
         }
         "pkg-config" | "system-deps" => {
             "; name the library with `pkg-config` in `[dependencies.c]`"
@@ -478,6 +488,8 @@ struct Work<'a> {
     /// What it asks for in vain, which matters if it runs.
     asked: Vec<(Kind, usize, String)>,
     left: Left,
+    /// Whether the code has what the scripts set for it.
+    were_run: bool,
 }
 
 impl Work<'_> {
@@ -679,7 +691,7 @@ impl Work<'_> {
             "`tauri_build` is not needed: the configuration, the front end and the capabilities \
              are in the code, where `generate_context!` was. A Windows program gets no icon, \
              version or manifest; `bundle.resources` and `externalBin` are not put beside the \
-             program; the `cfg`s `desktop`, `mobile` and `dev` are not set",
+             program; the `cfg` `dev` is not set",
         );
         for (name, what) in [
             ("windows_attributes", "nor are the `WindowsAttributes` used"),
@@ -879,7 +891,17 @@ impl Work<'_> {
             handled.insert(one.literal.start);
             let end = &one.text[one.text.len() - usize::from(one.text.ends_with('\n'))..];
             let name = one.text.split(':').next().unwrap_or_default();
-            let shown = format!("{name}:{}{key}={value}", if is_new { ":" } else { "" });
+            // It may be a secret.
+            let value_shown = match value.split_once('=') {
+                Some((name, value)) if key == "rustc-env" && !value.contains('{') => {
+                    format!("{name}=..")
+                }
+                _ => value.to_string(),
+            };
+            let shown = format!(
+                "{name}:{}{key}={value_shown}",
+                if is_new { ":" } else { "" }
+            );
             let mut lost = |why: &str| {
                 self.found
                     .push((Kind::NotConverted, line, format!("`{shown}`: {why}")));
@@ -948,7 +970,10 @@ impl Work<'_> {
                     } else {
                         self.gives.insert(name.to_string());
                     }
-                    lost("a build script cannot set a variable for the code in shiba: `env!` reads those that `shibac` is started with");
+                    // Else each place that reads it has a note.
+                    if !self.were_run {
+                        lost("a build script cannot set a variable for the code in shiba: `env!` reads those that `shibac` is started with, and `shibac import --run-macros` writes the value there");
+                    }
                 }
                 "warning" => {
                     self.found.push((

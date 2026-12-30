@@ -106,7 +106,8 @@ pub fn import(
     // A compiler crash from here on leaves a whole project.
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
-    own.scripts_in = (!macros).then_some(options.bundled);
+    let runs = macros && !port::no_sandbox(globals);
+    own.scripts_in = (!runs).then_some(options.bundled);
     let mut checked = port::check(&dest, &imported, &own, fix, false);
     if settle::unlock(&dest, &mut imported, &checked) {
         checked = port::check(&dest, &imported, &own, fix, true);
@@ -119,8 +120,18 @@ pub fn import(
     if tests {
         progress::step(import_tests::TESTING, "", 0, 0);
     }
-    let ran =
-        tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
+    let ran = tests.then(|| {
+        let bare = globals.allow_unsandboxed_build;
+        import_tests::run(
+            &source,
+            &dest,
+            &options.with,
+            &imported,
+            &checked,
+            std,
+            bare,
+        )
+    });
     if ran.is_some() {
         if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
             return Report::internal(lines(&why.text));
@@ -429,6 +440,7 @@ fn summary(
     }
     text.push_str(&table(&rows));
     text.push('\n');
+    unknown.extend(port::not_run(checked).map(|line| printable(&line)));
     for line in unknown {
         let _ = writeln!(text, "{line}");
     }

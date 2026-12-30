@@ -293,7 +293,7 @@ pub enum Command {
         #[arg(long = "no-check", conflicts_with = "fix")]
         no_check: bool,
         /// Build the project's own derive macros with cargo and run them, and the
-        /// build scripts whose files the code includes. This
+        /// build scripts whose files or variables the code reads. This
         /// runs code of the project, and may download what that depends on.
         #[arg(long = "run-macros")]
         run_macros: bool,

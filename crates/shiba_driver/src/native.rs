@@ -1,9 +1,8 @@
 //! C dependencies and build scripts.
 
 use super::{
-    codes, fs, incremental, is_link_lib, is_link_search, on_path, own_dir, profile_name,
-    staticlib_of, Diagnostic, Emit, Loaded, PackageSource, Path, PathBuf, Session, Span, Triple,
-    BUILD_SCRIPT,
+    codes, fs, incremental, is_link_lib, is_link_search, own_dir, profile_name, staticlib_of,
+    Diagnostic, Emit, Loaded, PackageSource, Path, PathBuf, Session, Span, Triple, BUILD_SCRIPT,
 };
 
 impl Session {
@@ -703,7 +702,8 @@ impl Session {
             };
             real.display().to_string()
         };
-        if cfg!(target_os = "macos") && on_path("sandbox-exec") {
+        let sandbox = crate::sandbox();
+        if sandbox == Some("sandbox-exec") {
             // Paths are parameters, never profile text.
             let profile = "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n\
                  (allow file-write* (subpath (param \"OUT\")) (subpath (param \"TMP\")) \
@@ -718,7 +718,7 @@ impl Session {
                 String::from(profile),
             ]);
         }
-        if cfg!(target_os = "linux") && on_path("bwrap") {
+        if sandbox == Some("bwrap") {
             let (out, tmp) = (real(out_dir), real(tmp));
             let mut args = vec!["bwrap", "--ro-bind", "/", "/", "--bind", &out, &out];
             args.extend(["--bind", &tmp, &tmp, "--unshare-net", "--unshare-pid"]);

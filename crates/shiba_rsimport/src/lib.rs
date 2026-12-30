@@ -18,6 +18,7 @@ mod conditions;
 mod consts;
 mod deps;
 mod derives;
+mod desktop;
 mod edits;
 mod elses;
 mod errors;
@@ -63,6 +64,7 @@ mod tokios;
 mod tracing;
 mod tree;
 mod turns;
+mod values;
 mod views;
 mod writes;
 mod zones;
@@ -307,6 +309,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut built,
     );
+    desktop::run(source, &project.packages, &mut expanded, &mut findings);
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
     derives::run(
         source,
@@ -322,7 +325,12 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut findings,
     );
-    let scripts = scripts::run(source, &mut project.packages, &mut expanded);
+    let scripts = scripts::run(
+        source,
+        &mut project.packages,
+        &mut expanded,
+        options.builds.is_some(),
+    );
     let _overlay = expand::Overlay::new(expanded);
     // Each has its old line, which is looked up below.
     for mut finding in built {

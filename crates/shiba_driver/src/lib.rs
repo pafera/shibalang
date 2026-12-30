@@ -728,6 +728,19 @@ fn depfile_inputs(text: &str) -> Vec<PathBuf> {
     inputs
 }
 
+/// The program that runs a `build.shiba` in a sandbox here.
+#[must_use]
+pub fn sandbox() -> Option<&'static str> {
+    let program = if cfg!(target_os = "macos") {
+        "sandbox-exec"
+    } else if cfg!(target_os = "linux") {
+        "bwrap"
+    } else {
+        return None;
+    };
+    on_path(program).then_some(program)
+}
+
 fn on_path(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;

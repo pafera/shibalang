@@ -2,6 +2,7 @@
 //! that the caller allows to run, is replaced by that code.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::cargo::CargoPackage;
 use crate::edits::Edits;
 use crate::expand::{files_of, moved, Expanded, Spans};
 use crate::rules::range;
-use crate::{paths, tree, Finding, Kind};
+use crate::{paths, tree, values, Finding, Kind};
 
 /// A build script to run.
 #[derive(Debug)]
@@ -33,6 +34,8 @@ pub struct BuildScript<'a> {
     pub edition: u16,
     /// The package's features that are on by default.
     pub features: BTreeSet<String>,
+    /// The variables that the code reads and it may set.
+    pub asked: &'a BTreeSet<String>,
 }
 
 /// What a build script wrote.
@@ -44,6 +47,8 @@ pub struct Built {
     pub bytes: BTreeMap<String, Vec<u8>>,
     /// Those that name the directory it ran in, or `OUT_DIR`, which are gone.
     pub gone: BTreeSet<String>,
+    /// The variables that it sets for the code: the value, or why it may not be written.
+    pub values: BTreeMap<String, Result<String, String>>,
     /// Whether the project's `.git` was not there.
     pub git: bool,
 }
@@ -91,7 +96,25 @@ pub fn run(
 ) -> Made {
     let mut all = Made::new();
     for package in packages {
-        let mut made: Option<Result<Built, String>> = None;
+        let asked = builder.map(|_| values::asked(source, package, files));
+        let asked = asked.unwrap_or_default();
+        let made: OnceCell<Result<Built, String>> = OnceCell::new();
+        let run = |script: &PathBuf, builder: Builder| {
+            made.get_or_init(|| {
+                let _item = progress::item(script.display(), 1);
+                builder(&BuildScript {
+                    source,
+                    workspace: &package.workspace,
+                    dir: &package.dir,
+                    script,
+                    name: &package.name,
+                    version: &package.version,
+                    edition: package.edition,
+                    features: package.defaults_on().0,
+                    asked: &asked,
+                })
+            })
+        };
         for file in files_of(source, &package.dir) {
             if package.script.as_ref() == Some(&file) {
                 continue;
@@ -164,19 +187,7 @@ pub fn run(
                                 );
                                 continue;
                             };
-                            let made = made.get_or_insert_with(|| {
-                                let _item = progress::item(script.display(), 1);
-                                builder(&BuildScript {
-                                    source,
-                                    workspace: &package.workspace,
-                                    dir: &package.dir,
-                                    script,
-                                    name: &package.name,
-                                    version: &package.version,
-                                    edition: package.edition,
-                                    features: package.defaults_on().0,
-                                })
-                            });
+                            let made = run(script, builder);
                             let script_name = script.display();
                             // The file goes beside the code, and this names it.
                             if matches!(include.shape, Shape::Bytes) {
@@ -282,6 +293,13 @@ pub fn run(
                 files.insert(whole, Arc::new(expanded));
             }
         }
+        let script = package.script.as_ref().zip(builder);
+        // What it wrote may ask too.
+        let is_asked = !asked.is_empty() || made.get().is_some();
+        let built = script
+            .filter(|_| is_asked)
+            .map(|(script, builder)| run(script, builder));
+        values::run(source, package, &asked, built, files, findings);
     }
     all
 }
