@@ -1,0 +1,51 @@
+// The fields of a struct with a `Drop` cannot be moved apart, wherever its impl is.
+
+//~ E0505 6:10
+//~ E0505 15:10
+//~ E0505 20:10
+#[derive(SoA)]
+struct Near {
+    x: i32
+}
+
+impl Drop for Near {
+    fn drop(&mut self) {}
+}
+
+#[derive(SoA)]
+struct Far {
+    x: i32
+}
+
+#[derive(SoA)]
+struct Named {
+    x: String
+}
+
+type Other = Named
+
+#[derive(SoA)]
+struct Free {
+    x: i32
+}
+
+mod other {
+    use std::ops::Drop as Ends
+
+    impl Ends for pkg::Far {
+        fn drop(&mut self) {}
+    }
+
+    impl Ends for pkg::Other {
+        fn drop(&mut self) {}
+    }
+
+    // Not the struct of that name above.
+    struct Free
+
+    impl Drop for Free {
+        fn drop(&mut self) {}
+    }
+}
+
+fn main() {}

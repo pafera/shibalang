@@ -4,12 +4,19 @@
 use shiba_ast::visit::MutVisitor;
 use shiba_ast::{
     Block, Bound, CondPart, Expr, ExprKind, FnDecl, GenericParam, Generics, Ident, Item, ItemKind,
-    Param, PatKind, Path, Pattern, Stmt, StmtKind, TraitRef, Type, TypeKind,
+    Param, PatKind, Path, Pattern, Stmt, StmtKind, StructKind, TraitRef, Type, TypeKind,
 };
 use shiba_span::Span;
 
 pub(super) fn item(item: &mut Item, span: Span) {
     item.span = span;
+    for attr in &mut item.attrs {
+        attr.span = span;
+        ident(&mut attr.name, span);
+        for arg in &mut attr.args {
+            arg.span = span;
+        }
+    }
     match &mut item.kind {
         ItemKind::Impl(decl) => {
             decl.span = span;
@@ -24,6 +31,18 @@ pub(super) fn item(item: &mut Item, span: Span) {
             }
         }
         ItemKind::Fn(decl) => fn_decl(decl, span),
+        ItemKind::Struct(decl) => {
+            decl.span = span;
+            ident(&mut decl.name, span);
+            generics(&mut decl.generics, span);
+            if let StructKind::Named(fields) = &mut decl.kind {
+                for field in fields {
+                    field.span = span;
+                    ident(&mut field.name, span);
+                    ty(&mut field.ty, span);
+                }
+            }
+        }
         _ => {}
     }
 }

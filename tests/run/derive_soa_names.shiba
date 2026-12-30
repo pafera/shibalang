@@ -1,0 +1,57 @@
+//! stdout:
+//! TreeVec { name: [[1, 1, 1], [1, 1, 1]], other: [[2, 2, 2, 2], [2, 2, 2, 2]], next: [None, Some(Tree { name: [1, 1, 1], other: [2, 2, 2, 2], next: None, here: 1 })], here: [1, 1] }
+//! 1 1 [] 0
+//! exit: 0
+// The code of a derived `SoA` type means the same whatever the names around it are.
+const N: usize = 3
+
+fn format(x: i32) -> i32 {
+    x
+}
+
+fn panic(x: i32) -> i32 {
+    x
+}
+
+trait Walk {
+    fn next(&mut self) -> i32 {
+        1
+    }
+}
+
+impl<T> Walk for T {}
+
+#[derive(Clone, Debug, SoA)]
+struct Tree {
+    name: [u8; N]
+    other: [u8; {
+        N + 1
+    }]
+    next: Option<Box<Tree>>
+    #[cfg(test)]
+    gone: i32
+    #[cfg(not(test))]
+    here: i32
+}
+
+mod inner {
+    #[derive(SoA)]
+    pub(package) struct Odd {
+        pub len: u8
+        pub(package) r#type: &'static str
+        value: Option<fn(i32) -> i32>
+    }
+}
+
+fn main() {
+    let mut all = TreeVec::new()
+    all.push(Tree { name: [1; 3], other: [2; 4], next: None, here: format(1) })
+    let one = all.get(0).unwrap().to_owned()
+    all.push(Tree { name: [1; 3], other: [2; 4], next: Some(Box::new(one)), here: panic(1) })
+    println("{all:?}")
+    for it in all {
+        print("{} ", it.here)
+    }
+    let odd = inner::OddVec::new()
+    println("{:?} {}", odd.len, odd.r#type.len())
+}

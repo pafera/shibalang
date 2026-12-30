@@ -117,7 +117,7 @@ const EXAMPLES: &[Example] = &[
         kind: Kind::Fragment("imports from a `geometry` module and a `serde` dependency the example does not define"),
     },
     // §7: the attribute list
-    Example { first: "#[derive(Trait, ...)]", kind: Kind::Text },
+    Example { first: "#[derive(Trait, ...)]              // and `SoA`, see below", kind: Kind::Text },
     // §8.1
     Example { first: "extern \"c\" {", kind: Kind::Program },
     Example {

@@ -8,6 +8,7 @@ Rust's syntax with the choices removed; only what a diagnostic does not teach in
 - A literal is a `String` where one is expected: `names.push("b")`; any other `&str` is `String::from(..)`
 - Formatting is a function with holes: `println("{a} {}", v.len())`; a plain name goes in its hole, anything else after the template
 - `Map` and `Set` keep insertion order
+- `#[derive(SoA)]` on `struct P` makes `PVec`, with a `Vec` for each field
 - Only `String`, `Vec`, `Map`, `Set`, `Box`, `Rc`, `Arc`, `Option`, `Result`, `Error` need no `use`; the rest is Rust's paths: `use std::io`, then `for line in io::stdin().lines() { let line = line.unwrap(); println("{}", line.trim()) }`; each line is a `Result<String, Error>`
 - Integer overflow panics in every profile: `checked_`/`wrapping_`/`saturating_` for numbers read from json or toml
 - `Result<T, Error>` with `?`, which converts through `FromResidual`; `r.or_code("c")?` tags the error with a code (fn returns `Result<T, Coded<E>>`)

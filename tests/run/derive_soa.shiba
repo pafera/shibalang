@@ -1,0 +1,98 @@
+//! stdout:
+//! 0 true ParticleVec { name: [], mass: [], at: [] }
+//! ParticleVec { name: ["Na", "Cl", "H"], mass: [23.0, 35.5, 1.0], at: [(23, -1), (35, -1), (1, -1)] }
+//! ["Na", "Zn", "Cl", "H", "O"] [23.0, 65.0, 35.5, 1.0, 16.0]
+//! Particle { name: "Na", mass: 23.0, at: (23, -1) }
+//! Particle { name: "Zn", mass: 65.0, at: (65, -1) } ["O", "Cl", "H"]
+//! Some(ParticleRef { name: "Cl", mass: 35.5, at: (35, -1) }) None
+//! ParticleRefMut { name: "Cl!", mass: 36.0, at: (35, -1) }
+//! O 16, Cl! 36, H 1, end
+//! 32 72 2 [(16, 7), (35, 7), (1, 7)]
+//! (3, Some(3)) 3 Some("H") Some(Particle { name: "O", mass: 32.0, at: (16, 7) })
+//! H-Cl!-O
+//! ["c", "b", "a", "d"]
+//! ["a", "b", "c", "d"] [(2, -1), (2, -1), (1, -1), (2, -1)]
+//! false true
+//! false
+//! 4 ["O", "Cl!", "H", "e"]
+//! Some(Particle { name: "e", mass: 5.0, at: (5, -1) }) 3
+//! None true
+//! 0 true
+//! exit: 0
+// `#[derive(SoA)]` does what `StructOfArray` of soa_derive 0.14 does: its output, line by line.
+#[derive(Debug, Clone, PartialEq, SoA)]
+pub struct Particle {
+    pub name: String
+    pub mass: f64
+    pub at: (i32, i32)
+}
+
+fn p(name: &str, mass: f64) -> Particle {
+    Particle { name: name.to_string(), mass, at: (mass as i32, -1) }
+}
+
+fn main() {
+    let mut all = ParticleVec::new()
+    println("{} {} {all:?}", all.len(), all.is_empty())
+    all.push(p("Na", 23.0))
+    all.push(p("Cl", 35.5))
+    all.push(p("H", 1.0))
+    println("{all:?}")
+    all.insert(1, p("Zn", 65.0))
+    all.insert(4, p("O", 16.0))
+    println("{:?} {:?}", all.name, all.mass)
+    println("{:?}", all.remove(0))
+    println("{:?} {:?}", all.swap_remove(0), all.name)
+    println("{:?} {:?}", all.get(1), all.get(3))
+    if let Some(one) = all.get_mut(1) {
+        *one.mass += 0.5
+        one.name.push('!')
+        println("{one:?}")
+    }
+    for one in all.iter() {
+        print("{} {}, ", one.name, one.mass)
+    }
+    println("end")
+    for one in all.iter_mut() {
+        *one.mass *= 2.0
+    }
+    for one in &all {
+        print("{} ", one.mass)
+    }
+    for one in &mut all {
+        one.at.1 = 7
+    }
+    println("{:?}", all.at)
+    let mut iter = all.iter()
+    println(
+        "{:?} {} {:?} {:?}",
+        iter.size_hint(),
+        iter.len(),
+        iter.next_back().map(fn(one) { one.name.clone() }),
+        iter.next().map(fn(one) { one.to_owned() }),
+    )
+    println("{}", all.iter().rev().map(fn(one) { one.name.as_str() }).collect::<Vec<_>>().join("-"))
+    let other: ParticleVec = vec![
+        p("b", 2.0),
+        p("a", 2.0),
+        p("c", 1.0),
+        p("d", 2.0),
+    ].into_iter().collect()
+    let mut sorted = other.clone()
+    sorted.sort_by_key(fn(one) { *one.mass as i64 })
+    println("{:?}", sorted.name)
+    sorted.sort_by_key(fn(one) { one.name.clone() })
+    println("{:?} {:?}", sorted.name, sorted.at)
+    println("{} {}", sorted == other, other == other.clone())
+    println("{}", all.get(0) == other.get(0))
+    all.extend(vec![p("e", 5.0), p("f", 6.0)])
+    all.truncate(4)
+    all.truncate(9)
+    println("{} {:?}", all.len(), all.name)
+    println("{:?} {}", all.pop(), all.len())
+    all.reserve(100)
+    all.clear()
+    println("{:?} {}", all.pop(), all.is_empty())
+    let with = ParticleVec::with_capacity(10)
+    println("{} {}", with.len(), with == ParticleVec::default())
+}
