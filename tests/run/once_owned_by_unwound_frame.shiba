@@ -1,0 +1,41 @@
+//! panic: unwind
+//! stdout:
+//! true [77, 77, 77, 77]
+//! true true again
+//! exit: 0
+//! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
+// A panic in the initializer drops the `Once` with the frame that owns it. Nothing may be written to
+// it after that: the memory is somebody else's.
+use std::sync::Mutex
+use std::sync::Once
+use std::thread
+
+static KEPT: Mutex<Vec<Box<u32>>> = Mutex::new(Vec::new())
+
+/// Takes memory that was just freed.
+struct Reuses {}
+
+impl Drop for Reuses {
+    fn drop(&mut self) {
+        let mut kept = KEPT.lock()
+        for _ in 0..4 {
+            kept.push(Box::new(77u32))
+        }
+    }
+}
+
+static SHARED: Once = Once::new()
+
+fn main() {
+    let owner = thread::spawn(fn() {
+        let _reuses = Reuses {}
+        let once = Box::new(Once::new())
+        once.call_once(fn() { panic("in the initializer") })
+    })
+    println("{} {:?}", owner.join().is_err(), *KEPT.lock())
+    let first = thread::spawn(fn() { SHARED.call_once(fn() { panic("again") }) })
+    print("{} ", first.join().is_err())
+    SHARED.call_once_force(fn(state) { print("{} ", state.is_poisoned()) })
+    SHARED.call_once(fn() { print("never ") })
+    println("again")
+}

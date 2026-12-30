@@ -59,7 +59,7 @@ extern "c" {
     fn shiba_rt_condvar_wait(slot: *mut u8, mutex: *mut u8, nanos: u64) -> i32
     fn shiba_rt_condvar_notify(slot: *mut u8, all: i32)
     fn shiba_rt_once_begin(state: *mut u32) -> i32
-    fn shiba_rt_once_end(state: *mut u32)
+    fn shiba_rt_once_end(state: *mut u32, ends: u32)
     fn shiba_rt_atomic_cas_32(target: *mut u32, expected: u32, desired: u32) -> u32
     fn shiba_rt_atomic_rmw_64(target: *mut u64, op: i32, value: u64) -> u64
     fn shiba_rt_atomic_load_64(target: *mut u64) -> u64
@@ -978,6 +978,20 @@ impl Debug for Once {
 /// others wait for it and then do nothing.
 pub struct Once { state: u32 }
 
+/// The run of a `Once`. A panic in it drops this before the frame that may own the `Once`.
+struct Running {
+    state: *mut u32
+    ends: u32
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        unsafe {
+            shiba_rt_once_end(self.state, self.ends)
+        }
+    }
+}
+
 impl Once {
     pub const fn new() -> Once {
         Once { state: 0 }
@@ -994,10 +1008,9 @@ impl Once {
             poisoned()
         }
         if claim == 1 {
+            let mut running = Running { state, ends: ONCE_POISONED }
             f()
-            unsafe {
-                shiba_rt_once_end(state)
-            }
+            running.ends = ONCE_DONE
         }
     }
     /// `call_once` that also runs `f` when an earlier run panicked, which the
@@ -1013,10 +1026,9 @@ impl Once {
                 return
             }
             if claim == 1 {
+                let mut running = Running { state, ends: ONCE_POISONED }
                 f(&OnceState { poisoned })
-                unsafe {
-                    shiba_rt_once_end(state)
-                }
+                running.ends = ONCE_DONE
                 return
             }
             // Make it new again; a thread that did so first may run instead.

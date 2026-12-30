@@ -688,9 +688,10 @@ int shiba_rt_once_begin(uint32_t *state) {
   }
 }
 
-void shiba_rt_once_end(uint32_t *state) {
+/// The initializer is over: `ends` is `ONCE_DONE`, or `ONCE_POISONED` where a panic left it.
+void shiba_rt_once_end(uint32_t *state, uint32_t ends) {
   release(state, HELD_ONCE);
-  __atomic_store_n(state, ONCE_DONE, __ATOMIC_SEQ_CST);
+  __atomic_store_n(state, ends, __ATOMIC_SEQ_CST);
 }
 
 // ---- atomics --------------------------------------------------------------
