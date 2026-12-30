@@ -279,7 +279,7 @@ Some differences could be true of most of a project, so `notes.rs` names only wh
 
 The functions of the project are looked at by themselves. The parameters of a function or closure that a package may call are named if they hold JSON, unless their type says itself how it is read from a request.
 
-Three things are taken as known: a bundled package behaves as its crate with what it hides in private fields; `unwrap` shows a `HashMap` in an error only when it panics; and a short list of functions of common packages, such as `bind` and `route`, only gives on what it is given.
+Three things are taken as known: a bundled package behaves as its crate with what it hides in private fields, where any other package may give out what it hides; `unwrap` shows a `HashMap` in an error only when it panics; and a short list of functions of bundled packages, such as `bind` and `route`, only gives on what it is given.
 
 It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 

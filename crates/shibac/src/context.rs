@@ -45,8 +45,8 @@ pub struct Context {
     pub digests: std::cell::Cell<bool>,
     /// What those digests hold, by body.
     pub facts: std::sync::Arc<shiba_driver::DigestCache>,
-    /// Ask the check where each name is defined.
-    pub names: std::cell::RefCell<Option<PathBuf>>,
+    /// Ask the check where each name is defined: the project, and the folders of bundled packages.
+    pub names: std::cell::RefCell<Option<(PathBuf, Vec<PathBuf>)>>,
     /// The bodies of dependencies are not checked: another check of this command does.
     pub trusts: std::cell::Cell<bool>,
     /// Nor are sizes: a later check does.
@@ -981,8 +981,8 @@ impl Context {
         } else if self.wide.get() && !self.digests.get() {
             session.keep_bodies();
         }
-        if let Some(project) = &*self.names.borrow() {
-            session.enable_own_index(project);
+        if let Some((project, known)) = &*self.names.borrow() {
+            session.enable_own_index(project, known);
         }
         shiba_driver::mark("session (manifest read)");
         let mut report = Report::new();

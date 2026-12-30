@@ -1191,7 +1191,7 @@ pub struct Session {
     /// The facts of digested bodies, shared between the checks of one `fix`.
     digest_cache: Option<Arc<DigestCache>>,
     /// The index is wanted of the package's own files only.
-    index_own: Option<PathBuf>,
+    index_own: Option<(PathBuf, Vec<PathBuf>)>,
     /// Dependencies' bodies are not checked, as std's are not.
     trust_deps: bool,
     /// Sizes are not checked: a later check does.
@@ -2549,10 +2549,11 @@ impl Session {
 
     /// [`Session::enable_index`] for the package's own files: a dependency's
     /// clean bodies are skipped.
-    /// `project`: the folder of all that is no package of others.
-    pub fn enable_own_index(&mut self, project: &Path) {
+    /// `project`: the folder of all that is no package of others. `known`: those of the packages
+    /// that behave as they say.
+    pub fn enable_own_index(&mut self, project: &Path, known: &[PathBuf]) {
         self.enable_index();
-        self.index_own = Some(project.to_path_buf());
+        self.index_own = Some((project.to_path_buf(), known.to_vec()));
     }
 
     /// What [`Session::enable_index`] recorded: empty when bodies were not checked.
@@ -5221,10 +5222,21 @@ impl Session {
             }
         }
         shiba_diag::progress::count("", defs.len(), 0.0, 1.0);
-        let telling: Option<Vec<bool>> = (self.index_own.as_ref()).map(|project| {
-            let files = self.sources.files().iter();
-            files.map(|file| file.path.starts_with(project)).collect()
-        });
+        let telling: Option<Vec<index::Owner>> =
+            (self.index_own.as_ref()).map(|(project, known)| {
+                let of = |path: &Path| {
+                    if path.starts_with(project) {
+                        index::Owner::Project
+                    } else if known.iter().any(|dir| path.starts_with(dir)) {
+                        index::Owner::Known
+                    } else {
+                        index::Owner::Other
+                    }
+                };
+                (self.sources.files().iter())
+                    .map(|file| of(&file.path))
+                    .collect()
+            });
         let all = parallel_map(self.threads, &defs, |&def| {
             let own = digesting && self.is_own(package.def(def).span.file);
             let checked = check_one(
@@ -6164,7 +6176,7 @@ struct Mode<'a> {
     /// Collect the body's name index (`--index`).
     indexing: bool,
     /// With what each type holds: whether each file is the project's.
-    telling: Option<&'a [bool]>,
+    telling: Option<&'a [index::Owner]>,
     /// Record the body's digest for the incremental store.
     digest: bool,
     /// A name in the body did not resolve.

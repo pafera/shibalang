@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 
+use serde_json::Value;
+
 use crate::import::{import, shibac, tree};
 
 fn manifest(rest: &str) -> String {
@@ -22,7 +24,11 @@ fn told(more: &str, code: &str, text: &str) -> BTreeSet<String> {
     ]);
     let (data, files) = import(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
-    let lines: Vec<&str> = files["src/main.shiba"].lines().collect();
+    told_in(&data, &files["src/main.shiba"], text)
+}
+
+fn told_in(data: &Value, new: &str, text: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = new.lines().collect();
     let found = data["findings"].as_array().expect("findings");
     (found.iter())
         .filter(|one| one["text"].as_str().is_some_and(|one| one.contains(text)))
@@ -37,17 +43,21 @@ fn told(more: &str, code: &str, text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+fn wanted_of(code: &str) -> BTreeSet<String> {
+    (code.split("fn ").skip(1))
+        .filter_map(|rest| rest.split(['(', '<']).next())
+        .filter(|name| name.starts_with("yes"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Each function that starts with `yes` is told of, and no other one.
 fn check(code: &str, text: &str) {
     check_with("", code, text);
 }
 
 fn check_with(more: &str, code: &str, text: &str) {
-    let wanted: BTreeSet<String> = (code.split("fn ").skip(1))
-        .filter_map(|rest| rest.split(['(', '<']).next())
-        .filter(|name| name.starts_with("yes"))
-        .map(str::to_string)
-        .collect();
+    let wanted = wanted_of(code);
     assert!(!wanted.is_empty());
     assert_eq!(told(more, code, text), wanted, "{text}");
 }
@@ -390,6 +400,58 @@ fn a_text_that_can_hold_a_nan_is_told_of() {
                 fn no_plain(a: &str) -> std::collections::BTreeMap<String, u8> { toml::from_str(a).unwrap() }\n";
     let deps = "toml = \"0.8\"\nreqwest = \"0.12\"\n";
     check_with(deps, code, "NaN or infinity");
+}
+
+/// What a package that is not bundled hides may come out in any way.
+#[test]
+fn a_package_that_is_not_bundled_is_not_trusted() {
+    let far = "use std::json::Value\nuse std::ops::Deref\n\n\
+               #[derive(Clone, Serialize)]\npub struct Doc {\n    v: Value\n}\n\n\
+               impl Deref for Doc {\n    type Target = Value\n\n    fn deref(&self) -> &Value {\n        &self.v\n    }\n}\n\n\
+               impl Doc {\n    pub fn new() -> Doc {\n        load(\"NaN\")\n    }\n    \
+               pub fn into_inner(self) -> Value {\n        self.v\n    }\n    \
+               pub fn read(&self) -> Value {\n        self.v.clone()\n    }\n    \
+               pub fn try_get(&self, _at: &str) -> Value {\n        self.v.clone()\n    }\n    \
+               pub fn json(&self) -> Value {\n        self.v.clone()\n    }\n    \
+               pub fn len(&self) -> i64 {\n        1\n    }\n}\n\n\
+               impl From<Doc> for Value {\n    fn from(d: Doc) -> Value {\n        d.v\n    }\n}\n\n\
+               pub fn load(_text: &str) -> Doc {\n    Doc { v: Value::from(std::f64::NAN) }\n}\n\n\
+               pub struct Text {\n    t: String\n}\n\n\
+               impl From<Text> for Value {\n    fn from(_t: Text) -> Value {\n        Value::from(std::f64::NAN)\n    }\n}\n";
+    let code = "use far::{load, Doc, Text};\nuse serde_json::{json, Value};\n\
+                fn yes_index(s: &str) -> Value { load(s)[\"a\"].clone() }\n\
+                fn yes_deref(s: &str) -> Value { let d = load(s); (*d).clone() }\n\
+                fn yes_get(s: &str) -> Option<Value> { load(s).get(\"a\").cloned() }\n\
+                fn yes_new() -> Value { Doc::new().into_inner() }\n\
+                fn yes_inner(d: Doc) -> Value { d.into_inner() }\n\
+                fn yes_read(d: &Doc) -> Value { d.read() }\n\
+                fn yes_try(d: &Doc) -> Value { d.try_get(\"a\") }\n\
+                fn yes_json(d: &Doc) -> Value { d.json() }\n\
+                fn yes_into(d: Doc) -> Value { d.into() }\n\
+                fn yes_text(t: Text) -> Value { t.into() }\n\
+                fn yes_to_value(s: &str) -> Value { serde_json::to_value(load(s)).unwrap() }\n\
+                fn yes_made(s: &str) -> Value { json!({\"d\": load(s)}) }\n\
+                fn yes_given(s: Vec<&str>) -> Vec<Doc> { s.into_iter().map(load).collect() }\n\
+                fn no_length(d: &Doc) -> i64 { d.len() }\n\
+                fn no_own(a: &Value) -> bool { a.is_null() }\n";
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            &manifest("serde_json = \"1\"\nfar = \"1\"\n"),
+        ),
+        ("rs/src/main.rs", &format!("{code}\nfn main() {{}}\n")),
+        (
+            "far/shiba.toml",
+            "[package]\nname = \"far\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("far/src/lib.shiba", far),
+    ]);
+    let args = ["import", "rs", "out", "--json", "--use", "far=far"];
+    let (_, json, all) = shibac(dir.path(), &args);
+    let data = &json["data"];
+    assert_eq!(data["errors"], 0, "{all}");
+    let new = fs::read_to_string(dir.path().join("out/src/main.shiba")).expect("main.shiba");
+    assert_eq!(told_in(data, &new, "NaN or infinity"), wanted_of(code));
 }
 
 /// A record that something else wrote reaches neither the terminal nor what is beside the project.

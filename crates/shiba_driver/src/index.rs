@@ -51,7 +51,7 @@ impl Holds {
     pub const OWN: Holds = Holds(512);
     /// A type parameter, or a type that is not known.
     pub const UNSURE: Holds = Holds(1024);
-    /// A value of `std::json` that the project can see: not in a private field of a package's.
+    /// A value of `std::json` that the project can see: not in a private field of a known package's.
     pub const NEAR: Holds = Holds(2048);
     /// The same of a `HashMap` or a `HashSet`.
     pub const IS_MAP: Holds = Holds(4096);
@@ -78,6 +78,15 @@ impl Holds {
     fn add(&mut self, more: Holds) {
         self.0 |= more.0;
     }
+}
+
+/// Whose a file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Project,
+    /// Of a package that behaves as it says.
+    Known,
+    Other,
 }
 
 /// One named or typed span of the package.
@@ -379,13 +388,13 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
     }
 }
 
-/// The entries of one checked body. `telling`: with what the types hold, and whether
-/// each file is the project's.
+/// The entries of one checked body. `telling`: with what the types hold, and
+/// whose each file is.
 pub(crate) fn index_body(
     ctxt: &GlobalCtxt<'_>,
     def: DefId,
     results: &TypeckResults,
-    telling: Option<&[bool]>,
+    telling: Option<&[Owner]>,
 ) -> Vec<Raw> {
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
         return Vec::new();
@@ -407,7 +416,7 @@ pub(crate) fn index_body(
         derefs: &results.overloaded_derefs,
         out: Vec::new(),
         shapes: FxHashMap::default(),
-        project: telling.unwrap_or_default(),
+        owners: telling.unwrap_or_default(),
         held: telling.map(|_| FxHashMap::default()),
         aliases: FxHashMap::default(),
     };
@@ -427,7 +436,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
         derefs: &[],
         out: raw,
         shapes: FxHashMap::default(),
-        project: &[],
+        owners: &[],
         held: None,
         aliases: FxHashMap::default(),
     };
@@ -481,8 +490,8 @@ struct Indexer<'a, 'pkg> {
     derefs: &'a [(Ty, Ty, bool)],
     out: Vec<Raw>,
     shapes: FxHashMap<Ty, Shape>,
-    /// Whether each file is the project's.
-    project: &'a [bool],
+    /// Whose each file is.
+    owners: &'a [Owner],
     /// When asked for.
     held: Option<FxHashMap<Ty, Holds>>,
     /// A later `|` alternative's binding, to the first one of its name.
@@ -613,8 +622,10 @@ impl Indexer<'_, '_> {
                         held.add(Holds::ALL);
                         break;
                     };
-                    let file = self.ctxt.pkg().def(id).span.file.0 as usize;
-                    let is_own = self.project.get(file) == Some(&true);
+                    let owner = self.owner(id);
+                    if owner == Owner::Other {
+                        held.add(Holds::HIDDEN);
+                    }
                     if adt.kind == AdtKind::Enum
                         && (adt.variants.iter()).any(|one| one.kind == VariantKind::Struct)
                     {
@@ -628,18 +639,14 @@ impl Indexer<'_, '_> {
                         left.push(Part {
                             ty: self.ctxt.field_ty(field, &substs),
                             is_int: false,
-                            is_far: part.is_far || !is_own && field.vis != Vis::Public,
+                            is_far: part.is_far
+                                || owner == Owner::Known && field.vis != Vis::Public,
                             ..part
                         });
                     }
                 }
                 // What a package gives is of what it is given.
-                TyKind::Opaque(id, _, substs)
-                    if (self
-                        .project
-                        .get(self.ctxt.pkg().def(id).span.file.0 as usize))
-                        != Some(&true) =>
-                {
+                TyKind::Opaque(id, _, substs) if self.owner(id) == Owner::Known => {
                     let hidden = Holds::HIDDEN.with(Holds::OBJECT).with(Holds::VOID);
                     held.add(hidden.with(Holds::OWN));
                     left.extend(substs.tys().map(|ty| Part { ty, ..part }));
@@ -655,6 +662,14 @@ impl Indexer<'_, '_> {
             all.insert(ty, held);
         }
         held
+    }
+
+    fn owner(&self, id: DefId) -> Owner {
+        let file = self.ctxt.pkg().def(id).span.file.0 as usize;
+        if self.is_std(id) {
+            return Owner::Known;
+        }
+        self.owners.get(file).copied().unwrap_or(Owner::Other)
     }
 
     /// What the type `id` of `std` adds to `held`, and the parts of it to look at.

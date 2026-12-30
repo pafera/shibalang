@@ -39,11 +39,20 @@ struct Named {
     origin: Origin,
     /// There, not where it is used.
     name: String,
+    /// Of a bundled package, which behaves as its crate: of another one, what it is called and
+    /// what it is given say nothing of what it gives.
+    is_bundled: bool,
     /// Of `std::json`.
     in_json: bool,
     says: Says,
     /// What a `type` stands for.
     alias: Option<String>,
+}
+
+impl Named {
+    fn is_known(&self) -> bool {
+        self.origin != Origin::Other || self.is_bundled
+    }
 }
 
 /// The words in a function's line, and in that of the `impl` or the trait around it. A generic
@@ -119,7 +128,13 @@ pub struct Facts {
 }
 
 /// What the check behind `report` knows of the files below `dest`.
-pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known) {
+pub fn facts(
+    dest: &Path,
+    std: Option<&Path>,
+    bundled: &[PathBuf],
+    report: &Report,
+    into: &mut Known,
+) {
     let mut files: HashMap<u32, Option<PathBuf>> = HashMap::new();
     let mut place = |span: Span| {
         let path = || report.sources.path(span.file).strip_prefix(dest).ok();
@@ -160,7 +175,12 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
                 None if is_std() => Origin::Std,
                 None => Origin::Other,
             };
-            Arc::new(defined(report, *def, origin))
+            let path = report.sources.path(def.file);
+            Arc::new(Named {
+                is_bundled: origin == Origin::Other
+                    && bundled.iter().any(|dir| path.starts_with(dir)),
+                ..defined(report, *def, origin)
+            })
         });
         // Of a value in a `json!`, where it is not written.
         if named.name == "to_json" && !whole.ends_with("to_json") {
@@ -255,6 +275,7 @@ fn defined(report: &Report, def: Span, origin: Origin) -> Named {
     let alias = first.starts_with("type ") && origin != Origin::Std;
     Named {
         origin,
+        is_bundled: false,
         name: text[lo..hi].to_string(),
         in_json: is_in("json"),
         says: Says::of(&says),
@@ -936,7 +957,9 @@ impl Look<'_> {
         named.is_some_and(|named| match named.origin {
             Origin::Own => named.alias.is_none() && self.ready.contains(&named.name),
             Origin::Other => {
-                named.alias.is_none() && ["AppHandle", "Extension", "State"].contains(&&*named.name)
+                named.is_bundled
+                    && named.alias.is_none()
+                    && ["AppHandle", "Extension", "State"].contains(&&*named.name)
             }
             Origin::Std => false,
         })
@@ -952,7 +975,7 @@ impl Look<'_> {
             .last()
             .and_then(|last| self.named(last.span.lo));
         named.is_some_and(|named| {
-            named.origin == Origin::Other
+            named.is_bundled
                 && named.alias.is_none()
                 && ["Form", "Json", "Path", "Query"].contains(&&*named.name)
         })
@@ -1001,7 +1024,8 @@ impl Look<'_> {
         let (name, given) = (call.name, &call.given[..]);
         let gives = self.has(expr, Holds::NEAR);
         let is_empty = EMPTY.contains(&name) && (given.is_empty() || name == "with_capacity");
-        if is_empty || name.starts_with(char::is_uppercase) {
+        let is_far = call.to.as_ref().is_some_and(|to| !to.is_known());
+        if is_empty && !is_far || name.starts_with(char::is_uppercase) {
             return false;
         }
         let Some(to) = &call.to else {
@@ -1038,7 +1062,7 @@ impl Look<'_> {
                             matches!(one.kind, ExprKind::Closure(..)) || self.has(one, Holds::NEAR)
                         });
                 let is_route = if is_method { ROUTES } else { VERBS }.contains(&name);
-                gives && !is_passed && !is_route
+                gives && (is_far || !is_passed && !is_route)
                     || given.iter().any(changes)
                     || is_method && to.says.has(Says::CHANGES) && self.has(given[0], Holds::IS_JSON)
             }
@@ -1053,6 +1077,9 @@ impl Look<'_> {
         };
         if to.origin == Origin::Own || to.in_json || !self.has(expr, Holds::NEAR) {
             return false;
+        }
+        if !to.is_known() {
+            return !name.starts_with(char::is_uppercase);
         }
         if to.says.has(Says::READS) {
             return !is_json_text(name);
@@ -1098,8 +1125,8 @@ impl Look<'_> {
                 // What a package's own type hides was given to it.
                 let known = [&PASSES[..], ROUTES, VERBS];
                 let (on, args) = call.given.split_at(usize::from(is_method));
-                !is_json_text(name)
-                    && !known.iter().any(|all| all.contains(&name))
+                let is_quiet = is_json_text(name) || known.iter().any(|all| all.contains(&name));
+                !(to.is_known() && is_quiet)
                     && (self.any(on, Holds::FLOAT) || args.iter().any(|one| self.is_open(one)))
             }
         }
@@ -1143,6 +1170,9 @@ impl Look<'_> {
             return !is_maker && (self.any(given, Holds::MAP) || self.has(expr, Holds::WALKS));
         };
         if to.origin == Origin::Other {
+            if !to.is_known() {
+                return self.any(given, Holds::MAP);
+            }
             let is_route = if is_method { ROUTES } else { VERBS }.contains(&name);
             return !is_route
                 && (self.any(args, Holds::MAP)
@@ -1646,9 +1676,10 @@ impl Look<'_> {
             found.push(Concern::Order);
         }
         let is_far = to.as_ref().is_some_and(|to| to.origin == Origin::Other);
-        if is_far && says.has(Says::READS.with(Says::VALUES)) {
+        let is_open = to.as_ref().is_some_and(|to| !to.is_known());
+        if is_open || is_far && says.has(Says::READS.with(Says::VALUES)) {
             found.extend([Concern::Order, Concern::Float]);
-            if says.has(Says::READS) {
+            if is_open || says.has(Says::READS) {
                 found.push(Concern::Faults);
             }
         }

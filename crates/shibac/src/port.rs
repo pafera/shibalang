@@ -336,7 +336,7 @@ fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals)
     // The step after it checks them.
     ctx.trusts.set(true);
     ctx.unsized_.set(true);
-    *ctx.names.borrow_mut() = Some(dest.to_path_buf());
+    *ctx.names.borrow_mut() = Some((dest.to_path_buf(), imported.bundled.clone()));
     let mut out = Checked::default();
     let mut all = BTreeSet::new();
     let mut known = Vec::new();
@@ -362,7 +362,7 @@ fn learn(dest: &Path, imported: &Imported, ctx: &Context, report: &Report, out: 
     settle::calls(dest, std, imported, report, &mut out.calls);
     settle::values(dest, std, report, out);
     waits::read(dest, std, imported, &ctx.packages, report, out);
-    notes::facts(dest, std, report, &mut out.notes);
+    notes::facts(dest, std, &imported.bundled, report, &mut out.notes);
     follow::read(dest, report, &mut out.read);
 }
 
@@ -384,7 +384,7 @@ fn check_one(
         Ok(programs) => programs,
         Err(report) => return first_message(report, imported.made),
     };
-    *ctx.names.borrow_mut() = Some(dest.to_path_buf());
+    *ctx.names.borrow_mut() = Some((dest.to_path_buf(), imported.bundled.clone()));
     let mut out = Checked {
         scripts: ctx.scripts_left_out(),
         unsafe_here: no_sandbox(globals),
