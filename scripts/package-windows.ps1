@@ -41,7 +41,8 @@ Remove-Item Env:SHIBA_REGISTRY
 Copy-Item -Recurse (Join-Path $dist 'registry') (Join-Path $out 'registry')
 
 function Write-Sum($path) {
-    "$((Get-FileHash $path).Hash.ToLower())  $(Split-Path -Leaf $path)" | Set-Content -Encoding ascii "$path.sha256"
+    # LF alone: `sha256sum -c` takes a CR as part of the name.
+    "$((Get-FileHash $path).Hash.ToLower())  $(Split-Path -Leaf $path)`n" | Set-Content -NoNewline -Encoding ascii "$path.sha256"
 }
 $zip = Join-Path $dist "$name.zip"
 Compress-Archive -Force $out $zip
