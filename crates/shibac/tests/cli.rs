@@ -5732,9 +5732,8 @@ fn a_group_signal_to_the_harness_takes_the_running_test_with_it() {
             .process_group(0);
         let mut shibac = shibac.spawn().expect("spawn");
         let group = shibac.id() as i32;
-        let want = if fork == "1" { 2 } else { 1 };
         let start = std::time::Instant::now();
-        while pids_of_exe(&exe).len() < want {
+        while pids_of_exe(&exe).len() < 2 {
             assert!(
                 start.elapsed().as_secs() < 300,
                 "fork {fork}: test never ran"
@@ -5801,9 +5800,8 @@ fn an_ignored_sighup_stays_ignored_under_the_harness() {
             });
         }
         let mut shibac = shibac.spawn().expect("spawn");
-        let want = if fork == "1" { 2 } else { 1 };
         let start = std::time::Instant::now();
-        while pids_with(&needle).len() < want {
+        while pids_with(&needle).len() < 2 {
             assert!(
                 start.elapsed().as_secs() < 300,
                 "fork {fork}: test never ran"
@@ -7041,10 +7039,10 @@ fn seed_b() {
 }
 
 #[test]
-fn parent() {
-    let script = "ps -o args= -p $(ps -o ppid= -p $PPID)"
+fn own_args() {
+    let script = "ps -o args= -p $PPID"
     let output = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap()
-    std::fs::write(out("parent"), output.stdout).unwrap()
+    std::fs::write(out("args"), output.stdout).unwrap()
 }
 "#;
 
@@ -7176,52 +7174,75 @@ fn right_panic() {
     }
 }
 
-/// On macOS a test that can start a program is a child of `shibac` itself, whatever it is
-/// called and however it gets there; the others are forked.
+/// On macOS a test that can start a program runs the binary again, whatever it is called and
+/// however it gets there; the others are copies of the server.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_test_that_can_start_a_program_is_not_forked() {
-    let dir = package(concat!(
-        "extern \"c\" {\n",
-        "    fn getppid() -> i32\n",
-        "    fn system(command: *const u8) -> i32\n",
-        "}\n",
-        "fn parent(name: &str) {\n",
-        "    let id = unsafe { getppid() }\n",
-        "    println(\"{name} {id}\")\n",
-        "}\n",
-        "trait Run {\n    fn run(&self)\n}\n",
-        "struct Shell {}\n",
-        "impl Run for Shell {\n",
-        "    fn run(&self) {\n",
-        "        let _ = std::process::Command::new(\"true\").status().unwrap()\n",
-        "    }\n",
-        "}\n",
-        "#[test]\nfn direct() {\n    parent(\"direct\")\n    Shell {}.run()\n}\n",
-        "#[test]\nfn behind_a_trait() {\n",
-        "    parent(\"behind_a_trait\")\n",
-        "    let run: Box<dyn Run> = Box::new(Shell {})\n",
-        "    run.run()\n",
-        "}\n",
-        "#[test]\nfn in_c() {\n    parent(\"in_c\")\n",
-        "    let _ = unsafe { system(\"true\\0\".as_ptr()) }\n}\n",
-        "#[test]\nfn plain() {\n    parent(\"plain\")\n}\n",
-        "#[test]\nfn names_command() {\n    parent(\"names_command\")\n}\n",
-    ));
+    let dir = package(
+        r#"extern "c" {
+    #[export(name = "_NSGetArgv")]
+    fn process_args() -> *mut *mut *mut u8
+    fn strlen(text: *const u8) -> usize
+    fn system(command: *const u8) -> i32
+}
+fn started_as(name: &str) {
+    let first = unsafe { *(*process_args()).add(1) }
+    println("{name} {}", if unsafe { strlen(first) } > 5 { "copy" } else { "new" })
+}
+trait Run {
+    fn run(&self)
+}
+struct Shell {}
+impl Run for Shell {
+    fn run(&self) {
+        let _ = std::process::Command::new("true").status().unwrap()
+    }
+}
+#[test]
+fn direct() {
+    started_as("direct")
+    Shell {}.run()
+}
+#[test]
+fn behind_a_trait() {
+    started_as("behind_a_trait")
+    let run: Box<dyn Run> = Box::new(Shell {})
+    run.run()
+}
+#[test]
+fn in_c() {
+    started_as("in_c")
+    let _ = unsafe { system("true\0".as_ptr()) }
+}
+#[test]
+fn plain() {
+    started_as("plain")
+}
+#[test]
+fn names_command() {
+    started_as("names_command")
+}
+"#,
+    );
     // Built, then replayed.
     for _ in 0..2 {
         let run = shibac_env(dir.path(), &["test", "--no-daemon", "--show-output"], &[]);
         assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-        let parent = |name: &str| -> String {
-            let line = (run.stdout.lines()).find_map(|line| line.strip_prefix(&format!("{name} ")));
-            line.unwrap_or_else(|| panic!("{name}: {}", run.stdout))
-                .to_string()
-        };
-        let shibac = parent("direct");
-        assert_eq!(parent("behind_a_trait"), shibac);
-        assert_eq!(parent("in_c"), shibac);
-        assert_ne!(parent("plain"), shibac);
-        assert_ne!(parent("names_command"), shibac);
+        for (name, how) in [
+            ("direct", "new"),
+            ("behind_a_trait", "new"),
+            ("in_c", "new"),
+            ("plain", "copy"),
+            ("names_command", "copy"),
+        ] {
+            let line = format!("{name} {how}");
+            assert!(
+                run.stdout.lines().any(|said| said == line),
+                "{line}: {}",
+                run.stdout
+            );
+        }
     }
 }
 
@@ -7245,12 +7266,12 @@ fn fork_server_runs_match_spawned_runs() {
         );
         let read = |name: &str| fs::read_to_string(out.path().join(name)).expect(name);
         let seeds = (read("a"), read("b"));
-        (run, read("parent"), seeds)
+        (run, read("args"), seeds)
     };
-    let (forked, parent, (a, b)) = run("1");
-    let (spawned, spawner, _) = run("0");
-    assert!(parent.contains("--shiba-fork-server"), "{parent}");
-    assert!(!spawner.contains("--shiba-fork-server"), "{spawner}");
+    let (forked, copy, (a, b)) = run("1");
+    let (spawned, new, _) = run("0");
+    assert!(copy.contains("--shiba-fork-server"), "{copy}");
+    assert!(!new.contains("--shiba-fork-server"), "{new}");
     assert_ne!(a, b, "two children share a hash seed");
     // The slowest-test line has wall times.
     let stable = |text: &str| -> String {

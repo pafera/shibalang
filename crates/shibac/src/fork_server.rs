@@ -2,7 +2,8 @@
 //! (`runtime/shiba_rt/entry.c`), which forks a child per test instead of
 //! `shibac test` spawning the binary per test (~6 ms CPU against ~0.65).
 //!
-//! The socket is the server's fd 0. A request is the test's index with the
+//! The socket is the server's fd 0. A request is the test's index, and ` new` for a child
+//! that runs the binary again instead of going on as a copy of the server, with the
 //! write ends of its stdout and stderr pipes (`SCM_RIGHTS`); the reply is the
 //! child's raw wait status and a newline. The server sends one newline when it
 //! is ready.
@@ -50,12 +51,17 @@ impl Server {
         })
     }
 
-    /// Run test `index` in a forked child: what `binary <index>`'s
+    /// Run test `index` in a child, with `new` one that ran `exec`: what `binary <index>`'s
     /// `Command::output` would give. An error is the protocol's (a binary
     /// that predates it, a dead server): spawn the test instead.
     /// Past `limit`, the test's process group is killed (closing the
     /// socket makes the server do it) and the flag is set; the server is gone.
-    pub fn output(&mut self, index: usize, limit: Option<Duration>) -> io::Result<(Output, bool)> {
+    pub fn output(
+        &mut self,
+        index: usize,
+        new: bool,
+        limit: Option<Duration>,
+    ) -> io::Result<(Output, bool)> {
         let socket = self.socket.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         if !self.ready {
             let mut byte = [0u8];
@@ -71,7 +77,7 @@ impl Server {
         let (err, err_w) = io::pipe()?;
         send(
             socket,
-            index.to_string().as_bytes(),
+            format!("{index}{}", if new { " new" } else { "" }).as_bytes(),
             [out_w.as_raw_fd(), err_w.as_raw_fd()],
         )?;
         drop((out_w, err_w));
@@ -275,7 +281,7 @@ mod tests {
     #[test]
     fn a_binary_without_the_protocol_is_an_error() {
         let mut server = Server::start(Path::new("/usr/bin/true"), None).expect("start");
-        assert!(server.output(0, None).is_err());
-        assert!(server.output(1, None).is_err());
+        assert!(server.output(0, false, None).is_err());
+        assert!(server.output(1, true, None).is_err());
     }
 }

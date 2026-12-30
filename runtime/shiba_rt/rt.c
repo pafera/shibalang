@@ -4281,7 +4281,7 @@ static void serve_terminated(int sig) {
 /// `argv0 --shiba-fork-server`, started by `shibac test` with a socket
 /// as fd 0, entered through `shiba_rt_fork_server`. Each message is a test index carrying the test's stdout and
 /// stderr fds; a forked child returns from here to run it as `argv0 <index>`
-/// would, and the server replies with its wait status. EOF ends the server,
+/// would, or after ` new` is that program. The server replies with its wait status. EOF ends the server,
 /// and during a test it kills that test and its process group. What a test leaves running in
 /// its group is killed at the next message or EOF.
 /// No thread exists before the fork: this runs ahead of the tests.
@@ -4371,6 +4371,10 @@ static void serve(char *argv0) {
     }
     memcpy(fds, CMSG_DATA(header), sizeof fds);
     text[got] = 0;
+    char *fresh = strstr(text, " new");
+    if (fresh != NULL) {
+      *fresh = 0;
+    }
     // No signal finds a test that `serve_child` does not name.
     sigset_t held, mask;
     sigemptyset(&held);
@@ -4404,6 +4408,11 @@ static void serve(char *argv0) {
       args[0] = argv0;
       args[1] = index;
       args[2] = NULL;
+      if (fresh != NULL) {
+        execv(argv0, args);
+        perror(argv0);
+        _exit(127);
+      }
       shiba_argc = 2;
       shiba_argv = args;
       shiba_rt_hash_reseed();

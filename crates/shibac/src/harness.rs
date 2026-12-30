@@ -728,22 +728,20 @@ fn command(
 }
 
 /// How one worker runs a test's process: through a fork server per test
-/// binary unless `SHIBA_TEST_FORK=0`, and spawned when that fails.
+/// binary, and spawned when that fails. The server ends its test when `shibac` is gone.
 ///
-/// On macOS a test that may start a program is spawned, unless `SHIBA_TEST_FORK=1`: security
-/// software can hold the first program of a process that never ran `exec` for 300 ms, and the
-/// tests beside it too.
+/// The server's child runs the binary again with `SHIBA_TEST_FORK=0`, and on macOS for a test
+/// that may start a program, unless `SHIBA_TEST_FORK=1`: security software can hold the first
+/// program of a process that never ran `exec` for 300 ms, and the tests beside it too.
 struct Runner<'a> {
     child: Option<&'a ChildEnv>,
     /// Where a panicking test's runtime leaves its mark (Windows only).
     mark: Option<PathBuf>,
     /// The hard per-test limit.
     limit: Option<std::time::Duration>,
+    /// Whether every test runs the binary again, or none does; else it is by test.
     #[cfg(unix)]
-    fork: bool,
-    /// Fork the tests that start programs too.
-    #[cfg(unix)]
-    fork_all: bool,
+    exec: Option<bool>,
     #[cfg(unix)]
     servers: Vec<(PathBuf, Option<crate::fork_server::Server>)>,
 }
@@ -770,9 +768,11 @@ impl<'a> Runner<'a> {
             }),
             limit: crate::watchdog::hard_limit(),
             #[cfg(unix)]
-            fork: std::env::var_os("SHIBA_TEST_FORK").is_none_or(|v| v != "0"),
-            #[cfg(unix)]
-            fork_all: std::env::var_os("SHIBA_TEST_FORK").is_some_and(|v| v == "1"),
+            exec: std::env::var_os("SHIBA_TEST_FORK").and_then(|v| match v.to_str() {
+                Some("0") => Some(true),
+                Some("1") => Some(false),
+                _ => None,
+            }),
             #[cfg(unix)]
             servers: Vec::new(),
         }
@@ -782,7 +782,8 @@ impl<'a> Runner<'a> {
     fn output(&mut self, test: &Test) -> std::io::Result<(Output, bool)> {
         let (binary, index) = (&test.binary, test.index);
         #[cfg(unix)]
-        if self.fork && (self.fork_all || !test.starts) {
+        {
+            let new = self.exec.unwrap_or(test.starts);
             let at = if let Some(at) = self.servers.iter().position(|(path, _)| path == binary) {
                 at
             } else {
@@ -791,7 +792,7 @@ impl<'a> Runner<'a> {
                 self.servers.len() - 1
             };
             if let Some(server) = self.servers[at].1.as_mut() {
-                match server.output(index, self.limit) {
+                match server.output(index, new, self.limit) {
                     Ok((output, timed_out)) => {
                         if timed_out {
                             // The server died with the test: start a fresh one.
