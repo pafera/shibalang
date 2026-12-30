@@ -200,9 +200,9 @@ const MIN_FIXTURES: usize = 349;
 /// `open_types_from_impls` (networking) the 151st.
 /// `panic_in_drop_exit`, `panic_in_drop_while_unwinding` (a panic drops nothing),
 /// `panic_exit_handler_locks` (threads, no exit handler) the 153rd-155th.
-/// `lock_leaked_and_caught` (no catch point) the 156th.
+/// `lock_leaked_and_caught` and `once_owned_by_unwound_frame` (no catch point) the 156th and 157th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 156;
+const MAX_WASM_SKIP: usize = 157;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak
