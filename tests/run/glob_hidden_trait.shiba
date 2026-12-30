@@ -213,6 +213,6 @@ fn main() -> io::Result<()> {
     renamed::go()
     blocks::go()
     steps::go()
-    println("{}", std_glob::go(&File::open(std::env::current_exe()?)?))
+    println("{}", std_glob::go(&File::open(std::env::args().next().unwrap())?))
     Ok(())
 }
