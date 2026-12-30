@@ -290,8 +290,20 @@ pub fn compile(
             cmd.arg("--json").arg("build").current_dir(dir);
             clean_env(&mut cmd, dir, SHIBAC_ENV)?;
             let fin = run_with_timeout(cmd, b"", tc.timeout)?;
+            let mut result = shiba_result(&fin, dir, tc.timeout);
+            // What a model sees of `shibac build`: the short form, not the object above.
+            if result.is_err() && fin.status.is_some() {
+                let mut cmd = Command::new(&tc.shibac);
+                cmd.args(["--diag", "short", "build"]).current_dir(dir);
+                clean_env(&mut cmd, dir, SHIBAC_ENV)?;
+                let short = run_with_timeout(cmd, b"", tc.timeout)?;
+                let text = String::from_utf8_lossy(&short.stdout);
+                if !text.trim().is_empty() {
+                    result = Err(tail(&relativize(&text, dir), 8000));
+                }
+            }
             Ok(Compiled {
-                result: shiba_result(&fin, dir, tc.timeout),
+                result,
                 wall: fin.wall,
                 timed_out: fin.status.is_none(),
             })

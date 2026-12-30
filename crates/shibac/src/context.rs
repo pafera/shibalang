@@ -1035,6 +1035,7 @@ impl Context {
         report.diagnostics = session.diagnostics().to_vec();
         report.replayed = session.replayed_warnings();
         report.sources = session.sources().clone();
+        report.base = Some(self.root_package().root.clone());
         report.digests = session.take_digests();
         report.names = (session.index().iter())
             .filter_map(|entry| Some((entry.span, entry.def?)))

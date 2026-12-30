@@ -17,6 +17,7 @@ struct Run {
 fn shibac(dir: &Path, args: &[&str]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_shibac"))
         .env("SHIBA_DAEMON", "0")
+        .env("SHIBA_DIAG", "json")
         .current_dir(dir)
         .args(args)
         .output()

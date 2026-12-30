@@ -65,7 +65,7 @@ fn the_primer_is_small_and_states_every_rule() {
         "FromResidual",
         "or_code",
         "Rust's spellings",
-        "shibac check --json",
+        "shibac check",
         "shibac fix",
         "shibac explain",
         "// std::collections",

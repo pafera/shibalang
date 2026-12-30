@@ -1,9 +1,9 @@
 //! `use` declarations, globs and visibility.
 
 use super::{
-    ast, codes, crate_fix, display_path, edit_distance, has_test_attr, hir, import_names,
-    is_relative, relative_spelling, DefId, DefKind, Diagnostic, Fix, FxHashMap, FxHashSet,
-    GlobState, Reason, Resolver, Slot, Span, Symbol, Vis,
+    ast, codes, crate_fix, display_path, has_test_attr, hir, import_names, is_relative, near_name,
+    relative_spelling, DefId, DefKind, Diagnostic, Fix, FxHashMap, FxHashSet, GlobState, Reason,
+    Resolver, Slot, Span, Symbol, Vis,
 };
 
 impl Resolver<'_> {
@@ -943,8 +943,7 @@ impl Resolver<'_> {
             let nearest = (self.package.children(current).iter())
                 .map(|&id| self.package.def(id).name)
                 .chain(exported.copied())
-                .map(|candidate| (edit_distance(name.as_str(), candidate.as_str()), candidate))
-                .filter(|(distance, _)| *distance <= 2)
+                .filter_map(|other| Some((near_name(name.as_str(), other.as_str())?, other)))
                 .min_by_key(|(distance, candidate)| (*distance, candidate.as_str().to_string()))?;
             return Some(Fix::replace(span, nearest.1.as_str()).likely());
         }

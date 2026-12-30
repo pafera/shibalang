@@ -1,6 +1,8 @@
 //! Diagnostics: codes, fixes, sinks and renderers.
 
+use std::collections::hash_map::{Entry, HashMap};
 use std::fmt;
+use std::path::Path;
 
 use serde_json::{Map, Value};
 use shiba_span::{SourceMap, Span};
@@ -904,6 +906,131 @@ pub fn render_human(diag: &Diagnostic, sm: &SourceMap) -> String {
     out
 }
 
+/// For a reader that pays by the word: `path:line:col: severity[code]: message`, then the notes
+/// and the fix. Diagnostics that differ only in their place are one, with the others' places.
+/// Paths are relative to `base`.
+#[must_use]
+pub fn render_short(diags: &[&Diagnostic], sm: &SourceMap, base: Option<&Path>) -> String {
+    const MOST: usize = 10;
+    let place = |span: Span, from: Option<Span>| {
+        if !usable(sm, span) {
+            return "<unknown>".to_string();
+        }
+        let loc = sm.lookup(span);
+        if from.is_some_and(|from| from.file == span.file) {
+            return format!("{}:{}", loc.line, loc.col);
+        }
+        let path = sm.path(span.file);
+        let path = base
+            .and_then(|base| path.strip_prefix(base).ok())
+            .unwrap_or(path);
+        format!(
+            "{}:{}:{}",
+            clean_line(&path.to_string_lossy()),
+            loc.line,
+            loc.col
+        )
+    };
+    let mut all: Vec<(String, Vec<Span>)> = Vec::new();
+    let mut known: HashMap<String, usize> = HashMap::new();
+    for diag in diags {
+        let first = diag.primary_span();
+        let mut text = format!(
+            ": {}[{}]: {}\n",
+            diag.severity.as_str(),
+            diag.code.0,
+            indented(&diag.message)
+        );
+        for (span, label) in diag.spans.iter().skip(1) {
+            if let Some(label) = label {
+                let at = place(*span, Some(first));
+                text.push_str(&format!("  {at}: {}\n", indented(label)));
+            }
+        }
+        for (key, value) in &diag.extra {
+            let value = match value {
+                Value::String(text) => text.clone(),
+                Value::Array(items) => (items.iter())
+                    .map(|item| item.as_str().map_or_else(|| item.to_string(), String::from))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => other.to_string(),
+            };
+            text.push_str(&format!("  {}: {}\n", clean_line(key), indented(&value)));
+        }
+        let certain = |fix: &&Fix| fix.confidence == Confidence::Certain;
+        let mut fixes: Vec<&Fix> = diag.fixes.iter().filter(certain).collect();
+        if fixes.is_empty() {
+            fixes.extend(diag.fixes.first());
+        }
+        for fix in fixes {
+            let head = match fix.confidence {
+                Confidence::Certain => "fix",
+                Confidence::Likely => "maybe",
+            };
+            let old = if usable(sm, fix.span) {
+                sm.snippet(fix.span)
+            } else {
+                ""
+            };
+            let old = if old.contains('\n') || old.chars().count() > 60 {
+                String::new()
+            } else {
+                format!(" `{}`", clean(old))
+            };
+            let what = match fix.kind {
+                FixKind::Delete => format!("delete{old}"),
+                FixKind::Insert => format!("insert `{}`", indented(fix.text.trim_end())),
+                _ => format!("replace{old} with `{}`", indented(fix.text.trim_end())),
+            };
+            let at = match &fix.path {
+                Some(path) => format!(" in {}", clean_line(path)),
+                None if fix.span.file == first.file && fix.span.lo == first.lo => String::new(),
+                None => format!(" at {}", place(fix.span, Some(first))),
+            };
+            text.push_str(&format!("  {head}: {what}{at}\n"));
+        }
+        let next = all.len();
+        match known.entry(text) {
+            Entry::Occupied(found) => all[*found.get()].1.push(first),
+            Entry::Vacant(new) => {
+                all.push((new.key().clone(), vec![first]));
+                new.insert(next);
+            }
+        }
+    }
+    let mut out = String::new();
+    for (text, spans) in all {
+        out.push_str(&format!("{}{text}", place(spans[0], None)));
+        if spans.len() > 1 {
+            let mut last = spans[0];
+            let mut places = Vec::new();
+            for span in spans.iter().skip(1).take(MOST) {
+                places.push(place(*span, Some(last)));
+                last = *span;
+            }
+            let more = spans.len().saturating_sub(MOST + 1);
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("  also at {}{more}\n", places.join(", ")));
+        }
+    }
+    out
+}
+
+/// [`clean`], with the lines after the first set in.
+fn indented(text: &str) -> String {
+    clean(text).replace('\n', "\n    ")
+}
+
+/// [`clean`] on one line.
+fn clean_line(text: &str) -> String {
+    clean(text).replace('\n', "\\n")
+}
+
 /// `text` with control characters other than newline and tab spelled `\xNN`,
 /// so an untrusted string cannot drive the terminal.
 fn clean(text: &str) -> String {
@@ -1171,9 +1298,58 @@ pub fn similar_name(lookup: &str, candidate: &str) -> Option<usize> {
     (score <= limit).then_some(score)
 }
 
+/// How far the name `candidate` is from `written`, if near enough to propose it: one edit, or
+/// two from six characters on. Two letters in the wrong order are one.
+#[must_use]
+pub fn near_name(written: &str, candidate: &str) -> Option<usize> {
+    let distance = edit_distance(written, candidate);
+    let count = written.chars().count();
+    let sorted = |text: &str| {
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.sort_unstable();
+        chars
+    };
+    let turned = distance == 2 && count > 2 && sorted(written) == sorted(candidate);
+    let distance = if turned { 1 } else { distance };
+    (distance <= if count < 6 { 1 } else { 2 } && distance < count).then_some(distance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_proposed_only_if_near() {
+        assert_eq!(near_name("foo", "todo"), None);
+        assert_eq!(near_name("prnt", "print"), Some(1));
+        assert_eq!(near_name("flie", "file"), Some(1));
+        assert_eq!(near_name("lenght", "length"), Some(1));
+        assert_eq!(near_name("a", "b"), None);
+        assert_eq!(near_name("cuont_all", "count_al"), None);
+        assert_eq!(near_name("conut", "count"), Some(1));
+    }
+
+    #[test]
+    fn a_short_report_says_the_same_thing_once() {
+        let mut sm = SourceMap::new();
+        let file = sm.add_file("/p/src/main.shiba", "let a = b\nlet c = b\nlet d = e\n");
+        let at = |lo| Span {
+            file,
+            lo,
+            hi: lo + 1,
+        };
+        let name = |lo, name: &str| {
+            Diagnostic::error(codes::E0409, at(lo), format!("cannot find `{name}`"))
+        };
+        let last = name(28, "e").with_fix(Fix::replace(at(28), "f").likely());
+        let all = [name(8, "b"), name(18, "b"), last];
+        let all: Vec<&Diagnostic> = all.iter().collect();
+        assert_eq!(
+            render_short(&all, &sm, Some(Path::new("/p"))),
+            "src/main.shiba:1:9: error[E0409]: cannot find `b`\n  also at 2:9\n\
+             src/main.shiba:3:9: error[E0409]: cannot find `e`\n  maybe: replace `e` with `f`\n"
+        );
+    }
 
     #[test]
     fn every_rust_alias_names_a_shiba_code_and_shadows_none() {

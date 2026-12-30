@@ -21,7 +21,7 @@ command in full.
 | `--all-warnings` | print every warning, including those already shown for an unchanged file |
 | `--update-lint` | write this run's warnings to `shiba.lint`, which accepts them |
 | `--json` | print one JSON result on stdout |
-| `--diag human\|json` | choose how diagnostics are printed |
+| `--diag human\|json\|short` | choose how diagnostics are printed |
 | `--progress auto\|always\|never` | show the progress of a build or an import on stderr |
 | `--locked` | fail if `shiba.lock` would change |
 | `--offline` | use only the lockfile and the package cache |
@@ -32,8 +32,10 @@ command in full.
 
 ## Output
 
-Diagnostics are JSON lines when stdout is not a terminal, and readable text when it
-is. `--diag` overrides this. `run` and `test` print diagnostics on stderr, because
+Diagnostics are readable text when stdout is a terminal. When it is not, each is
+`path:line:col: error[CODE]: message` with its fix below it, and the same one is printed
+once. `--diag` or the variable `SHIBA_DIAG` overrides this; `json` gives one JSON object
+per line. `run` and `test` print diagnostics on stderr, because
 stdout belongs to the program.
 
 With `--json`, stdout holds exactly one object, even when the command line itself is

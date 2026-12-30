@@ -14,13 +14,12 @@ does not repeat it.
 
 ## The loop
 
-1. `shibac check --json` reports every diagnostic as one JSON object with a
-   stable `code`, byte spans and mechanical `fix`es. One run reports parse,
-   resolve and type errors together, so read all of it.
+1. `shibac check` prints every diagnostic once, as `path:line:col: error[CODE]: message`,
+   with its fix below it: `fix:` is certain, `maybe:` a guess.
 2. `shibac fix` applies every fix the compiler is certain of, then re-check.
 3. `shibac explain <CODE>` prints the page for a code that remains.
 
-Run `SHIBA_DAEMON=auto shibac check --json` once per session: it starts the
+Run `SHIBA_DAEMON=auto shibac check` once per session: it starts the
 package's resident compiler, and every later `build`/`check` here is served by
 it (about half the wall time) until it idles out. `SHIBA_DAEMON=0` opts out.
 

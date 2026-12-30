@@ -27,7 +27,7 @@ fn main() {
 
 ## Workflow
 
-1. `shibac check --json` reports diagnostics with a `code`, spans and `fix`es.
+1. `shibac check` prints each error once, its fix below it.
 2. `shibac fix` applies every certain fix.
 3. `shibac explain <CODE>` prints the page for a code that remains.
 

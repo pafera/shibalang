@@ -783,7 +783,7 @@ pub fn raw_signatures(std_dir: &Path) -> Result<Vec<(&'static str, String)>, Str
 /// `CLAUDE.md` and `AGENTS.md`.
 #[must_use]
 pub fn claude_md() -> String {
-    "## shiba\n\nThis project is written in shiba. Run `shibac primer` before writing any\nshiba source: it prints the rules that differ from Rust and the std surface. Then check with\n`shibac check --json`, apply every certain fix with `shibac fix`, and read\n`shibac explain <CODE>` for a code that remains.\n\nFind an API before grepping std source:\n- `shibac api std::fs` lists a module's signatures; add `--item read_to_string` for one item, `--docs` for docs.\n- `shibac map` indexes this package's modules, signatures and tests.\n- `shibac explain <CODE>` explains a diagnostic.\n- Rust spellings (`format!(`, `vec![`, `;`) compile but `shibac fmt` rewrites them; write the canonical form.\n".to_string()
+    "## shiba\n\nThis project is written in shiba. Run `shibac primer` before writing any\nshiba source: it prints the rules that differ from Rust and the std surface. Then check with\n`shibac check`, apply every certain fix with `shibac fix`, and read\n`shibac explain <CODE>` for a code that remains.\n\nFind an API before grepping std source:\n- `shibac api std::fs` lists a module's signatures; add `--item read_to_string` for one item, `--docs` for docs.\n- `shibac map` indexes this package's modules, signatures and tests.\n- `shibac explain <CODE>` explains a diagnostic.\n- Rust spellings (`format!(`, `vec![`, `;`) compile but `shibac fmt` rewrites them; write the canonical form.\n".to_string()
 }
 
 /// The method name of a `pub fn <owner>::<name>` (or `pub const fn`) line.

@@ -622,6 +622,7 @@ fn build(
         }
         report.diagnostics = session.diagnostics().to_vec();
         report.sources = session.sources().clone();
+        report.base = Some(ctx.root_package().root.clone());
         crate::report::note_std_errors(&mut report, ctx.std_path.as_deref());
         if let Some(mut resident) = session.take_resident() {
             resident.flush_tail();
