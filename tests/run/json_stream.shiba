@@ -3,7 +3,7 @@
 //! [1] true
 //! Ok(1) Ok(2) Err 4
 //! Err Err 1
-//! Err 3
+//! Err 0
 //! Ok(1) 2
 //!  0
 //! exit: 0

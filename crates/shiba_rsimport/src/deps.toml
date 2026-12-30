@@ -31,6 +31,7 @@ notes = [
     { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written: test it with `is_finite` before", when = ["Value", "Number", "json", "to_value"] },
     { text = "Of two faults in one JSON text, a typed read may report the other one", when = ["Deserialize"] },
     { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"] },
+    { text = "`from_value` also reads a struct variant of an enum from an array, `{\"V\": [1, 2]}`; serde_json does so only from text", when = ["from_value"] },
     { text = "A `RawValue` holds the value without the spaces it was written with", when = ["RawValue"] },
 ]
 
@@ -66,7 +67,7 @@ beside = "rs_serde"
 drop = ["forward_to_deserialize_any"]
 advice = "`#[derive(Serialize, Deserialize)]` needs no import; `#[serde(..)]` is `#[json(..)]`"
 notes = [
-    { text = "Typed reads of JSON refuse a member that is there twice, as serde does, but not in a struct with a `flatten`, an enum with a `tag` or `untagged`, nor inside a field with an `alias` or `with` or a struct that is written as an array: there the last one wins", when = ["(flatten", "flatten)]", 'tag = "', "untagged", 'alias = "', 'with = "'] },
+    { text = "Typed reads of JSON refuse a member that is there twice, as serde does, but not in a struct with a `flatten`, an enum with a `tag` or `untagged`, nor inside a field with a `with`: there the last one wins", when = ["(flatten", "flatten)]", 'tag = "', 'tag="', "untagged", 'with = "', 'with="'] },
 ]
 differs = "hand-written `serde` code: an error of a `Serialize` impl stops the program; a visitor gets every string by `visit_str`; `null` in a flattened, tagged or untagged type is `visit_none` for `deserialize_option`, where serde calls `visit_unit`; an `Option` read from a plain value such as `5i32.into_deserializer()` is `Some`, where serde refuses; a member given twice is read once, the last one; an error has no line and column"
 

@@ -1,0 +1,182 @@
+//! stdout:
+//! -- arrays
+//! Tree { kids: [Tree { kids: [], n: 1 }, Tree { kids: [], n: 2 }], n: 3 }
+//! Tree { kids: [Tree { kids: [], n: 1 }, Tree { kids: [], n: 2 }], n: 3 }
+//! error: invalid length 1, expected struct Tree with 2 elements
+//! error: invalid length 1, expected struct Tree with 2 elements
+//! error: invalid length 3, expected 2 elements in sequence
+//! error: invalid length 3, expected 2 elements in sequence
+//! error: field `kids[0].n`: invalid type: boolean `true`, expected i64
+//! error: field `kids[0].n`: invalid type: boolean `true`, expected i64
+//! Leaf { kids: [Leaf { kids: [], n: 0 }, Leaf { kids: [], n: 0 }, Unit], n: 3 }
+//! Leaf { kids: [Leaf { kids: [], n: 0 }, Leaf { kids: [], n: 0 }, Unit], n: 3 }
+//! error: invalid length 0, expected struct variant Outer::Leaf with 2 elements
+//! error: invalid length 0, expected struct variant Outer::Leaf with 2 elements
+//! error: invalid type: integer `7`, expected struct variant Outer::Leaf
+//! error: invalid type: integer `7`, expected struct variant Outer::Leaf
+//! Leaf { kids: [Leaf { kids: [], n: 0 }, Unit, Rest], n: 3 }
+//! Leaf { kids: [Leaf { kids: [], n: 0 }, Unit, Rest], n: 3 }
+//! error: invalid length 0, expected struct variant Inner::Leaf with 2 elements
+//! error: invalid length 0, expected struct variant Inner::Leaf with 2 elements
+//! error: invalid length 1, expected 0 elements in sequence
+//! error: invalid length 1, expected 0 elements in sequence
+//! error: expected an object
+//! error: expected an object
+//! error: expected an object
+//! error: expected an object
+//! error: missing field `t`
+//! error: missing field `t`
+//! -- aliases
+//! Tree { kids: [], n: 1 }
+//! Tree { kids: [], n: 1 }
+//! error: duplicate field `n`
+//! error: duplicate field `n`
+//! -- each way to read
+//! Ways { a: 1, b: 9, c: 3, d: 0, e: None }
+//! Ways { a: 1, b: 9, c: 3, d: 0, e: None }
+//! Ways { a: 1, b: 9, c: 3, d: 0, e: Some(5) }
+//! Ways { a: 1, b: 9, c: 3, d: 0, e: Some(5) }
+//! error: field `a`: no number
+//! error: field `a`: no number
+//! error: too large
+//! error: too large
+//! error: c is a number
+//! error: c is a number
+//! error: c is a number
+//! error: c is a number
+//! error: missing field `a`
+//! error: missing field `a`
+//! Ways { a: 1, b: 2, c: 3, d: 0, e: Some(4) }
+//! Ways { a: 1, b: 2, c: 3, d: 0, e: Some(4) }
+//! error: c is a number
+//! error: c is a number
+//! -- one text
+//! Tree { kids: [], n: 1 }
+//! error: duplicate field `n`
+//! Tree { kids: [], n: 1 }
+//! Tree { kids: [], n: 2 }
+//! error: duplicate field `n`
+//! exit: 0
+// What a derived struct reads, in the order of the text: from an array, under an alias, by `with`,
+// and more than one value from one text, each as serde does.
+use std::json
+use std::json::Value
+
+#[derive(Debug, Deserialize)]
+struct Tree {
+    kids: Vec<Tree>
+    #[json(alias = "number", alias = "no")]
+    n: i64
+}
+
+#[derive(Debug, Deserialize)]
+enum Outer {
+    Leaf {
+        kids: Vec<Outer>
+        #[json(default)]
+        n: i64
+    }
+    Unit
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t")]
+enum Inner {
+    Leaf {
+        kids: Vec<Inner>
+        #[json(default)]
+        n: i64
+    }
+    Unit
+    #[json(other)]
+    Rest
+}
+
+mod text {
+    use std::json::{JsonError, Value}
+
+    pub fn from_json(value: &Value) -> Result<i64, JsonError> {
+        value.as_str().and_then(fn(text) { text.parse().ok() }).ok_or(JsonError::of("no number"))
+    }
+
+    pub fn to_json(value: &i64) -> Value {
+        Value::from(value.to_string())
+    }
+}
+
+fn small(value: &i64) -> Result<(), String> {
+    if *value < 10 {
+        Ok(())
+    } else {
+        Err("too large".to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Ways {
+    #[json(with = "text", check = "small")]
+    a: i64
+    #[json(lenient, default = "nine", alias = "bee")]
+    b: i64
+    #[json(error = "c is a number", alias = "sea")]
+    c: i64
+    #[json(skip)]
+    d: i64
+    e: Option<i64>
+}
+
+fn nine() -> i64 {
+    9
+}
+
+fn both<T>(text: &str) where T: json::Deserialize + std::fmt::Debug {
+    show(json::from_str::<T>(text))
+    let value: Value = json::from_str(text).unwrap()
+    show(json::from_value::<T>(&value))
+}
+
+fn show<T>(read: Result<T, json::JsonError>) where T: std::fmt::Debug {
+    match read {
+        Ok(read) => println("{read:?}")
+        Err(error) => println("error: {error}")
+    }
+}
+
+fn main() {
+    println("-- arrays")
+    both::<Tree>("[[[[],1],{\"kids\":[],\"no\":2}],3]")
+    both::<Tree>("[[]]")
+    both::<Tree>("[[],1,2]")
+    both::<Tree>("[[[[],true]],3]")
+    both::<Outer>("{\"Leaf\":[[{\"Leaf\":[[]]},{\"Leaf\":{\"kids\":[]}},\"Unit\"],3]}")
+    both::<Outer>("{\"Leaf\":[]}")
+    both::<Outer>("{\"Leaf\":7}")
+    both::<Inner>("[\"Leaf\",[[\"Leaf\",[]],[\"Unit\"],[\"New\"]],3]")
+    both::<Inner>("[\"Leaf\"]")
+    both::<Inner>("[\"Unit\",1]")
+    both::<Inner>("[\"New\",1]")
+    both::<Inner>("[1]")
+    both::<Inner>("{\"kids\":[]}")
+    println("-- aliases")
+    both::<Tree>("{\"kids\":[],\"no\":1}")
+    both::<Tree>("{\"no\":1,\"kids\":[],\"number\":2}")
+    println("-- each way to read")
+    both::<Ways>("{\"a\":\"1\",\"bee\":\"x\",\"sea\":3,\"d\":4}")
+    both::<Ways>("{\"a\":\"1\",\"c\":3,\"e\":5}")
+    both::<Ways>("{\"a\":1,\"c\":3}")
+    both::<Ways>("{\"a\":\"11\",\"c\":3}")
+    both::<Ways>("{\"a\":\"1\",\"c\":\"3\"}")
+    both::<Ways>("{\"a\":\"1\"}")
+    both::<Ways>("{\"c\":1}")
+    both::<Ways>("[\"1\",2,3,4]")
+    both::<Ways>("[\"1\",2]")
+    println("-- one text")
+    let mut input = json::Deserializer::from_str("[[],1] {\"kids\":[],\"n\":1,\"n\":2} 7")
+    show(input.next_as::<Tree>())
+    show(input.next_as::<Tree>())
+    for read in json::Deserializer::from_str(
+        "[[],1] [[],2] {\"kids\":[],\"n\":1,\"n\":2} 7",
+    ).into_iter::<Tree>() {
+        show(read)
+    }
+}

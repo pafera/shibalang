@@ -2,6 +2,15 @@ use std::json
 
 use pkg::*
 
+#[derive(Clone, Debug, Deserialize)]
+struct Login { name: String }
+
+impl Zeroize for Login {
+    fn zeroize(&mut self) {
+        self.name.zeroize()
+    }
+}
+
 #[test]
 fn values() {
     let mut key = [7u8; 32]
@@ -103,4 +112,5 @@ fn zeroizing_wipes_when_dropped() {
     let text = json::to_string(&secret)
     assert_eq(text, "\"key\"")
     assert(json::from_str::<Zeroizing<String>>(&text).unwrap() == secret, "from JSON")
+    assert(json::from_str::<Zeroizing<Login>>("{\"name\":\"a\",\"name\":\"b\"}").is_err(), "twice")
 }

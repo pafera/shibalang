@@ -450,14 +450,14 @@ fn a_member_that_is_there_twice() {
         "use serde::Deserialize;
 // with a tag, an alias
 #[derive(Deserialize)]
-#[serde(tag = \"t\")]
+#[serde(tag=\"t\")]
 enum A { B { #[serde(alias = \"y\")] x: i64 } }
 #[derive(Deserialize)]
 struct C { #[serde(flatten)] a: A }
 fn main() { let all: Vec<i64> = vec![vec![1]].into_iter().flatten().collect(); }
 ",
     );
-    assert_eq!(lines(&found, "there twice"), [4, 5, 7], "{found:#?}");
+    assert_eq!(lines(&found, "there twice"), [4, 7], "{found:#?}");
 }
 
 /// A closure that gives a `sleep` starts it when called; in shiba the `.await` does.

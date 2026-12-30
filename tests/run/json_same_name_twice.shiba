@@ -6,7 +6,7 @@
 //! {"a": 1, "a": "x"} => error: duplicate field `a`
 //! {"a": 1, "\u0061": 2} => error: duplicate field `a`
 //! {"x": 1, "y": 2} => error: duplicate field `x`
-//! {"y": 1, "y": 2} => error: duplicate field `y`
+//! {"y": 1, "y": 2} => error: duplicate field `x`
 //! {"x": 1, "x": 2} => error: duplicate field `x`
 //! {"a": 1, "b": 2} => error: duplicate field `a`
 //! {"b": 2} => Both { a: 2, b: 0 }
@@ -19,7 +19,7 @@
 //! {"a": 1, "s": 2, "s": 3} => Skips { a: 1, s: 0 }
 //! {"a": 1, "a": 2} => {"a":2}
 //! {"a": 1, "a": 2} => Flat { a: 2, rest: {} }
-//! {"one": {"a": 1, "a": 2}} => Below { inner: A { a: 2, b: None } }
+//! {"one": {"a": 1, "a": 2}} => error: field `inner`: duplicate field `a`
 //! {"b": 1, "c": 2} => Later { a: 1, b: 2 }
 //! {"b": 1} => error: missing field `b`
 //! [1, 2] => Later { a: 1, b: 2 }
