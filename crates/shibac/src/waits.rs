@@ -80,8 +80,10 @@ pub struct Done {
 struct Known {
     /// By name, the types that each type of that name holds.
     types: HashMap<String, Vec<Holds>>,
-    /// Functions, and names of a `use`, that are not the same in every build.
+    /// Functions that are not the same in every build.
     varied: BTreeSet<String>,
+    /// Names of a `use` that are not.
+    brought: BTreeSet<String>,
 }
 
 struct Holds {
@@ -326,8 +328,9 @@ pub fn done(
         }
         let before = known.varied.clone();
         known.add(&parsed.items, false);
-        varied_names(&parsed.items, false, &mut known.varied);
-        if !is_there(&file.path) {
+        if is_there(&file.path) {
+            varied_names(&parsed.items, false, &mut known.brought);
+        } else {
             known.varied = before;
         }
     }
@@ -360,12 +363,16 @@ pub fn done(
         let end = u32::try_from(call.len()).unwrap_or(0);
         let whole = (there.get(&end)).and_then(|name| names.get(&(span.file, *name)));
         let Some(whole) = whole else { continue };
+        let name = whole.split("::<").next().unwrap_or(whole);
         // Only the first of a path is a name of the file it is in.
         let mut parts = whole
             .split("::")
             .map(|part| part.trim().trim_end_matches('<'));
         let same = parts.next().is_some_and(|head| !varied.contains(head))
-            && !(whole.split("::")).any(|part| known.varied.contains(part.trim()));
+            && !(whole.split("::")).any(|part| known.brought.contains(part.trim()))
+            && !known
+                .varied
+                .contains(name.rsplit("::").next().unwrap_or(name).trim());
         let ty = parse(&format!("type Given = {gives}\n"));
         let ty = ty
             .as_ref()
@@ -376,7 +383,6 @@ pub fn done(
         let is_plain =
             ty.is_some_and(|ty| known.is_plain(ty, &BTreeSet::new(), &mut BTreeSet::new()));
         if same && is_plain {
-            let name = whole.split("::<").next().unwrap_or(whole);
             into.insert(Done {
                 file: file.to_path_buf(),
                 from: call.len(),
