@@ -1,0 +1,226 @@
+//! stdout:
+//! [1, "x"] => Point { x: 1, label: "x" }
+//! [1] => error: invalid length 1, expected struct Point with 2 elements
+//! [] => error: invalid length 0, expected struct Point with 2 elements
+//! [1, "x", 2] => error: invalid length 3, expected 2 elements in sequence
+//! [1, 2] => error: field `label`: invalid type: integer `2`, expected a string
+//! {"x": 1, "left": 2, "label": "x"} => error: duplicate field `x`
+//! {"left": 2, "label": "x"} => Point { x: 2, label: "x" }
+//! [[1, "x"], {"x": 2, "label": "y"}] => [Point { x: 1, label: "x" }, Point { x: 2, label: "y" }]
+//! [1, 2, 3] => Later { a: 1, hidden: 0, b: 2, c: Some(3), d: None }
+//! [1, 2, null, 4] => Later { a: 1, hidden: 0, b: 2, c: None, d: Some(4) }
+//! [1, 2] => error: invalid length 2, expected struct Later with 4 elements
+//! [1] => error: invalid length 2, expected struct Later with 4 elements
+//! [1, 2, 3, 4, 5] => error: invalid length 5, expected 4 elements in sequence
+//! {"a": 1, "bb": 2, "bbb": 3} => error: duplicate field `b`
+//! {"a": 1, "bbb": 3} => Later { a: 1, hidden: 0, b: 3, c: None, d: None }
+//! [] => Whole { a: 0, b: None }
+//! [1] => Whole { a: 1, b: None }
+//! [1, 2] => Whole { a: 1, b: Some(2) }
+//! [1, 2, 3] => error: invalid length 3, expected 2 elements in sequence
+//! {"a": 1, "one": 1} => error: duplicate field `a`
+//! [1, 2, "x"] => error: invalid type: sequence, expected struct Holds
+//! {"id": 1, "left": 2, "label": "x"} => Holds { id: 1, at: Point { x: 2, label: "x" } }
+//! {"id": 1, "left": 2, "label": "x", "x": 3} => error: field `at`: duplicate field `x`
+//! {"Named": [1, 2]} => Named { a: 1, b: 2 }
+//! {"Named": [1]} => Named { a: 1, b: 0 }
+//! {"Named": []} => error: invalid length 0, expected struct variant Outer::Named with 2 elements
+//! {"Named": [1, 2, 3]} => error: invalid length 3, expected 2 elements in sequence
+//! {"Named": {"a": 1, "aa": 2}} => error: duplicate field `a`
+//! {"Point": [1, "x"]} => Point(Point { x: 1, label: "x" })
+//! {"Empty": []} => Empty
+//! {"Unit": []} => error: invalid type: sequence, expected unit variant Outer::Unit
+//! ["Named", 1, 2] => Named { a: 1, b: 2 }
+//! ["Named", 1] => Named { a: 1, b: 0 }
+//! ["Named"] => error: invalid length 0, expected struct variant Inner::Named with 2 elements
+//! ["Named", 1, 2, 3] => error: invalid length 3, expected 2 elements in sequence
+//! ["Unit"] => Unit
+//! ["Unit", 1] => error: invalid length 1, expected 0 elements in sequence
+//! [] => error: expected an object
+//! {"t": "Named", "a": 1, "aa": 2} => error: duplicate field `a`
+//! {"t": "Named", "c": [1]} => error: invalid type: sequence, expected struct variant Beside::Named
+//! {"t": "Point", "c": [1, "x"]} => Point(Point { x: 1, label: "x" })
+//! {"t": "Named", "c": {"a": 1, "aa": 1}} => error: duplicate field `a`
+//! [1, "x"] => Point(Point { x: 1, label: "x" })
+//! [1] => Other(Array([Number(1)]))
+//! {"a": 1, "aa": 1} => Other(Object({"a": Number(1), "aa": Number(1)}))
+//! [1, 2, 3, 4] => Shared { a: 1, b: 2, e: 3, d: 4 }
+//! {"a": 1, "b": 2, "d": 3, "e": 4} => Shared { a: 1, b: 2, e: 4, d: 3 }
+//! {"a": 1, "c": 2, "e": 3} => Shared { a: 1, b: 2, e: 3, d: 0 }
+//! {"a": 1, "e": 3} => error: missing field `b`
+//! {"a": 1, "b": 2, "d": 3} => error: missing field `e`
+//! ["new"] => Unknown
+//! ["new", 1] => error: expected an object
+//! ["Named", 1] => Named { a: 1 }
+//! [] => error: invalid length 0, expected struct Told with 3 elements
+//! [1] => error: b is needed
+//! [1, 2] => error: invalid length 2, expected struct Told with 3 elements
+//! [1, 2, 3] => Told { a: 1, b: 2, c: 3 }
+//! [] => error: a is needed
+//! [1] => error: invalid length 1, expected struct Then with 2 elements
+//! [1, null] => Then { a: 1, b: None }
+
+// A struct and a struct variant read from an array of their fields, and a field under both its
+// name and an alias is refused, as in serde.
+use std::fmt::Debug
+use std::json
+use std::json::Deserialize
+
+#[derive(Debug, Deserialize)]
+struct Point {
+    #[json(alias = "left")]
+    x: i32,
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Later {
+    a: i32,
+    #[json(skip)]
+    hidden: i32,
+    #[json(default, alias = "bb", alias = "bbb")]
+    b: i32,
+    c: Option<i32>,
+    #[json(default)]
+    d: Option<i32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[json(default)]
+struct Whole {
+    #[json(alias = "one")]
+    a: i32,
+    b: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Holds {
+    id: i32,
+    #[json(flatten)]
+    at: Point,
+}
+
+#[derive(Debug, Deserialize)]
+enum Outer {
+    Named { #[json(alias = "aa")] a: i32, #[json(default)] b: i32 },
+    Point(Point),
+    Empty {},
+    Unit,
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t")]
+enum Inner {
+    Named { #[json(alias = "aa")] a: i32, #[json(default)] b: i32 },
+    Unit,
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t", content = "c")]
+enum Beside {
+    Named { #[json(alias = "aa")] a: i32 },
+    Point(Point),
+}
+
+#[derive(Debug, Deserialize)]
+#[json(untagged)]
+enum Any {
+    Named { #[json(alias = "aa")] a: i32 },
+    Point(Point),
+    Other(json::Value),
+}
+
+/// An alias that is the name of another field is that field's.
+#[derive(Debug, Deserialize)]
+struct Shared {
+    a: i32,
+    #[json(alias = "a", alias = "c")]
+    b: i32,
+    #[json(alias = "d")]
+    e: i32,
+    #[json(default)]
+    d: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[json(tag = "t")]
+enum Known {
+    Named { a: i32 },
+    #[json(other)]
+    Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct Told {
+    a: i32,
+    #[json(error = "b is needed")]
+    b: i32,
+    c: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct Then {
+    #[json(error = "a is needed")]
+    a: i32,
+    b: Option<i32>,
+}
+
+fn show<T>(texts: &[&str]) where T: Debug + Deserialize {
+    for text in texts {
+        let read = match json::from_str::<T>(text) {
+            Ok(read) => format("{read:?}")
+            Err(error) => format("error: {error}")
+        }
+        println("{text} => {read}")
+    }
+}
+
+fn main() {
+    show::<Point>(&[r#"[1, "x"]"#, "[1]", "[]", r#"[1, "x", 2]"#, "[1, 2]"])
+    show::<Point>(&[r#"{"x": 1, "left": 2, "label": "x"}"#, r#"{"left": 2, "label": "x"}"#])
+    show::<Vec<Point>>(&[r#"[[1, "x"], {"x": 2, "label": "y"}]"#])
+    show::<Later>(&["[1, 2, 3]", "[1, 2, null, 4]", "[1, 2]", "[1]", "[1, 2, 3, 4, 5]"])
+    show::<Later>(&[r#"{"a": 1, "bb": 2, "bbb": 3}"#, r#"{"a": 1, "bbb": 3}"#])
+    show::<Whole>(&["[]", "[1]", "[1, 2]", "[1, 2, 3]", r#"{"a": 1, "one": 1}"#])
+    show::<Holds>(&[
+        r#"[1, 2, "x"]"#,
+        r#"{"id": 1, "left": 2, "label": "x"}"#,
+        r#"{"id": 1, "left": 2, "label": "x", "x": 3}"#,
+    ])
+    show::<Outer>(&[
+        r#"{"Named": [1, 2]}"#,
+        r#"{"Named": [1]}"#,
+        r#"{"Named": []}"#,
+        r#"{"Named": [1, 2, 3]}"#,
+        r#"{"Named": {"a": 1, "aa": 2}}"#,
+        r#"{"Point": [1, "x"]}"#,
+        r#"{"Empty": []}"#,
+        r#"{"Unit": []}"#,
+    ])
+    show::<Inner>(&[
+        r#"["Named", 1, 2]"#,
+        r#"["Named", 1]"#,
+        r#"["Named"]"#,
+        r#"["Named", 1, 2, 3]"#,
+        r#"["Unit"]"#,
+        r#"["Unit", 1]"#,
+        r#"[]"#,
+        r#"{"t": "Named", "a": 1, "aa": 2}"#,
+    ])
+    show::<Beside>(&[
+        r#"{"t": "Named", "c": [1]}"#,
+        r#"{"t": "Point", "c": [1, "x"]}"#,
+        r#"{"t": "Named", "c": {"a": 1, "aa": 1}}"#,
+    ])
+    show::<Any>(&[r#"[1, "x"]"#, "[1]", r#"{"a": 1, "aa": 1}"#])
+    show::<Shared>(&[
+        "[1, 2, 3, 4]",
+        r#"{"a": 1, "b": 2, "d": 3, "e": 4}"#,
+        r#"{"a": 1, "c": 2, "e": 3}"#,
+        r#"{"a": 1, "e": 3}"#,
+        r#"{"a": 1, "b": 2, "d": 3}"#,
+    ])
+    show::<Known>(&[r#"["new"]"#, r#"["new", 1]"#, r#"["Named", 1]"#])
+    show::<Told>(&["[]", "[1]", "[1, 2]", "[1, 2, 3]"])
+    show::<Then>(&["[]", "[1]", "[1, null]"])
+}

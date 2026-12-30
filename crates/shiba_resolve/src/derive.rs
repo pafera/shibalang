@@ -1933,10 +1933,41 @@ fn own_default(field: &FieldRef) -> Option<String> {
     }
 }
 
+/// The aliases that field `index` reads: not the tag, the name of another field, nor an alias
+/// of an earlier one.
+fn aliases_of(target: &Target, variant: &VariantRef, index: usize) -> Vec<String> {
+    let mut taken: Vec<String> = Vec::new();
+    if target.json.content.is_none() {
+        taken.extend(target.json.tag.clone());
+    }
+    for (at, field) in variant.fields.iter().enumerate() {
+        if at != index && !field.json.unread() && !field.json.flatten {
+            taken.push(target.field_name(field));
+            if at < index {
+                taken.extend(field.json.aliases.iter().cloned());
+            }
+        }
+    }
+    let aliases = variant.fields[index].json.aliases.iter();
+    aliases
+        .filter(|name| !taken.contains(name))
+        .cloned()
+        .collect()
+}
+
 /// Read one named field of `source` into `f<index>`, then run its `check`.
 fn field_read(out: &mut Out, target: &Target, variant: &VariantRef, index: usize, source: &str) {
+    let field = &variant.fields[index];
+    let aliases = aliases_of(target, variant, index);
+    if !(aliases.is_empty() || field.json.unread() || field.json.flatten) {
+        out.line(&format!(
+            "std::json::check_once({source}, \"{}\", &[{}])?",
+            target.field_name(field),
+            quoted(&aliases)
+        ));
+    }
     read_value(out, target, variant, index, source);
-    field_check(out, &variant.fields[index], index);
+    field_check(out, field, index);
 }
 
 /// Run the `check` of the field read into `f<index>`.
@@ -1974,7 +2005,7 @@ fn read_value(out: &mut Out, target: &Target, variant: &VariantRef, index: usize
     }
     // `name` leads so the list is never an empty (untyped) literal.
     let list: Vec<String> = std::iter::once(&name)
-        .chain(&field.json.aliases)
+        .chain(&aliases_of(target, variant, index))
         .map(|name| format!("\"{name}\""))
         .collect();
     let args = format!("{source}, \"{name}\", &[{}]", list.join(", "));
@@ -2145,6 +2176,41 @@ fn members_read(target: &Target, variant: &VariantRef) -> Vec<String> {
     read
 }
 
+/// The end of a call that reads `variant` from an array, as serde: what is expected, the
+/// names of the fields in order, those that must be there, and those whose `error` tells
+/// that they are missing. `None` with a flattened field, and for a `lenient` struct, which
+/// would make defaults of any array.
+fn by_position(target: &Target, variant: &VariantRef) -> Option<String> {
+    if variant.shape != Shape::Named || flattens(variant) || target.json.lenient {
+        return None;
+    }
+    let (mut names, mut needed, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    for field in variant.fields.iter().filter(|field| !field.json.unread()) {
+        let (json, name) = (&field.json, target.field_name(field));
+        names.push(name.clone());
+        if json.default.is_some() || json.whole || json.lenient {
+            continue;
+        }
+        // serde: an `Option` too must be there.
+        if json.error.is_some() && !is_option(field.ty) {
+            told.push(name);
+        } else {
+            needed.push(name);
+        }
+    }
+    let expected = if target.is_enum {
+        format!("struct variant {}::{}", target.name, variant.name)
+    } else {
+        format!("struct {}", target.name)
+    };
+    Some(format!(
+        "\"{expected}\", &[{}], &[{}], &[{}]",
+        quoted(&names),
+        quoted(&needed),
+        quoted(&told)
+    ))
+}
+
 /// `"a", "b"`.
 fn quoted(names: &[String]) -> String {
     let list: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
@@ -2267,7 +2333,7 @@ fn read_own(out: &mut Out, target: &Target, variant: &VariantRef) {
     for index in all.clone().filter(read) {
         let field = &variant.fields[index];
         let tests: Vec<String> = std::iter::once(&target.field_name(field))
-            .chain(&field.json.aliases)
+            .chain(&aliases_of(target, variant, index))
             .map(|name| format!("__json_key.as_str() == \"{name}\""))
             .collect();
         out.line(&format!("if {} {{", tests.join(" || ")));
@@ -2365,7 +2431,11 @@ fn read_method(out: &mut Out, target: &Target, self_ty: &str) {
             }
             Shape::Named => {
                 out.line("if !__json_input.open_object()? {");
-                small_only(out);
+                if by_position(target, variant).is_some() {
+                    told_of(out, "value");
+                } else {
+                    small_only(out);
+                }
                 out.line("}");
                 let values = read_members(out, target, variant, target.json.deny_unknown_fields);
                 let made = construct(target, variant, &values);
@@ -2378,7 +2448,12 @@ fn read_method(out: &mut Out, target: &Target, self_ty: &str) {
 
 /// Read a value that is no container, or refuse one that is.
 fn small_only(out: &mut Out) {
-    out.line("let __json_value = __json_input.small()?");
+    told_of(out, "small");
+}
+
+/// Leave the next value, as the reader's method `read` gives it, to `from_json`.
+fn told_of(out: &mut Out, read: &str) {
+    out.line(&format!("let __json_value = __json_input.{read}()?"));
     out.line(
         "return __json_input.told(<Self as std::json::Deserialize>::from_json(&__json_value))",
     );
@@ -2402,7 +2477,11 @@ fn read_external(out: &mut Out, target: &Target) {
                 whole.push(name);
                 continue;
             }
-            Shape::Named => "__json_input.open_object()?",
+            Shape::Named => {
+                // It may be an array.
+                whole.push(name.clone());
+                "__json_input.open_object()?"
+            }
             Shape::Tuple if variant.fields.len() == 1 => "true",
             Shape::Tuple => "__json_input.open_array()?",
         };
@@ -2623,6 +2702,13 @@ fn deserialize_struct(out: &mut Out, target: &Target) {
         newtype_read(out, &variant.fields[0]);
         vec![String::from("f0")]
     } else {
+        if let Some(rest) = by_position(target, variant) {
+            out.line("if value.is_array() {");
+            out.line(&format!(
+                "return std::json::read_by_position(value, 0, {NONE}, {rest})"
+            ));
+            out.line("}");
+        }
         object_or(
             out,
             &format!("std::json::wrong_type(value, \"struct {}\")", target.name),
@@ -2764,6 +2850,13 @@ fn deserialize_external(out: &mut Out, target: &Target) {
             }
             if variant.shape == Shape::Named {
                 let what = format!("struct variant {}::{}", target.name, variant.name);
+                if let Some(rest) = by_position(target, variant) {
+                    out.line("if payload.is_array() {");
+                    out.line(&format!(
+                        "return std::json::read_by_position(payload, 0, {SOME}(\"{name}\"), {rest})"
+                    ));
+                    out.line("}");
+                }
                 out.line("let value = payload");
                 object_or(out, &format!("std::json::wrong_type(value, \"{what}\")"));
                 unknown_check(out, target, variant);
@@ -2812,6 +2905,50 @@ fn null_only(out: &mut Out, source: &str, wanted: &str) {
 
 /// Internally tagged: `{"<tag>": "Variant", ...fields}`.
 fn deserialize_tagged(out: &mut Out, target: &Target, tag: &str) {
+    // serde: also `["Variant", field, ...]`.
+    out.line("if let std::option::Option::Some(items) = value.as_array() {");
+    out.line("if let std::option::Option::Some(first) = items.first() {");
+    for variant in &target.variants {
+        let rest = match by_position(target, variant) {
+            Some(rest) => rest,
+            None if variant.shape == Shape::Unit => {
+                format!(
+                    "\"unit variant {}::{}\", &[], &[], &[]",
+                    target.name, variant.name
+                )
+            }
+            None => {
+                out.line(&format!(
+                    "if first.as_str() == {SOME}(\"{}\") {{",
+                    target.variant_name(variant)
+                ));
+                out.line(&format!(
+                    "return std::result::Result::Err(std::json::wrong_type(value, \"struct variant {}::{}\"))",
+                    target.name, variant.name
+                ));
+                out.line("}");
+                continue;
+            }
+        };
+        out.line(&format!(
+            "if first.as_str() == {SOME}(\"{}\") {{",
+            target.variant_name(variant)
+        ));
+        out.line(&format!(
+            "return std::json::read_by_position(value, 1, {SOME}(\"{tag}\"), {rest})"
+        ));
+        out.line("}");
+    }
+    if let Some(other) = target.variants.iter().find(|variant| variant.json.other) {
+        out.line("if items.len() == 1 && first.is_string() && !std::json::is_fitted() {");
+        out.line(&format!(
+            "return std::result::Result::Ok({})",
+            path_of(target, other)
+        ));
+        out.line("}");
+    }
+    out.line("}");
+    out.line("}");
     object_binding(out);
     out.line(&format!(
         "let name = match std::json::member(value, \"{tag}\") {{"

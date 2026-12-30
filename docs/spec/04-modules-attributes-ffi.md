@@ -70,7 +70,7 @@ An unknown attribute is `E0501`.
 | a struct | `view`, `lenient`, `default` |
 
 - `default` on a struct is serde's container default: every absent field without its own `default` (and not flattened) is `Default::default()`.
-- `lenient` reads a missing, `null` or mistyped member (one whose `from_json`, or `with` module's, fails) as the field's default: the fn of `default = "path"`, else `Default::default()` (`E0744` without one; `Option` gives `None`). On a struct it covers every field but flattened ones and those with `error`. Input that is not an object still fails, and `deny_unknown_fields` still applies.
+- `lenient` reads a missing, `null` or mistyped member (one whose `from_json`, or `with` module's, fails) as the field's default: the fn of `default = "path"`, else `Default::default()` (`E0744` without one; `Option` gives `None`). On a struct it covers every field but flattened ones and those with `error`. Input that is not an object still fails, as does a field under two of its names, and `deny_unknown_fields` still applies.
 - `skip` never writes or reads the member, as in serde. The field is the fn of `default = "path"`, else `Default::default()`. Its type need not implement `Serialize` or `Deserialize`, nor `Default` when `default = "path"` is given. The `Atomic*` integers and `AtomicBool` implement `Default` (zero, `false`).
 - `skip_if = "path"` (serde's `skip_serializing_if`) leaves the member out when `path(&field)` is true, for a `fn(&T) -> bool` resolved like `with`. Reading is unchanged, so it usually goes with `default`. It applies in views and beside `with`.
 - `error = "text"` makes a missing member (with no `default`, and not an `Option`) or a mistyped one fail with `JsonError::of("text")`, with no `field` prefix, so `message()` is exactly the text.
@@ -84,6 +84,10 @@ An unknown attribute is `E0501`.
 - `std::json::from_value_fitted(value, fit)` is `from_value` where `fit` is asked for another value when one is not what a `bool`, a number, a `String` or an externally tagged enum reads (a `std::json::Wanted` says which). So `"80"` can be read as a `u16`. `None` leaves the error.
 - `untagged` reads as serde's: each variant in declaration order, and the first whose read succeeds wins. A unit variant reads `null`, a newtype the payload type, a tuple an array of exactly its length, and a named variant an object. If none does, the error is `data did not match any variant of untagged enum <Name>`.
 - `view(name(a, b = "member", …))`, one per wire shape, makes `#[derive(Serialize)]` also emit `pub fn to_json_<name>(&self) -> json::Value`, which writes exactly the listed fields in the listed order. `b = "member"` renames for that view only; otherwise the field's `rename`/`rename_all` name is used. Field `with`, `skip_if_none`, `skip_if` and `flatten` apply, and `skip` does not. A view only serializes. `to_json` keeps declaration order.
+
+As in serde, a struct, and a struct variant of an externally or internally tagged enum, also reads from an array of its fields in order, without the skipped ones: `[1, "x"]`, `{"V": [1, "x"]}`, `["V", 1, "x"]`. Only fields with a `default` or `lenient` may be missing at the end, and an `Option` is not one by itself. A type with a `flatten` or a `lenient` struct reads from an object only.
+
+A field that is there under both its name and an `alias`, or under two aliases, is the error ``duplicate field `name` ``, as in serde. An alias that is the name of another field, an alias of an earlier one, or the `tag` does nothing. Of two members with the same name the last one wins, where serde refuses them for a struct.
 
 A newtype struct or variant (one unnamed field) is its field's JSON, as in serde: `Id(7)` is `7`, the variant is `{"A": 1}`, and untagged it is `1`.
 
