@@ -874,8 +874,8 @@ impl Resolver<'_> {
                 (std::mem::take(&mut lowering.locals), scoped),
             )
         };
-        // A derived `__json_read` repeats what is wrong with `from_json`.
-        if decl.name.name.as_str() == "__json_read" {
+        // A derived `__json_read` or `__json_own` repeats what is wrong with `from_json`.
+        if matches!(decl.name.name.as_str(), "__json_read" | "__json_own") {
             self.sink.drop_repeats(reported);
         }
         let (locals, scoped) = locals;
