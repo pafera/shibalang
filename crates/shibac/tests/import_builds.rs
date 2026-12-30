@@ -281,7 +281,7 @@ fn main() {
         "build.rs:13 `build.shiba` runs in every build: the Rust script asks cargo to watch a variable",
         "build.rs:14 `OPT_LEVEL`: cargo sets it",
         "build.rs:14 `HOST`: cargo sets it",
-        "src/main.rs:2 `option_env!(\"STAMP\")`: `build.rs` sets it",
+        "src/main.rs:2 `option_env!(\"STAMP\")`: `build.rs` sets it when it runs",
     ] {
         has(&found, wanted);
     }
@@ -438,125 +438,170 @@ fn each_package_of_programs_has_the_script() {
     }
 }
 
-/// The findings and `PORT.md` of an import with `--run-macros`, into `with`.
-fn ran(dir: &tempfile::TempDir, vars: &[(&str, &str)]) -> (Vec<String>, String) {
-    let output = crate::shibac_cmd()
-        .current_dir(dir.path())
-        .args(["import", "--no-check", "--run-macros", "rs", "with"])
-        .arg("--json")
-        .envs(vars.iter().copied())
-        .output()
-        .expect("run shibac");
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
-    let json: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
-    let port = std::fs::read_to_string(dir.path().join("with/PORT.md")).expect("PORT.md");
-    (findings(&json["data"]), port)
-}
-
-/// R48: the values of `rustc-env`, and those that may not be written.
+/// R56: a `rustc-env` that is text in the script goes into the code; the others are named.
 #[test]
-fn the_variables_that_a_script_sets_are_written() {
+fn the_variables_that_a_script_has_as_text_are_written() {
     let script = r#"fn main() {
-    let git = std::process::Command::new("git").args(["rev-parse", "HEAD"]).output();
-    let head = git.map(|done| String::from_utf8_lossy(&done.stdout).trim().to_string());
-    println!("cargo:rustc-env=GIT_HEAD={}", head.unwrap_or_default());
     println!("cargo:rustc-env=PLAIN=a \"b\"");
-    println!("cargo::rustc-env=KIND={}", if cfg!(debug_assertions) { "slow" } else { "fast" });
-    println!("cargo:rustc-env=API_KEY=hidden-one");
-    println!("cargo:rustc-env=STAGE_NAME=on-{}", std::env::var("STAGE").unwrap_or("dev".into()));
-    println!("cargo:rustc-env=PLACE={}", std::env::var("OUT_DIR").unwrap());
-    println!("cargo:rustc-env=UNREAD=1");
-    if false {
-        println!("cargo:rustc-env=NEVER=1");
+    println!("cargo::rustc-env=KIND=slow");
+    println!("cargo:rustc-env=COUNT={}", 7);
+    if cfg!(windows) {
+        println!("cargo:rustc-env=SYSTEM=windows");
     }
+    println!("cargo:rustc-link-lib=z");
 }
 "#;
     let main = "const PLAIN: &str = env!(\"PLAIN\");\nfn main() {\n    \
                 let kind = std::option_env!(\n        \"KIND\"\n    );\n    \
                 println!(\"{PLAIN} {kind:?}\");\n    \
-                show(option_env!(\"GIT_HEAD\"));\n    \
-                show(option_env!(\"API_KEY\"));\n    \
-                show(option_env!(\"STAGE_NAME\"));\n    \
-                show(option_env!(\"PLACE\"));\n    \
-                show(option_env!(\"NEVER\"));\n    \
-                show(option_env!(\"OF_NOTHING\"));\n    \
-                println!(\"env!(\\\"PLAIN\\\")\");\n}\nfn show(value: Option<&str>) {\n    println!(\"{value:?}\");\n}\n";
-    let own = manifest("");
-    let files = [
-        ("rs/Cargo.toml", own.as_str()),
-        ("rs/build.rs", script),
-        ("rs/src/main.rs", main),
-    ];
-    let dir = tree(&files);
-    // The script does not run without the option, and what to do is told.
-    let (data, files) = import(&dir);
-    let found = findings(&data);
-    has(&found, "build.rs:5 `cargo:rustc-env=PLAIN=..`");
-    has(
-        &found,
-        "`shibac import --run-macros` writes the value there",
-    );
-    has(
-        &found,
-        "src/main.rs:7 `option_env!(\"GIT_HEAD\")`: `build.rs` sets it",
-    );
-    let text = &files["src/main.shiba"];
-    assert!(text.contains("= env!(\"PLAIN\");"), "{text}");
-    assert!(!files["PORT.md"].contains("hidden-one"));
-
-    let (found, port) = ran(&dir, &[("STAGE", "blue")]);
-    for wanted in [
-        "src/main.rs:1 `env!(\"PLAIN\")`: this is the value that `build.rs` gave during the import",
-        "src/main.rs:3 `option_env!(\"KIND\")`: this is the value",
-        "src/main.rs:7 `option_env!(\"GIT_HEAD\")`: what `build.rs` gives is empty",
-        "src/main.rs:8 `option_env!(\"API_KEY\")`: what `build.rs` gives looks like a secret",
-        "src/main.rs:9 `option_env!(\"STAGE_NAME\")`: what `build.rs` gives depends on a variable",
-        "src/main.rs:10 `option_env!(\"PLACE\")`: what `build.rs` gives names a directory",
-        "src/main.rs:11 `option_env!(\"NEVER\")`: `build.rs` gave it no value",
-        "set `API_KEY` where `shibac` is started, or it is `None`",
-    ] {
-        has(&found, wanted);
-    }
-    hasnt(&found, "OF_NOTHING");
-    hasnt(&found, "cargo:rustc-env");
-    let with = dir.path().join("with");
-    let text = std::fs::read_to_string(with.join("src/main.shiba")).expect("main.shiba");
-    for part in ["hidden-one", "blue", "shibac-build-"] {
-        assert!(
-            !text.contains(part) && !port.contains(part),
-            "{part}: {text}{port}"
-        );
-    }
-    assert!(text.contains("option_env(\"API_KEY\")"), "{text}");
-    let (code, _, all) = shibac(&with, &["run"]);
-    let lines: Vec<&str> = all.lines().take(2).collect();
-    assert_eq!(
-        (code, lines),
-        (0, vec!["a \"b\" Some(\"slow\")", "None"]),
-        "{all}"
-    );
-    assert!(all.contains("env!(\"PLAIN\")"), "{all}");
-}
-
-/// A script that sets nothing is not run for a variable of the caller.
-#[test]
-fn a_script_that_sets_no_variable_is_not_run() {
-    let mark = tempfile::tempdir().expect("tempdir");
-    let mark = mark.path().join("ran");
-    let script = format!("fn main() {{\n    std::fs::create_dir({mark:?}).unwrap();\n}}\n");
+                show(option_env!(\"COUNT\"));\n    show(option_env!(\"SYSTEM\"));\n    \
+                show(option_env!(\"OF_ANOTHER\"));\n    println!(\"env!(\\\"PLAIN\\\")\");\n}\n\
+                fn show(value: Option<&str>) {\n    println!(\"{value:?}\");\n}\n";
     let own = manifest("");
     let dir = tree(&[
         ("rs/Cargo.toml", &own),
-        ("rs/build.rs", &script),
-        (
-            "rs/src/main.rs",
-            "fn main() {\n    println!(\"{:?}\", option_env!(\"SOME_NAME\"));\n}\n",
-        ),
+        ("rs/build.rs", script),
+        ("rs/src/main.rs", main),
     ]);
-    let (found, _) = ran(&dir, &[]);
-    hasnt(&found, "SOME_NAME");
-    assert!(!mark.exists());
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let found = findings(&data);
+    for wanted in [
+        "build.rs:4 `cargo:rustc-env=COUNT={}`: a build script cannot set a variable",
+        "build.rs:6 `cargo:rustc-env=SYSTEM=..`: a build script cannot set a variable",
+        "src/main.rs:1 `env!(\"PLAIN\")`: this is the text that `build.rs` had",
+        "src/main.rs:3 `option_env!(\"KIND\")`: this is the text",
+        "src/main.rs:7 `option_env!(\"COUNT\")`: `build.rs` sets it when it runs",
+        "src/main.rs:8 `option_env!(\"SYSTEM\")`: `build.rs` sets it when it runs",
+        "set `SYSTEM` where `shibac` is started, or it is `None`",
+    ] {
+        has(&found, wanted);
+    }
+    hasnt(&found, "OF_ANOTHER");
+    hasnt(&found, "build.rs:2 ");
+    let text = &files["src/main.shiba"];
+    assert!(text.contains("option_env(\"COUNT\")"), "{text}");
+    let args = [&["run"], crate::build_script_flag()].concat();
+    let (code, _, all) = shibac(&dir.path().join("out"), &args);
+    let lines: Vec<&str> = all.lines().collect();
+    let wanted = [
+        "a \"b\" Some(\"slow\")",
+        "None",
+        "None",
+        "None",
+        "env!(\"PLAIN\")",
+    ];
+    assert_eq!((code, lines), (0, wanted.to_vec()), "{all}");
+}
+
+const READS: &str = r#"fn main() {
+    let a = FILE;
+    let all: [Option<&str>; 3] = [option_env!("ONE"), option_env!("TWO"), option_env!("THREE")];
+    println!("{a} {all:?}");
+}
+#[test]
+fn one() {
+    assert_eq!(1 + 1, 2);
+}
+"#;
+
+/// What a script reads on this machine and prints is in no file of the new project, whether
+/// it fails or not, and in no finding.
+#[test]
+fn nothing_that_a_script_prints_is_written() {
+    let values = ["from-the-variable", "from-the-dot-env", "from-the-home"];
+    let (exits, panics) = ("    std::process::exit(3);\n", "    panic!(\"{all}\");\n");
+    let one = "include_str!(concat!(env!(\"OUT_DIR\"), \"/a.txt\"))";
+    for (end, file) in [("", one), (exits, one), (exits, "1"), (panics, "2")] {
+        let script = format!(
+            r#"fn read(path: String) -> String {{
+    std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
+}}
+fn main() {{
+    let one = std::env::var("SOME_NAME").unwrap_or_default();
+    let two = read(".env".to_string());
+    let three = read(std::env::var("SOME_HOME").unwrap_or_default() + "/.settings");
+    let all = format!("{{one}} {{two}} {{three}}");
+    println!("cargo:rustc-env=ONE={{one}}");
+    println!("cargo:rustc-env=TWO={{two}}");
+    println!("cargo:rustc-env=THREE={{three}}");
+    println!("cargo:rustc-link-lib={{all}}");
+    println!("cargo:warning={{all}}");
+    println!("{{all}}");
+    eprintln!("error: {{all}}");
+    std::fs::write(std::env::var("OUT_DIR").unwrap() + "/a.txt", "plain").unwrap();
+{end}}}
+"#
+        );
+        let own = manifest("");
+        let main = READS.replace("FILE", file);
+        let dir = tree(&[
+            ("rs/Cargo.toml", &own),
+            ("rs/build.rs", &script),
+            ("rs/src/main.rs", &main),
+            ("rs/.env", values[1]),
+            ("home/.settings", values[2]),
+        ]);
+        for (out, more) in [
+            ("a", &["--run-macros", "--allow-unsandboxed-build"][..]),
+            (
+                "b",
+                &["--run-macros", "--run-tests", "--allow-unsandboxed-build"],
+            ),
+        ] {
+            let output = crate::shibac_cmd()
+                .current_dir(dir.path())
+                .args(["import", "rs", out, "--json"])
+                .args(more)
+                .env("SOME_NAME", values[0])
+                .env("SOME_HOME", dir.path().join("home"))
+                .output()
+                .expect("run shibac");
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{text}");
+            let json: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
+            let port = std::fs::read_to_string(dir.path().join(out).join("PORT.md"));
+            let port = port.expect("PORT.md");
+            let found = findings(&json["data"]);
+            has(
+                &found,
+                "`option_env!(\"TWO\")`: `build.rs` sets it when it runs",
+            );
+            if end.is_empty() {
+                has(&found, "this is what `build.rs` wrote");
+            } else if file == one {
+                has(&found, "`build.rs` was run in vain: it failed (exit");
+                has(&found, "`cargo build -p app` in the project shows why");
+            }
+            // The check ran the new script, unless the code lacks the file.
+            let why = "'shibac build' in the package's directory shows why";
+            let has_file = end.is_empty() || file != one;
+            assert_eq!(port.contains(why), has_file, "{port}");
+            let mut queue = vec![dir.path().join(out)];
+            let mut count = 0;
+            while let Some(at) = queue.pop() {
+                for entry in std::fs::read_dir(at).expect("read_dir").flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        queue.push(path);
+                        continue;
+                    }
+                    count += 1;
+                    let bytes = std::fs::read(&path).expect("read");
+                    for value in values {
+                        let is_in = |bytes: &[u8]| {
+                            bytes
+                                .windows(value.len())
+                                .any(|part| part == value.as_bytes())
+                        };
+                        assert!(!is_in(&bytes), "{value} in {}: {port}", path.display());
+                        assert!(!is_in(&output.stdout), "{value} in {text}");
+                    }
+                }
+            }
+            assert!(count > 3, "{count}");
+        }
+    }
 }
 
 /// Every note about what a script writes names the option that puts it in the code.

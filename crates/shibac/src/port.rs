@@ -192,8 +192,26 @@ fn first_message(report: Report) -> Checked {
     let found = report.diagnostics.into_iter().next();
     failed(&found.map_or_else(
         || report.text.unwrap_or_default().trim().to_string(),
-        |diag| diag.message,
+        |diag| reason(&diag.code.to_string(), &diag.message),
     ))
+}
+
+/// The message of an error, without what a tool or a `build.shiba` printed: that may have a
+/// value of the machine in it, and this goes to a file.
+pub fn reason(code: &str, message: &str) -> String {
+    let see = "`shibac build` in the package's directory shows why";
+    if code == "E1010" {
+        return format!("the linker failed: {see}");
+    }
+    for (mark, what) in [
+        ("` failed: ", "failed"),
+        ("` printed `", "printed a line that shiba does not know"),
+    ] {
+        if let Some((before, _)) = message.split_once(mark).filter(|_| code == "E1014") {
+            return format!("{before}` {what}: {see}");
+        }
+    }
+    message.to_string()
 }
 
 fn fixed(root: &Path, globals: &Globals) -> Checked {
@@ -272,7 +290,7 @@ fn check_one(
                     if file.is_some_and(|span| report.sources.path(span.file).starts_with(dest)) {
                         "the packages it uses have errors".to_string()
                     } else {
-                        diag.message.clone()
+                        reason(&diag.code.to_string(), &diag.message)
                     }
                 });
             count = Err(elsewhere.unwrap_or_else(|| "the check failed".to_string()));
@@ -403,7 +421,7 @@ fn problems(dest: &Path, ctx: &Context, report: &Report) -> BTreeSet<Problem> {
             line: place.line,
             col: place.col,
             code: diag.code.to_string(),
-            message: diag.message.clone(),
+            message: reason(&diag.code.to_string(), &diag.message),
             note: diag
                 .extra
                 .get("note")

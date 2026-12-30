@@ -25,7 +25,6 @@ mod harness;
 mod import;
 mod import_macros;
 mod import_tests;
-mod import_values;
 mod lsp;
 mod port;
 mod primer;

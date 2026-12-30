@@ -47,13 +47,11 @@ type Again = (usize, Option<String>, Range<usize>, Range<usize>);
 type Refused = (usize, String);
 
 /// Reads each package's build script. One that is to be `build.shiba` is a package of its own
-/// at the end of `packages`, with the new text in `files`. If they `were_run`, the code
-/// has what they set for it.
+/// at the end of `packages`, with the new text in `files`.
 pub fn run(
     source: &Path,
     packages: &mut Vec<CargoPackage>,
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
-    were_run: bool,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut scripts = Vec::new();
@@ -76,6 +74,8 @@ pub fn run(
         };
         let size = text.text.lines().count();
         let may_set = values::may_set(package, &text.text);
+        let named = values::named(&text.text);
+        let given = values::given(&text.text);
         let mut work = Work {
             source,
             package,
@@ -83,7 +83,7 @@ pub fn run(
             text: text.text,
             lines: text.lines,
             found: Vec::new(),
-            gives: BTreeSet::new(),
+            given: &given,
             gives_any: false,
             links: BTreeSet::new(),
             helpers: BTreeMap::new(),
@@ -91,14 +91,12 @@ pub fn run(
             watched: Vec::new(),
             asked: Vec::new(),
             left: Left::default(),
-            were_run,
         };
         let kept = work.convert();
         let Work {
             text,
             lines,
             mut found,
-            gives,
             mut gives_any,
             mut links,
             done,
@@ -128,14 +126,16 @@ pub fn run(
                 findings.push(Finding::new(kind, &script, line, text));
             }
         }
+        let known = values::Known {
+            given,
+            named,
+            has_more: gives_any,
+        };
         for file in files_of(source, &package.dir) {
             if file == script {
                 continue;
             }
-            if !were_run {
-                let gives = (&gives, gives_any);
-                uses(source, &file, &script, gives, &mut findings);
-            }
+            values::put(source, &file, &script, &known, files, &mut findings);
             if !links.is_empty() {
                 unlink(source, &file, &links, files);
             }
@@ -161,46 +161,6 @@ pub fn is_std(dep: &Dep) -> bool {
         && (deps::table().get(&dep.package))
             .and_then(|entry| entry.to.as_ref())
             .is_some_and(|to| to.starts_with("std"))
-}
-
-/// What `option_env!` gives in the code, if the script may set it: it would be `None` in silence.
-/// `env!` of one is an error of the check.
-fn uses(
-    source: &Path,
-    file: &Path,
-    script: &Path,
-    (gives, gives_any): (&BTreeSet<String>, bool),
-    findings: &mut Vec<Finding>,
-) {
-    let Ok(text) = tree::read(source, file) else {
-        return;
-    };
-    if !text.contains("option_env!") || gives.is_empty() && !gives_any {
-        return;
-    }
-    let tokens = tree::parse(&text, str::parse::<TokenStream>).unwrap_or_default();
-    walk(tokens, &mut |all, at| {
-        if let [TokenTree::Ident(word), TokenTree::Punct(_), TokenTree::Group(group), ..] =
-            &all[at..]
-        {
-            let name = (*word == "option_env").then(|| tree::one_literal(&group.stream()));
-            let Some((name, _)) = name.flatten() else {
-                return;
-            };
-            let line = word.span().start().line;
-            let sure = gives.contains(&name);
-            if sure || gives_any && !is_cargos(&name) {
-                let may = if sure { "sets" } else { "may set" };
-                let text = format!(
-                    "`option_env!(\"{name}\")`: `{}` {may} it for this code, which `{OUT}` cannot: \
-                     it is `None` unless it is set where `shibac` is started; `shibac import \
-                     --run-macros` writes the value here",
-                    paths::slashed(script)
-                );
-                findings.push(Finding::new(Kind::NotConverted, file, line, text));
-            }
-        }
-    });
 }
 
 /// Drop the `#[link(..)]` of a library that the package links anyway, which shiba refuses.
@@ -433,8 +393,7 @@ fn advice(package: &str) -> &'static str {
         }
         name if name.starts_with("vergen") => {
             "; it sets variables that the code reads with `env!`, which shiba takes from where \
-             `shibac` is started: set them there, or `shibac import --run-macros` writes the \
-             values"
+             `shibac` is started: set them there"
         }
         "pkg-config" | "system-deps" => {
             "; name the library with `pkg-config` in `[dependencies.c]`"
@@ -450,7 +409,7 @@ fn advice(package: &str) -> &'static str {
     }
 }
 
-fn main_of(file: &syn::File) -> Option<&syn::ItemFn> {
+pub fn main_of(file: &syn::File) -> Option<&syn::ItemFn> {
     file.items.iter().find_map(|item| match item {
         syn::Item::Fn(item) if item.sig.ident == "main" => Some(item),
         _ => None,
@@ -474,7 +433,7 @@ struct Work<'a> {
     lines: Vec<usize>,
     found: Vec<(Kind, usize, String)>,
     /// The variables that it sets for the code.
-    gives: BTreeSet<String>,
+    given: &'a BTreeMap<String, String>,
     /// Whether it may set others.
     gives_any: bool,
     /// The libraries that it links or compiles.
@@ -488,8 +447,6 @@ struct Work<'a> {
     /// What it asks for in vain, which matters if it runs.
     asked: Vec<(Kind, usize, String)>,
     left: Left,
-    /// Whether the code has what the scripts set for it.
-    were_run: bool,
 }
 
 impl Work<'_> {
@@ -965,14 +922,9 @@ impl Work<'_> {
                 "rustc-cfg" => lost("a build script cannot set a `cfg` in shiba: make it a feature, or write the condition it stands for"),
                 "rustc-env" => {
                     let name = value.split('=').next().unwrap_or_default();
-                    if name.contains('{') {
-                        self.gives_any = true;
-                    } else {
-                        self.gives.insert(name.to_string());
-                    }
-                    // Else each place that reads it has a note.
-                    if !self.were_run {
-                        lost("a build script cannot set a variable for the code in shiba: `env!` reads those that `shibac` is started with, and `shibac import --run-macros` writes the value there");
+                    self.gives_any |= name.contains('{');
+                    if !self.given.contains_key(name) {
+                        lost("a build script cannot set a variable for the code in shiba, and this value is not text that `main` always prints: set the variable where `shibac` is started, and `env!` reads it");
                     }
                 }
                 "warning" => {

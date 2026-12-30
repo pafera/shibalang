@@ -1320,7 +1320,9 @@ fn import_runs_no_script_of_a_package_it_uses() {
         );
     }
     let port = import("c", &["--run-macros"]);
-    assert!(port.contains("it ran"), "{port}");
+    // What it printed is not repeated.
+    let why = "failed: 'shibac build' in the package's directory shows why";
+    assert!(port.contains(why) && !port.contains("it ran"), "{port}");
     let (code, _, all) = shibac(
         &dir.path().join("a"),
         &[&["check"], crate::build_script_flag()].concat(),
@@ -1514,7 +1516,7 @@ fn import_says_why_the_tests_were_not_run() {
         (
             broken,
             None,
-            "The Rust tests of `app` were not run: cargo says `error",
+            "The Rust tests of `app` were not run: cargo failed (exit",
         ),
         (errors, None, "`app` has errors: its tests were not run (1)"),
     ] {

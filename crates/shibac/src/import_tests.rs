@@ -786,11 +786,10 @@ impl Run<'_> {
             return Err(format!("cargo did not end in {} s", WHOLE.as_secs()));
         }
         if !output.status.success() {
-            let text = String::from_utf8_lossy(&output.stderr);
-            let line = text.lines().find(|line| line.starts_with("error"));
+            // What it says may have a value of the machine in it, and this goes to a file.
             let mut why = format!(
-                "cargo says `{}`",
-                code(&plain(line.unwrap_or("nothing")), 300)
+                "cargo failed ({}): `cargo test --tests` in the project shows why",
+                output.status
             );
             if let Some(flags) = crate::port::flags(self.imported) {
                 why.push_str(&format!(". They may need `{flags}`"));
@@ -1030,11 +1029,12 @@ impl Run<'_> {
         let Some(events) = said["data"]["events"].as_array() else {
             let mut all = said["diagnostics"].as_array().into_iter().flatten();
             let first = all.find(|one| one["severity"] == "error");
-            let why = first.map_or(&said["data"]["message"], |one| &one["message"]);
-            return Err(format!(
-                "`{}`",
-                code(&plain(why.as_str().unwrap_or("no reason given")), 300)
-            ));
+            let text = |value: &Value| value.as_str().unwrap_or("no reason given").to_string();
+            let why = first.map_or_else(
+                || text(&said["data"]["message"]),
+                |one| crate::port::reason(&text(&one["code"]), &text(&one["message"])),
+            );
+            return Err(format!("`{}`", code(&plain(&why), 300)));
         };
         let mut found = Found::default();
         for event in events {

@@ -325,12 +325,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         &mut expanded,
         &mut findings,
     );
-    let scripts = scripts::run(
-        source,
-        &mut project.packages,
-        &mut expanded,
-        options.builds.is_some(),
-    );
+    let scripts = scripts::run(source, &mut project.packages, &mut expanded);
     let _overlay = expand::Overlay::new(expanded);
     // Each has its old line, which is looked up below.
     for mut finding in built {

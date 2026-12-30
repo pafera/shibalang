@@ -1,6 +1,6 @@
 //! `shibac import --run-macros`: builds a proc-macro crate of the project with
 //! cargo, in a temporary directory, and keeps what its derives write. It does
-//! the same for a build script whose files or variables the code reads.
+//! the same for a build script whose files the code includes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -10,8 +10,6 @@ use std::process::Command;
 
 use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
-
-use crate::import_values::{self, Judge};
 
 /// Starts the file of a derive that panicked.
 const PANIC: &str = "!panic ";
@@ -164,9 +162,11 @@ fn cargo(at: &Path, args: &[&str], out: Option<&Path>) -> Result<(), String> {
     if done.status.success() {
         return Ok(());
     }
-    let text = String::from_utf8_lossy(&done.stderr);
-    let line = text.lines().find(|line| line.starts_with("error"));
-    Err(line.unwrap_or("cargo failed").to_string())
+    // What it says may have a value of the machine in it, and this goes to a file.
+    Err(format!(
+        "cargo failed ({}): `cargo build` in the project may show why",
+        done.status
+    ))
 }
 
 /// Resolves and downloads what the workspace in `at` needs, and runs nothing yet.
@@ -206,10 +206,10 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let put = |path: &Path, text: &str| fs::write(path, text).map_err(|why| show(path, why));
     let own = whole(given.dir)?;
     let script = whole(given.script)?;
-    let code = fs::read_to_string(&script).map_err(|why| show(&script, why))?;
+    let text = fs::read_to_string(&script).map_err(|why| show(&script, why))?;
     if ["env!(\"CARGO_", "env!(\"OUT_DIR", "env!(\"TARGET"]
         .iter()
-        .any(|key| code.contains(key))
+        .any(|key| text.contains(key))
     {
         return Err(
             "it reads cargo's variables with `env!`; `std::env::var` can be run".to_string(),
@@ -264,8 +264,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let out = at.join("out");
     fs::create_dir(&out).map_err(|why| show(&out, why))?;
     let name = format!("shibac_build_script{}", std::env::consts::EXE_SUFFIX);
-    let program = at.join("target/debug").join(name);
-    let mut command = Command::new(&program);
+    let mut command = Command::new(at.join("target/debug").join(name));
     let (root, git) = crate::import_tests::copied(given.source, true, &[], &[], &at.join("copy"))?;
     // Without a `/` at its end.
     let copy: PathBuf = root.join(given.dir).components().collect();
@@ -273,9 +272,11 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     variables(&mut command, given, &copy)?;
     let done = command.output().map_err(|why| why.to_string())?;
     if !done.status.success() {
-        let text = String::from_utf8_lossy(&done.stderr);
-        let why = text.lines().map(str::trim).find(|line| !line.is_empty());
-        return Err(format!("it failed: {}", why.unwrap_or("it says no more")));
+        // As with cargo.
+        return Err(format!(
+            "it failed ({}): `cargo build -p {}` in the project shows why",
+            done.status, given.name
+        ));
     }
     let (mut files, mut bytes) = (BTreeMap::new(), BTreeMap::new());
     written(&out, "", &mut files, &mut bytes)?;
@@ -309,77 +310,6 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
         }
     }
     built.bytes = bytes;
-
-    let first = import_values::given(&done.stdout);
-    let asked = |name: &String| {
-        given.asked.contains(name) || built.files.values().any(|text| text.contains(name))
-    };
-    let first: Vec<_> = first.into_iter().filter(|(name, _)| asked(name)).collect();
-    if first.is_empty() {
-        return Ok(built);
-    }
-    // Once more without the caller's own variables, which it may not give away.
-    let out = at.join("again");
-    fs::create_dir(&out).map_err(|why| show(&out, why))?;
-    let mut command = Command::new(&program);
-    let basic =
-        std::env::vars_os().filter(|(name, _)| import_values::is_basic(&name.to_string_lossy()));
-    command
-        .current_dir(&copy)
-        .env_clear()
-        .envs(basic)
-        .env("OUT_DIR", &out);
-    variables(&mut command, given, &copy)?;
-    let done = command.output().map_err(|why| why.to_string())?;
-    let then = if done.status.success() {
-        import_values::given(&done.stdout)
-    } else {
-        BTreeMap::new()
-    };
-    let lossy = |text: std::ffi::OsString| text.to_string_lossy().into_owned();
-    // Cargo sets those.
-    let cargos = |name: &str| {
-        let starts = [
-            "CARGO_CFG_",
-            "CARGO_FEATURE_",
-            "CARGO_MANIFEST_",
-            "CARGO_PKG_",
-        ];
-        starts.iter().any(|start| name.starts_with(start))
-            || [
-                "CARGO",
-                "OUT_DIR",
-                "DEBUG",
-                "HOST",
-                "NUM_JOBS",
-                "OPT_LEVEL",
-                "PROFILE",
-                "RUSTC",
-                "TARGET",
-            ]
-            .contains(&name)
-    };
-    let judge = Judge {
-        shown: given.script.to_string_lossy().replace('\\', "/"),
-        script: &code,
-        caller: std::env::vars_os()
-            .map(|(name, value)| (lossy(name), lossy(value)))
-            .filter(|(name, _)| !cargos(name))
-            .collect(),
-        gone: gone
-            .iter()
-            .chain(&roots)
-            .flat_map(|dir| spelled(dir))
-            .collect(),
-        git,
-    };
-    built.values = first
-        .iter()
-        .map(|(name, first)| {
-            let then = then.get(name).map(String::as_str);
-            (name.clone(), judge.value(name, first, then))
-        })
-        .collect();
     Ok(built)
 }
 
