@@ -1,0 +1,16 @@
+// After such an error a debug build of the compiler asked for the layout of a type that has none.
+trait Pow {
+    type Out
+}
+
+struct Zero
+
+impl Pow for Zero {
+    type Out = <u8 as Pow>::Out
+//~ E0805 9:5
+}
+
+struct OfZero(<Zero as Pow>::Out)
+//~ E0805 13:1
+
+fn main() {}

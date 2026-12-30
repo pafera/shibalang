@@ -3428,7 +3428,7 @@ impl Session {
         memstats::print("bodies", ctxt.tcx().count(), &package, &self.sources);
         let mut bodies = Teardown::deferred(bodies, skip, graveyard);
         let failed = self.has_errors() && !self.options.tolerant;
-        self.note_wide(&ctxt);
+        self.note_wide(&ctxt, trusted);
         if let Some(old) = self.manifest.as_ref().filter(|_| !self.skipped.is_empty()) {
             // A skipped body may be the one with the large length.
             ctxt.tcx().note_wide(old.widest);
@@ -5668,7 +5668,7 @@ impl Session {
     /// Note that a type may be too big though no one length shows it:
     /// when one the program names is large, when an array in a generic function
     /// is long or nests, or when the generic calls together grow one enough.
-    fn note_wide(&self, ctxt: &GlobalCtxt<'_>) {
+    fn note_wide(&self, ctxt: &GlobalCtxt<'_>, are_items_clean: bool) {
         const LARGE: u64 = 1 << 32;
         // What is left of 2^61 for the calls, past a type under `LARGE` and an
         // array under 2^10 in the last function.
@@ -5698,9 +5698,12 @@ impl Session {
                 _ => {}
             }
         }
-        // An infinite type has no layout, nor has a field of no known type.
-        if self.growing.values().sum::<u32>() + assoc >= GROWN
-            || (self.diagnostics().iter()).any(|d| d.code == codes::E0727 || d.code == codes::E0744)
+        // An infinite type has no layout, nor has a field of no known type,
+        // nor one whose type an item with an error gives.
+        let lacks_layout = [codes::E0727, codes::E0744, codes::E0805];
+        if !are_items_clean
+            || self.growing.values().sum::<u32>() + assoc >= GROWN
+            || (self.diagnostics().iter()).any(|diag| lacks_layout.contains(&diag.code))
             || items.iter().any(|ty| ty.has_error(tcx))
         {
             tcx.note_wide(u64::MAX);

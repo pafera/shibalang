@@ -17,7 +17,7 @@ use crate::global::{GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
 use crate::lower::OwnLifetimes;
 use crate::method_regions::{Mark, Regions};
-use crate::solve::{SelectionError, Solver};
+use crate::solve::{ImplSource, SelectionError, Solver};
 
 mod clauses;
 
@@ -309,12 +309,33 @@ fn check_assoc_ends(
     let infcx = InferCtxt::new(ctxt.tcx());
     let closures = FxHashMap::default();
     let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
-    let Some((trait_, name)) = solver.no_end(value, &crate::check::param_env(ctxt, id)) else {
+    let param_env = crate::check::param_env(ctxt, id);
+    let data = ctxt.pkg().def(item);
+    if let Some((trait_, name)) = solver.no_end(value, &param_env) {
+        let message = crate::solve::no_end_message(ctxt.pkg().def(trait_).name, name);
+        sink.emit(Diagnostic::error(codes::E0723, data.span, message));
+        return false;
+    }
+    // One that an impl gives is replaced by what it gives, unless that is the type itself.
+    // (`Self::Out` is found when the type is read.)
+    let TyKind::Projection { trait_, substs, .. } =
+        ctxt.tcx().kind(solver.normalize(value, &param_env))
+    else {
         return true;
     };
-    let message = crate::solve::no_end_message(ctxt.pkg().def(trait_).name, name);
-    let span = ctxt.pkg().def(item).span;
-    sink.emit(Diagnostic::error(codes::E0723, span, message));
+    let Some(self_ty) = substs.ty(0) else {
+        return true;
+    };
+    let given = TraitRef {
+        trait_,
+        self_ty,
+        substs: Substs::new(substs.0.iter().skip(1).copied().collect()),
+    };
+    if !matches!(solver.select(&given, &param_env), Ok(ImplSource::Impl(..))) {
+        return true;
+    }
+    let message = format!("`{}` is defined in terms of itself", data.name);
+    sink.emit(Diagnostic::error(codes::E0701, data.span, message));
     false
 }
 
