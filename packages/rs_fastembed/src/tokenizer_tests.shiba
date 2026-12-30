@@ -43,7 +43,7 @@ const VOCAB: [&str; 34] = [
 ]
 
 /// tokenizer.json with `change` made to it.
-fn tokenizer_json(change: fn(&mut Value)) -> String {
+pub(package) fn tokenizer_json(change: fn(&mut Value)) -> String {
     let mut vocab = json::Object::new()
     for (id, piece) in VOCAB.iter().enumerate() {
         vocab.insert(piece.to_string(), json!(id))
@@ -98,11 +98,11 @@ fn tokenizer_json(change: fn(&mut Value)) -> String {
     json::to_string(&value)
 }
 
-const CONFIG: &str = r#"{"pad_token_id": 0}"#
+pub(package) const CONFIG: &str = r#"{"pad_token_id": 0}"#
 
-const SPECIAL: &str = r#"{"cls_token": "[CLS]", "mask_token": {"content": "[MASK]"}}"#
+pub(package) const SPECIAL: &str = r#"{"cls_token": "[CLS]", "mask_token": {"content": "[MASK]"}}"#
 
-const SETTINGS: &str = r#"{"model_max_length": 512, "pad_token": "[PAD]"}"#
+pub(package) const SETTINGS: &str = r#"{"model_max_length": 512, "pad_token": "[PAD]"}"#
 
 fn made(tokenizer: &str, special: &str, settings: &str, max: usize) -> Result<Tokenizer, String> {
     Tokenizer::new(

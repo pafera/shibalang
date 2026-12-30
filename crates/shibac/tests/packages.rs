@@ -247,6 +247,7 @@ every_package!(
     rs_directories,
     rs_dirs,
     rs_fancy_regex,
+    rs_fastembed,
     rs_form_urlencoded,
     rs_futures,
     rs_getrandom,

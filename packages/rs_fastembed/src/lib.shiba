@@ -1,1 +1,14 @@
 //! Text embeddings with ONNX models, with the API of the Rust crate `fastembed` 5.17.
+pub use embedding::InitOptions
+pub use embedding::TextEmbedding
+pub use embedding::TextInitOptions
+pub use embedding::get_cache_dir
+pub use models::EmbeddingModel
+pub use models::ModelInfo
+pub use models::OutputKey
+pub use models::QuantizationMode
+pub use pooling::Pooling
+pub use rs_anyhow::Error
+
+/// The numbers of one text.
+pub type Embedding = Vec<f32>
