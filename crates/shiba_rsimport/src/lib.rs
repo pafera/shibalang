@@ -95,7 +95,7 @@ pub use comments::code_only;
 pub use deps::{table, Changed, Entry};
 pub use derives::{Asked, MacroCrate, Runner, User, Written};
 pub use layout::{awaited, words};
-pub use paths::argument;
+pub use paths::{rename, Argument};
 
 /// The steps of [`import`], as the progress line names them.
 pub const READING: &str = "reading the project";

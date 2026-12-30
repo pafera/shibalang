@@ -11,7 +11,9 @@ use std::sync::{Condvar, Mutex, PoisonError};
 
 use shiba_diag::{codes, progress, Severity};
 use shiba_driver::Emit;
-use shiba_rsimport::{shown, visible, CrateUse, Finding, Imported, Kind, Package, Source};
+use shiba_rsimport::{
+    rename, shown, visible, Argument, CrateUse, Finding, Imported, Kind, Package, Source,
+};
 use shiba_span::FileId;
 
 use crate::cli::Globals;
@@ -1041,12 +1043,11 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
                      several programs it stops at the first that fails. Test code is checked once \
                      the other code has no errors."
             .to_string();
-    if let Some(flags) = flags(imported) {
+    if let Some(again) = again(imported) {
         let _ = write!(
             intro,
             "\n\nCrates outside the project were left out, which may cause many of the errors. \
-             Import again with `{}` to use them too.",
-            shown(&flags)
+             To do: {again}."
         );
     }
     if let Some(step) = macros(imported, checked.unwrap_or(&[])) {
@@ -1077,12 +1078,28 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
     }
 }
 
-/// The `--with` of an import that also uses the crates left out here.
-pub fn flags(imported: &Imported) -> Option<String> {
-    let each = (imported.outside.iter())
-        .map(|dir| format!("--with {}", shiba_rsimport::argument(dir)))
-        .collect::<Vec<_>>();
-    (!each.is_empty()).then(|| each.join(" "))
+/// The `--with` of an import that also uses the crates left out here, and the directories that
+/// no command can name.
+pub fn flags(imported: &Imported) -> (Option<String>, Vec<&PathBuf>) {
+    let mut each = Vec::new();
+    let mut odd = Vec::new();
+    for dir in &imported.outside {
+        match Argument::of(dir) {
+            Some(dir) => each.push(format!("--with {dir}")),
+            None => odd.push(dir),
+        }
+    }
+    ((!each.is_empty()).then(|| each.join(" ")), odd)
+}
+
+/// How to import the crates left out here too.
+pub fn again(imported: &Imported) -> Option<String> {
+    let (flags, odd) = flags(imported);
+    let flags = flags.map(|flags| format!("import again with `{flags}` to use them too"));
+    let all: Vec<String> = (flags.into_iter())
+        .chain(odd.into_iter().map(|dir| rename(dir)))
+        .collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// What to do first about the project's own derives, if they were not run.

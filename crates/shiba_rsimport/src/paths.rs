@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 
+use crate::shown;
+
 /// A directory outside the project that may be read.
 #[derive(Debug, Clone)]
 pub struct Outside {
@@ -145,18 +147,61 @@ pub fn reference(from: &Path, to: &Path) -> String {
     }
 }
 
-/// `dir` as an argument on a command line.
-#[must_use]
-pub fn argument(dir: &Path) -> String {
-    let text = dir.display().to_string();
-    let plain = |ch: char| ch.is_alphanumeric() || "/\\._-+:@,".contains(ch);
-    if text.chars().all(plain) {
-        text
-    } else if cfg!(windows) {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
+/// A word of a command that is printed, quoted for the shell. It is made of the raw text and
+/// not changed after that, so it is no `&str` for [`crate::shown`] to take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Argument(String);
+
+impl Argument {
+    /// `None` for a text that would have to change between backquotes, or that is an option.
+    #[must_use]
+    pub fn new(text: &str) -> Option<Argument> {
+        Argument::quoted(text, cfg!(windows))
     }
+
+    fn quoted(text: &str, windows: bool) -> Option<Argument> {
+        // What a double quote does not keep from `cmd` or PowerShell, which takes the curved
+        // ones for it too. A last `\` would hide the quote.
+        let expands = |ch: char| "%$!^&\"\u{201c}\u{201d}\u{201e}".contains(ch);
+        let odd = windows && (text.contains(expands) || text.ends_with('\\'));
+        if odd || text.is_empty() || text.starts_with('-') || shown(text) != text {
+            return None;
+        }
+        let safe = if windows { "/._-+:\\" } else { "/._-+:@," };
+        let plain = |ch: char| ch.is_alphanumeric() || safe.contains(ch);
+        Some(Argument(if text.chars().all(plain) {
+            text.to_string()
+        } else if windows {
+            format!("\"{text}\"")
+        } else {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }))
+    }
+
+    #[must_use]
+    pub fn of(path: &Path) -> Option<Argument> {
+        path.to_str().and_then(Argument::new)
+    }
+}
+
+impl std::fmt::Display for Argument {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+/// What `text` says of `dir` in a command, or that no command can name it.
+pub fn advice(dir: &Path, text: impl FnOnce(&Argument) -> String) -> String {
+    Argument::of(dir).map_or_else(|| rename(dir), |dir| text(&dir))
+}
+
+/// What to do about a directory that no printed command can name.
+#[must_use]
+pub fn rename(dir: &Path) -> String {
+    format!(
+        "`{}` needs another name first, as this one is not safe in a command",
+        shown(&dir.to_string_lossy())
+    )
 }
 
 /// `path` without `.` and with `a/..` removed. `None` if it climbs above its start.
@@ -212,7 +257,7 @@ pub fn inside(source: &Path, path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize, relative};
+    use super::{normalize, relative, Argument};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -230,5 +275,38 @@ mod tests {
         assert_eq!(of("app/src", "app/src/x.txt"), "x.txt");
         assert_eq!(of("", "app"), "app");
         assert_eq!(of("app", "app"), ".");
+    }
+
+    /// Neither system's shell may read more in a name than the name.
+    #[test]
+    fn an_argument_is_the_name_or_nothing() {
+        let quoted = |text: &str, windows: bool| {
+            Argument::quoted(text, windows).map(|argument| argument.to_string())
+        };
+        for windows in [false, true] {
+            for text in ["", "-rf", "a`b", "a\nb", "a\u{1b}b", "a\u{202e}b"] {
+                assert_eq!(quoted(text, windows), None, "{text:?}");
+            }
+            assert_eq!(quoted("/a/b-1", windows).as_deref(), Some("/a/b-1"));
+        }
+        for text in [
+            "%A%",
+            "$(a)",
+            "$a",
+            "a!b",
+            "a^b",
+            "a&b",
+            "a\"b",
+            "a\u{201d}b",
+            "a b\\",
+        ] {
+            assert_eq!(quoted(text, true), None, "{text}");
+        }
+        assert_eq!(quoted(r"C:\a b", true).as_deref(), Some(r#""C:\a b""#));
+        assert_eq!(quoted("a;b", true).as_deref(), Some("\"a;b\""));
+        assert_eq!(quoted("a,b", true).as_deref(), Some("\"a,b\""));
+        assert_eq!(quoted("$(a);b", false).as_deref(), Some("'$(a);b'"));
+        assert_eq!(quoted("it's", false).as_deref(), Some(r"'it'\''s'"));
+        assert_eq!(quoted(r"a\b", false).as_deref(), Some(r"'a\b'"));
     }
 }

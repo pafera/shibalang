@@ -788,7 +788,7 @@ impl Run<'_> {
                 "cargo says `{}`",
                 code(&plain(line.unwrap_or("nothing")), 300)
             );
-            if let Some(flags) = crate::port::flags(self.imported) {
+            if let (Some(flags), _) = crate::port::flags(self.imported) {
                 why.push_str(&format!(". They may need `{flags}`"));
             }
             return Err(why);

@@ -2535,7 +2535,7 @@ fn an_include_outside_the_project_is_named() {
     let found = findings(&import(&dir).0);
     let far = dir.path().join("far away").canonicalize().expect("far");
     let far = far.display().to_string().replace(r"\\?\", "");
-    let quoted = shiba_rsimport::argument(far.as_ref());
+    let quoted = shiba_rsimport::Argument::new(&far).expect("argument");
     has(&found, &format!("`--with {quoted}` lets it be read"));
     let args = ["import", "--no-check", "--with", &far, "rs", "with"];
     let (code, _, all) = shibac(dir.path(), &args);
