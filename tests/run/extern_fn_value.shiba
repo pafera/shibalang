@@ -1,0 +1,33 @@
+//! stdout:
+//! 3
+//! 6
+//! 4
+//! exit: 0
+extern "c" {
+    fn abs(n: i32) -> i32
+    fn strlen(text: *const u8) -> usize
+}
+
+fn main() {
+    let f = abs
+    println(
+        "{}",
+        unsafe {
+            f(-3)
+        },
+    )
+    let same = [f, abs]
+    println(
+        "{}",
+        unsafe {
+            same[1](-6)
+        },
+    )
+    let length = strlen
+    println(
+        "{}",
+        unsafe {
+            length("four\0".as_ptr())
+        },
+    )
+}

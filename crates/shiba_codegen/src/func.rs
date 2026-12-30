@@ -1472,7 +1472,8 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
                     return Val::One(self.builder.ins().func_addr(self.ptr_ty, fref));
                 }
                 let id = m.func_id(&symbol, &sig, Linkage::Import);
-                if let Some(id) = m.func_ptr_id(&symbol, id) {
+                let foreign = self.ctxt.pkg().def(*def).kind == shiba_hir::DefKind::ExternFn;
+                if let Some(id) = m.func_ptr_id(&symbol, id, foreign) {
                     let pointer = self.data_addr(m, id);
                     return Val::One(self.builder.ins().load(self.ptr_ty, FLAGS, pointer, 0));
                 }

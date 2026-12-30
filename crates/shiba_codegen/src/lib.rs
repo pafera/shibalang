@@ -1080,8 +1080,14 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
     }
 
     /// A pointer to the function `id`, if `symbol` needs one ([`Self::address_cell`]).
-    pub(crate) fn func_ptr_id(&mut self, symbol: &str, id: FuncId) -> Option<DataId> {
-        self.address_cell(symbol, |module, desc| {
+    /// A `foreign` one may be in a shared library.
+    pub(crate) fn func_ptr_id(
+        &mut self,
+        symbol: &str,
+        id: FuncId,
+        foreign: bool,
+    ) -> Option<DataId> {
+        self.address_cell(symbol, foreign, |module, desc| {
             let func = module.declare_func_in_data(id, desc);
             desc.write_function_addr(0, func);
         })
@@ -1090,22 +1096,24 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
     /// A pointer to the static `def` at `id`, if it needs one ([`Self::address_cell`]).
     pub(crate) fn static_ptr_id(&mut self, def: DefId, id: DataId) -> Option<DataId> {
         let symbol = shiba_mono::symbol(self.ctxt, &self.package, def, &Substs::empty());
-        self.address_cell(&symbol, |module, desc| {
+        self.address_cell(&symbol, false, |module, desc| {
             let global = module.declare_data_in_data(id, desc);
             desc.write_data_addr(0, global, 0);
         })
     }
 
-    /// A cell holding the address `write` puts there, when other objects can define or see
+    /// A cell holding the address `write` puts there, for a `foreign` symbol or when other objects can define or see
     /// `symbol`: ELF allows no address relative to the code for it in a shared library, and
     /// the address the loader fills in is the one the rest of the program has.
     fn address_cell(
         &mut self,
         symbol: &str,
+        foreign: bool,
         write: impl FnOnce(&mut ObjectModule, &mut DataDescription),
     ) -> Option<DataId> {
         let elf = self.module.isa().triple().binary_format == target_lexicon::BinaryFormat::Elf;
-        if !elf || linkage(symbol) != Linkage::Export || self.broken.is_some() {
+        let shared = elf && linkage(symbol) == Linkage::Export;
+        if !(shared || foreign) || self.broken.is_some() {
             return None;
         }
         let pointer = format!("{symbol}::{{address}}");

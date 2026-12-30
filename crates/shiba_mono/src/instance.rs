@@ -2747,6 +2747,8 @@ fn fn_values(ctxt: &GlobalCtxt<'_>, body: &Body) -> Vec<(DefId, Substs)> {
             args.iter().for_each(&mut take);
         }
     }
+    // A foreign one has no body here.
+    found.retain(|(def, _)| ctxt.pkg().def(*def).kind != DefKind::ExternFn);
     found
 }
 
