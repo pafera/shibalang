@@ -1,0 +1,71 @@
+//! panic: unwind
+//! stdout:
+//! caught, poisoned and free
+//! true
+//! caught, poisoned and free
+//! in drop 1
+//! caught, poisoned false
+// A lock that is dropped while leaked guards hold it does not change which locks a caught panic
+// releases and poisons.
+use std::panic
+use std::sync::Mutex
+use std::sync::RwLock
+
+struct Late<'a> { other: &'a Mutex<i64> }
+
+impl<'a> Drop for Late<'a> {
+    fn drop(&mut self) {
+        let held = self.other.lock()
+        println("in drop {}", *held)
+    }
+}
+
+fn leaked(guards: i64) -> Box<RwLock<i64>> {
+    let lock = Box::new(RwLock::new(1))
+    for _ in 0..guards {
+        std::mem::forget(lock.read())
+    }
+    lock
+}
+
+fn tell(caught: bool, other: &Mutex<i64>) {
+    assert(caught)
+    let state = match other.try_lock_result() {
+        Ok(_) => "free"
+        Err(std::sync::TryLockError::WouldBlock) => "held"
+        Err(_) => "poisoned and free"
+    }
+    println("caught, {state}")
+}
+
+fn main() {
+    let other = Mutex::new(1)
+    let lock = leaked(3)
+    let r = panic::catch_unwind(
+        fn() {
+            drop(lock)
+            std::mem::forget(other.lock())
+            panic("x")
+        },
+    )
+    tell(r.is_err(), &other)
+    let other = Mutex::new(1)
+    let lock = leaked(1)
+    let r = panic::catch_unwind(
+        fn() {
+            println("{}", panic::catch_unwind(fn() { drop(lock) }).is_ok())
+            std::mem::forget(other.lock())
+            panic("x")
+        },
+    )
+    tell(r.is_err(), &other)
+    let other = Mutex::new(1)
+    let r = panic::catch_unwind(
+        fn() {
+            let _late = Late { other: &other }
+            let _lock = leaked(2)
+            panic("x")
+        },
+    )
+    println("caught, poisoned {}", other.is_poisoned() || !r.is_err())
+}

@@ -460,9 +460,9 @@ struct Checker<'a, 'pkg> {
     /// Every unsuffixed or suffixed integer literal: its type, value, whether
     /// it is negated, and where it is. Ranges are checked after inference.
     int_lits: Vec<(Ty, u128, bool, Span)>,
-    /// The operands of shifts whose type was not known: it must become an integer or a `&` of
-    /// one.
-    shifted: Vec<(Ty, operators::ReadThrough)>,
+    /// The operands of shifts whose type was not known, and whether each is the count: it must
+    /// become an integer, a count's also a `&` of one.
+    shifted: Vec<(Ty, bool, operators::ReadThrough)>,
     /// The expression whose type last mismatched, with that type.
     mismatched: Option<(shiba_ast::NodeId, Ty)>,
     /// The next `check_block`'s value is never used (`check_unused_block`).

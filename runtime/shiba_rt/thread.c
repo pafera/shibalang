@@ -120,20 +120,6 @@ static int release(void *lock, int kind) {
   return cleanup_running && !cancelling;
 }
 
-/// Forget all of this thread's guards of `lock`, which is freed: they were leaked.
-static void forget(void *lock) {
-  size_t kept = 0;
-  for (size_t i = 0; i < held_len; i++) {
-    if (held[i].lock != lock) {
-      held[kept++] = held[i];
-    } else {
-      cleanup_held -= i < cleanup_held;
-      held_floor -= i < held_floor;
-    }
-  }
-  held_len = kept;
-}
-
 /// Whether this thread holds `lock` in one of `kinds` (a bit per kind), so a
 /// second lock would wait on the guard this thread itself must drop.
 static int holds(void *lock, unsigned kinds) {
@@ -209,7 +195,12 @@ void shiba_rt_mutex_free(void *raw) {
   if (m == NULL) {
     return;
   }
-  forget(m);
+  // Held, so its guard was leaked: some thread's `held` still names it, and a
+  // panic there writes to it. The lock is leaked too, as in Rust.
+  if (pthread_mutex_trylock(&m->mutex) != 0) {
+    return;
+  }
+  pthread_mutex_unlock(&m->mutex);
   pthread_mutex_destroy(&m->mutex);
   free(m);
 }
@@ -367,8 +358,9 @@ static void native_unlock(native_rwlock *n) {
              __atomic_sub_fetch(&n->state, 1, __ATOMIC_SEQ_CST) != 0) {
     return;
   }
-  // `n` may be freed from here on by a thread that did not borrow it, which
-  // no safe code does.
+  // `n` may be freed from here on by a thread that did not borrow it. Safe code
+  // does that only if it drops the lock at the very moment a panic elsewhere
+  // releases a leaked guard of it.
   if (!writes && __atomic_load_n(&n->waiting, __ATOMIC_SEQ_CST) == 0) {
     return;
   }
@@ -436,7 +428,11 @@ void shiba_rt_rwlock_free(void *raw) {
   if (l == NULL) {
     return;
   }
-  forget(l);
+  // As in `shiba_rt_mutex_free`.
+  if (native_try(&l->lock, 1) != 0) {
+    return;
+  }
+  native_unlock(&l->lock);
   native_destroy(&l->lock);
   pthread_mutex_destroy(&l->gate);
   free(l);
