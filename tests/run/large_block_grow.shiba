@@ -1,0 +1,71 @@
+//! stdout:
+//! one 24000000 true
+//! threads 4 true
+//! text 40000000 true
+//! shrunk 3000000 true
+//! exit: 0
+// A block over 1 MiB that outgrows its mapping moves to a larger one. The
+// bytes must come along, also while other threads map and free blocks.
+use std::thread
+
+fn filled(count: usize, step: u64) -> Vec<u64> {
+    let mut all: Vec<u64> = Vec::new()
+    let mut value = step
+    for _ in 0..count {
+        all.push(value)
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(step)
+    }
+    all
+}
+
+fn right(all: &Vec<u64>, step: u64) -> bool {
+    let mut value = step
+    for found in all.iter() {
+        if *found != value {
+            return false
+        }
+        value = value.wrapping_mul(6364136223846793005).wrapping_add(step)
+    }
+    true
+}
+
+fn main() {
+    let one = filled(24000000, 1)
+    println("one {} {}", one.len(), right(&one, 1))
+    drop(one)
+
+    let mut workers: Vec<thread::JoinHandle<bool>> = Vec::new()
+    for step in 1..5u64 {
+        workers.push(
+            thread::spawn(
+                move fn() -> bool {
+                    let mut good = true
+                    for round in 0..6u64 {
+                        let all = filled(2200000, step * 7 + round)
+                        good = good && right(&all, step * 7 + round)
+                    }
+                    good
+                },
+            ),
+        )
+    }
+    let mut good = true
+    let mut count = 0
+    for worker in workers.into_iter() {
+        good = good && worker.join().unwrap()
+        count += 1
+    }
+    println("threads {count} {good}")
+
+    let mut text = String::new()
+    for _ in 0..4000000 {
+        text.push_str("0123456789")
+    }
+    println("text {} {}", text.len(), text.ends_with("890123456789"))
+
+    let mut some = filled(5000000, 3)
+    some.truncate(3000000)
+    some.shrink_to_fit()
+    some.reserve(20000000)
+    println("shrunk {} {}", some.len(), right(&some, 3))
+}
