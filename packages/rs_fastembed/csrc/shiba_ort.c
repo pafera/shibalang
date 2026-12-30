@@ -37,12 +37,18 @@ static wchar_t *wide(const char *text) {
 static GetBase open_library(const char *path, char *err, int32_t cap) {
 #ifdef _WIN32
     wchar_t *name = wide(path);
-    // The libraries that it needs are looked for beside it, not beside the program.
-    HMODULE h = name ? LoadLibraryExW(name, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : NULL;
+    // The libraries that it needs are looked for beside it, beside the program and in the
+    // system's folder, never in the current one. This takes no `/`.
+    for (wchar_t *c = name; c != NULL && *c; c++) {
+        if (*c == L'/') *c = L'\\';
+    }
+    HMODULE h = name ? LoadLibraryExW(name, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                                      LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+                     : NULL;
     DWORD code = GetLastError();
     free(name);
     if (h == NULL) {
-        snprintf(err, (size_t)cap, "cannot load %s: Win32 error %lu", path, (unsigned long)code);
+        snprintf(err, (size_t)cap, "Win32 error %lu: cannot load %s", (unsigned long)code, path);
         return NULL;
     }
     GetBase base = (GetBase)(void *)GetProcAddress(h, "OrtGetApiBase");
@@ -50,13 +56,13 @@ static GetBase open_library(const char *path, char *err, int32_t cap) {
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (h == NULL) {
         const char *why = dlerror();
-        snprintf(err, (size_t)cap, "cannot load %s: %s", path, why ? why : "unknown");
+        snprintf(err, (size_t)cap, "%s: cannot load %s", why ? why : "unknown", path);
         return NULL;
     }
     GetBase base;
     *(void **)&base = dlsym(h, "OrtGetApiBase");
 #endif
-    if (base == NULL) snprintf(err, (size_t)cap, "%s is not ONNX Runtime", path);
+    if (base == NULL) snprintf(err, (size_t)cap, "no ONNX Runtime: %s", path);
     return base;
 }
 
@@ -80,8 +86,9 @@ int64_t shiba_ort_load(const char *path, char *err, int32_t cap) {
                             ? base->GetApi(ORT_API_VERSION)
                             : NULL;
     if (api == NULL) {
-        snprintf(err, (size_t)cap, "%s is ONNX Runtime %s; 1.%d or newer is needed", path, version,
-                 ORT_API_VERSION);
+        snprintf(err, (size_t)cap, "ONNX Runtime %s %s: %s", version,
+                 major > 1 ? "no longer has the functions of 1.17" : "is too old, 1.17 is needed",
+                 path);
         return 0;
     }
     Library *library = calloc(1, sizeof *library);

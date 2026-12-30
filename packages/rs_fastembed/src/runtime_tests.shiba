@@ -42,6 +42,28 @@ fn stub(folder: &Path, version: &str) -> Option<PathBuf> {
     }
 }
 
+/// A new folder for a library. Windows cannot delete one that is open, so those of programs that
+/// ended go with the next run.
+fn place(name: &str) -> PathBuf {
+    let all = std::env::temp_dir().join("shiba-ort-stub")
+    if let Ok(old) = fs::read_dir(&all) {
+        for entry in old {
+            let path = entry.unwrap().path()
+            let own = path.file_name().is_some_and(
+                fn(name) { name.to_string_lossy().starts_with(&format("{}-", std::process::id())) },
+            )
+            // Another run may be making its own: a library that is a day old is not in use.
+            let age = fs::metadata(&path).ok().and_then(fn(data) { data.modified().elapsed().ok() })
+            if !own && age.is_some_and(fn(age) { age.as_secs() > 86400 }) {
+                let _ = fs::remove_dir_all(&path)
+            }
+        }
+    }
+    let folder = all.join(format("{}-{name}", std::process::id()))
+    fs::create_dir_all(&folder).unwrap()
+    folder
+}
+
 fn batch() -> Batch {
     Batch { rows: 2, columns: 2, ids: vec![2, 3, 2, 0], mask: vec![1, 1, 1, 0], types: vec![0; 4] }
 }
@@ -49,9 +71,7 @@ fn batch() -> Batch {
 #[test]
 fn a_model_is_run() {
     // Letters outside ASCII in the path, too.
-    let dir = TempDir::new().unwrap()
-    let folder = dir.path().join("caf\u{e9} \u{4e2d}")
-    fs::create_dir_all(&folder).unwrap()
+    let folder = place("bad caf\u{e9} \u{4e2d}")
     let Some(path) = stub(&folder, "1.17.0") else {
         return
     }
@@ -77,6 +97,12 @@ fn a_model_is_run() {
     assert(bad.contains("a bad model") && bad.contains("cannot load"), &bad)
     assert(error("fails", None).contains("a bad run"))
     assert(error("ints", None).contains("numbers of kind 7"))
+    // The long name of an output that is not used comes whole.
+    let names = error("several", Some(OutputKey::ByName("x")))
+    assert(names.contains(&"p".repeat(399)), &names)
+    // All of that is released again.
+    let live = library.open(&folder.join("live"), Some(1), None).err().unwrap()
+    assert(format("{live:#}").contains(": 0 live"), &format("{live:#}"))
     let three = library.open(&folder.join("plain"), Some(3), None).err().unwrap()
     assert(format("{three:#}").contains("three threads"))
 }
@@ -87,15 +113,52 @@ fn an_older_library_or_another_is_refused() {
     let error = fn(named: Option<&str>, beside: Option<&Path>) {
         Library::find(named, beside).err().unwrap().to_string()
     }
-    if let Some(path) = stub(dir.path(), "1.9.1") {
+    if let Some(path) = stub(&place("old"), "1.9.1") {
         let why = error(path.to_str(), None)
-        assert(why.contains("is ONNX Runtime 1.9.1; 1.17 or newer is needed"), &why)
+        assert(why.contains("ONNX Runtime 1.9.1 is too old, 1.17 is needed"), &why)
     }
     let text = dir.path().join("text.dll")
     fs::write(&text, "no library").unwrap()
     assert(error(text.to_str(), None).contains("text.dll"))
     let why = error(Some("not_there.dll"), Some(dir.path()))
     assert(why.contains("ORT_DYLIB_PATH names not_there.dll"), &why)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_library_that_it_needs_is_found_beside_it_only() {
+    let folder = place("needs")
+    let away = place("away")
+    let build = fn(out: &Path, args: &[&str]) {
+        let made = Command::new("clang").arg("-shared").args(args).arg("-o").arg(out).output()
+        let Ok(made) = made else {
+            return false
+        }
+        assert(made.status.success(), &String::from_utf8_lossy(&made.stderr))
+        true
+    }
+    let (inner, outer) = (folder.join("inner.c"), folder.join("outer.c"))
+    fs::write(&inner, "__declspec(dllexport) int inner(void) { return 1; }\n").unwrap()
+    fs::write(
+        &outer,
+        "int inner(void); __declspec(dllexport) int outer(void) { return inner(); }\n",
+    ).unwrap()
+    if !build(&folder.join("inner.dll"), &[inner.to_str().unwrap()]) {
+        println("skipped: no C compiler")
+        return
+    }
+    let lib = folder.join("inner.lib")
+    let library = folder.join("outer.dll")
+    build(&library, &[outer.to_str().unwrap(), lib.to_str().unwrap()])
+    // Without what it needs it does not load. First, as one that is loaded serves all.
+    let alone = away.join("outer.dll")
+    fs::copy(&library, &alone).unwrap()
+    let why = Library::find(alone.to_str(), None).err().unwrap().to_string()
+    assert(why.contains("Win32 error 126"), &why)
+    // It loads, also by a path with `/`, and is then found to be another library.
+    let named = library.to_str().unwrap().replace("\\", "/")
+    let why = Library::find(Some(named.as_str()), None).err().unwrap().to_string()
+    assert(why.contains("no ONNX Runtime"), &why)
 }
 
 /// Windows has an old `onnxruntime.dll` in its own folder, which must not be found.
@@ -106,4 +169,10 @@ fn without_a_library_the_error_says_where_to_put_one() {
     let why = Library::find(Some(""), Some(dir.path())).err().unwrap().to_string()
     assert(why.contains("1.17 or newer") && why.contains("put onnxruntime.dll in"), &why)
     assert(why.contains(&dir.path().display().to_string()), &why)
+}
+
+#[test]
+fn a_model_can_be_shared_between_threads() {
+    fn shared<T>() where T: Send + Sync {}
+    shared::<pkg::TextEmbedding>()
 }
