@@ -1,0 +1,8 @@
+//! rust: error
+struct K;
+trait Q<'q> { fn q(&self) -> &'q str; }
+struct Qs<'q>(&'q str);
+impl<'q> Q<'q> for Qs<'q> { fn q(&self) -> &'q str { self.0 } }
+trait M { fn m<'b>(&self, x: &'b str) -> Box<dyn Q<'static> + 'b>; }
+impl M for K { fn m<'b>(&self, x: &'b str) -> Box<dyn Q<'b> + 'b> { Box::new(Qs(x)) } }
+fn main() {}

@@ -1,0 +1,6 @@
+//! rust: ok
+//! known: refused: the parameter's type loses its lifetime in the body
+trait Of<'t> { type Out; }
+impl<'t> Of<'t> for u8 { type Out = &'t str; }
+fn keep<'b>(y: <u8 as Of<'b>>::Out) -> &'b str { y }
+fn main() { println!("{}", keep("a")); }

@@ -1,0 +1,6 @@
+//! rust: ok
+use std::cell::{Ref, RefCell};
+struct S<K, V, T> { k: K, v: V, c: RefCell<T>, l: Vec<T> }
+trait M<K, V, T> { fn m(&self) -> Option<(&K, &V)>; }
+impl<K, V, T> M<K, V, T> for S<K, V, T> { fn m(&self) -> Option<(&K, &V)> { Some((&self.k, &self.v)) } }
+fn main() { let s = S { k: 1u8, v: 2u16, c: RefCell::new(3u32), l: vec![4u32] }; println!("{}", s.m().is_some()); }

@@ -63,7 +63,7 @@ fields! {
     ImplDef { generics, trait_ref, self_ty, where_, items, is_unsafe }
     Const { ty, value }
     Static { ty, value, is_mut }
-    TypeAlias { generics, bounds, unsized_, ty }
+    TypeAlias { generics, bounds, lifetimes, unsized_, ty }
     HirType { id, span, kind }
     HirExpr { id, span, kind }
     ClosureParam { pat, ty, span }

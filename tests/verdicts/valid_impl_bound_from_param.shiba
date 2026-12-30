@@ -1,0 +1,5 @@
+//! rust: ok
+trait M<'s> { fn m<T>(&self, x: &'s T); }
+struct K;
+impl<'s> M<'s> for K { fn m<T: 's>(&self, _x: &'s T) {} }
+fn main() { K.m(&1) }

@@ -1,0 +1,4 @@
+//! rust: E0477
+trait Pl<'t> { type O: 't; }
+impl Pl<'static> for &str { type O = Self; }
+fn main() {}

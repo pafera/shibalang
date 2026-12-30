@@ -1,0 +1,16 @@
+//! rust: E0308
+use std::sync::Mutex;
+static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+fn keep(x: &'static str) { SEEN.lock().unwrap().push(x); }
+trait Tr { type Out; }
+impl Tr for &str { type Out = fn(Self); }
+struct S { f: <&'static str as Tr>::Out }
+trait M { fn m(&self) -> fn(&str); }
+impl M for S { fn m(&self) -> <&'static str as Tr>::Out { self.f } }
+fn go<T: M>(t: &T) {
+    let f = t.m();
+    { let s = "bbbb".repeat(10); f(&s); }
+    let other = "cccc".repeat(10);
+    println!("{} {}", SEEN.lock().unwrap()[0], other);
+}
+fn main() { go(&S { f: keep }); }

@@ -1,0 +1,9 @@
+//! rust: E0308
+use std::sync::Mutex;
+static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+fn keep(x: &'static str) { SEEN.lock().unwrap().push(x); }
+fn run(f: fn(&str)) { let s = "bbbb".repeat(10); f(&s); }
+trait Tr { type Out; }
+impl Tr for &str { type Out = fn(fn(Self)); }
+fn mk() -> <&'static str as Tr>::Out { run }
+fn main() { let g: fn(fn(&'static str)) = mk(); g(keep); let other = "cccc".repeat(10); println!("{} {}", SEEN.lock().unwrap()[0], other); }

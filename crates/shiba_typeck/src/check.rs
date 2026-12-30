@@ -991,10 +991,17 @@ pub fn body_bindings(ctxt: &GlobalCtxt<'_>, owner: DefId) -> Vec<Binding> {
 }
 
 /// `out`, the bindings written beside the bounds `env`, and those `env` gives.
-pub fn bindings_under(
+pub fn bindings_under(ctxt: &GlobalCtxt<'_>, env: &[TraitRef], out: Vec<Binding>) -> Vec<Binding> {
+    bindings_of_env(ctxt, env, out, false)
+}
+
+/// [`bindings_under`], and with `deep` what a trait says of an associated type's own
+/// associated types: `trait Bo { type O: Iterator<Item = u8> }` for `T::N: Bo`.
+pub(crate) fn bindings_of_env(
     ctxt: &GlobalCtxt<'_>,
     env: &[TraitRef],
     mut out: Vec<Binding>,
+    deep: bool,
 ) -> Vec<Binding> {
     let tcx = ctxt.tcx();
     for bound in env {
@@ -1023,7 +1030,8 @@ pub fn bindings_under(
         for binding in ctxt.own_bindings(bound.trait_) {
             add(binding);
         }
-        if !matches!(tcx.kind_ref(bound.self_ty), TyKind::Param(..)) {
+        let further = deep && matches!(tcx.kind_ref(bound.self_ty), TyKind::Projection { .. });
+        if !further && !matches!(tcx.kind_ref(bound.self_ty), TyKind::Param(..)) {
             continue;
         }
         for &child in ctxt.pkg().children(bound.trait_) {

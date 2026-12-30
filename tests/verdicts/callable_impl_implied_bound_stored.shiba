@@ -1,0 +1,12 @@
+//! rust: E0803
+use std::cell::Cell;
+struct K;
+trait M { fn m<'a, 'b>(&self, c: &Cell<&'a str>, r: &'a &'b str, x: &str); }
+impl M for K { fn m<'a, 'b>(&self, c: &Cell<&'a str>, r: &'a &'b str, x: &'b str) { c.set(x); } }
+fn go<T: M>(t: &T) {
+    let (r, c) = ("", Cell::new(""));
+    { let s = "bbbb".repeat(10); t.m(&c, &r, &s); }
+    let other = "cccc".repeat(10);
+    println!("{} {}", c.get(), other);
+}
+fn main() { go(&K); }

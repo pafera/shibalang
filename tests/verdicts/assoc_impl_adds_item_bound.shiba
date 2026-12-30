@@ -1,0 +1,6 @@
+//! rust: E0276
+trait As { type O; }
+trait Keep<'s> { fn keep<T: As>(&self, by: &'s str, item: T); }
+struct K;
+impl<'s> Keep<'s> for K { fn keep<T: As>(&self, _by: &'s str, _item: T) where T::O: 's {} }
+fn main() {}

@@ -1,0 +1,5 @@
+//! rust: ok
+//! known: refused: the borrow checker judges the lifetime of a std type as its type parameters
+use std::cell::RefMut;
+fn f<'b>(r: RefMut<'static, &'static str>, _s: &'b str) -> RefMut<'b, &'static str> { r }
+fn main() {}

@@ -2124,11 +2124,10 @@ impl<'a> Parser<'a> {
         let name = self.expect_item_type_ident()?;
         let generics = self.parse_generics();
         self.flush_inline_errors();
-        let (bounds, unsized_) = if self.eat_punct(Punct::Colon) {
-            let (traits, _, unsized_) = self.parse_bound_list_unsized();
-            (traits, unsized_)
+        let (bounds, lifetimes, unsized_) = if self.eat_punct(Punct::Colon) {
+            self.parse_bound_list_unsized()
         } else {
-            (Vec::new(), false)
+            (Vec::new(), Vec::new(), false)
         };
         let ty = if self.eat_punct(Punct::Eq) {
             Some(self.parse_type()?)
@@ -2139,6 +2138,7 @@ impl<'a> Parser<'a> {
             name,
             generics,
             bounds,
+            lifetimes,
             unsized_,
             ty,
             span: self.span_from(lo),
@@ -3414,6 +3414,16 @@ impl<'a> Parser<'a> {
                     self.sink.error(codes::E0010, span, message.to_string());
                     return None;
                 };
+                if self.at_args_lt() {
+                    let message = format!(
+                        "a type named through its trait takes no lifetimes of its own yet: \
+                         write `T::{0}<..>`, not `<T as Trait>::{0}<..>`",
+                        name.name
+                    );
+                    self.sink
+                        .error(codes::E0010, self.peek_token().span, message);
+                    self.parse_type_args();
+                }
                 TypeKind::QPath(Box::new(ty), Box::new(trait_), name)
             }
             _ => {

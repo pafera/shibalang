@@ -1,0 +1,6 @@
+//! rust: ok
+//! known: refused: an impl's method whose types differ from the trait's only in a lifetime that is safe
+struct H<'h>(&'h str);
+trait M { fn m(&self, o: &Self) -> &str; }
+impl<'h> M for H<'h> { fn m<'z>(&self, o: &'z H<'h>) -> &'h str { o.0 } }
+fn main() { println!("{}", H("a").m(&H("b"))); }

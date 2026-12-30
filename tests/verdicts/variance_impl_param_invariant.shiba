@@ -1,0 +1,6 @@
+//! rust: error
+use std::cell::Cell;
+trait M { fn m<'a, 'b>(&self, x: Cell<&'a str>, y: Cell<&'b str>); }
+struct K;
+impl M for K { fn m<'a, 'b>(&self, x: Cell<&'a str>, y: Cell<&'a str>) { x.set(y.get()) } }
+fn main() {}

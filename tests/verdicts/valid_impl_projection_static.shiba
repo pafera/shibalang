@@ -1,0 +1,8 @@
+//! rust: ok
+//! known: refused: an associated type of another impl has lost its lifetimes when an impl's method is compared
+trait Oth<'x> { type Y; }
+struct W<'w>(&'w str);
+impl<'x, 'w> Oth<'x> for W<'w> { type Y = &'w str; }
+trait M { type Out; fn m<'a>(&self, x: &'a str) -> Self::Out; }
+impl<'w> M for W<'w> { type Out = <Self as Oth<'static>>::Y; fn m<'a>(&self, _x: &'a str) -> &'w str { self.0 } }
+fn main() { println!("{}", W("a").m("b")); }

@@ -1,0 +1,6 @@
+//! rust: E0308
+trait Tk<'a> { fn tk(&self) -> &'a str; }
+trait M { fn m<'a, 'b, T: Tk<'a>>(&self, t: T, x: &'b str) -> &'b str; }
+struct K;
+impl M for K { fn m<'a, 'b, T: Tk<'b>>(&self, t: T, _x: &'b str) -> &'b str { t.tk() } }
+fn main() {}

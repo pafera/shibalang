@@ -456,6 +456,9 @@ pub struct TypeAlias {
     /// `type Item: Display;` in a trait: the bounds on the associated type.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bounds: Vec<TraitRef>,
+    /// `type Item: 'a`: the named lifetimes among them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lifetimes: Vec<Lifetime>,
     /// `type Item: ?Sized`; without it the type is implicitly `Sized`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsized_: bool,

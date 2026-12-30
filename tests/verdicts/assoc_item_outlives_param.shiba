@@ -1,0 +1,5 @@
+//! rust: E0309
+trait Pl<'t> { type O: 't; }
+struct Bx<T>(T);
+impl<'t, T> Pl<'t> for Bx<T> { type O = T; }
+fn main() {}

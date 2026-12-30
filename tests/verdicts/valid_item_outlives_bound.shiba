@@ -1,0 +1,5 @@
+//! rust: ok
+trait Pl<'t> { type O: 't; }
+struct Bx<T>(T);
+impl<'t, T: 't> Pl<'t> for Bx<T> { type O = Option<T>; }
+fn main() {}

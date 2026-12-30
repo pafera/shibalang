@@ -3303,7 +3303,10 @@ impl Session {
             self.front_paths = Some(tests::def_paths(&package, &self.sources));
         }
         self.extend_outside(sink, &broken);
-        if self.has_errors() && !resolve_failed && !self.options.tolerant {
+        // A lifetime in an impl's signature says nothing wrong of the bodies.
+        let hides = (self.sink.diagnostics().iter())
+            .any(|diag| diag.severity == Severity::Error && diag.code != codes::E0805);
+        if hides && !resolve_failed && !self.options.tolerant {
             return Err(self.aborted());
         }
 
@@ -3326,6 +3329,7 @@ impl Session {
         // Errors before the bodies may hide a body's own (an `{error}` type
         // unifies with anything), so no body checked now is trusted clean.
         let trusted = !self.has_errors();
+        let before = self.sink.len();
         let is_program = !matches!(
             self.options.emit,
             Emit::Cdylib | Emit::Staticlib | Emit::Python | Emit::Rust
@@ -3340,6 +3344,8 @@ impl Session {
             let ahead = self.options.emit != Emit::Check && partial.is_none();
             self.check_bodies(&ctxt, &package, &broken, &poisoned, ahead)
         };
+        // The lifetimes of an impl's signature, which its body is held to as well.
+        self.sink.drop_second(before, codes::E0805);
         if self.options.strict {
             self.check_strict_spellings("trailing_return");
         }

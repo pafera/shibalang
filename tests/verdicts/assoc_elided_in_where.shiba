@@ -1,0 +1,4 @@
+//! rust: E0637
+trait Ga { type G<'x>; }
+fn f<T>(_x: &T) where T: Ga, <T as Ga>::G<'_>: ToString {}
+fn main() {}

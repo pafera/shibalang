@@ -1,0 +1,61 @@
+//! stdout:
+//! ab a
+//! b
+//! q
+//! a
+//! exit: 0
+// An impl's method may write an associated type where the trait writes what it is.
+trait Lend {
+    type Ref<'x>
+}
+
+impl Lend for String {
+    type Ref<'x> = &'x str
+}
+
+trait Pick {
+    fn both<'a, 'b>(&self, x: String::Ref<'a>, y: &'b str) -> &'a str
+    fn second<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> T::Ref<'b> where T: Lend
+    fn longer<'a>(&self, x: &'a str) -> &'a str
+}
+
+impl Pick for i32 {
+    fn both<'p, 'q>(&self, x: &'p str, y: String::Ref<'q>) -> String::Ref<'p> {
+        print("{x}{y} ")
+        x
+    }
+    fn second<'p, 'q, T>(
+        &self,
+        x: T::Ref<'p>,
+        y: T::Ref<'q>,
+    ) -> T::Ref<'q> where T: Lend {
+        y
+    }
+    fn longer<'a>(&self, x: &'a str) -> String::Ref<'static> {
+        "q"
+    }
+}
+
+trait Chain {
+    type Ref2<'x>
+    fn give<'x>(&'x self) -> Self::Ref2<'x>
+}
+
+impl Chain for String {
+    type Ref2<'x> = String::Ref<'x>
+    fn give<'x>(&'x self) -> &'x str {
+        self
+    }
+}
+
+fn main() {
+    let a = String::from("a")
+    let kept = {
+        let b = String::from("b")
+        println("{}", 1.both(&a, &b))
+        println("{}", 1.second::<String>(&a, &b))
+        println("{}", 1.longer(&b))
+        a.give()
+    }
+    println("{kept}")
+}

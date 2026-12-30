@@ -1,0 +1,11 @@
+//! rust: E0803
+struct K;
+trait M<'a> { fn m<'b>(&self, r: &'a &'b str, x: &str) -> &'a str; }
+impl<'a> M<'a> for K { fn m<'b>(&self, r: &'a &'b str, x: &'b str) -> &'a str { x } }
+fn go<'a, T: M<'a>>(t: &T, r: &'a &'static str) {
+    let kept;
+    { let s = "bbbb".repeat(10); kept = t.m(r, &s); }
+    let other = "cccc".repeat(10);
+    println!("{} {}", kept, other);
+}
+fn main() { go(&K, &""); }

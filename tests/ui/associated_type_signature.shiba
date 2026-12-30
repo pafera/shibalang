@@ -1,0 +1,91 @@
+// The lifetimes of an associated type in an impl's method are compared with the trait's.
+trait Lend {
+    type Ref<'x>
+}
+
+impl Lend for String {
+    type Ref<'x> = &'x str
+}
+
+trait Two {
+    type P<'a, 'b>
+}
+
+impl Two for String {
+    type P<'a, 'b> = (&'a str, &'b str)
+}
+
+trait Of<'t> {
+    type Out
+}
+
+impl<'t> Of<'t> for u8 {
+    type Out = &'t str
+}
+
+trait Plain {
+    fn result<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str
+    fn param<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str
+    fn of<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str
+    fn inside<'a, 'b>(&self, x: &'a str, y: Vec<&'b str>) -> &'a str
+    fn elided<'b>(&self, y: &'b str) -> &str
+}
+
+impl Plain for i32 {
+    fn result<'a, 'b>(&self, x: &'a str, y: &'b str) -> String::Ref<'b> {
+        y
+    }
+
+    fn param<'a, 'b>(&self, x: &'a str, y: String::Ref<'a>) -> &'a str {
+        y
+    }
+
+    fn of<'a, 'b>(&self, x: &'a str, y: &'b str) -> <u8 as Of<'b>>::Out {
+        y
+    }
+
+    fn inside<'a, 'b>(&self, x: &'a str, y: Vec<String::Ref<'a>>) -> &'a str {
+        y[0]
+    }
+
+    fn elided<'b>(&self, y: &'b str) -> String::Ref<'b> {
+        y
+    }
+}
+
+trait Generic {
+    fn param<'a, 'b, T>(&self, x: &'a T, y: T::Ref<'b>) -> T::Ref<'a> where T: Lend
+    fn result<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> T::Ref<'a> where T: Lend
+}
+
+impl Generic for i32 {
+    fn param<'a, 'b, T>(&self, x: &'a T, y: T::Ref<'a>) -> T::Ref<'a> where T: Lend {
+        y
+    }
+
+    fn result<'a, 'b, T>(&self, x: T::Ref<'a>, y: T::Ref<'b>) -> T::Ref<'b> where T: Lend {
+        y
+    }
+}
+
+trait Chain {
+    type Ref2<'x>
+    fn give<'x>(&'x self) -> Self::Ref2<'x>
+}
+
+impl Chain for String {
+    type Ref2<'x> = String::Ref<'static>
+    fn give<'x>(&'x self) -> String::Ref<'x> {
+        self
+    }
+}
+
+fn main() {}
+//~ E0805 35:5
+//~ E0805 39:5
+//~ E0805 43:5
+//~ E0805 47:5
+//~ E0805 51:5
+//~ E0805 62:5
+//~ E0805 66:5
+//~ E0805 78:5

@@ -1,0 +1,6 @@
+//! rust: E0195
+trait Q { type R<'x>; }
+impl Q for u8 { type R<'x> = &'x str; }
+trait M { fn m<'a>(&self, y: <u8 as Q>::R<'a>) -> &'a str; }
+impl M for i32 { fn m<'z>(&self, y: &'z str) -> <u8 as Q>::R<'z> { y } }
+fn main() {}

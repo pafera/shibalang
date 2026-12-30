@@ -1,0 +1,6 @@
+//! rust: E0276
+trait Ga { type G<'x>; }
+trait Run { fn run<T: Ga>(&self); }
+struct K;
+impl Run for K { fn run<T: Ga>(&self) where <T as Ga>::G<'static>: Clone {} }
+fn main() {}

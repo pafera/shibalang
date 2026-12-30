@@ -1,0 +1,5 @@
+//! rust: E0310
+use std::fmt::Debug;
+trait Pl { type O: Debug; fn up(self) -> Self::O; }
+fn boxed<T: Pl>(t: T) -> Box<dyn Debug> { Box::new(t.up()) }
+fn main() {}

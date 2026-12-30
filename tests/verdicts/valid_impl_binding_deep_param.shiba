@@ -1,0 +1,12 @@
+//! rust: ok
+trait As { type O; }
+trait Two { type O; type P; }
+trait Bo { type O: Iterator<Item = u8>; }
+trait De { type N: Bo; }
+trait De2 { type N; }
+trait Pair: Iterator<Item = (u8, u8)> {}
+trait Lf<'x> { type O: Iterator<Item = &'x str>; }
+struct K;
+trait M {  fn m<T, U>(&self, t: T, u: U) where T: De2, T::N: As, <T::N as As>::O: Iterator<Item = u8>; }
+impl M for K {  fn m<T, U>(&self, t: T, u: U) where T: De2, T::N: As, <T::N as As>::O: Iterator<Item = u8> {} }
+fn main() {}

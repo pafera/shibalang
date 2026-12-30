@@ -1,0 +1,6 @@
+//! rust: ok
+struct It<'v>(&'v [u8]);
+impl<'v> Iterator for It<'v> { type Item = &'v u8; fn next(&mut self) -> Option<&'v u8> { None } }
+trait First { type Out; fn first(&mut self) -> Option<Self::Out>; }
+impl First for It<'_> { type Out = <Self as Iterator>::Item; fn first(&mut self) -> Option<Self::Out> { self.next() } }
+fn main() {}

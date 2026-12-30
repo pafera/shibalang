@@ -1,0 +1,6 @@
+//! rust: error
+trait Lend { type Ref<'x>; fn lend<'x>(&'x self) -> Self::Ref<'x>; }
+struct Text(String);
+impl Lend for Text { type Ref<'x> = &'x str; fn lend<'x>(&'x self) -> &'x str { &self.0 } }
+fn get<'x, T: Lend>(x: &'x T) -> <T as Lend>::Ref<'x> { x.lend() }
+fn main() {}

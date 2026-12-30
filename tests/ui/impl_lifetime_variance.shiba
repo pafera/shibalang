@@ -1,0 +1,39 @@
+// A lifetime that the type does not let shrink is the trait's.
+
+use std::cell::Cell
+
+struct Two<A, B> {
+    a: A
+    b: Cell<B>
+}
+
+struct Sink<T> {
+    f: fn(T)
+}
+
+trait Give<'t> {
+    fn cell<'a>(&self, s: &'a str) -> Cell<&'a str>
+
+    fn two<'a>(&self, s: &'a str) -> Two<u8, &'a str>
+
+    fn sink<'a>(&self, s: &'a str) -> Sink<&'a str>
+}
+
+struct Kept {}
+
+impl<'t> Give<'t> for Kept {
+    fn cell<'a>(&self, s: &'a str) -> Cell<&'static str> {
+        Cell::new("kept")
+    }
+
+    fn two<'a>(&self, s: &'a str) -> Two<u8, &'static str> {
+        Two { a: 1, b: Cell::new("kept") }
+    }
+
+    fn sink<'a>(&self, s: &'a str) -> Sink<&'static str> {
+        Sink { f: fn(t) {} }
+    }
+}
+//~ E0805 25:5
+//~ E0805 29:5
+//~ E0805 33:5

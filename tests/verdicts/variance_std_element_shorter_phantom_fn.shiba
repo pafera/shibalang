@@ -1,0 +1,4 @@
+//! rust: error
+use std::marker::PhantomData;
+fn f<'b>(r: PhantomData<fn(&'static str)>, _s: &'b str) -> PhantomData<fn(&'b str)> { r }
+fn main() {}

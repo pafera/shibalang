@@ -1,0 +1,5 @@
+//! rust: ok
+trait M { fn m<'a>(&self, x: &'a str) -> &'a str; }
+struct K;
+impl M for K { fn m<'a>(&self, _x: &'a str) -> &'static str { "s" } }
+fn main() { println!("{}", K.m("a")); }

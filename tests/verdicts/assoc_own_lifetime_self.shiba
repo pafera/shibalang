@@ -1,0 +1,5 @@
+//! rust: E0477
+trait Ga { type G<'x>: 'x; }
+struct Fk<'g>(&'g str);
+impl Ga for Fk<'_> { type G<'x> = Self; }
+fn main() {}

@@ -1,0 +1,5 @@
+//! rust: error
+trait M { fn m<'a>(&self, x: &'a mut &'static str) -> &'a mut &'static str; }
+struct K;
+impl M for K { fn m<'a>(&self, x: &'a mut &'static str) -> &'a mut &'a str { x } }
+fn main() {}

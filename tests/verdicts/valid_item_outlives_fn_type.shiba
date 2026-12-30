@@ -1,0 +1,4 @@
+//! rust: ok
+trait Pl<'t> { type O: 't; }
+impl Pl<'static> for &str { type O = fn(&str) -> usize; }
+fn main() {}

@@ -1,0 +1,99 @@
+// An impl's method may not give what takes only a `&'static str` where its trait promises what
+// takes every `&str`, whatever holds it.
+
+trait Calls {
+    fn plain<'a>(&'a self) -> fn(&str)
+
+    fn boxed<'a>(&'a self) -> Box<dyn Fn(&str)>
+
+    fn pointer<'a>(&'a self) -> Box<fn(&str)>
+
+    fn option<'a>(&'a self) -> Option<fn(&str)>
+
+    fn list<'a>(&'a self) -> Vec<Box<dyn Fn(&str)>>
+
+    fn nested<'a>(&'a self) -> fn(fn(&'static str))
+
+    fn pair<'a>(&'a self) -> (u8, fn(&str))
+
+    fn shared<'a>(&'a self) -> std::sync::Arc<dyn Fn(&str)>
+
+    fn cell<'a>(&'a self) -> std::cell::Cell<fn(&str)>
+
+    fn lent<'a>(&'a self) -> &'a mut fn(&str)
+
+    fn object<'a>(&'a self) -> &'a dyn Fn(&str)
+
+    fn array<'a>(&'a self) -> [fn(&str); 1]
+
+    fn gives<'a>(&'a self) -> fn() -> fn(&str)
+}
+
+struct Kept {}
+
+impl Calls for Kept {
+    fn plain<'a>(&'a self) -> fn(&'static str) {
+        loop {}
+    }
+
+    fn boxed<'a>(&'a self) -> Box<dyn Fn(&'static str)> {
+        loop {}
+    }
+
+    fn pointer<'a>(&'a self) -> Box<fn(&'static str)> {
+        loop {}
+    }
+
+    fn option<'a>(&'a self) -> Option<fn(&'static str)> {
+        loop {}
+    }
+
+    fn list<'a>(&'a self) -> Vec<Box<dyn Fn(&'static str)>> {
+        loop {}
+    }
+
+    fn nested<'a>(&'a self) -> fn(fn(&str)) {
+        loop {}
+    }
+
+    fn pair<'a>(&'a self) -> (u8, fn(&'static str)) {
+        loop {}
+    }
+
+    fn shared<'a>(&'a self) -> std::sync::Arc<dyn Fn(&'static str)> {
+        loop {}
+    }
+
+    fn cell<'a>(&'a self) -> std::cell::Cell<fn(&'static str)> {
+        loop {}
+    }
+
+    fn lent<'a>(&'a self) -> &'a mut fn(&'static str) {
+        loop {}
+    }
+
+    fn object<'a>(&'a self) -> &'a dyn Fn(&'static str) {
+        loop {}
+    }
+
+    fn array<'a>(&'a self) -> [fn(&'static str); 1] {
+        loop {}
+    }
+
+    fn gives<'a>(&'a self) -> fn() -> fn(&'static str) {
+        loop {}
+    }
+}
+//~ E0805 35:5
+//~ E0805 39:5
+//~ E0805 43:5
+//~ E0805 47:5
+//~ E0805 51:5
+//~ E0805 55:5
+//~ E0805 59:5
+//~ E0805 63:5
+//~ E0805 67:5
+//~ E0805 71:5
+//~ E0805 75:5
+//~ E0805 79:5
+//~ E0805 83:5

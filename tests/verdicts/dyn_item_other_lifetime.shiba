@@ -1,0 +1,6 @@
+//! rust: error
+struct K;
+trait M { fn m<'b>(&self, x: &'b str) -> Box<dyn Iterator<Item = &'static str> + 'b>; }
+impl M for K { fn m<'b>(&self, x: &'b str) -> Box<dyn Iterator<Item = &'b str> + 'b> { Box::new(vec![x].into_iter()) } }
+fn go<T: M>(t: &T) -> &'static str { let s = "bbbb".repeat(10); let mut v = t.m(&s); v.next().unwrap() }
+fn main() { let kept = go(&K); let other = "cccc".repeat(10); println!("{} {}", kept, other); }

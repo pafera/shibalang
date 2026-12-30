@@ -1010,7 +1010,8 @@ impl Build<'_, '_> {
                 if pkg.def(child).kind != DefKind::AssocType {
                     continue;
                 }
-                if ctxt.predicates_of(child).is_empty() {
+                let asked = ctxt.item_outlives(child);
+                if ctxt.predicates_of(child).is_empty() && asked.is_empty() {
                     continue;
                 }
                 let substs = match &mut substs {
@@ -1022,6 +1023,25 @@ impl Build<'_, '_> {
                     let ty = self.normalize(ty);
                     if !unbound(tcx, ty) {
                         self.prove(want, substs, depth + 1);
+                    }
+                }
+                // `type Key: 'a`.
+                if !asked.is_empty() && ctxt.generics_of(child).lifetimes.is_empty() {
+                    let mut args =
+                        vec![GenericArg::Ty(shiba_typeck::trait_self(ctxt, bound.trait_))];
+                    args.extend(ctxt.generics_of(bound.trait_).identity(tcx).0);
+                    let ty = ctxt.projection(bound.trait_, args, pkg.def(child).name);
+                    let ty = self.put(ty, substs);
+                    let ty = self.normalize(ty);
+                    if !unbound(tcx, ty) {
+                        for short in asked {
+                            let Some(short) = substs.region(short as usize).map(var) else {
+                                continue;
+                            };
+                            for long in vars_of(tcx, ty).into_iter().chain(self.owed_by(ty)) {
+                                self.outlives(long, short);
+                            }
+                        }
                     }
                 }
                 self.bound_items(child, substs);

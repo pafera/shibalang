@@ -1,0 +1,271 @@
+// Bounds of an impl's method that are stricter than the trait's, or others. The names
+// say where the bound stands and what it is.
+trait As {
+    type O
+}
+
+trait Bo {
+    type O: Clone + Send + 'static
+}
+
+trait De {
+    type N: As
+}
+
+trait Conv<X> {}
+
+struct K
+
+struct W<T>(T)
+
+struct H<'h>(&'h str)
+
+impl<T> Clone for W<T> where T: Clone {
+    fn clone(&self) -> Self {
+        W(self.0.clone())
+    }
+}
+
+impl<T> Copy for W<T> where T: Copy {}
+
+// item_arg_longer
+trait M1<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<&'a str>
+}
+
+impl<'a, 'b, P> M1<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<&'static str> {}
+}
+
+// item_arg_other
+trait M2<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<u8>
+}
+
+impl<'a, 'b, P> M2<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<u16> {}
+}
+
+// item_arg_shorter
+trait M3<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<&'static str>
+}
+
+impl<'a, 'b, P> M3<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<&'a str> {}
+}
+
+// item_arg_stricter
+trait M4<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M4<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Conv<&'a str> {}
+}
+
+// item_fn_kind_stricter
+trait M5<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: FnMut(u8)
+}
+
+impl<'a, 'b, P> M5<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn(u8) {}
+}
+
+// item_fn_stricter
+trait M6<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M6<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn(&str) {}
+}
+
+// item_fn_stricter_arg
+trait M7<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn(&'static str)
+}
+
+impl<'a, 'b, P> M7<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn(&str) {}
+}
+
+// item_fn_stricter_ret
+trait M8<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn() -> &'a str
+}
+
+impl<'a, 'b, P> M8<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Fn() -> &'static str {}
+}
+
+// item_life_other
+trait M9<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'b
+}
+
+impl<'a, 'b, P> M9<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'a {}
+}
+
+// item_life_stricter
+trait M10<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M10<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'a {}
+}
+
+// item_marker_stricter
+trait M11<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M11<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Send {}
+}
+
+// item_static_from_a
+trait M12<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'a
+}
+
+impl<'a, 'b, P> M12<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'static {}
+}
+
+// item_static_stricter
+trait M13<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M13<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: 'static {}
+}
+
+// item_trait_stricter
+trait M14<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M14<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Clone {}
+}
+
+// item_trait_stricter_sub
+trait M15<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Clone
+}
+
+impl<'a, 'b, P> M15<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Copy {}
+}
+
+// item_type_life_shorter
+trait M16<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = &'static str>
+}
+
+impl<'a, 'b, P> M16<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = &'a str> {}
+}
+
+// item_type_life_stricter
+trait M17<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator
+}
+
+impl<'a, 'b, P> M17<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = &'a str> {}
+}
+
+// item_type_none
+trait M18<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As
+}
+
+impl<'a, 'b, P> M18<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = u8> {}
+}
+
+// item_type_other
+trait M19<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = u8>
+}
+
+impl<'a, 'b, P> M19<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = u16> {}
+}
+
+// item_type_stricter
+trait M20<'a, 'b, P> {
+    type A
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator
+}
+
+impl<'a, 'b, P> M20<'a, 'b, P> for W<P> {
+    type A = Vec<P>
+    fn m<T>(&self, t: T, x: &'a str, y: &'b str) where T: As, T::O: Iterator<Item = u8> {}
+}
+
+fn main() {}
+//~ E0805 39:5
+//~ E0756 50:5
+//~ E0805 61:5
+//~ E0756 72:5
+//~ E0756 83:5
+//~ E0756 94:5
+//~ E0805 105:5
+//~ E0805 116:5
+//~ E0756 127:5
+//~ E0756 138:5
+//~ E0756 149:5
+//~ E0756 160:5
+//~ E0756 171:5
+//~ E0756 182:5
+//~ E0756 193:5
+//~ E0805 204:5
+//~ E0756 215:5
+//~ E0756 226:5
+//~ E0756 237:5
+//~ E0756 248:5

@@ -1,0 +1,15 @@
+//! rust: E0310
+//! known: accepted: `T::O: 'static` that a struct declares is not asked
+trait Show { fn show(&self) -> String; }
+impl<'s> Show for &'s str { fn show(&self) -> String { self.to_string() } }
+struct K;
+struct Decl<'a, T: 'a>(Option<T>, &'a u8);
+struct Co<'a, T>(&'a T);
+fn churn() { for i in 0..50 { let z = String::from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"); std::hint::black_box(&z); } }
+trait As { type O; }
+trait Tr { fn g<T: As>(&self, i: Option<Decl<'static, T::O>>, x: T::O) -> Box<dyn Show> where T::O: Show; }
+impl Tr for K { fn g<T: As>(&self, i: Option<Decl<'static, T::O>>, x: T::O) -> Box<dyn Show> where T::O: Show, T::O: 'static { Box::new(x) } }
+struct Aa<'s>(&'s str);
+impl<'s> As for Aa<'s> { type O = &'s str; }
+fn go<T: As, Q: Tr>(t: Option<T>, q: Q, x: T::O) -> Box<dyn Show> where T::O: Show { q.g::<T>(None, x) }
+fn main() { let b = { let s = String::from("hello hello hello hello hell"); go(Some(Aa(s.as_str())), K, s.as_str()) }; churn(); println!("{}", b.show()); }

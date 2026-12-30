@@ -1,0 +1,5 @@
+//! rust: E0477
+trait Pl<'t> { type O: 't; }
+struct H<'h>(&'h str);
+impl<'t, 'h> Pl<'t> for H<'h> { type O = &'h str; }
+fn main() {}

@@ -1,0 +1,112 @@
+// `type Out: 'a` in a trait is asked of each impl (Rust's E0477).
+use std::fmt::Display
+
+trait Gives<'a> {
+    type Out: 'a + Display
+}
+
+trait Named {
+    type Name
+}
+
+trait Lends {
+    type Part<'x>: 'x
+}
+
+trait Parts<'a> {
+    type Part<'x>: 'x
+}
+
+struct Text<'t> {
+    text: &'t str
+}
+
+struct Wrap<T> {
+    value: T
+}
+
+struct Plain {}
+
+impl<'a> Gives<'a> for Plain {
+    type Out = &'a str
+}
+
+impl<'a, 't: 'a> Gives<'a> for Text<'t> {
+    type Out = &'t str
+}
+
+impl<'a, T> Gives<'a> for Wrap<T> where T: Display + 'a {
+    type Out = T
+}
+
+impl<'a, T> Gives<'a> for &'a Wrap<T> where T: Display {
+    type Out = &'a T
+}
+
+impl<'a, T> Gives<'a> for Vec<T> where T: Gives<'a> {
+    type Out = T::Out
+}
+
+impl<'a, T> Gives<'a> for Option<T> where T: Named, T::Name: 'a + Display {
+    type Out = T::Name
+}
+
+impl Lends for Plain {
+    type Part<'x> = &'x str
+}
+
+// Rust takes this with `where Self: 'x`, which there is no syntax for.
+impl<'t> Lends for Text<'t> {
+    type Part<'x> = Vec<&'t str>
+}
+
+impl Gives<'_> for bool {
+    type Out = Self
+}
+
+// None of these says that the type lives as long.
+impl<'a, 't> Gives<'a> for &'t Plain {
+    type Out = &'t str
+}
+
+impl<'a, T> Gives<'a> for (T, u8) where T: Display {
+    type Out = T
+}
+
+impl<'a, T> Gives<'a> for (T, u16) where T: Named, T::Name: Display {
+    type Out = T::Name
+}
+
+impl<'t> Parts<'t> for Plain {
+    type Part<'x> = &'t str
+}
+
+impl<'t> Gives<'_> for &'t Text<'t> {
+    type Out = &'t str
+}
+
+impl Gives<'static> for &str {
+    type Out = Self
+}
+
+impl Named for Text<'_> {
+    type Name = &'static str
+}
+
+impl<'t> Gives<'t> for (Wrap<&str>, u32) {
+    type Out = Box<Self>
+}
+
+trait Unknown {
+    type Out: 'z
+}
+//~ E0701 101:15
+//~ E0744 60:5
+//~ E0744 69:5
+//~ E0744 73:5
+//~ E0744 77:5
+//~ E0744 81:5
+//~ E0744 85:5
+//~ E0744 89:5
+//~ E0744 97:5
+//~ E0744 97:5

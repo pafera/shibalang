@@ -1,0 +1,9 @@
+//! rust: E0308
+struct Decl<'a, T: 'a>(Option<T>, &'a u8);
+struct Outer<T: 'static>(Decl<'static, T>);
+struct K;
+trait Arg<T> {}
+trait Tr<'b, T> { fn g(&self, x: &'b str) -> &'static str; }
+impl<'b> Tr<'b, Outer<&'b str>> for K { fn g(&self, x: &'static str) -> &'static str { x } }
+fn go<'b, T, Q: Tr<'b, T>>(q: Q, x: &'b str) -> &'static str { q.g(x) }
+fn main() {}

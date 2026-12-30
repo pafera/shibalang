@@ -1,0 +1,5 @@
+//! rust: ok
+struct K;
+trait M { fn m<'a, 'b>(&self, r: &'a &'b str, x: &'b str) -> &'a str; }
+impl M for K { fn m<'a, 'b>(&self, r: &'a &'b str, x: &'b str) -> &'a str { if r.is_empty() { x } else { r } } }
+fn main() { println!("{}", K.m(&"", "b")); }

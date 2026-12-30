@@ -1068,6 +1068,20 @@ impl ErrorSink {
         }
     }
 
+    /// Drop each `code` error from `from` on at a place where one before it is.
+    pub fn drop_second(&mut self, from: usize, code: Code) {
+        let first: Vec<Span> = (self.diags[..from].iter())
+            .filter(|diag| diag.code == code)
+            .map(Diagnostic::primary_span)
+            .collect();
+        for diag in self.diags.split_off(from) {
+            self.error_count -= usize::from(diag.severity == Severity::Error);
+            if diag.code != code || !first.contains(&diag.primary_span()) {
+                self.emit(diag);
+            }
+        }
+    }
+
     /// Remove and return every diagnostic, resetting the error count.
     pub fn take(&mut self) -> Vec<Diagnostic> {
         self.error_count = 0;

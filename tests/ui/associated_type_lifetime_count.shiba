@@ -1,0 +1,19 @@
+// An associated type gets all its lifetimes. A function may leave out all of them, as in `&T`.
+trait Two {
+    type P<'a, 'b>
+}
+
+struct Path<'a, T> where T: Two {
+    one: T::P<'a>
+}
+
+struct Without<'a, T> where T: Two {
+    first: &'a str
+    one: T::P
+}
+
+fn all<T>(x: &T, both: T::P) where T: Two {}
+
+fn main() {}
+//~ E0702 7:10
+//~ E0702 12:10

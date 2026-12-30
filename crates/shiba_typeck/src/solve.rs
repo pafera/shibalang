@@ -13,6 +13,7 @@ use shiba_types::{
 
 use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
+use crate::impl_outlives::Renumber;
 use crate::impls::alike;
 use crate::infer::{ClosureKind, InferCtxt, VarKind};
 use crate::probe;
@@ -127,6 +128,9 @@ pub struct Solver<'a, 'pkg> {
     bindings: &'a [Binding],
     /// The item whose `Param`s these are, for their `?Sized`.
     owner: Option<DefId>,
+    /// Whether [`Self::assoc_type_in`] keeps the lifetimes of a `Self` whose impl's header
+    /// leaves them out.
+    keeps_self: bool,
     /// Method lookup passes over the inherent methods `owner` may not name.
     visible_only: Cell<bool>,
     /// The `#[not_prelude]` traits in scope at the call being looked up.
@@ -202,6 +206,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             sigs: None,
             bindings: &[],
             owner: None,
+            keeps_self: false,
             visible_only: Cell::new(false),
             scope: &[],
             any_scope: false,
@@ -266,6 +271,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     #[must_use]
     pub fn with_owner(mut self, owner: DefId) -> Solver<'a, 'pkg> {
         self.owner = Some(owner);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn keep_self(mut self, keeps_self: bool) -> Solver<'a, 'pkg> {
+        self.keeps_self = keeps_self;
         self
     }
 
@@ -2151,7 +2162,80 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
-        self.ctxt.impl_assoc_value(id, name, &substs, own)
+        let value = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
+        if self.keeps_self {
+            return Some(
+                (self.assoc_type_named(id, reference, name, own, &types)).unwrap_or(value),
+            );
+        }
+        Some(value)
+    }
+
+    /// The associated type `name` that the impl `id` gives `reference`, where the impl's
+    /// header leaves lifetimes out: `impl Tr for &str { type Out = fn(Self); }`.
+    fn assoc_type_named(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+        name: Symbol,
+        own: &[GenericArg],
+        types: &[Option<Ty>],
+    ) -> Option<Ty> {
+        let ctxt = self.ctxt;
+        let header = ctxt.impl_trait_ref(id)?;
+        // After the impl's own lifetimes and those of `type Out<'x>`.
+        let above = ctxt.generics_of(id).lifetimes.len();
+        let count = ctxt.item_lifetimes(header.trait_, name);
+        let named = crate::impl_outlives::numbered(ctxt, id, header);
+        if named == *header {
+            return None;
+        }
+        let mut renumber = Renumber((above + count) as u32, 0);
+        let value = crate::lower::assoc_named(ctxt, id, name, &named)?;
+        let value = renumber.fold_ty(self.tcx(), value);
+        let header = renumber.fold_trait_ref(self.tcx(), named);
+        let mut regions = vec![None; above + count + renumber.1 as usize];
+        let headers = std::iter::once(header.self_ty).chain(header.substs.tys());
+        let given = std::iter::once(reference.self_ty).chain(reference.substs.tys());
+        for (pattern, actual) in headers.zip(given) {
+            probe::match_regions(ctxt, pattern, actual, &mut regions);
+        }
+        for index in 0..ctxt.generics_of(header.trait_).lifetimes.len() {
+            if let Some(Region::Param(own)) = header.substs.region(index) {
+                if let Some(slot @ None) = regions.get_mut(own as usize) {
+                    *slot = reference.substs.region(index);
+                }
+            }
+        }
+        for (slot, arg) in regions[above..].iter_mut().zip(own).take(count) {
+            if let GenericArg::Region(region) = arg {
+                *slot = Some(*region);
+            }
+        }
+        let mut substs = self.substs_with(id, types, &regions);
+        let rest = regions[above..].iter();
+        (substs.0).extend(rest.map(|region| GenericArg::Region(region.unwrap_or(Region::Erased))));
+        Some(substs.subst(self.tcx(), value))
+    }
+
+    /// The arguments of the impl `id` where it gives `reference`, with `regions` for its
+    /// lifetimes.
+    pub(crate) fn impl_args(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+        regions: &[Option<Region>],
+        param_env: &[TraitRef],
+    ) -> Option<Substs> {
+        let header = self.ctxt.impl_trait_ref(id)?;
+        let mut types = vec![None; self.ctxt.generics_of(id).params.len()];
+        let headers = std::iter::once(header.self_ty).chain(header.substs.tys());
+        let given = std::iter::once(reference.self_ty).chain(reference.substs.tys());
+        for (pattern, actual) in headers.zip(given) {
+            probe::match_ty(self.ctxt, pattern, actual, &mut types);
+        }
+        self.infer_from_predicates(id, &mut types, param_env);
+        Some(self.substs_with(id, &types, regions))
     }
 
     /// `Output` of an operator on an open number literal and its own type:

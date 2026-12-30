@@ -1,0 +1,6 @@
+//! rust: ok
+use std::slice::IterMut;
+trait M { fn f<'b>(&self, r: IterMut<'static, u8>, s: &'b str) -> IterMut<'b, u8>; }
+struct K;
+impl M for K { fn f<'b>(&self, r: IterMut<'static, u8>, _s: &'b str) -> IterMut<'static, u8> { r } }
+fn main() {}

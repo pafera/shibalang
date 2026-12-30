@@ -1,0 +1,29 @@
+// A wrong number of lifetimes for `T::Name<'x>`, and one that a result has to name.
+trait Lend {
+    type Ref<'x>
+    fn lend<'x>(&'x self) -> Self::Ref<'x>
+}
+
+struct Text {
+    own: String
+}
+
+impl Lend for Text {
+    type Ref<'x> = &'x str
+    fn lend<'x>(&'x self) -> &'x str {
+        &self.own
+    }
+}
+
+fn many<'a, T>(x: &'a T) -> T::Ref<'a, 'a> where T: Lend {
+    x.lend()
+}
+
+fn two<'a>(x: &'a Text, y: Text::Ref<'a>) -> &str {
+    x
+}
+
+fn main() {}
+//~ E0702 18:29
+//~ E0706 22:1
+//~ fix: 'a

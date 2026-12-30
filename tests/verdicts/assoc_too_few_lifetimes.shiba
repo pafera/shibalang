@@ -1,0 +1,4 @@
+//! rust: E0107
+trait Two { type P<'a, 'b>; }
+struct S<'a, T: Two> { one: T::P<'a>, two: &'a u8 }
+fn main() {}

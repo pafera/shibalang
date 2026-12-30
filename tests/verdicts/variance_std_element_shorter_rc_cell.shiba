@@ -1,0 +1,5 @@
+//! rust: error
+use std::cell::Cell;
+use std::rc::Rc;
+fn f<'b>(r: Rc<Cell<&'static str>>, _s: &'b str) -> Rc<Cell<&'b str>> { r }
+fn main() {}

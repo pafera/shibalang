@@ -12,6 +12,8 @@ use shiba_types::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+mod bounds;
+
 use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
@@ -186,6 +188,14 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
                 check_assoc_sized(ctxt, id, wanted, value, data.span, sink);
                 let what = format!("`type {}: …`", data.name);
                 check_assoc_bounds(ctxt, id, reference, wanted, value, &what, data.span, sink);
+                // `<K as Tr>::Out` is what `K`'s impl gives.
+                let infcx = InferCtxt::new(ctxt.tcx());
+                let closures = FxHashMap::default();
+                let solver = Solver::new(ctxt, &infcx, &closures).with_owner(id);
+                let env = crate::check::param_env(ctxt, id);
+                let value = Known(ctxt, &solver, &env).fold_ty(ctxt.tcx(), value);
+                let of = (id, wanted, item);
+                crate::impl_outlives::check_item(ctxt, of, reference, value, data.span, sink);
             }
         }
     }
@@ -523,6 +533,8 @@ fn check_method(
                 ))
             })
             .collect(),
+        keeps_self: false,
+        plain: false,
     };
     let mut erase = Erase;
     let mut pairs: Vec<(String, Ty, Ty)> = Vec::new();
@@ -547,43 +559,15 @@ fn check_method(
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
     let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&param_bindings);
-    let mut regions = Regions::new(ctxt, wanted, method);
-    let mut mark = Mark::default();
     let count = want.inputs.len();
-    let mut broken = None;
-    // The other results are borrowck's.
-    let chosen = crate::method_regions::chosen_result(ctxt, wanted);
+    let written = pairs.clone();
     let receiver = want.has_self
         && matches!(
             want.inputs.first().map(|&ty| tcx.kind(ty)),
             Some(TyKind::Ref(..))
         );
-    for (index, (what, w, h)) in pairs.into_iter().enumerate() {
-        let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
-        if (index < count || chosen)
-            && broken.is_none()
-            && !marked.has_error(tcx)
-            && !h.has_error(tcx)
-        {
-            let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
-                let mut named = Named {
-                    ctxt,
-                    solver: &solver,
-                    env: &param_env,
-                };
-                solver.normalize(named.fold_ty(tcx, h), &param_env)
-            } else {
-                h
-            };
-            if index < count {
-                regions.param(marked, have);
-            } else {
-                regions.result(method, w, (marked, have), receiver);
-            }
-            if !regions.hold() {
-                broken = Some((what.clone(), h, index < count));
-            }
-        }
+    folder.plain = true;
+    for (what, w, h) in pairs {
         let w = erase.fold_ty(tcx, folder.fold_ty(tcx, w));
         let h_erased = erase.fold_ty(tcx, h);
         let h_erased = if h_erased == w || !tcx.flags(h_erased).intersects(TyFlags::PROJECTION) {
@@ -602,6 +586,68 @@ fn check_method(
             w.display(tcx)
         ));
     }
+    folder.plain = false;
+    // First by what the signatures name. Then again with a name for each lifetime that the
+    // impl's header leaves out, so that `Self` keeps its own through other impls: a body sees
+    // `fn(&str)` for the `fn(Self)` of an `impl Tr for &str`.
+    let of_impl = crate::impl_outlives::numbered(ctxt, id, reference);
+    let ours = if of_impl == *reference {
+        None
+    } else {
+        crate::lower::sig_named(ctxt, (id, method), &of_impl)
+    };
+    let ours = ours.as_ref().unwrap_or(have);
+    let keeps = Solver::new(ctxt, &infcx, &closures)
+        .with_bindings(&param_bindings)
+        .keep_self(true);
+    let mut exact = ToImpl {
+        reference: &of_impl,
+        impl_bindings: folder.impl_bindings.clone(),
+        want_own: folder.want_own.clone(),
+        own: folder.own.clone(),
+        keeps_self: true,
+        ..folder
+    };
+    let mut regions = Regions::new(ctxt, reference, (wanted, method), false);
+    let mut mark = Mark::default();
+    let mut broken = None;
+    for pass in [false, true] {
+        if broken.is_some() {
+            break;
+        }
+        if pass {
+            regions = Regions::new(ctxt, &of_impl, (wanted, method), true);
+            mark = Mark::default();
+        }
+        let solver = if pass { &keeps } else { &solver };
+        let put = |ty: Ty| Named::put(ctxt, solver, &param_env, ty);
+        let to = if pass { &mut exact } else { &mut folder };
+        for (index, (what, w, h)) in written.iter().enumerate() {
+            let marked = mark.fold_ty(tcx, *w);
+            to.plain = true;
+            let plain = to.fold_ty(tcx, marked);
+            to.plain = false;
+            let (theirs, h) = match pass {
+                true if index < count => (to.fold_ty(tcx, marked), ours.inputs[index]),
+                true => (to.fold_ty(tcx, marked), ours.output),
+                false => (plain, *h),
+            };
+            if theirs.has_error(tcx) || plain.has_error(tcx) || h.has_error(tcx) {
+                continue;
+            }
+            if index < count {
+                regions.param((theirs, plain), h, &put);
+            } else {
+                let defs = (method, wanted);
+                regions.result(defs, *w, (theirs, plain), h, receiver, &put);
+            }
+            if !regions.hold() {
+                broken = Some((what.clone(), h, index < count));
+                break;
+            }
+        }
+    }
+    let sound = broken.is_none();
     if let Some((what, h, param)) = broken {
         let wrong = if param {
             "whose lifetime the trait `{}` does not require"
@@ -620,6 +666,12 @@ fn check_method(
             )
             .with_span(pkg.def(wanted).span, "the trait declares it here"),
         );
+    }
+    if sound {
+        let defs = (id, wanted, method);
+        let mut types = want.inputs.clone();
+        types.push(want.output);
+        bounds::check(ctxt, defs, &types, &exact, &mut mark, &mut regions, sink);
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {
@@ -756,24 +808,51 @@ struct ToImpl<'a, 'pkg> {
     want_own: Vec<(u32, Symbol)>,
     /// The impl method's own parameters, in order.
     own: Vec<Ty>,
+    /// See [`Solver::keep_self`]: `reference` has a name for each lifetime then.
+    keeps_self: bool,
+    /// Leaves what an associated type of another impl is, but for what `normalize` gives.
+    plain: bool,
 }
 
 impl ToImpl<'_, '_> {
-    /// The impl's value for the associated type `name` of the trait or of a
-    /// supertrait, which another impl for the same type may define.
-    fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
-        let pkg = self.ctxt.pkg();
-        if let Some(value) = self.ctxt.impl_assoc_ty(self.impl_id, name) {
-            let mut own = OwnLifetimes {
-                above: self.ctxt.lifetimes_above(Some(self.impl_id)),
-                regions: own.to_vec(),
-            };
-            return Some(own.fold_ty(self.ctxt.tcx(), value));
+    /// `ty` with what its associated types are.
+    fn put(&self, ty: Ty) -> Ty {
+        if !(self.ctxt.tcx().flags(ty)).intersects(TyFlags::PROJECTION) {
+            return ty;
         }
         solved();
         let infcx = InferCtxt::new(self.ctxt.tcx());
         let closures = FxHashMap::default();
-        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
+        let solver = Solver::new(self.ctxt, &infcx, &closures)
+            .with_bindings(&self.impl_bindings)
+            .keep_self(self.keeps_self);
+        if self.plain {
+            return solver.normalize(ty, self.impl_env);
+        }
+        Named::put(self.ctxt, &solver, self.impl_env, ty)
+    }
+
+    /// The impl's value for the associated type `name` of the trait or of a
+    /// supertrait, which another impl for the same type may define.
+    fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
+        let pkg = self.ctxt.pkg();
+        let named = (self.keeps_self)
+            .then(|| crate::lower::assoc_named(self.ctxt, self.impl_id, name, self.reference));
+        let value = named.flatten();
+        if let Some(value) = value.or_else(|| self.ctxt.impl_assoc_ty(self.impl_id, name)) {
+            let mut own = OwnLifetimes {
+                above: self.ctxt.lifetimes_above(Some(self.impl_id)),
+                regions: own.to_vec(),
+            };
+            let value = own.fold_ty(self.ctxt.tcx(), value);
+            return Some(if self.plain { value } else { self.put(value) });
+        }
+        solved();
+        let infcx = InferCtxt::new(self.ctxt.tcx());
+        let closures = FxHashMap::default();
+        let solver = Solver::new(self.ctxt, &infcx, &closures)
+            .with_bindings(&self.impl_bindings)
+            .keep_self(self.keeps_self);
         let elaborated = crate::check::elaborate(self.ctxt, vec![self.reference.clone()]);
         // `elaborate` lists a bound's supertraits before the bound itself, so
         // the whole list is worth a look: `Self::Item` is declared on
@@ -813,12 +892,7 @@ impl Folder for ToImpl<'_, '_> {
             }
             // `<I as Iterator>::Item` with `I` one of the impl's parameters is
             // decided by the impl's own where-clauses.
-            solved();
-            let infcx = InferCtxt::new(self.ctxt.tcx());
-            let closures = FxHashMap::default();
-            let solver =
-                Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
-            return solver.normalize(ty, self.impl_env);
+            return self.put(ty);
         };
         if index < self.trait_own {
             return self.reference.substs.ty(index as usize).unwrap_or(ty);
@@ -835,16 +909,70 @@ impl Folder for ToImpl<'_, '_> {
     }
 }
 
-/// Puts in each associated type with the lifetimes of its impl's header, which
+/// Puts in each associated type with its lifetimes and those of its impl's header, which
 /// `normalize` erases.
 struct Named<'s, 'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
+    /// What was found, and those being looked at: one defined by itself is left.
+    known: FxHashMap<Ty, Option<Ty>>,
+    /// The other types that name one: a type may have a part many times.
+    seen: FxHashMap<Ty, Ty>,
+}
+
+impl<'s, 'a, 'pkg> Named<'s, 'a, 'pkg> {
+    fn put(
+        ctxt: &'a GlobalCtxt<'pkg>,
+        solver: &'s Solver<'a, 'pkg>,
+        env: &'s [TraitRef],
+        ty: Ty,
+    ) -> Ty {
+        if !ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        solved();
+        // One without an end is reported at the impl that gives it.
+        if solver.no_end(ty, env).is_some() {
+            return ty;
+        }
+        let mut named = Named {
+            ctxt,
+            solver,
+            env,
+            known: FxHashMap::default(),
+            seen: FxHashMap::default(),
+        };
+        solver.normalize(named.fold_ty(ctxt.tcx(), ty), env)
+    }
+}
+
+/// Puts in what other impls give, but for a type whose lifetimes are lost on the way: that
+/// one stays as it is written.
+struct Known<'s, 'a, 'pkg>(&'a GlobalCtxt<'pkg>, &'s Solver<'a, 'pkg>, &'s [TraitRef]);
+
+impl Folder for Known<'_, '_, '_> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !matches!(tcx.kind_ref(ty), TyKind::Projection { .. }) {
+            return fold_ty(self, tcx, ty);
+        }
+        let known = Named::put(self.0, self.1, self.2, ty);
+        if tcx.flags(known).intersects(TyFlags::ERASED) {
+            return ty;
+        }
+        known
+    }
 }
 
 impl Folder for Named<'_, '_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        if let Some(&seen) = self.seen.get(&ty) {
+            return seen;
+        }
+        let written = ty;
         let ty = fold_ty(self, tcx, ty);
         let TyKind::Projection {
             trait_,
@@ -852,6 +980,7 @@ impl Folder for Named<'_, '_, '_> {
             name,
         } = tcx.kind(ty)
         else {
+            self.seen.insert(written, ty);
             return ty;
         };
         let (args, own) = self.ctxt.split_projection(trait_, name, &substs);
@@ -863,7 +992,21 @@ impl Folder for Named<'_, '_, '_> {
             self_ty: *self_ty,
             substs: Substs(rest.to_vec()),
         };
-        (self.solver.assoc_type_in(&reference, name, own, self.env)).unwrap_or(ty)
+        // One that never ends is `normalize`'s to tell.
+        if let Some(known) = self.known.get(&ty) {
+            return known.unwrap_or(ty);
+        }
+        if self.known.len() >= 256 {
+            return ty;
+        }
+        self.known.insert(ty, None);
+        // `type A<'x> = <T as Tr>::B<'x>`.
+        let value = match self.solver.assoc_type_in(&reference, name, own, self.env) {
+            Some(value) if value != ty => self.fold_ty(tcx, value),
+            value => value.unwrap_or(ty),
+        };
+        self.known.insert(ty, Some(value));
+        value
     }
 }
 

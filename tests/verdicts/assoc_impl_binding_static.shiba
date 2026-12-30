@@ -1,0 +1,8 @@
+//! rust: E0271
+trait As { type O; fn o(self) -> Self::O; }
+impl<'a> As for &'a str { type O = std::vec::IntoIter<&'a str>; fn o(self) -> Self::O { vec![self].into_iter() } }
+struct B;
+trait M { fn m<T>(&self, t: T) -> Box<dyn ToString> where T: As, T::O: Iterator, <T::O as Iterator>::Item: ToString; }
+impl M for B { fn m<T>(&self, t: T) -> Box<dyn ToString> where T: As, T::O: Iterator<Item = &'static str> { Box::new(t.o().next().unwrap()) } }
+fn go<X: M, T>(x: X, t: T) -> Box<dyn ToString> where T: As, T::O: Iterator, <T::O as Iterator>::Item: ToString { x.m(t) }
+fn main() { let k = { let s = "bbbb".repeat(10); go(B, s.as_str()) }; let other = "cccc".repeat(10); println!("{} {}", k.to_string(), other); }

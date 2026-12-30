@@ -1,0 +1,4 @@
+//! rust: error
+use std::cell::RefMut;
+fn f<'c, 'b: 'c>(r: RefMut<'c, &'static str>, _s: &'b str) -> RefMut<'c, &'b str> { r }
+fn main() {}

@@ -1,0 +1,14 @@
+//! rust: E0275
+//! known: accepted: the bound of the impl's header never holds, so nobody can use the impl
+trait As { type O; }
+trait Bo { type O: Clone + Send + 'static; }
+trait De { type N: As; }
+trait Conv<X> {}
+struct K;
+struct W<T>(T);
+struct H<'h>(&'h str);
+impl<T: Clone> Clone for W<T> { fn clone(&self) -> Self { W(self.0.clone()) } }
+impl<T: Copy> Copy for W<T> {}
+trait M<'a, 'b, P> { type A; fn m<T>(&self, t: T, x: &'a str, y: &'b str); }
+impl<'a, 'b, P> M<'a, 'b, P> for W<P> where <Self as M<'a, 'b, P>>::A: Iterator<Item = u8> { type A = Vec<P>; fn m<T>(&self, t: T, x: &'a str, y: &'b str) where <Self as M<'a, 'b, P>>::A: Iterator<Item = u8> {} }
+fn main() {}

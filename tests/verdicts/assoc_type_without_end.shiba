@@ -1,0 +1,6 @@
+//! rust: E0275, E0282
+trait Give { type Out; }
+struct W<T>(T);
+impl<T> Give for W<T> { type Out = <W<Vec<T>> as Give>::Out; }
+struct F { x: <W<u8> as Give>::Out }
+fn main() {}

@@ -1,0 +1,8 @@
+//! rust: error
+struct Decl<'a, T: 'a>(Option<T>, &'a u8);
+struct Outer<T: 'static>(Decl<'static, T>);
+struct K;
+trait Tr<'b> { fn g(&self, x: &'b str) -> (Option<Outer<&'b str>>, &'static str); }
+impl<'b> Tr<'b> for K { fn g(&self, x: &'static str) -> (Option<Outer<&'b str>>, &'static str) { (None, x) } }
+fn go<'b, Q: Tr<'b>>(q: Q, x: &'b str) -> &'static str { q.g(x).1 }
+fn main() {}

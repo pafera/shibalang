@@ -1,0 +1,20 @@
+// `T::Ref<'x>` takes lifetimes and `<T as Lend>::Ref<'x>` does not: a where-clause on one
+// that only an impl's method has could keep a borrow for ever.
+trait Lend {
+    type Ref<'x>
+    fn lend<'x>(&'x self) -> Self::Ref<'x>
+}
+
+fn short<'x, T>(x: &'x T) -> T::Ref<'x> where T: Lend {
+    x.lend()
+}
+
+fn long<'x, T>(x: &'x T) -> <T as Lend>::Ref<'x> where T: Lend {
+    x.lend()
+}
+
+fn clause<T>() where T: Lend, <T as Lend>::Ref<'static>: Clone {}
+
+fn main() {}
+//~ E0010 12:45
+//~ E0010 16:47

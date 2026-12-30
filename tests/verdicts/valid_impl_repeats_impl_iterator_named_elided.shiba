@@ -1,0 +1,5 @@
+//! rust: ok
+struct K { v: Vec<u8> }
+trait M { fn m(&self) -> impl Iterator<Item = &u8> + '_; }
+impl M for K { fn m(&self) -> impl Iterator<Item = &'_ u8> + '_ { self.v.iter() } }
+fn main() { println!("{}", K { v: vec![1] }.m().count()); }

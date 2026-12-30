@@ -1,0 +1,4 @@
+//! rust: error
+use std::collections::hash_map::Entry;
+fn f<'c, 'b: 'c>(r: Entry<'c, u8, &'static str>, _s: &'b str) -> Entry<'c, u8, &'b str> { r }
+fn main() {}

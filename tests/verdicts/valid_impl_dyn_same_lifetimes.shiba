@@ -1,0 +1,11 @@
+//! rust: ok
+struct K;
+trait Q<'q> { fn q(&self) -> &'q str; }
+struct Qs<'q>(&'q str);
+impl<'q> Q<'q> for Qs<'q> { fn q(&self) -> &'q str { self.0 } }
+trait M { fn m<'b>(&self, x: &'b str) -> Box<dyn Q<'b> + 'b>; fn i<'b>(&self, x: &'b str) -> Box<dyn Iterator<Item = &'b str> + 'b>; }
+impl M for K {
+    fn m<'c>(&self, x: &'c str) -> Box<dyn Q<'c> + 'c> { Box::new(Qs(x)) }
+    fn i<'c>(&self, x: &'c str) -> Box<dyn Iterator<Item = &'c str> + 'c> { Box::new(vec![x].into_iter()) }
+}
+fn main() { println!("{} {}", K.m("a").q(), K.i("b").count()); }

@@ -23,7 +23,7 @@ use shiba_types::{
 use crate::binding::Binding;
 use crate::infer::{ClosureKind, TypeckResults};
 use crate::lower::{int_ty, uint_ty, Lowerer};
-use crate::variances::{Guess, Variances};
+use crate::variances::{Guess, OfStd, Variances};
 use shiba_hir::{Read, Reader};
 
 /// What a struct or enum is.
@@ -401,7 +401,7 @@ pub struct GlobalCtxt<'pkg> {
     /// The target's pointer width in bytes.
     pointer_size: u64,
     /// The variances of each definition's lifetime and type parameters.
-    variances: Mutex<FxHashMap<DefId, Variances>>,
+    variances: Mutex<FxHashMap<(OfStd, DefId), Variances>>,
     /// Whether each type names every borrow it can hold ([`Self::names_borrows`]).
     names_borrows: Mutex<FxHashMap<DefId, bool>>,
     /// What [`crate::method_regions::invariant`] found of each type.
@@ -1563,6 +1563,19 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .collect()
     }
 
+    /// A trait's `type X: 'a`'s lifetimes, by the index of the trait's lifetime. One of
+    /// `type X<'x>: 'x` itself comes after those.
+    #[must_use]
+    pub fn item_outlives(&self, item: DefId) -> Vec<u32> {
+        self.read(item);
+        let Some(ItemKind::TypeAlias(alias)) = self.pkg().item(item) else {
+            return Vec::new();
+        };
+        (alias.lifetimes.iter())
+            .filter_map(|lifetime| self.lifetime_index_above(item, lifetime.name))
+            .collect()
+    }
+
     /// The name of the lifetime `Region::Param(index)` in `def`.
     pub fn lifetime_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let mut current = Some(def);
@@ -1577,26 +1590,25 @@ impl<'pkg> GlobalCtxt<'pkg> {
         None
     }
 
-    /// The variances of `def`'s lifetime and type parameters, if the
-    /// region checker has computed them.
+    /// The variances of `def`'s lifetime and type parameters, if they were computed.
     #[must_use]
-    pub fn variances(&self, def: DefId) -> Option<Variances> {
+    pub(crate) fn variances(&self, of_std: OfStd, def: DefId) -> Option<Variances> {
         self.read(def);
         self.variances
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&def)
+            .get(&(of_std, def))
             .cloned()
     }
 
     /// Remember the variances computed for every definition in a round.
-    pub fn store_variances(&self, found: &Guess) {
+    pub(crate) fn store_variances(&self, of_std: OfStd, found: &Guess) {
         let mut memo = self
             .variances
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         for (&id, (regions, tys)) in found {
-            memo.entry(id)
+            memo.entry((of_std, id))
                 .or_insert_with(|| Arc::new((regions.clone(), tys.clone())));
         }
     }
