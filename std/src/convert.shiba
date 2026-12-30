@@ -50,6 +50,12 @@ impl<T> AsRef<[T]> for [T] {
     }
 }
 
+impl<T> AsRef<[T]> for Vec<T> {
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
 impl<T, U> AsRef<U> for &T where T: ?Sized + AsRef<U>, U: ?Sized {
     fn as_ref(&self) -> &U {
         (**self).as_ref()
