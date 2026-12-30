@@ -70,8 +70,16 @@ impl RegexBuilder {
             if let Some(bytes) = self.size {
                 builder.size_limit(bytes)
             }
+            let regex = builder.build().map_err(
+                fn(error) { Error::CompileError(error.to_string()) },
+            )?
+            // Rust counts the groups that are repeated 0 times only here.
             Kind::Plain(
-                builder.build().map_err(fn(error) { Error::CompileError(error.to_string()) })?,
+                if tree.words {
+                    regex.with_groups(tree.groups, tree.names)
+                } else {
+                    regex
+                },
             )
         }
         Ok(

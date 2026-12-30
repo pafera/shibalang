@@ -4,4 +4,4 @@
 name = "regex"
 version = "0.1.2"
 source = "path+../regex"
-checksum = "sha256:0a427141a1657eb6e5e3ae43c4f6ba323501acf47da3a2508b3a086c71e15abf"
+checksum = "sha256:e89c2214d3d913b4753e8dd16d0258c9d0eee231a26d3fbc6e885d29727a9a3b"

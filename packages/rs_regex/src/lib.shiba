@@ -92,10 +92,12 @@ impl RegexBuilder {
                         names.push((name, index))
                     }
                 }
+                let groups = inner.captures_len()
                 Ok(
                     Regex {
                         inner,
                         pattern: self.pattern.clone(),
+                        groups,
                         names: Arc::new(names),
                     },
                 )
@@ -110,6 +112,7 @@ impl RegexBuilder {
 pub struct Regex {
     inner: regex::Regex
     pattern: String
+    groups: usize
     names: Arc<Vec<(String, usize)>>
 }
 
@@ -144,7 +147,7 @@ impl Regex {
         Matches::new(self.inner.searcher(), text)
     }
     fn capture<'h>(&self, text: &'h str, searcher: &Searcher) -> Captures<'h> {
-        captures::found(text, searcher, self.inner.captures_len(), &self.names)
+        captures::found(text, searcher, self.groups, &self.names)
     }
     /// The groups of the first match.
     pub fn captures<'h>(&self, text: &'h str) -> Option<Captures<'h>> {
@@ -160,16 +163,16 @@ impl Regex {
     }
     /// The groups of each match, each found when it is asked for.
     pub fn captures_iter<'h>(&self, text: &'h str) -> CaptureMatches<'h> {
-        CaptureMatches::new(
-            self.inner.searcher(),
-            text,
-            self.inner.captures_len(),
-            self.names.clone(),
-        )
+        CaptureMatches::new(self.inner.searcher(), text, self.groups, self.names.clone())
     }
     /// How many groups there are, the whole match included.
     pub fn captures_len(&self) -> usize {
-        self.inner.captures_len()
+        self.groups
+    }
+    /// Count these groups, also those that are repeated 0 times and never take
+    /// part; for `rs_fancy_regex`.
+    pub fn with_groups(self, groups: usize, names: Vec<(String, usize)>) -> Regex {
+        Regex { groups: groups.max(self.groups), names: Arc::new(names), ..self }
     }
     /// Each group's name, the whole match first.
     pub fn capture_names(&self) -> std::vec::IntoIter<Option<String>> {
