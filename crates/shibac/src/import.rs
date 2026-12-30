@@ -338,7 +338,7 @@ fn write(
     for path in same {
         let text = format!(
             "`{}` was not copied: a file of the new project has that name, or a build would run it",
-            shown(&path.display().to_string())
+            shown(&crate::port::slashed(&path))
         );
         imported.findings.push(Finding {
             kind: Kind::NotConverted,
@@ -352,7 +352,7 @@ fn write(
     for (path, why) in unread {
         let text = format!(
             "`{}` was not copied: {why}",
-            shown(&path.display().to_string())
+            shown(&crate::port::slashed(&path))
         );
         imported.findings.push(Finding {
             kind: Kind::NotConverted,

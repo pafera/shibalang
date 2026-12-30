@@ -431,6 +431,8 @@ fn the_variables_that_a_script_has_as_text_are_written() {
     println!("cargo:rustc-link-lib=z");
 }
 "#;
+    let library = if cfg!(windows) { "user32" } else { "z" };
+    let script = script.replace("lib=z", &format!("lib={library}"));
     let main = "const PLAIN: &str = env!(\"PLAIN\");\nfn main() {\n    \
                 let kind = std::option_env!(\n        \"KIND\"\n    );\n    \
                 println!(\"{PLAIN} {kind:?}\");\n    \
@@ -440,7 +442,7 @@ fn the_variables_that_a_script_has_as_text_are_written() {
     let own = manifest("");
     let dir = tree(&[
         ("rs/Cargo.toml", &own),
-        ("rs/build.rs", script),
+        ("rs/build.rs", &script),
         ("rs/src/main.rs", main),
     ]);
     let (data, files) = import(&dir);
@@ -615,6 +617,8 @@ fn main() {
 }
 
 /// What the linker says of a library that a script names stays out too.
+/// Link.exe takes no empty library.
+#[cfg(not(windows))]
 #[test]
 fn nothing_that_the_linker_prints_is_written() {
     let value = "zzonlyforcargo";

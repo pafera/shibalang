@@ -2125,7 +2125,11 @@ const BUILD_SCRIPT: &str = scripts::OUT;
 
 pub fn lower(path: &Path) -> String {
     // A Mac's file system takes `ſ` for an `s` too.
-    path.to_string_lossy().to_lowercase().replace('ſ', "s")
+    let name = path.to_string_lossy().to_lowercase().replace('ſ', "s");
+    if cfg!(windows) {
+        return name.replace('\\', "/");
+    }
+    name
 }
 
 /// Whether `path` is `dir` or below it where a file system ignores case.
