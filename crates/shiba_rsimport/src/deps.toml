@@ -27,7 +27,6 @@ drop = []
 notes = [
     { text = "JSON objects keep insertion order; serde_json sorted their keys", when = ["Value", "Map", "json", "to_value"], without = "preserve_order" },
     { text = "`remove` on a JSON object keeps the rest in order", when = ["remove"] },
-    { text = "`1` and `1.0` are equal as JSON values", when = ["Value", "Number", "json", "to_value"] },
     { text = "An `f32` made a JSON value prints `0.1`, not `0.10000000149011612`", when = ["f32"] },
     { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written", when = ["Value", "Number", "json", "to_value"] },
     { text = "`{:#}` of a JSON value is compact", when = [":#}"] },
