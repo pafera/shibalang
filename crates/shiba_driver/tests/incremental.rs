@@ -1576,6 +1576,65 @@ fn kept(kept: &[String], unit: &str) -> bool {
     kept.contains(&name)
 }
 
+/// What the comparison of an impl's method reads is in other files than the impl: the
+/// trait's clause, a struct's fields, its variance, what another impl gives. Each edit there
+/// is refused as in a clean build, and accepted again when it is taken back.
+#[test]
+fn an_impls_method_is_compared_again_when_what_it_reads_changes() {
+    let cases = [
+        (
+            "E0756",
+            "pub trait M {\n    fn m<I>(&self, i: I) where I: Iterator<Item = u8>\n}\n",
+            "pub trait M {\n    fn m<I>(&self, i: I) where I: Iterator\n}\n",
+            "    fn m<I>(&self, i: I) where I: Iterator, I::Item: Copy {}\n",
+        ),
+        (
+            "E0805",
+            "pub struct H<'c, T> {\n    pub x: &'c T\n    pub n: &'c u8\n}\n\n\
+             pub trait M {\n    fn m<'b, 'c>(&self, h: H<'c, &'b str>) -> &'c str\n}\n",
+            "pub struct H<'c, T> {\n    pub x: T\n    pub n: &'c u8\n}\n\n\
+             pub trait M {\n    fn m<'b, 'c>(&self, h: H<'c, &'b str>) -> &'c str\n}\n",
+            "    fn m<'b, 'c>(&self, h: a::H<'c, &'b str>) -> &'b str {\n        \"\"\n    }\n",
+        ),
+        (
+            "E0805",
+            "pub struct W<'a> {\n    pub x: Option<&'a str>\n}\n\n\
+             pub trait M {\n    fn m<'b>(&self, x: &'b str) -> W<'b>\n}\n",
+            "pub struct W<'a> {\n    pub x: Option<std::cell::Cell<&'a str>>\n}\n\n\
+             pub trait M {\n    fn m<'b>(&self, x: &'b str) -> W<'b>\n}\n",
+            "    fn m<'b>(&self, x: &'b str) -> a::W<'static> {\n        a::W { x: None }\n    }\n",
+        ),
+        (
+            "E0805",
+            "pub trait Tr {\n    type Out\n}\n\nimpl<'x> Tr for &'x str {\n    type Out = &'static str\n}\n\n\
+             pub trait M {\n    fn m<'b>(&self, x: &'b str) -> &'static str\n}\n",
+            "pub trait Tr {\n    type Out\n}\n\nimpl<'x> Tr for &'x str {\n    type Out = &'x str\n}\n\n\
+             pub trait M {\n    fn m<'b>(&self, x: &'b str) -> &'static str\n}\n",
+            "    fn m<'b>(&self, x: &'b str) -> <&'b str as a::Tr>::Out {\n        \"\"\n    }\n",
+        ),
+    ];
+    for (code, good, bad, method) in cases {
+        let b = format!(
+            "struct K {{}}\n\nimpl a::M for K {{\n{method}}}\n\n\
+             pub fn run() {{\n    let _ = K {{}}\n    println(\"{{}}\", 7)\n}}\n"
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (step, a) in [good, bad, good, bad].into_iter().enumerate() {
+            let files = [("a", a), ("b", &b), ("c", UNRELATED), ("main", MAIN)];
+            let (outcome, _) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true), "step {step}: {a}\n{b}");
+            let refused = outcome.diagnostics.contains(code);
+            assert_eq!(
+                refused,
+                a == bad,
+                "step {step}: {a}\n{b}\n{}",
+                outcome.diagnostics
+            );
+            assert_eq!(outcome.run.is_some(), a == good, "step {step}: {a}\n{b}");
+        }
+    }
+}
+
 #[test]
 fn a_signature_edit_rechecks_its_users_only() {
     if crate::pool::filtered() {
