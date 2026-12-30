@@ -118,6 +118,48 @@ fn nothing_changed_selects_nothing_and_no_flag_runs_everything() {
     assert_eq!((code, ran.len(), skipped), (0, 4, 0));
 }
 
+/// What a test reaches may have no key of its own: a trait and a static of std, and a constructor
+/// that is passed as a function.
+#[test]
+fn what_has_no_body_selects_nothing() {
+    let dir = package();
+    let main = "use std::fmt::Display
+
+enum Unit {
+    Cm(i64)
+}
+
+fn unit() -> i64 {
+    match Some(4i64).map(Unit::Cm) {
+        Some(Unit::Cm(n)) => n
+        None => 0
+    }
+}
+
+fn main() {
+    println(\"{}\", unit())
+}
+
+#[test]
+fn shown() {
+    let n: Box<dyn Display> = Box::new(4)
+    assert_eq(n.to_string(), \"4\")
+}
+
+#[test]
+fn made() {
+    assert_eq(unit(), 4)
+}
+";
+    fs::write(dir.path().join("src/main.shiba"), main).expect("main");
+    let (code, ran, _) = test(dir.path(), &[]);
+    assert_eq!((code, ran.len()), (0, 2), "{ran:?}");
+    let mut again = crate::shibac_cmd();
+    again.env("SHIBA_REPLAY", "0");
+    let (code, ran, skipped) = test_with(again, dir.path(), &["--changed"]);
+    assert_eq!((code, ran, skipped), (0, vec![], 2));
+}
+
 /// A symlink to the same `shibac`, with a timings variable, is the
 /// same compiler: nothing is rebuilt or run again.
 #[test]

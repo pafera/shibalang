@@ -1727,6 +1727,11 @@ impl Deps {
         self.files.get(&file).is_some_and(|file| !file.std)
     }
 
+    /// Whether `file` is one of std's.
+    pub(crate) fn std(&self, file: FileId) -> bool {
+        self.files.get(&file).is_some_and(|file| file.std)
+    }
+
     /// The deep keys of the items around `span`, innermost first: the item
     /// whose text holds it and an inherent member's header.
     fn around(&self, span: Span, mut each: impl FnMut(&Key)) {

@@ -990,22 +990,25 @@ pub(crate) fn reach_keys(
         let def = DefId::new(PkgId(*pkg), *index);
         package.contains(def).then_some(def)
     };
+    // Std's items have no key of their own: the structure holds them.
+    let item = |at: u32| {
+        def_of(at)
+            .and_then(|def| {
+                item_key(keys, package, def)
+                    .or_else(|| (keys.deps.std(package.def(def).span.file)).then(Key::default))
+            })
+            .unwrap_or_else(incremental::fresh)
+    };
+    // A constructor has no body, and is its type's text.
     let check = |at: u32| {
         def_of(at)
             .and_then(|def| keys.bodies.get(&def))
-            .map(|key| key.check)
-            .unwrap_or_default()
-    };
-    let item = |at: u32| {
-        def_of(at)
-            .and_then(|def| item_key(keys, package, def))
-            .unwrap_or_default()
+            .map_or_else(|| item(at), |key| key.check)
     };
     let closure = |at: u32| {
         def_of(at)
             .and_then(|def| keys.bodies.get(&incremental::owner(package, def)))
-            .map(|key| key.check)
-            .unwrap_or_default()
+            .map_or_else(incremental::fresh, |key| key.check)
     };
     let own = parallel_map(threads, &graph.nodes, |node| {
         let mut parts = vec![incremental::content_key(node.symbol.as_bytes()), node.check];
