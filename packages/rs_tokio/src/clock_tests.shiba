@@ -263,10 +263,13 @@ fn a_task_left_behind_does_not_spin() {
             time::sleep(HOUR * 3)
         },
     )
-    std::thread::sleep(ms(5))
-    let then = *count.lock()
-    std::thread::sleep(ms(10))
-    assert_eq(*count.lock(), then)
+    // The third hour woke the task too, and its last step may come after the end.
+    let start = std::time::Instant::now()
+    while *count.lock() < 3 && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(ms(1))
+    }
+    std::thread::sleep(ms(20))
+    assert_eq(*count.lock(), 3)
 }
 
 /// Reads of one byte that is on its way, each in a `select` with an hour's sleep.
