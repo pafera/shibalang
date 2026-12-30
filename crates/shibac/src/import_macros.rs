@@ -11,7 +11,7 @@ use std::process::Command;
 use shiba_rsimport::{Argument, Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
-use crate::{import_tests, stopped};
+use crate::import_tests;
 
 /// Starts the file of a derive that panicked.
 const PANIC: &str = "!panic ";
@@ -160,7 +160,7 @@ fn cargo(at: &Path, args: &[&str], out: Option<&Path>) -> Result<(), String> {
         .env("CARGO_TARGET_DIR", at.join("target"))
         .env("RUSTFLAGS", "--cap-lints allow")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
-    let done = stopped::output(&mut cargo).map_err(|why| format!("`cargo`: {why}"))?;
+    let done = cargo.output().map_err(|why| format!("`cargo`: {why}"))?;
     if done.status.success() {
         return Ok(());
     }
@@ -270,7 +270,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     let copy: PathBuf = root.join(given.dir).components().collect();
     command.current_dir(&copy).env("OUT_DIR", &out);
     variables(&mut command, given, &copy)?;
-    let done = stopped::output(&mut command).map_err(|why| why.to_string())?;
+    let done = command.output().map_err(|why| why.to_string())?;
     if !done.status.success() {
         // As with cargo.
         let package = Argument::new(given.name).map_or(String::new(), |name| format!(" -p {name}"));

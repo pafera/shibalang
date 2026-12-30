@@ -187,13 +187,15 @@ pub fn run(
 /// A new directory in `dir` that only the user can enter, whatever the umask is.
 pub fn private(prefix: &str, dir: &Path) -> std::io::Result<tempfile::TempDir> {
     let mut made = tempfile::Builder::new();
-    made.prefix(prefix);
+    let prefix = crate::stopped::prefix(prefix);
+    // Short: a test may make a socket below, whose path has a small limit.
+    made.prefix(&prefix).rand_bytes(3);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         made.permissions(fs::Permissions::from_mode(0o700));
     }
-    crate::stopped::folder(|| made.tempdir_in(dir))
+    made.tempdir_in(dir)
 }
 
 impl Results {

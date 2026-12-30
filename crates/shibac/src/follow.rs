@@ -285,9 +285,9 @@ fn leave_benches(
     }
     // One file may be in several places.
     let mut times: BTreeMap<&PathBuf, usize> = BTreeMap::new();
-    for source in imported.packages.iter().flat_map(|one| &one.sources) {
+    for package in &imported.packages {
         // What is said of a build script says so.
-        if !port::is_script(source) {
+        for source in (package.sources.iter()).filter(|one| !port::is_script(package, one)) {
             *times.entry(&source.rust).or_default() += 1;
         }
     }

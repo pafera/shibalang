@@ -446,9 +446,9 @@ fn check_one(
     out
 }
 
-/// Whether `source` is a build script.
-pub fn is_script(source: &Source) -> bool {
-    (source.out.file_name()).is_some_and(|name| name == shiba_driver::BUILD_SCRIPT)
+/// Whether `source` of `package` is its build script.
+pub fn is_script(package: &Package, source: &Source) -> bool {
+    source.out == package.dir.join(shiba_driver::BUILD_SCRIPT)
 }
 
 /// Add what is wrong in the `build.shiba` of `package`, if the import wrote one.
@@ -461,7 +461,7 @@ fn add_script(
     out: &mut Checked,
 ) {
     let own = package.dir.join(shiba_driver::BUILD_SCRIPT);
-    if !package.sources.iter().any(|source| source.out == own) {
+    if !(package.sources.iter()).any(|source| is_script(package, source)) {
         return;
     }
     match script(&dest.join(&own), globals, imported.made) {
@@ -1489,23 +1489,21 @@ impl<'a> Places<'a> {
         let mut files = HashMap::new();
         let mut texts: HashMap<&Path, (Vec<String>, bool)> = HashMap::new();
         let sources = || {
-            imported
-                .packages
-                .iter()
-                .flat_map(|package| &package.sources)
+            (imported.packages.iter())
+                .flat_map(|package| package.sources.iter().map(move |source| (package, source)))
         };
         // A file that is a build script too is told of as the other.
         let (scripts, others): (Vec<_>, Vec<_>) = sources()
-            .filter(|source| wanted.contains(source.rust.as_path()))
-            .partition(|source| is_script(source));
-        for source in others.into_iter().chain(scripts) {
+            .filter(|(_, source)| wanted.contains(source.rust.as_path()))
+            .partition(|(package, source)| is_script(package, source));
+        for (_, source) in others.into_iter().chain(scripts) {
             files.entry(source.rust.as_path()).or_insert(source);
             texts.entry(source.out.as_path()).or_insert_with(|| {
                 let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
                 (text.lines().map(str::to_string).collect(), false)
             });
         }
-        for source in sources().filter(|source| source.inlined) {
+        for (_, source) in sources().filter(|(_, source)| source.inlined) {
             if let Some((_, holds)) = texts.get_mut(source.out.as_path()) {
                 *holds = true;
             }

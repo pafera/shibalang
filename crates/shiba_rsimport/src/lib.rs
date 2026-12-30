@@ -479,7 +479,13 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         own(&mut file.rust);
         own(&mut file.root);
     }
-    imported.made = has_made || !pastes.is_empty();
+    // A bench that was left out may include what a script made.
+    let mut kept: BTreeSet<&Path> = BTreeSet::new();
+    for source in imported.packages.iter().flat_map(|one| &one.sources) {
+        kept.insert(&source.rust);
+    }
+    (imported.findings).retain(|one| !one.text.ends_with(MAY_HOLD) || kept.contains(&*one.file));
+    imported.made = has_made || pastes.iter().any(|(file, _)| kept.contains(&**file));
     // These have the lines of the files already.
     imported.findings.extend(scripts);
     Ok(imported)

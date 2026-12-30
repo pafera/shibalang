@@ -1,195 +1,245 @@
-//! What an import removes when a signal stops it: its folders, once what it runs in them is
-//! killed. On other systems than Unix nothing is.
+//! What an import that a signal stops leaves: nothing. The import runs in a second `shibac` that
+//! leads a process group of its own, and what it starts is in that group. The first waits for
+//! it, passes signals on, and removes its folders once it is dead, so that none of its threads
+//! still writes. No other process gets a signal: the shell's jobs, which may be children of the
+//! first, are not in that group. On other systems than Unix there is no second process, and
+//! nothing is removed.
 
-use std::io;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::ffi::{OsStr, OsString};
+use std::sync::OnceLock;
 
-#[derive(Default)]
-struct Left {
-    dirs: Vec<PathBuf>,
-    /// The groups of the processes.
-    children: Vec<u32>,
-}
+/// Ends the names of the folders of this import, but for what makes each unique.
+static TOKEN: OnceLock<String> = OnceLock::new();
 
-static LEFT: Mutex<Left> = Mutex::new(Left {
-    dirs: Vec::new(),
-    children: Vec::new(),
-});
-
-/// While it is held, nothing is removed; once something is, this does not return.
-fn hold() -> MutexGuard<'static, Left> {
-    LEFT.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Do `work` as a whole, or not at all.
-pub fn whole<T>(work: impl FnOnce() -> T) -> T {
-    let _held = hold();
-    work()
-}
-
-/// The folder that `make` makes, to be removed.
-pub fn folder(
-    make: impl FnOnce() -> io::Result<tempfile::TempDir>,
-) -> io::Result<tempfile::TempDir> {
-    let mut left = hold();
-    let made = make()?;
-    left.dirs.push(made.path().to_path_buf());
-    Ok(made)
-}
-
-/// `Command::output`.
-pub fn output(command: &mut Command) -> io::Result<Output> {
-    use std::process::Stdio;
-
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    let mut left = hold();
-    let child = command.spawn()?;
-    let id = child.id();
-    left.children.push(id);
-    drop(left);
-    let done = child.wait_with_output();
-    hold().children.retain(|one| *one != id);
-    done
-}
-
-/// While it is there, a signal that stops the process first removes the folders.
-#[cfg(unix)]
-pub struct Guard {
-    before: Vec<(libc::c_int, libc::sigaction)>,
-}
-
-/// Where the number of the signal is written to.
-#[cfg(unix)]
-static TO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-
-#[cfg(unix)]
-extern "C" fn on_signal(signal: libc::c_int) {
-    let byte = signal as u8;
-    let to = TO.load(std::sync::atomic::Ordering::SeqCst);
-    // SAFETY: `write` is async-signal-safe, and `byte` lives until it is done.
-    unsafe { libc::write(to, std::ptr::from_ref(&byte).cast(), 1) };
-}
-
-/// Kill what this process started, and what that did.
-#[cfg(unix)]
-fn kill_all() {
-    let started = Command::new("ps")
-        .args(["-Ao", "pid=,ppid=,stat="])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let Ok(ps) = started else {
-        return;
-    };
-    let mut known = vec![std::process::id()];
-    let own = ps.id();
-    let text = ps.wait_with_output().map(|done| done.stdout);
-    let text = String::from_utf8_lossy(&text.unwrap_or_default()).into_owned();
-    let all: Vec<(u32, u32)> = (text.lines())
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let (id, parent) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
-            let is_there = !words.next()?.starts_with('Z');
-            (is_there && id != own).then_some((id, parent))
-        })
-        .collect();
-    let mut at = 0;
-    while let Some(&parent) = known.get(at) {
-        let below = all
-            .iter()
-            .filter(|(id, of)| *of == parent && !known.contains(id));
-        let below: Vec<u32> = below.map(|(id, _)| *id).collect();
-        known.extend(below);
-        at += 1;
-    }
-    for id in &known[1..] {
-        // SAFETY: a process that was below this one a moment ago.
-        unsafe { libc::kill(*id as i32, libc::SIGKILL) };
-    }
-}
-
-/// Remove everything, and end by `signal`.
-#[cfg(unix)]
-fn stop(signal: libc::c_int) {
-    // Kept to the end, so that no more is made.
-    let left = hold();
-    for child in &left.children {
-        // SAFETY: a group that `output` started and has not seen end.
-        unsafe { libc::kill(-(*child as i32), libc::SIGKILL) };
-    }
-    // The compiler starts some too: a `build.shiba`, a linker.
-    for dir in &left.dirs {
-        // The check may still write into it.
-        for _ in 0..50 {
-            kill_all();
-            let _ = std::fs::remove_dir_all(dir);
-            if !dir.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-    kill_all();
-    // SAFETY: the signal does what it does by default.
-    unsafe {
-        libc::signal(signal, libc::SIG_DFL);
-        libc::kill(libc::getpid(), signal);
-    }
+/// `prefix` for the name of a folder that goes with the import. It ends in `-`.
+pub fn prefix(prefix: impl AsRef<OsStr>) -> OsString {
+    let mut name = prefix.as_ref().to_os_string();
+    name.push(TOKEN.get().map_or("", String::as_str));
+    name
 }
 
 #[cfg(unix)]
-pub fn guard() -> Option<Guard> {
+pub use unix::apart;
+
+/// Run this command line, an import with folders in `dirs`, in a second process: its exit code.
+/// `None` if it is to be run here.
+#[cfg(not(unix))]
+pub fn apart(_dirs: &[std::path::PathBuf]) -> Option<u8> {
+    None
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::fs;
     use std::io::Read as _;
     use std::os::fd::IntoRawFd as _;
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
 
-    let (mut from, to) = std::io::pipe().ok()?;
-    let work = move || {
-        let mut byte = [0];
-        if from.read_exact(&mut byte).is_ok() {
-            stop(libc::c_int::from(byte[0]));
+    use super::TOKEN;
+
+    /// The number of the first process, and the token.
+    const VARIABLE: &str = "SHIBAC_IMPORT_OF";
+
+    /// Where the number of a signal is written to.
+    static TO: AtomicI32 = AtomicI32::new(-1);
+    /// The last signal that ends the import.
+    static CAME: AtomicI32 = AtomicI32::new(0);
+    /// The second process, until its number is free again.
+    static SECOND: Mutex<Option<i32>> = Mutex::new(None);
+
+    extern "C" fn on_signal(signal: libc::c_int) {
+        if signal != libc::SIGTSTP {
+            CAME.store(signal, SeqCst);
         }
-    };
-    std::thread::Builder::new().spawn(work).ok()?;
-    TO.store(to.into_raw_fd(), std::sync::atomic::Ordering::SeqCst);
-    let mut before = Vec::new();
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: a zeroed sigaction is valid; `on_signal` only calls `write`.
-        unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            // One that is ignored (`nohup`) stays so.
-            if libc::sigaction(signal, std::ptr::null(), &raw mut old) == 0
-                && old.sa_sigaction != libc::SIG_IGN
-            {
+        let byte = signal as u8;
+        // SAFETY: `write` is async-signal-safe, and `byte` lives until it is done.
+        unsafe { libc::write(TO.load(SeqCst), (&raw const byte).cast(), 1) };
+    }
+
+    /// Send `signal` to the second process, or to its group.
+    fn send(signal: libc::c_int, to_group: bool) {
+        if let Some(id) = *SECOND.lock().unwrap_or_else(PoisonError::into_inner) {
+            // SAFETY: this process started it and has not waited for it, so the number is its own.
+            unsafe { libc::kill(if to_group { -id } else { id }, signal) };
+        }
+    }
+
+    /// See the other one.
+    pub fn apart(dirs: &[PathBuf]) -> Option<u8> {
+        if is_second() {
+            return None;
+        }
+        let own = std::process::id();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let token = format!("{own:x}{:05x}", now.subsec_nanos() >> 10);
+        let (from, to) = std::io::pipe().ok()?;
+        TO.store(to.into_raw_fd(), SeqCst);
+        // Before the start, so that none is lost.
+        let caught = catch();
+        let second = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env(VARIABLE, format!("{own} {token}"))
+                .stdin(Stdio::null())
+                .process_group(0)
+                .spawn()
+        });
+        let Ok(mut second) = second else {
+            for signal in caught {
+                // SAFETY: it did this before.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
+            return None;
+        };
+        *SECOND.lock().unwrap_or_else(PoisonError::into_inner) = Some(second.id() as i32);
+        std::thread::spawn(move || pass_on(from));
+        Some(end(&mut second, &token, dirs))
+    }
+
+    /// Whether this is the second process. It ends with the first.
+    fn is_second() -> bool {
+        // SAFETY: always succeeds.
+        let parent = || unsafe { libc::getppid() };
+        let Ok(given) = std::env::var(VARIABLE) else {
+            return false;
+        };
+        // SAFETY: `main` waits for this thread, and there is no other yet.
+        unsafe { std::env::remove_var(VARIABLE) };
+        let Some((first, token)) = given.split_once(' ') else {
+            return false;
+        };
+        // SAFETY: always succeeds.
+        let leads = unsafe { libc::getpgrp() } == std::process::id() as i32;
+        let first: i32 = first.parse().unwrap_or_default();
+        if first != parent() || !leads {
+            return false;
+        }
+        let _ = TOKEN.set(token.to_string());
+        for signal in [libc::SIGTTIN, libc::SIGTTOU] {
+            // SAFETY: this group is not the terminal's: an error is better than to stop for ever.
+            unsafe { libc::signal(signal, libc::SIG_IGN) };
+        }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if parent() != first {
+                // SAFETY: signals the group that this process leads.
+                unsafe { libc::kill(0, libc::SIGKILL) };
+            }
+        });
+        true
+    }
+
+    /// Catch the signals that are not ignored (`nohup`), and return them.
+    fn catch() -> Vec<libc::c_int> {
+        // SAFETY: with any other, the second process could not be waited for.
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+        let mut all = vec![libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGTSTP];
+        all.retain(|signal| {
+            // SAFETY: a zeroed sigaction is valid; `on_signal` is async-signal-safe.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                let is_known = libc::sigaction(*signal, std::ptr::null(), &raw mut old) == 0;
+                let is_wanted = is_known && old.sa_sigaction != libc::SIG_IGN;
+                if is_wanted {
+                    libc::signal(*signal, on_signal as *const () as libc::sighandler_t);
+                }
+                is_wanted
+            }
+        });
+        all
+    }
+
+    fn pass_on(mut from: std::io::PipeReader) {
+        let mut byte = [0];
+        while from.read_exact(&mut byte).is_ok() {
+            let signal = libc::c_int::from(byte[0]);
+            if signal != libc::SIGTSTP {
+                send(signal, false);
+                continue;
+            }
+            send(libc::SIGSTOP, true);
+            // SAFETY: stops this process until it is told to go on.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
                 libc::signal(signal, on_signal as *const () as libc::sighandler_t);
-                before.push((signal, old));
+            }
+            send(libc::SIGCONT, true);
+        }
+    }
+
+    /// Wait for the second process: its exit code. If a signal ended it, leave nothing of it and
+    /// end by that signal.
+    fn end(second: &mut Child, token: &str, dirs: &[PathBuf]) -> u8 {
+        let has_exited = loop {
+            // SAFETY: a zeroed siginfo is valid, and lives until the call returns. The process
+            // keeps its number, which is its group's too.
+            let (done, code) = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let how = libc::WEXITED | libc::WNOWAIT;
+                let id = second.id() as libc::id_t;
+                let done = libc::waitid(libc::P_PID, id, &raw mut info, how);
+                (done, info.si_code)
+            };
+            if done != 0 {
+                if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    break false;
+                }
+            } else if matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED) {
+                break code == libc::CLD_EXITED;
+            } else {
+                // macOS tells of one that is stopped too.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        if !has_exited || CAME.load(SeqCst) != 0 {
+            // One of the group may be in the middle of making a file.
+            let mut empty = 0;
+            for _ in 0..200 {
+                send(libc::SIGKILL, true);
+                empty = if remove(token, dirs) { 0 } else { empty + 1 };
+                if empty == 5 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
-    }
-    Some(Guard { before })
-}
-
-#[cfg(unix)]
-impl Drop for Guard {
-    fn drop(&mut self) {
-        // Waits for the end if a signal came.
-        hold().dirs.clear();
-        for (signal, old) in &self.before {
-            // SAFETY: `old` is what was there.
-            unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
+        *SECOND.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let Ok(status) = second.wait() else {
+            return 101;
+        };
+        let signal = match (CAME.load(SeqCst), status.code()) {
+            (0, Some(code)) => return code as u8,
+            (0, None) => status.signal().unwrap_or(libc::SIGKILL),
+            (came, _) => came,
+        };
+        // SAFETY: the signal does what it does by default.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
         }
-        let to = TO.swap(-1, std::sync::atomic::Ordering::SeqCst);
-        // SAFETY: it is open, and this owns it. The thread ends with it.
-        unsafe { libc::close(to) };
+        128 + signal as u8
+    }
+
+    /// Remove the folders of the import in `dirs`: whether there was one.
+    fn remove(token: &str, dirs: &[PathBuf]) -> bool {
+        let mut found = false;
+        for entry in dirs.iter().flat_map(fs::read_dir).flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let last = name.rsplit('-').next().unwrap_or_default();
+            // What follows makes it unique.
+            let is_own = last.len() > token.len() && last.starts_with(token);
+            if is_own && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                found = true;
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        found
     }
 }
-
-#[cfg(not(unix))]
-pub fn guard() {}
