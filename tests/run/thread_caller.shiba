@@ -1,5 +1,5 @@
 //! stdout:
-//! exit: 134
+//! exit: 101
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 use std::sync::atomic::AtomicBool
 use std::thread

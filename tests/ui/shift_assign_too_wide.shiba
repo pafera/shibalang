@@ -1,0 +1,15 @@
+// A constant count of `<<=` or `>>=` must be within the width, whatever its type.
+const BY: u64 = 64
+
+fn main() {
+    let mut a = 1u8
+    a <<= 7u64
+    a <<= 8u64
+//~ E0759 7:5
+    a >>= -1i32
+//~ E0759 9:5
+    let mut b = 1i64
+    b >>= BY
+//~ E0759 12:5
+    println("{a} {b}")
+}

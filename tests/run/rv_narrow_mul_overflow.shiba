@@ -1,7 +1,7 @@
 //! release
 //! stdout:
 //! 32761
-//! exit: 134
+//! exit: 101
 // A narrow signed product that does not sign-extend back panics.
 use std::env
 

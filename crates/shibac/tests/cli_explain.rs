@@ -130,7 +130,7 @@ fn the_examples_do_what_they_say() {
         let runtime = code.starts_with('P');
         let (exit, codes, stderr) = codes_of(&dir, code, &wrong, runtime);
         if runtime {
-            if exit != crate::ABORT_EXIT || !stderr.contains(code) {
+            if exit != crate::PANIC_EXIT || !stderr.contains(code) {
                 failures.push(format!("{code}: wrong exited {exit}, stderr {stderr}"));
             }
         } else if !codes.iter().any(|found| found == code) {

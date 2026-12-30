@@ -1,0 +1,32 @@
+//! stdout:
+//! locked
+//! exit: 101
+//! windows: skip it has no flockfile
+//! wasm: skip spawning a thread panics on wasm32-wasip1
+// A thread may hold the lock of a C file for as long as it reads: a panic of `main` does not wait
+// for it.
+use std::sync::mpsc
+use std::thread
+use std::time::Duration
+
+extern "c" {
+    fn fopen(path: *const u8, mode: *const u8) -> *mut u8
+    fn flockfile(file: *mut u8)
+}
+
+fn main() {
+    let (tx, rx) = mpsc::channel()
+    thread::spawn(
+        move fn() {
+            unsafe {
+                let file = fopen("/dev/null\0".as_ptr(), "r\0".as_ptr())
+                flockfile(file)
+            }
+            tx.send(()).unwrap()
+            thread::sleep(Duration::from_secs(1000))
+        },
+    )
+    rx.recv().unwrap()
+    println("locked")
+    panic("x")
+}

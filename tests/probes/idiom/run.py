@@ -59,11 +59,9 @@ def one(row):
         code, text, _ = guarded([shibac, 'run', path])
         if code == 137:
             return 'killed'
-        # A panicking program is compared by "both panicked": shiba aborts
-        # (SIGABRT) where rustc exits 101, which is the runtime's business, not
-        # the compiler's.
+        # What a program prints before it panics is not compared.
         if row['exit'] != 0:
-            return None if code != 0 else 'wrong'
+            return None if code == row['exit'] else 'wrong'
         return None if code == row['exit'] and row['out'].strip() == text.strip() else 'wrong'
 
 

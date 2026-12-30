@@ -182,10 +182,8 @@ fn toml_path(path: &std::path::Path) -> String {
     text.replace('\\', "/")
 }
 
-/// The exit code `shibac run` reports for a program that panics or aborts:
-/// the shell's `128 + SIGABRT` on Unix, `3` on Windows (docs/windows.md), where
-/// Rust's MSVC programs exit with 3 and there are no signals.
-const ABORT_EXIT: i32 = if cfg!(windows) { 3 } else { 134 };
+/// The exit code of a program whose `main` panics, as in Rust.
+const PANIC_EXIT: i32 = 101;
 
 /// Copy an executable that is about to run. `cp` does it, because a child that
 /// another test forks meanwhile would inherit this process's open file, and

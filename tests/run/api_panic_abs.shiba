@@ -1,6 +1,6 @@
 //! stdout:
 //! 127
-//! exit: 134
+//! exit: 101
 fn main() {
     let x: i8 = -127
     println("{}", x.abs())

@@ -1,5 +1,5 @@
 //! stdout:
-//! exit: 134
+//! exit: 101
 use std::ops::RangeFrom
 
 fn main() {

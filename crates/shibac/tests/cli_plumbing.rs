@@ -93,19 +93,13 @@ fn run_json_keeps_stdout_for_the_envelope() {
 }
 
 #[test]
-fn a_panic_is_a_signal_exit() {
+fn a_panic_exits_with_101() {
     let dir = package("fn main() {\n    assert(false, \"boom\")\n}\n");
     let run = shibac(dir.path(), &["run", "--json"]);
-    // Unix: killed by SIGABRT (128 + 6). Windows has no signals: an abort
-    // exits with 3, as Rust's MSVC programs do (docs/windows.md).
-    let expected = if cfg!(windows) { 3 } else { 134 };
-    assert_eq!(run.code, expected, "{}{}", run.stdout, run.stderr);
-    if cfg!(unix) {
-        assert!(run.stderr.contains("SIGABRT"), "{}", run.stderr);
-    }
+    assert_eq!(run.code, crate::PANIC_EXIT, "{}{}", run.stdout, run.stderr);
     let value = envelope(&run);
     assert_eq!(value["ok"], false);
-    assert_eq!(value["data"]["exit"], expected);
+    assert_eq!(value["data"]["exit"], crate::PANIC_EXIT);
     assert_eq!(value["data"]["panic"]["code"], "P0005");
     assert!(value["data"]["panic"]["message"]
         .as_str()

@@ -184,7 +184,9 @@ What a panic does depends on where it happens:
 | spawned thread | drops its values; `join` returns an error | the same |
 | inside `catch_unwind` on the main thread | ends the program | drops, then `catch_unwind` returns an error |
 
-A panicking thread also releases its locks and marks them poisoned. A panic inside a drop that is already part of a panic ends the program. So does a panic that would leave an `extern "c"` function, because C code cannot unwind.
+A panic that ends the program gives exit code 101, as in Rust. With `panic = "abort"` written in the profile it aborts instead (134), so that a program imported from Rust ends as before.
+
+A panicking thread also releases its locks and marks them poisoned. A panic inside a drop that is already part of a panic aborts the program. So does a panic that would leave an `extern "c"` function, because C code cannot unwind.
 
 The two backends find the values to drop in different ways:
 

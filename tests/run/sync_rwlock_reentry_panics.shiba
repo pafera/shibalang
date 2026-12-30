@@ -1,6 +1,6 @@
 //! stdout:
 //! 0
-//! exit: 134
+//! exit: 101
 
 // A write waits for this thread's own read, so it panics instead.
 use std::sync::RwLock

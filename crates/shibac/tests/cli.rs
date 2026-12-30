@@ -565,20 +565,20 @@ fn a_dependency_shares_the_plain_names() {
 }
 
 /// Under `abort` a panicking spawned thread unwinds and the process
-/// keeps running; the main thread aborts without drops under `abort` and
-/// drops first under `unwind`; a panic leaving a user `extern "c"` function,
+/// keeps running; the main thread aborts without drops under `abort`, and
+/// under `unwind` drops and exits with 101; a panic leaving a user `extern "c"` function,
 /// a panic in a drop the unwind runs and `set_hook` inside the hook abort;
 /// a `catch_unwind` in a drop the unwind runs catches.
 #[cfg(feature = "llvm")]
 #[test]
 fn a_panicking_thread_unwinds_and_the_rest_aborts_as_rust() {
     let main_panics = "struct D(&'static str);\nimpl Drop for D {\n    fn drop(&mut self) {\n        println!(\"drop {}\", self.0);\n    }\n}\nfn main() {\n    let _a = D(\"main local\");\n    println!(\"before\");\n    if true {\n        panic!(\"main\");\n    }\n}\n";
-    for (panic, expected) in [
-        ("abort", "before\n"),
-        ("unwind", "before\ndrop main local\n"),
+    for (panic, code, expected) in [
+        ("abort", ABORT_CODE, "before\n"),
+        ("unwind", crate::PANIC_EXIT, "before\ndrop main local\n"),
     ] {
         each_backend(main_panics, panic, &|what, ran| {
-            assert_eq!(ran.code, ABORT_CODE, "{what}: {}", ran.stderr);
+            assert_eq!(ran.code, code, "{what}: {}", ran.stderr);
             assert_eq!(ran.stdout, expected, "{what}");
         });
     }

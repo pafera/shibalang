@@ -1,7 +1,7 @@
 //! release
 //! stdout:
 //! -9223372036854775808
-//! exit: 134
+//! exit: 101
 // A 64-bit signed product whose high word is not the low word's sign panics.
 use std::env
 

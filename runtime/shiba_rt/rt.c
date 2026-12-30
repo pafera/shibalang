@@ -199,13 +199,16 @@ void shiba_rt_thread_cancelling(int on);
 /// Runs the cleanup records of this thread's live frames (thread.c). Returns 0
 /// when a drop that was already running panicked.
 int shiba_rt_cleanup_run(void);
+void shiba_rt_locks_release(void);
+
+_Noreturn void shiba_rt_exit(int code);
 
 /// Put every raw terminal back: the panic and exit paths call it, so a
 /// program that dies does not leave the user's terminal in raw mode.
 void shiba_rt_tty_restore_all(void);
 
-/// End the process after a panic: `abort()`, or on WASI (no signals) flush
-/// and exit 134, the status a native abort gives.
+/// End the process at once: `abort()`, or on WASI (no signals) flush and exit
+/// 134, the status a native abort gives.
 static _Noreturn void shiba_rt_die(void) {
 #ifdef __wasi__
   fflush(NULL);
@@ -214,6 +217,53 @@ static _Noreturn void shiba_rt_die(void) {
   shiba_rt_tty_restore_all();
   abort();
 #endif
+}
+
+/// Whether this thread runs the program's `main`. A library's caller is no
+/// program of ours to end with an exit code: a panic there aborts.
+static __thread int program_main = 0;
+/// Whether this is a test's process, which aborts at a panic so that `shibac
+/// test` can tell it from a test that calls `exit(101)`.
+static int test_process = 0;
+/// Whether this thread has called `exit`, which must not be done twice.
+static __thread int exiting = 0;
+
+/// Called by `main` before the program's.
+void shiba_rt_program_starts(void) { program_main = 1; }
+
+/// Called by `main` after the program's, and before each `exit`: a handler that
+/// panics now aborts.
+void shiba_rt_program_ends(void) {
+#ifdef __linux__
+  // glibc's `exit` is not for two threads at once before 2.41: the second one
+  // waits for the end, as in Rust.
+  static int taken = 0;
+  if (!exiting && __atomic_exchange_n(&taken, 1, __ATOMIC_ACQ_REL)) {
+    for (;;) {
+      pause();
+    }
+  }
+#endif
+  exiting = 1;
+}
+
+/// The program's panic unit defines it as 1 if the profile asks for `panic =
+/// "abort"`, which without that is only the default.
+__attribute__((weak)) const uint64_t shiba_rt_panic_aborts = 0;
+
+/// End the process after a panic that nothing catches, once its frames'
+/// values are dropped: with exit code 101 if it left `main`, as in Rust, else
+/// at once. Rust's wasm32-wasip1 programs always abort.
+_Noreturn void shiba_rt_panic_ends(void) {
+#ifndef __wasi__
+  int aborts = *(const volatile uint64_t *)&shiba_rt_panic_aborts != 0;
+  // `exit` runs handlers, which may panic.
+  if (program_main && !test_process && !aborts && !exiting) {
+    shiba_rt_locks_release();
+    shiba_rt_exit(101);
+  }
+#endif
+  shiba_rt_die();
 }
 
 /// `std::panic::set_hook`'s trampoline, or NULL for the JSON record.
@@ -252,8 +302,8 @@ void shiba_rt_panic_record(const char *code, size_t code_len,
   funlockfile(stderr);
 }
 
-/// Print a panic as one JSON object and abort, or in a spawned thread end
-/// the thread. `col` is 0 when unknown; `code` is `code_len` bytes.
+/// Print a panic as one JSON object and end the program, or in a spawned
+/// thread the thread. `col` is 0 when unknown; `code` is `code_len` bytes.
 _Noreturn void shiba_rt_panic_coded(const char *code, size_t code_len,
                                     const char *message, size_t message_len,
                                     const char *file, size_t file_len,
@@ -285,14 +335,14 @@ _Noreturn void shiba_rt_panic_coded(const char *code, size_t code_len,
   }
   // Copy the text first: the frames about to unwind may own it.
   shiba_rt_thread_record(code, code_len, message, message_len);
-  // Drop what the frames still hold, then end the thread or abort. A panic
+  // Drop what the frames still hold, then end the thread or program. A panic
   // from inside one of those drops aborts: unwinding twice is not possible.
   if (!shiba_rt_cleanup_run()) {
     shiba_rt_die();
   }
   // In a spawned thread this does not return: `join` reports the panic.
   shiba_rt_thread_unwind();
-  shiba_rt_die();
+  shiba_rt_panic_ends();
 }
 
 /// Raise a panic nothing prints and no hook sees, when a `catch` or a spawned
@@ -310,7 +360,7 @@ void shiba_rt_panic_quiet(const char *code, size_t code_len,
     shiba_rt_die();
   }
   shiba_rt_thread_unwind();
-  shiba_rt_die();
+  shiba_rt_panic_ends();
 }
 
 /// `shiba_rt_panic_coded` with a NUL-terminated `code`.
@@ -983,8 +1033,9 @@ int shiba_rt_read_timeout(int fd, void *buffer, size_t length, int timeout_ms) {
 
 /// Stop the program with `code`.
 _Noreturn void shiba_rt_exit(int code) {
+  shiba_rt_program_ends();
   shiba_rt_tty_restore_all();
-  fflush(NULL);
+  // This flushes C's files. `fflush(NULL)` would wait for a thread that reads one.
   exit(code);
 }
 
@@ -1873,7 +1924,7 @@ int shiba_rt_run(const char *program, const char *const *arguments,
 #elif defined(_WIN32)
   // A Windows exit code has no signal part; it is returned as it is.
   int32_t out[4];
-  fflush(NULL);
+  fflush(stdout); // not all: a thread may be reading one
   if (shiba_win_spawn(program, arguments, count, NULL, 0, 0, NULL, 0, 0, 0, -1, 0, 0, out) != 0) {
     return -1;
   }
@@ -1894,7 +1945,7 @@ int shiba_rt_run(const char *program, const char *const *arguments,
     argv[i + 1] = (char *)arguments[i];
   }
   argv[count + 1] = NULL;
-  fflush(NULL);
+  fflush(stdout);
   pid_t child;
   int rc = posix_spawnp(&child, program, NULL, NULL, argv, environ);
   free(argv);
@@ -3277,7 +3328,7 @@ int shiba_rt_spawn_pty(const char *program, const char *const *args, size_t argc
   if (pre_len >= 4 && (pre[1] >= 0 || pre[2] != 0 || pre[3] >= 0 || pre_len > 4)) {
     return -ENOTSUP; // no umask, parent-death signal, Landlock or rlimits
   }
-  fflush(NULL);
+  fflush(stdout);
   int code = shiba_win_spawn_pty(program, args, argc, env, envc, env_clear, cwd, rows, cols, out);
   if (code == 0) {
     shiba_rt_vc_child(out[0]);
@@ -3405,7 +3456,7 @@ int shiba_rt_spawn(const char *program, const char *const *args, size_t argc,
   if (pre_len >= 4 && (pre[1] >= 0 || pre[2] != 0 || pre[3] >= 0 || pre_len > 4)) {
     return -ENOTSUP;
   }
-  fflush(NULL);
+  fflush(stdout);
   int code = shiba_win_spawn(program, args, argc, env, envc, env_clear, cwd, in_mode, out_mode,
                              err_mode, process_group, session, creation_flags, out);
   if (code == 0) {
@@ -3461,7 +3512,7 @@ int shiba_rt_spawn(const char *program, const char *const *args, size_t argc,
   }
 #endif
   if (code == 0 && (fork_default || pre_len > 0)) {
-    fflush(NULL);
+    fflush(stdout);
     code = shiba_spawn_fork(program, argv, envp, cwd, in_mode, out_mode, err_mode,
                             in_pipe[0], out_pipe[1], err_pipe[1], process_group,
                             pre, pre_len, &child);
@@ -3542,7 +3593,7 @@ int shiba_rt_spawn(const char *program, const char *const *args, size_t argc,
     posix_spawnattr_setflags(&attr, flags);
   }
   if (code == 0) {
-    fflush(NULL);
+    fflush(stdout);
     int rc = posix_spawnp(&child, program, &actions, &attr, argv, envp);
     code = rc == 0 ? 0 : -rc;
   }
@@ -4508,12 +4559,13 @@ static void serve(char *argv0) {
 /// A generated test `main` calls this first, so only a test binary
 /// serves; any other program reads `--shiba-fork-server` as an argument.
 void shiba_rt_fork_server(void) {
+  test_process = 1;
   if (shiba_argc == 2 && strcmp(shiba_argv[1], "--shiba-fork-server") == 0) {
     serve(shiba_argv[0]);
   }
 }
 #else
-void shiba_rt_fork_server(void) {}
+void shiba_rt_fork_server(void) { test_process = 1; }
 #endif
 
 /// The key every word is mixed with: the seed folded with the mixer's first

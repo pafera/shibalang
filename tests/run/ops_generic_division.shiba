@@ -1,6 +1,6 @@
 //! stdout:
 //! 3
-//! exit: 134
+//! exit: 101
 // Generic arithmetic on a primitive has its checks: a zero divisor panics.
 use std::ops::Div
 

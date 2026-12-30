@@ -1,7 +1,7 @@
 //! release
 //! stdout:
 //! -9223372036854775806 9223372036854775805
-//! exit: 134
+//! exit: 101
 // A signed add or subtract of a constant still panics when it overflows,
 // in either direction.
 use std::env

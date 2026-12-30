@@ -1,6 +1,6 @@
 //! stdout:
 //! 1
-//! exit: 134
+//! exit: 101
 fn div(a: i128, b: i128) -> i128 {
     a / b
 }

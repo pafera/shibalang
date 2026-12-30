@@ -77,14 +77,16 @@ fn main() {}
     }
 }
 
-/// The section of `PORT.md` that says what to check.
+/// The section of `PORT.md` that says what to check, or nothing if there is none.
 fn first(edition: &str, more: &str, text: &str) -> String {
     let manifest =
         format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{more}");
     let dir = tree(&[("rs/Cargo.toml", &manifest), ("rs/src/main.rs", text)]);
     let (_, files) = crate::import::import(&dir);
     let port = &files["PORT.md"];
-    let start = port.find("## Check these first").expect("the section");
+    let Some(start) = port.find("## Check these first") else {
+        return String::new();
+    };
     let end = port[start + 3..].find("\n## ");
     port[start..end.map_or(port.len(), |end| start + 3 + end)].to_string()
 }
@@ -232,33 +234,23 @@ fn only_what_cargo_reads_for_all_packages_settles_the_profiles() {
     ]);
     let (_, files) = crate::import::import(&dir);
     let port = &files["PORT.md"];
-    for line in [
-        "Integer overflow panics",
-        "exit code 134",
-        "the profiles here are not read",
-    ] {
+    for line in ["Integer overflow panics", "the profiles here are not read"] {
         assert!(port.contains(line), "{port}");
     }
 }
 
 #[test]
 fn what_is_true_of_all_code_is_told_with_its_places() {
-    const LINES: [&str; 6] = [
+    const LINES: [&str; 5] = [
         "Integer overflow panics",
         "is `i64`, not `i32`",
         "A shift by the type's width",
-        "exit code 134, not 101",
         "in the order of insertion",
         "A temporary value",
     ];
     let of = |port: &str| LINES.map(|line| port.contains(line));
     let port = first("2021", "", "fn main() {}\n");
-    assert_eq!(
-        of(&port),
-        [false, false, false, true, false, false],
-        "{port}"
-    );
-    assert!(port.contains("not 101: `src/main.shiba:1`"), "{port}");
+    assert_eq!(of(&port), [false, false, false, false, false], "{port}");
 
     let text = "use std::collections::HashMap;
 struct D;
@@ -284,7 +276,7 @@ fn main() {
 }
 ";
     let port = first("2021", "", text);
-    assert_eq!(of(&port), [true; 6], "{port}");
+    assert_eq!(of(&port), [true; 5], "{port}");
     for place in [
         "`[profile.release]`: `src/main.shiba:27`\n",
         "is positive: `src/main.shiba:25`\n",
@@ -294,7 +286,7 @@ fn main() {
     let more = "[profile.release]\noverflow-checks = false\npanic = \"abort\"\n\
                 [profile.dev]\npanic = \"abort\"\n";
     let port = first("2024", more, text);
-    assert_eq!(of(&port), [false, true, true, false, true, false], "{port}");
+    assert_eq!(of(&port), [false, true, true, true, false], "{port}");
 }
 
 #[test]

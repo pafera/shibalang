@@ -1,6 +1,6 @@
 //! stdout:
 //! 3
-//! exit: 134
+//! exit: 101
 use std::cell::RefCell
 
 fn main() {

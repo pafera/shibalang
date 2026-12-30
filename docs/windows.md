@@ -105,7 +105,7 @@ What is different on Windows:
   written as it is.
 - **Paths.** `std::path` follows Rust's Windows rules. `\` and `/` both separate, `C:\x`
   is absolute, and `\x` and `C:x` are not. Paths longer than `MAX_PATH` work.
-- **Exit codes.** A panic, an abort and a stack overflow all exit with 3. A crash exits
+- **Exit codes.** A panic exits with 101. An abort and a stack overflow exit with 3. A crash exits
   with the Windows status code, such as `0xC0000005` for an access violation.
 - **Panic locations** use `/`, as on other platforms.
 - **Signals.** Ctrl-C is `Interrupt`. Ctrl-Break, log-off and shutdown are `Terminate`.

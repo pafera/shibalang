@@ -1,6 +1,6 @@
 //! stdout:
 //! 250
-//! exit: 134
+//! exit: 101
 fn main() {
     let v: Vec<u8> = vec![200, 50]
     let ok: u8 = v.iter().cloned().sum()

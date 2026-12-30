@@ -1,6 +1,6 @@
 //! stdout:
 //! 999ms
-//! exit: 134
+//! exit: 101
 use std::time::Duration
 
 fn main() {

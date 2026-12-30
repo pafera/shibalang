@@ -1,0 +1,36 @@
+//! stdout:
+//! handler 5
+//! read false
+//! exit: 101
+//! wasm: skip a panic aborts on wasm32-wasip1, which runs no exit handler
+// A panic of `main` runs the exit handlers. What `main` still holds is released before them, so
+// they and the threads they wait for do not wait for it forever.
+use std::sync::OnceLock
+use std::sync::RwLock
+use std::thread
+
+extern "c" {
+    fn atexit(f: fn()) -> i32
+}
+
+static ONCE: OnceLock<i32> = OnceLock::new()
+
+static LOCK: RwLock<i32> = RwLock::new(1)
+
+extern "c" fn bye() {
+    println("handler {}", ONCE.get_or_init(fn() { 5 }))
+    let reader = thread::spawn(fn() { println("{}", *LOCK.read()) })
+    println("read {}", reader.join().is_ok())
+}
+
+fn fails() -> i32 {
+    panic("x")
+}
+
+fn main() {
+    unsafe {
+        atexit(bye)
+    }
+    let _held = LOCK.write()
+    println("{}", ONCE.get_or_init(fn() { fails() }))
+}

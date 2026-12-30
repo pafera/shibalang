@@ -1,6 +1,6 @@
 //! stdout:
 //! 0
-//! exit: 134
+//! exit: 101
 
 // Locking a `Mutex` this thread already holds would wait for its own guard
 // forever, so the second `lock` panics at the line it is written on.

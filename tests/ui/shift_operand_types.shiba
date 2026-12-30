@@ -1,0 +1,15 @@
+// The operands of a shift are integers, also where the type is known only later.
+fn main() {
+    let a = 1u8 << 1.5
+//~ E0710 3:20
+    let n = Default::default()
+    let b = 1u8 << n
+//~ E0710 6:20
+    let text: String = n
+    let mut c = 1u8
+    let by = Default::default()
+    c <<= by
+//~ E0710 11:11
+    let fraction: f64 = by
+    println("{a} {b} {c} {text} {fraction}")
+}

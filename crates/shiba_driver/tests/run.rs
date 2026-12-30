@@ -13,8 +13,9 @@
 //! and requires both runs to print the same thing. `//! release` builds it
 //! optimized.
 //!
-//! A fixture that aborts — `panic`, an overflow — exits by signal, so its
-//! `//! exit:` is the shell's `128 + signal` (134 for `SIGABRT`).
+//! A fixture that aborts, as at a stack overflow, exits by signal, so its
+//! `//! exit:` is the shell's `128 + signal` (134 for `SIGABRT`). A panic's is
+//! 101; on wasm32-wasip1 a panic aborts, as Rust's does.
 //! A `//~ P0001` marker requires that code in the panic record; `//~ P0001
 //! here` also requires the record to point at the marker's line.
 //!
@@ -198,8 +199,11 @@ const MIN_FIXTURES: usize = 349;
 /// `unwind_assign_partly_moved` (no catch point) the 150th.
 /// `open_types_from_impls` (networking) the 151st, `large_block_grow` (threads) the 153rd.
 /// `unix_file_ext` (temporary files) the 154th.
+/// `panic_in_drop_exit`, `panic_in_drop_while_unwinding` (a panic drops nothing),
+/// `panic_exit_handler_locks` and `panic_exit_file_locked` (threads, no exit handler) the
+/// 155th-158th.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 154;
+const MAX_WASM_SKIP: usize = 158;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak
@@ -218,7 +222,7 @@ const MEANT_LEAKS: &[&str] = &[
 ];
 
 /// With `SHIBA_LEAKS=1`: a fixture that exits must have freed every block it
-/// allocated. A program that aborts reports nothing. macOS uses `leaks`; others
+/// allocated. A program that aborts or panics reports nothing. macOS uses `leaks`; others
 /// use `LeakSanitizer`, which needs `SHIBA_SANITIZE=1`. Both scan
 /// conservatively: they can miss a leak, never invent one.
 fn leak_check(name: &str, program: &Path, args: &[String], env: &[(String, String)]) {
@@ -570,9 +574,14 @@ fn run_with(fixture: &Path, lto: Option<&str>, wasm: bool, cache: Option<&Cache>
             .envs(expect.env.iter().map(|(name, value)| (name, value)));
         let child = run_bounded(&name, command, fixture_timeout(), expect.memory);
         let stdout = String::from_utf8_lossy(&child.stdout).to_string();
-        // A panicking program aborts, so it has no exit code: the shell's
-        // convention, 128 plus the signal, is what its header spells out.
+        // A program that aborts has no exit code: the shell's convention, 128
+        // plus the signal, is what its header spells out.
         let exit = crate::ended(&child.status).unwrap_or_else(|signal| 128 + signal);
+        let exit = if wasm && exit == 134 && expect.exit == 101 {
+            101
+        } else {
+            exit
+        };
         let stderr = String::from_utf8_lossy(&child.stderr);
         if bless {
             actual = Some((stdout, exit));
@@ -604,7 +613,10 @@ fn run_with(fixture: &Path, lto: Option<&str>, wasm: bool, cache: Option<&Cache>
         }
     }
     if !wasm && std::env::var_os("SHIBA_LEAKS").is_some() {
-        leak_check(&name, &output, &expect.args, &expect.env);
+        // Without `panic = "unwind"` a panic drops nothing.
+        if expect.exit != 101 {
+            leak_check(&name, &output, &expect.args, &expect.env);
+        }
     }
     let child = last.expect("the fixture ran at least once");
     if !bless {

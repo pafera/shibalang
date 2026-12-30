@@ -1,0 +1,17 @@
+//! stdout:
+//! exit: 134
+//! panic: unwind
+//! wasm: skip a panic drops nothing on wasm32-wasip1
+// A destructor that panics while a panic drops the values: a real abort, as in Rust.
+struct Bad
+
+impl Drop for Bad {
+    fn drop(&mut self) {
+        panic("in drop")
+    }
+}
+
+fn main() {
+    let _bad = Bad
+    panic("first")
+}

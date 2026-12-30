@@ -1,6 +1,6 @@
 //! stdout:
 //! éx
-//! exit: 134
+//! exit: 101
 fn main() {
     let mut s = String::from("é")
     s.insert(2, 'x')

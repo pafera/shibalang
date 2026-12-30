@@ -1,6 +1,6 @@
 //! stdout:
 //! joined false
-//! exit: 134
+//! exit: 101
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 use std::sync::Mutex
 use std::thread
