@@ -75,27 +75,40 @@ pub fn import(
         return Report::usage(format!("`{}` holds no `std`", std.display()));
     }
     let std = std.as_deref();
+    // First, so that nothing is written if it cannot be made.
+    let temporary = std::env::temp_dir();
+    let kept = match check
+        .then(|| import_tests::private("shibac-import-", &temporary))
+        .transpose()
+    {
+        Ok(kept) => kept,
+        Err(why) => {
+            return Report::internal(format!(
+                "no folder for the check in `{}`: {why}",
+                printable(&temporary.display().to_string())
+            ))
+        }
+    };
     progress::step(WRITING, "", 0, 0);
     port::hidden(&mut imported, std);
     // Beside `dest`, so the rename stays on one file system.
-    let mut staging = dest.clone().into_os_string();
-    staging.push(format!(".import-{}", std::process::id()));
-    let staging = PathBuf::from(staging);
-    let written = write(&staging, &mut imported, std)
-        .and_then(|()| match resolve(&staging, &imported.packages) {
+    let staging = match staging(&dest) {
+        Ok(staging) => staging,
+        Err(why) => return Report::internal(lines(&why)),
+    };
+    let written = write(staging.path(), &mut imported, std)
+        .and_then(|()| match resolve(staging.path(), &imported.packages) {
             // What such a package needs may be missing here: the check says so.
             Err(_) if imported.linked => Ok(()),
             done => done,
         })
-        .and_then(|()| install(&staging, &dest));
+        .and_then(|()| install(staging.path(), &dest));
     if let Err(why) = written {
-        // This run made it: `write` refuses a directory that exists.
-        if !why.foreign {
-            let _ = fs::remove_dir_all(&staging);
-        }
-        return Report::internal(lines(&why.text));
+        return Report::internal(lines(&why));
     }
-    if !check {
+    // It is `dest` now.
+    let _ = staging.keep();
+    let Some(kept) = kept else {
         return report(
             &dest,
             &imported,
@@ -103,32 +116,32 @@ pub fn import(
             None,
             started.elapsed(),
         );
-    }
+    };
     // A compiler crash from here on leaves a whole project.
     let mut own = globals.clone();
     // A package that was there before is not asked for its script.
     own.scripts_in = (!macros).then_some(options.bundled);
-    let mut checked = port::check(&dest, &imported, &own, fix, false);
+    let mut checked = port::check(&dest, kept.path(), &imported, &own, fix, false);
     let integers = integers::judge(&dest, &checked);
     let unlocked = settle::unlock(&dest, &mut imported, &checked);
     let typed = integers::write(&dest, &integers);
     if unlocked || !typed.is_empty() {
         let before = std::mem::take(&mut checked);
         let fix = fix && unlocked;
-        checked = port::check(&dest, &imported, &own, fix, true);
+        checked = port::check(&dest, kept.path(), &imported, &own, fix, true);
         if integers::revert(&dest, &imported, &typed, &before, &checked) {
-            checked = port::check(&dest, &imported, &own, fix, true);
+            checked = port::check(&dest, kept.path(), &imported, &own, fix, true);
         }
         for (new, old) in checked.iter_mut().zip(before) {
             new.fixes += old.fixes;
         }
     }
-    port::clean();
+    drop(kept);
     integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
-        return Report::internal(lines(&why.text));
+        return Report::internal(lines(&why));
     }
     if tests {
         progress::step(import_tests::TESTING, "", 0, 0);
@@ -137,7 +150,7 @@ pub fn import(
         tests.then(|| import_tests::run(&source, &dest, &options.with, &imported, &checked, std));
     if ran.is_some() {
         if let Err(why) = write_port(&dest, &imported, Some(&checked), std, ran.as_ref()) {
-            return Report::internal(lines(&why.text));
+            return Report::internal(lines(&why));
         }
     }
     report(&dest, &imported, &checked, ran.as_ref(), started.elapsed())
@@ -224,24 +237,22 @@ fn readable(dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
 }
 
 /// Why nothing was written.
-struct Failure {
-    text: String,
-    /// The staging directory is another's.
-    foreign: bool,
-}
+type Failure = String;
 
 fn failure(path: &Path, why: impl std::fmt::Display) -> Failure {
-    Failure {
-        text: format!("`{}`: {why}", path.display()),
-        foreign: false,
-    }
+    format!("`{}`: {why}", path.display())
+}
+
+/// A new directory beside `dest`, to be renamed to it: others may read it as they may `dest`.
+fn staging(dest: &Path) -> Result<tempfile::TempDir, Failure> {
+    let parent = dest.parent().unwrap_or(Path::new("."));
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".import-");
+    let made = tempfile::Builder::new().prefix(&name).tempdir_in(parent);
+    made.map_err(|why| failure(parent, why))
 }
 
 fn write(staging: &Path, imported: &mut Imported, std: Option<&Path>) -> Result<(), Failure> {
-    fs::create_dir(staging).map_err(|why| Failure {
-        foreign: true,
-        ..failure(staging, why)
-    })?;
     // Copied files last: one may have a name that the file system takes for a new file's.
     let (rest, first): (Vec<_>, Vec<_>) = (imported.files.iter()).partition(|file| file.copied);
     let mut same = Vec::new();

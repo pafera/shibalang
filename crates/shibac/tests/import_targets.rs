@@ -199,3 +199,72 @@ fn main() {
         &["An integer that nothing gives a type is `i64`, not `i32`"],
     );
 }
+
+/// The folder for the check has a random name and goes away with the import.
+#[test]
+fn the_folder_for_the_check_is_the_imports_own() {
+    use std::process::Stdio;
+
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", "")),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", 1 << 31);\n}\n",
+        ),
+        ("temp/note.txt", ""),
+        ("temp/plain", ""),
+    ]);
+    let temp = dir.path().join("temp");
+    let run = |temp: &std::path::Path, out: &str| {
+        let mut command = crate::shibac_cmd();
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(name, temp);
+        }
+        command
+            .current_dir(dir.path())
+            .args(["import", "rs", out])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run shibac")
+    };
+    let names = |at: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(at)
+            .expect("read_dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    // The name was that of the process, which is known once it runs.
+    let child = run(&temp, "out");
+    let old = temp.join(format!("shibac-import-{}", child.id()));
+    std::fs::create_dir(&old).expect("mkdir");
+    std::fs::write(old.join("theirs.txt"), "keep").expect("write");
+    let output = child.wait_with_output().expect("wait");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(names(&old), ["theirs.txt"]);
+    let old = old
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(names(&temp), ["note.txt", "plain", &old]);
+    assert_eq!(names(dir.path()), ["out", "rs", "temp"]);
+
+    // Without one there is no check, and nothing is written.
+    let output = run(&temp.join("plain"), "none")
+        .wait_with_output()
+        .expect("wait");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    holds(&said, &["no folder for the check in `"]);
+    assert_eq!(names(dir.path()), ["out", "rs", "temp"]);
+}
