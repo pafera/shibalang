@@ -178,6 +178,18 @@ fn check_impl(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut
         if data.kind == DefKind::AssocFn {
             check_method(ctxt, id, reference, wanted, item, sink);
         }
+        // What `has_default` finds in a trait is the value in an impl.
+        if data.kind != DefKind::AssocFn && !has_default(ctxt, item) {
+            let name = data.name;
+            let form = match data.kind {
+                DefKind::AssocConst => format!("const {name}: .. = .."),
+                _ => format!("type {name} = .."),
+            };
+            let message =
+                format!("this impl of `{trait_name}` gives `{name}` no value: write `{form}`");
+            sink.emit(Diagnostic::error(codes::E0740, data.span, message));
+            continue;
+        }
         if data.kind == DefKind::AssocType {
             if let Some(value) = ctxt.type_of(item) {
                 if !check_assoc_ends(ctxt, id, item, value, sink) {
