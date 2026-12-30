@@ -1,0 +1,42 @@
+//! stdout:
+//! 6
+//! 6 []
+//! 2
+// The conditions of a let-chain come after its bindings, which have their values by then: they may
+// move on what was matched. So may the guard of an arm that binds nothing.
+struct Lexer<'a> { rest: &'a [i64] }
+
+impl<'a> Lexer<'a> {
+    fn bump(&mut self) -> bool {
+        self.rest = &self.rest[1..]
+        true
+    }
+}
+
+fn main() {
+    let numbers = [1, 2, 3, 0]
+    let mut rest: &[i64] = &numbers
+    let mut sum = 0
+    while let n = rest[0] && {
+        rest = &rest[1..]
+        n != 0
+    } {
+        sum += n
+    }
+    println("{sum}")
+    let mut lexer = Lexer { rest: &numbers }
+    let by = &mut lexer
+    sum = 0
+    while let [n, ..] = *by.rest && by.bump() && n != 0 {
+        sum += n
+    }
+    println("{sum} {:?}", by.rest)
+    let mut one = &1
+    match *one {
+        _ if {
+            one = &2
+            true
+        } => println("{one}")
+        _ => {}
+    }
+}

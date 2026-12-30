@@ -6,6 +6,18 @@ use super::{
     MethodResolution, Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator,
     Ty, TyKind, UintTy, ENV,
 };
+use crate::Proj;
+
+/// The pointers that `place` is reached through.
+pub(super) fn pointers_to(place: &Place) -> Vec<Place> {
+    (place.proj.iter().enumerate())
+        .filter(|(_, proj)| matches!(proj, Proj::Deref))
+        .map(|(at, _)| Place {
+            local: place.local,
+            proj: place.proj[..at].to_vec(),
+        })
+        .collect()
+}
 
 impl Lowerer<'_, '_> {
     // ---- places -----------------------------------------------------------
@@ -615,6 +627,23 @@ impl Lowerer<'_, '_> {
         Some(index as u32)
     }
 
+    /// In `s[i][j]`, `i` is in bounds of the slice that `s` pointed to before `j` is evaluated. So
+    /// `j` may not change a pointer on the way to that slice: as in Rust, a fake borrow of each is
+    /// held until then. Returns them, for `read_held`.
+    fn hold_for_index(&mut self, base: &Place) -> Vec<(Local, Ty)> {
+        let prefix = |len: usize| Place {
+            local: base.local,
+            proj: base.proj[..len].to_vec(),
+        };
+        let checked = (0..base.proj.len()).rev().find(|&at| {
+            matches!(base.proj[at], Proj::Index(_) | Proj::ConstIndex(_)) && {
+                let ty = prefix(at).ty(&self.body, self.ctxt);
+                matches!(self.tcx().kind_ref(ty), TyKind::Slice(_))
+            }
+        });
+        self.hold(pointers_to(&prefix(checked.unwrap_or(0))))
+    }
+
     /// Index a place, asserting that the index is in bounds.
     pub(super) fn index_place(&mut self, mut base: Place, index: &HirExpr) -> Place {
         // A slice behind a pointer is indexed through it.
@@ -643,10 +672,16 @@ impl Lowerer<'_, '_> {
             _ => None,
         };
         let index_ty = self.tcx().uint(UintTy::Usize);
+        let held = if self.is_calm(index) {
+            Vec::new()
+        } else {
+            self.hold_for_index(&base)
+        };
         let outer = std::mem::replace(&mut self.mutable_place, false);
         let value = self.expr(index);
         self.mutable_place = outer;
         let local = self.store(value, index_ty);
+        self.read_held(held);
         let length = if let Some(len) = length {
             Operand::Const(Const::len(self.tcx(), index_ty, len))
         } else {

@@ -112,6 +112,27 @@ impl Lowerer<'_, '_> {
         self.arith(bin, left, right, ty, dest);
     }
 
+    /// Whether evaluating `expr` neither writes nor calls anything, as far as its form tells.
+    pub(super) fn is_calm(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            ExprKind::Lit(_) | ExprKind::Res(..) => true,
+            ExprKind::Field(inner, _)
+            | ExprKind::TupleField(inner, _)
+            | ExprKind::Deref(inner)
+            | ExprKind::Ref(Mutability::Not, inner) => {
+                self.overloaded(self.ty_of(inner)).is_none() && self.is_calm(inner)
+            }
+            ExprKind::Cast(inner, _) => self.is_calm(inner),
+            ExprKind::Unary(_, inner) => {
+                self.method_resolution(expr).is_none() && self.is_calm(inner)
+            }
+            ExprKind::Binary(_, left, right) | ExprKind::Index(left, right) => {
+                self.method_resolution(expr).is_none() && self.is_calm(left) && self.is_calm(right)
+            }
+            _ => false,
+        }
+    }
+
     /// An operator's operand, read through the reference it is when typeck
     /// says the operator does (`a + b` on two `&i32`).
     pub(super) fn operand_through(&mut self, expr: &HirExpr) -> Operand {

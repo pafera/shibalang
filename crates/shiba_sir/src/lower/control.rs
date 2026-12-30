@@ -1,5 +1,6 @@
 //! Branches, loops and jumps.
 
+use super::places::pointers_to;
 use super::{
     body_bindings, param_env, AggKind, BinOp, BlockId, ByRef, CastKind, CondPart, Const, DefId,
     DefKind, ExprKind, FxHashMap, GenericArg, GuardBinds, HirArm, HirBlock, HirExpr, HirPat,
@@ -230,11 +231,19 @@ impl Lowerer<'_, '_> {
                     strict,
                     ..GuardBinds::default()
                 });
+                // Before a `ref mut` binding borrows what a pointer leads to. The conditions of a
+                // let-chain come after its bindings, and may change it.
+                let mut pointers = Vec::new();
+                if strict && (candidate.binds() || !tested.is_empty()) {
+                    pointers = pointers_to(&place);
+                    pointers.extend(tested.iter().flat_map(pointers_to));
+                }
+                let mut held = self.hold(pointers);
                 self.bind_pat(candidate, &place);
                 let binds =
                     std::mem::replace(&mut self.guard_binds, outer_binds).unwrap_or_default();
                 let span = std::mem::replace(&mut self.span, candidate.span);
-                let held = self.hold_for_guard(&binds, tested);
+                held.extend(self.hold_for_guard(&binds, tested));
                 self.span = span;
                 // A guard's own patterns bind afresh.
                 let pattern = self.enter_pattern_state(Default::default());
@@ -254,13 +263,7 @@ impl Lowerer<'_, '_> {
                         self.guard_places.remove(&id);
                     }
                 }
-                for (shared, ty) in held {
-                    let read = self.temp(ty);
-                    self.assign(
-                        Place::new(read),
-                        Rvalue::Use(Operand::Copy(Place::new(shared))),
-                    );
-                }
+                self.read_held(held);
                 self.exit_scope();
                 let passed = self.new_block();
                 let failed = self.new_block();
@@ -318,13 +321,18 @@ impl Lowerer<'_, '_> {
     /// each place the arm's tests read and of each by-value binding's place,
     /// and sees a `&mut` binding through `&`; so borrowck rejects a guard that
     /// reassigns or `&mut`-borrows the scrutinee, or moves or mutates a
-    /// binding. Returns the borrows, to be read after the guard.
+    /// binding. A pointer on the way to one may not change either: it may lead to a shorter
+    /// slice. Returns the borrows, to be read after the guard.
     pub(super) fn hold_for_guard(
         &mut self,
         binds: &GuardBinds,
         mut tested: Vec<Place>,
     ) -> Vec<(Local, Ty)> {
-        let mut held = Vec::new();
+        for (_, _, value, _) in &binds.values {
+            if let Operand::Copy(place) | Operand::Move(place) = value {
+                tested.extend(pointers_to(place));
+            }
+        }
         // A `&mut` binding already holds what it overlaps.
         tested.retain(|place| {
             !binds.ref_muts.iter().any(|(_, _, bound)| {
@@ -332,12 +340,7 @@ impl Lowerer<'_, '_> {
                     && (bound.proj.starts_with(&place.proj) || place.proj.starts_with(&bound.proj))
             })
         });
-        tested.dedup();
-        for place in tested {
-            let (shared, ty) = self.shared_borrow(&place);
-            self.fake_borrows.push(shared);
-            held.push((shared, ty));
-        }
+        let mut held = self.hold(tested);
         for (id, _, value, span) in &binds.values {
             let (Operand::Copy(place) | Operand::Move(place)) = value else {
                 continue;
@@ -364,6 +367,30 @@ impl Lowerer<'_, '_> {
             held.push((shared, ty));
         }
         held
+    }
+
+    /// A fake borrow of each of `places`, for `read_held`.
+    pub(super) fn hold(&mut self, places: Vec<Place>) -> Vec<(Local, Ty)> {
+        let mut held: Vec<(Local, Ty)> = Vec::new();
+        for (at, place) in places.iter().enumerate() {
+            if !places[..at].contains(place) {
+                let borrow = self.shared_borrow(place);
+                self.fake_borrows.push(borrow.0);
+                held.push(borrow);
+            }
+        }
+        held
+    }
+
+    /// Read borrows that were held, which ends them.
+    pub(super) fn read_held(&mut self, held: Vec<(Local, Ty)>) {
+        for (shared, ty) in held {
+            let read = self.temp(ty);
+            self.assign(
+                Place::new(read),
+                Rvalue::Use(Operand::Copy(Place::new(shared))),
+            );
+        }
     }
 
     pub(super) fn shared_borrow(&mut self, place: &Place) -> (Local, Ty) {
