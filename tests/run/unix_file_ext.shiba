@@ -1,0 +1,36 @@
+//! wasm: skip temp files (std::env::temp_dir has none on wasm32-wasip1)
+//! windows: skip std::os::unix
+//! stdout:
+//! 2
+//! 2 [51, 97]
+//! [50, 51, 97, 98]
+//! 0
+//! UnexpectedEof failed to fill whole buffer
+// `std::os::unix::fs::FileExt`, as Rust has it.
+use std::fs
+use std::fs::File
+use std::io
+use std::os::unix::fs::FileExt
+
+fn first<F>(file: &F) -> Result<[u8; 4], io::Error> where F: FileExt {
+    let mut bytes = [0u8; 4]
+    file.read_exact_at(&mut bytes, 2)?
+    Ok(bytes)
+}
+
+fn main() {
+    let path = std::env::temp_dir().join(format("shiba_file_ext_{}", std::process::id()))
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(
+        &path,
+    ).unwrap()
+    file.write_all_at(b"0123456789", 0).unwrap()
+    println("{}", file.write_at(b"ab", 4).unwrap())
+    let mut two = [0u8; 2]
+    println("{} {two:?}", file.read_at(&mut two, 3).unwrap())
+    println("{:?}", first(&file).unwrap())
+    println("{}", FileExt::read_at(&file, &mut two, 10).unwrap())
+    let error = file.read_exact_at(&mut two, 9).unwrap_err()
+    println("{:?} {error}", error.kind())
+    file.read_exact_at(&mut [], 99).unwrap()
+    let _ = fs::remove_file(&path)
+}
