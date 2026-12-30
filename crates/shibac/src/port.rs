@@ -11,7 +11,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 
 use shiba_diag::{codes, progress, Severity};
 use shiba_driver::Emit;
-use shiba_rsimport::{CrateUse, Finding, Imported, Kind, Package, Source};
+use shiba_rsimport::{shown, visible, CrateUse, Finding, Imported, Kind, Package, Source};
 use shiba_span::FileId;
 
 use crate::cli::Globals;
@@ -706,6 +706,11 @@ pub fn slashed(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// `path` for between backquotes.
+fn place_of(path: &Path) -> String {
+    shown(&slashed(path))
+}
+
 pub fn dir_name(package: &Package) -> String {
     if package.dir == Path::new("") {
         ".".to_string()
@@ -716,15 +721,46 @@ pub fn dir_name(package: &Package) -> String {
 
 /// `text` on one line of at most `most` characters, safe inside backquotes.
 pub fn code(text: &str, most: usize) -> String {
-    let line = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('`', "'");
+    let line = shown(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     if line.chars().count() <= most {
         return line;
     }
     line.chars().take(most).chain(['…']).collect()
+}
+
+/// A line of `PORT.md` with nothing in it but text and code: no text of the project that got
+/// between its backquotes can end the line or make a link.
+fn plain_line(line: &str) -> String {
+    let line = visible(line);
+    // Its pairs are not those that were written.
+    let (line, broken) = if line.contains("``") || !line.matches('`').count().is_multiple_of(2) {
+        (line.replace('`', "'"), true)
+    } else {
+        (line, false)
+    };
+    if broken || line.contains(['[', '<', '\\']) || line.contains("://") || line.contains("www.") {
+        let parts = line.split('`').enumerate().map(|(at, part)| {
+            if at % 2 == 1 {
+                return part.to_string();
+            }
+            // `\|` is in a table, where the bar is of the text.
+            let part = part.replace('\\', "\\\\").replace("\\\\|", "\\|");
+            (part.replace('[', "\\[").replace('<', "\\<"))
+                .replace("://", ":\\//")
+                .replace("www.", "www\\.")
+        });
+        return parts.collect::<Vec<_>>().join("`");
+    }
+    line
+}
+
+/// The message of a check. As one piece of code if its backquotes may be the project's.
+fn message(problem: &Problem) -> String {
+    let text = &problem.message;
+    if problem.source.contains('`') || plain_line(text) != *text {
+        return format!("`{}`", code(text, 300));
+    }
+    text.clone()
 }
 
 /// The commonest of `names`, each with its count.
@@ -754,7 +790,7 @@ fn sites(problems: &[&Problem]) -> String {
             let _ = write!(out, ", {}", problem.line);
         } else {
             let comma = if last.is_some() { ", " } else { "" };
-            let _ = write!(out, "{comma}`{}` {}", slashed(&problem.file), problem.line);
+            let _ = write!(out, "{comma}`{}` {}", place_of(&problem.file), problem.line);
         }
         last = Some(&problem.file);
     }
@@ -775,6 +811,8 @@ struct Section {
     whole: Vec<String>,
     /// Where the lines left out are, when not in the second file.
     rest: Option<&'static str>,
+    /// Its lines hold lines, and what is in them was made plain before.
+    nested: bool,
 }
 
 /// `PORT.md`, and what did not fit in it.
@@ -859,6 +897,11 @@ pub fn write(
         ..Section::default()
     });
     sections.push(tests(imported, ran.is_some()));
+    for section in sections.iter_mut().filter(|section| !section.nested) {
+        for line in section.lines.iter_mut().chain(&mut section.whole) {
+            *line = plain_line(line);
+        }
+    }
     render(sections)
 }
 
@@ -949,6 +992,11 @@ fn render(sections: Vec<Section>) -> Written {
     }
 }
 
+/// `text` for a cell of a table.
+fn cell(text: &str) -> String {
+    code(text, 200).replace('|', "\\|")
+}
+
 fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
     let mut lines = vec![
         "| package | directory | from | files | lines | tests | errors |".to_string(),
@@ -961,10 +1009,10 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
                 let mut text = checked.errors.len().to_string();
                 if !checked.programs.is_empty() {
                     let each = checked.programs.iter().map(|(name, count)| match count {
-                        Ok(count) => format!("`{name}` {count}"),
+                        Ok(count) => format!("`{}` {count}", cell(name)),
                         Err(why) => {
-                            let why = code(why, 200).replace('|', "\\|");
-                            format!("`{name}` not known: {why}")
+                            let why = cell(why);
+                            format!("`{}` not known: {why}", cell(name))
                         }
                     });
                     let _ = write!(text, " ({})", each.collect::<Vec<_>>().join(", "));
@@ -973,7 +1021,7 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
                     text.push_str(", all in test code");
                 }
                 if let Some(why) = &checked.failed {
-                    text = format!("not known: {}", code(why, 200).replace('|', "\\|"));
+                    text = format!("not known: {}", cell(why));
                 }
                 text
             }
@@ -981,8 +1029,8 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
         lines.push(format!(
             "| `{}` | `{}` | `{}` | {} | {} | {} | {errors} |",
             package.name,
-            code(&dir_name(package), 200).replace('|', "\\|"),
-            package.cargo,
+            cell(&dir_name(package)),
+            cell(&package.cargo),
             package.files,
             package.lines,
             package.tests
@@ -997,7 +1045,8 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
         let _ = write!(
             intro,
             "\n\nCrates outside the project were left out, which may cause many of the errors. \
-             Import again with `{flags}` to use them too."
+             Import again with `{}` to use them too.",
+            shown(&flags)
         );
     }
     if let Some(step) = macros(imported, checked.unwrap_or(&[])) {
@@ -1007,7 +1056,10 @@ fn state(imported: &Imported, checked: Option<&[Checked]>) -> Section {
         .flat_map(|checked| checked.scripts.iter().map(String::as_str))
         .collect();
     if !scripts.is_empty() {
-        let names: Vec<_> = scripts.iter().map(|name| format!("`{name}`")).collect();
+        let names: Vec<_> = scripts
+            .iter()
+            .map(|name| format!("`{}`", shown(name)))
+            .collect();
         let _ = write!(
             intro,
             "\n\nThe check did not run the `build.shiba` of {}, so what it would write may be \
@@ -1242,12 +1294,12 @@ impl<'a> Places<'a> {
         let brief = |finding: &Finding| shiba_rsimport::is_general(&finding.text);
         let mut index: HashMap<&str, usize> = HashMap::new();
         for finding in found {
-            let rust = slashed(&finding.file);
+            let rust = place_of(&finding.file);
             let line = finding.line;
             let place = match self.line(finding) {
                 _ if rust.is_empty() => String::new(),
                 Some((source, at)) => {
-                    let out = slashed(&source.out);
+                    let out = place_of(&source.out);
                     // An inlined module's lines are another file's.
                     let from = if source.inlined {
                         format!("`{rust}` {line}")
@@ -1344,7 +1396,7 @@ fn literals(
     } else {
         ""
     };
-    let place = |(file, line): &&(PathBuf, usize)| format!("`{}:{line}`", slashed(file));
+    let place = |(file, line): &&(PathBuf, usize)| format!("`{}:{line}`", place_of(file));
     let all = |most: usize| {
         let places: Vec<String> = found.iter().take(most).map(place).collect();
         format!("- {LITERAL}: {}", places.join(", "))
@@ -1450,11 +1502,11 @@ fn decisions(
             continue;
         }
         if errors == 0 && used.items.is_empty() && used.dropped.is_empty() {
-            unused.push(format!("`{name}`"));
+            unused.push(format!("`{}`", shown(name)));
             continue;
         }
         let times: usize = used.items.values().sum();
-        let mut line = format!("- **`{name}`**");
+        let mut line = format!("- **`{}`**", shown(name));
         if dev {
             line.push_str(" (tests)");
         }
@@ -1541,6 +1593,7 @@ fn decisions(
         lines,
         limit: 5632,
         ordered: true,
+        nested: true,
         ..Section::default()
     }
 }
@@ -1582,7 +1635,7 @@ fn work(imported: &Imported, checked: &[Checked]) -> Section {
             let own = file.strip_prefix(&package.dir).unwrap_or(file);
             counts
                 .get(file)
-                .map(|count| format!("`{}` {count}", slashed(own)))
+                .map(|count| format!("`{}` {count}", place_of(own)))
         };
         let mut plain: Vec<String> = Vec::new();
         for group in leaves_first(&edges) {
@@ -1633,14 +1686,19 @@ fn errors(causes: &[(Cause, Vec<&Problem>)]) -> Section {
     for (cause, problems) in causes {
         let count = problems.len();
         let mut line = match cause {
-            Cause::Crate(name) => format!("- **{count}** from the crate `{name}`"),
+            Cause::Crate(name) => format!("- **{count}** from the crate `{}`", shown(name)),
             Cause::Follows => format!(
                 "- **{count}** where a type is not known, mostly because of another error: fix the others first."
             ),
             Cause::Other(code, text) if text.contains('…') && !text.starts_with("cannot find") => {
-                format!("- **{count}** `{code}` like: {}", problems[0].message)
+                format!("- **{count}** `{code}` like: {}", message(problems[0]))
             }
-            Cause::Other(code, text) => format!("- **{count}** `{code}` {text}"),
+            Cause::Other(code, text) => {
+                // All have the same text, or it names nothing.
+                let same = problems.iter().find(|problem| problem.message == *text);
+                let text = same.map_or_else(|| plain_line(text), |problem| message(problem));
+                format!("- **{count}** `{code}` {text}")
+            }
         };
         if *cause != Cause::Follows {
             let first = problems[0];
@@ -1749,11 +1807,8 @@ fn gaps(checked: &[Checked]) -> Section {
                     .or_default()
                     .extend(quoted(&problem.message).next());
             } else if problem.note.contains("gap in the compiler") {
-                let site = format!("`{}:{}`", slashed(&problem.file), problem.line);
-                compiler
-                    .entry(problem.message.clone())
-                    .or_default()
-                    .push(site);
+                let site = format!("`{}:{}`", place_of(&problem.file), problem.line);
+                compiler.entry(message(problem)).or_default().push(site);
             }
         }
     }
@@ -1800,7 +1855,7 @@ fn compared(ran: &Results) -> Section {
 fn tests(imported: &Imported, ran: bool) -> Section {
     let with: Vec<String> = (imported.packages.iter())
         .filter(|package| package.tests > 0)
-        .map(|package| format!("`{}` {}", dir_name(package), package.tests))
+        .map(|package| format!("`{}` {}", shown(&dir_name(package)), package.tests))
         .collect();
     let first = "- When no package has an error: `shibac test`.".to_string();
     let counts = with.chunks(6).enumerate().map(|(at, some)| {

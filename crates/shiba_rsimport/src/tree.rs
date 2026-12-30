@@ -11,7 +11,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
 use crate::edits::Edits;
-use crate::{paths, Finding, Kind};
+use crate::{paths, shown, Finding, Kind};
 
 /// One Rust file and where its shiba module goes, relative to the package.
 #[derive(Debug, Clone)]
@@ -283,7 +283,7 @@ impl Walk<'_> {
                 child.line,
                 format!(
                     "`mod {name};` is declared twice; `{}` was not copied",
-                    file.display()
+                    shown(&file.display().to_string())
                 ),
             );
             return;

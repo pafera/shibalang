@@ -23,9 +23,9 @@ use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
-    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, sources,
-    specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind, Options, OutFile,
-    Package, Source, Within,
+    behaviour, bindings, deps, elses, errors, expand, foreign, paths, rules, shared, shown,
+    sources, specta, sums, tauri, turns, Error, Extension, Finding, Imported, Kind, Options,
+    OutFile, Package, Source, Within,
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
@@ -426,7 +426,8 @@ fn foreign_names(
                     &user.dir.join("Cargo.toml"),
                     0,
                     format!(
-                        "`{name}` of `{}` has a new name, `{}`: this package may use the old one",
+                        "`{}` of `{}` has a new name, `{}`: this package may use the old one",
+                        shown(name),
                         plan.name,
                         foreign::snake(name)
                     ),
@@ -1214,7 +1215,10 @@ impl Layout<'_> {
                     Kind::NotConverted,
                     &bin.path,
                     0,
-                    format!("the program `{}` has no such file in the project", bin.name),
+                    format!(
+                        "the program `{}` has no such file in the project",
+                        shown(&bin.name)
+                    ),
                 ));
                 continue;
             }
@@ -1257,7 +1261,7 @@ impl Layout<'_> {
                 Kind::Manifest,
                 &package.dir.join("Cargo.toml"),
                 0,
-                format!("the library `{}` is the package `{name}`; paths that start with its name change", lib.name),
+                format!("the library `{}` is the package `{name}`; paths that start with its name change", shown(&lib.name)),
             ));
         }
         let root = Root {
@@ -1318,7 +1322,7 @@ impl Layout<'_> {
                 0,
                 format!(
                     "`default-run`: `shibac run --bin {}` starts that program",
-                    bin.name
+                    shown(&bin.name)
                 ),
             ));
         }
@@ -1327,7 +1331,7 @@ impl Layout<'_> {
                 Kind::NotConverted,
                 &package.dir.join("Cargo.toml"),
                 0,
-                format!("`{}` has no library and no program", package.name),
+                format!("`{}` has no library and no program", shown(&package.name)),
             ));
         }
     }
@@ -1379,7 +1383,7 @@ impl Layout<'_> {
                     Kind::Manifest,
                     &package.dir.join("Cargo.toml"),
                     0,
-                    format!("the program `{}` is called `{plain}`", bin.name),
+                    format!("the program `{}` is called `{plain}`", shown(&bin.name)),
                 ));
             }
             let out = if own {
@@ -1548,7 +1552,7 @@ impl Layout<'_> {
                         Kind::Manifest,
                         &package.dir.join("Cargo.toml"),
                         0,
-                        format!("`{}` has no library to depend on", dep.key),
+                        format!("`{}` has no library to depend on", shown(&dep.key)),
                     )),
                 }
             }
@@ -1585,7 +1589,7 @@ impl Layout<'_> {
                         format!(
                             "the dev-dependency `{}` depends on this package, which shiba does \
                              not allow; left out",
-                            dep.key
+                            shown(&dep.key)
                         ),
                     ));
                     continue;
@@ -1604,7 +1608,11 @@ impl Layout<'_> {
                     Kind::Manifest,
                     &place,
                     0,
-                    format!("`{}` has no feature `{feature}` here", dep.key),
+                    format!(
+                        "`{}` has no feature `{}` here",
+                        shown(&dep.key),
+                        shown(&feature)
+                    ),
                 ));
             }
             let link = DepOut {
@@ -1636,7 +1644,11 @@ impl Layout<'_> {
                     .partition(|feature| shiba.features.contains(feature));
                 let mut found: Vec<String> = (lost.iter())
                     .map(|feature| {
-                        format!("the shiba package `{}` has no feature `{feature}`", dep.key)
+                        format!(
+                            "the shiba package `{}` has no feature `{}`",
+                            shown(&dep.key),
+                            shown(feature)
+                        )
                     })
                     .collect();
                 let real = paths::whole(&shiba.dir);
@@ -1644,7 +1656,7 @@ impl Layout<'_> {
                     found.push(format!(
                         "the shiba package `{}` has no `src/lib.shiba`: what it offers is in its \
                          program",
-                        dep.key
+                        shown(&dep.key)
                     ));
                 }
                 for text in found {
@@ -1742,7 +1754,7 @@ fn always(package: &CargoPackage, deps: &[DepOut]) -> Vec<String> {
         };
         let text = format!(
             "the optional dependency `{}` is always on: {why}",
-            dep.name()
+            shown(dep.name())
         );
         if !said.contains(&text) {
             said.push(text);
@@ -1791,7 +1803,9 @@ fn features(
         }
         find(format!(
             "the program `{program}` needs the feature `{feature}`, which is on by default in its \
-             package here"
+             package here",
+            program = shown(program),
+            feature = shown(feature)
         ));
     }
     let mut out = Vec::new();
@@ -1819,7 +1833,11 @@ fn features(
             // A crate that a package stands in for has all it has, and of
             // `windows-sys` there is what is used.
             } else if to.is_none_or(|to| !to.stands) && !is_bindings(dep) {
-                find(format!("feature `{name}` no longer turns on `{other}`"));
+                find(format!(
+                    "feature `{name}` no longer turns on `{other}`",
+                    name = shown(name),
+                    other = shown(other)
+                ));
             }
             // It turns on the dependency too, and the feature of its name.
             if weak || package.optional(dep).is_none() {
@@ -2073,6 +2091,8 @@ struct Files<'a> {
     readers: sources::Readers,
     /// Lower-case paths in use, since some file systems ignore case.
     taken: BTreeSet<String>,
+    /// Of those, the places of build scripts.
+    scripts: BTreeSet<String>,
     /// The directories that are too large to copy.
     large: Vec<Large>,
     /// Copy those too, by the caller: from where to where.
@@ -2135,16 +2155,6 @@ fn assets(whole: &Path, bytes: u64, count: usize) -> (Vec<PathBuf>, u64, bool) {
     }
     files.sort();
     (files, size, all)
-}
-
-/// A name of the project in a line of `PORT.md`, between backquotes.
-fn shown(name: &str) -> String {
-    let plain = |ch: char| match ch {
-        '`' => '\'',
-        ch if ch.is_control() || "\u{2028}\u{2029}".contains(ch) => '?',
-        ch => ch,
-    };
-    name.chars().map(plain).collect()
 }
 
 /// Whether nothing in the directory `whole`, itself included, is a link that leaves `root`.
@@ -2388,6 +2398,8 @@ impl<'a> Files<'a> {
             manifests.entry(own).or_insert(new);
         }
         let mut taken = BTreeSet::from(["port.md".to_string(), "port-rest.md".to_string()]);
+        let script = |plan: &Plan| lower(&plan.dir.join(BUILD_SCRIPT));
+        let scripts: BTreeSet<String> = plans.iter().map(script).collect();
         for plan in plans {
             for name in [shiba_pkg::MANIFEST, shiba_pkg::LOCKFILE, BUILD_SCRIPT] {
                 taken.insert(lower(&plan.dir.join(name)));
@@ -2423,6 +2435,7 @@ impl<'a> Files<'a> {
             dirs: OnceCell::new(),
             readers: sources::Readers::default(),
             taken,
+            scripts,
             large: Vec::new(),
             copies_all: false,
             copies: Vec::new(),
@@ -2939,13 +2952,12 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Say so if `file` stays out since its place is that of a build script.
+    /// Say so if `file` stays out since its place is that of a package's build script.
     fn no_script(&mut self, rust: &Path, line: usize, file: &Path, place: &Path) {
-        let name = place.file_name().unwrap_or_default();
-        if lower(Path::new(name)) == BUILD_SCRIPT && !self.assets.contains_key(file) {
+        if self.scripts.contains(&lower(place)) && !self.assets.contains_key(file) {
             let text = format!(
                 "`{}` was not copied: a build runs a file of that name",
-                paths::slashed(file)
+                shown(&paths::slashed(file))
             );
             self.finding(rust, line, text);
         }
@@ -3435,7 +3447,10 @@ impl<'a> Files<'a> {
         let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
         (!known).then(|| {
             let dir = paths::argument(real.parent().unwrap_or(&real));
-            format!("; it is outside the project: `--with {dir}` lets it be read")
+            format!(
+                "; it is outside the project: `--with {}` lets it be read",
+                shown(&dir)
+            )
         })
     }
 
@@ -3458,7 +3473,10 @@ impl<'a> Files<'a> {
             self.finding(
                 rust,
                 line,
-                format!("{what} reads `{value}`, outside the project; not copied"),
+                format!(
+                    "{what} reads `{}`, outside the project; not copied",
+                    shown(value)
+                ),
             );
             return None;
         };
@@ -3470,7 +3488,8 @@ impl<'a> Files<'a> {
                 rust,
                 line,
                 format!(
-                    "{what} reads `{value}`, now shiba source: what searches its text may change"
+                    "{what} reads `{}`, now shiba source: what searches its text may change",
+                    shown(value)
                 ),
             ));
             return place;
@@ -3482,7 +3501,7 @@ impl<'a> Files<'a> {
             self.finding(
                 rust,
                 line,
-                format!("{what} reads `{value}`, which is missing"),
+                format!("{what} reads `{}`, which is missing", shown(value)),
             );
             return None;
         };
@@ -3503,8 +3522,9 @@ impl<'a> Files<'a> {
                 rust,
                 line,
                 format!(
-                    "{what} reads `{value}`, now `{}`: the import writes that name itself",
-                    paths::slashed(&place)
+                    "{what} reads `{}`, now `{}`: the import writes that name itself",
+                    shown(value),
+                    shown(&paths::slashed(&place))
                 ),
             ));
         }
@@ -3584,8 +3604,9 @@ impl<'a> Files<'a> {
             if let Ok(contents) = std::fs::read(self.source.join(&file)) {
                 if is_key(&file) {
                     let text = format!(
-                        "`{}` may hold a private key: it was copied because `{value}` names it",
-                        paths::slashed(&file)
+                        "`{}` may hold a private key: it was copied because `{}` names it",
+                        shown(&paths::slashed(&file)),
+                        shown(value)
                     );
                     let found = Finding::new(Kind::Check, rust, line, text);
                     self.findings.push(found);

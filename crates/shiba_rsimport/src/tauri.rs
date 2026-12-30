@@ -14,7 +14,7 @@ use crate::edits::Edits;
 use crate::names::Crate;
 use crate::rules::{conditions, count, range, Rewritten};
 use crate::scopes::{Called, Here, Ty};
-use crate::{calls, paths};
+use crate::{calls, paths, shown};
 
 const RULE: &str = "R28 tauri";
 
@@ -269,7 +269,8 @@ impl Commands<'_, '_> {
             Ok(options) => options,
             Err(what) => {
                 let text = format!(
-                    "`{name}`: `{what}` in `#[tauri::command]` is not known, so nothing calls it"
+                    "`{name}`: `{}` in `#[tauri::command]` is not known, so nothing calls it",
+                    shown(&what)
                 );
                 self.out.findings.push((line, text));
                 return;
@@ -468,12 +469,15 @@ impl Read<'_> {
         let place = paths::known(&self.package.join(config))
             .filter(|place| paths::inside(self.source, place))
             .ok_or_else(|| {
-                format!("there is no `{config}` in the project; only that form is read, not JSON5 or TOML")
+                format!(
+                    "there is no `{}` in the project; only that form is read, not JSON5 or TOML",
+                    shown(config)
+                )
             })?;
         let text = std::fs::read_to_string(self.source.join(&place))
-            .map_err(|error| format!("`{config}`: {error}"))?;
+            .map_err(|error| format!("`{}`: {error}", shown(config)))?;
         let json: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|error| format!("`{config}` is not plain JSON: {error}"))?;
+            .map_err(|error| format!("`{}` is not plain JSON: {error}", shown(config)))?;
         let base = place.parent().unwrap_or(Path::new(""));
         for system in ["macos", "windows", "linux", "android", "ios"] {
             for name in [
@@ -483,7 +487,7 @@ impl Read<'_> {
                 if self.source.join(base).join(&name).is_file() {
                     out.differ.push((
                         line,
-                        format!("`{name}`: its changes to `{config}` are not read"),
+                        format!("`{name}`: its changes to `{}` are not read", shown(config)),
                     ));
                 }
             }
@@ -496,11 +500,11 @@ impl Read<'_> {
                 });
                 let (why, files) = match dir {
                     Some(dir) => (
-                        format!("the front end is the files `{dist}` had at the import: a new build with other names needs this list changed"),
+                        format!("the front end is the files `{}` had at the import: a new build with other names needs this list changed", shown(dist)),
                         self.files(&dir)?,
                     ),
                     None => (
-                        format!("the front end is empty, as `{dist}` (`frontendDist`) is missing or outside the project: build it, then import again"),
+                        format!("the front end is empty, as `{}` (`frontendDist`) is missing or outside the project: build it, then import again", shown(dist)),
                         Vec::new(),
                     ),
                 };
@@ -521,7 +525,10 @@ impl Read<'_> {
                 {
                     allowed.push(format!("include_str!({:?})", self.path(&place)));
                 } else {
-                    let text = format!("`capabilities/{name}` is not JSON, and is not read");
+                    let text = format!(
+                        "`capabilities/{}` is not JSON, and is not read",
+                        shown(&name)
+                    );
                     out.findings.push((line, text));
                 }
             }
@@ -549,13 +556,14 @@ impl Read<'_> {
         let mut found = BTreeSet::new();
         let mut left = vec![dir.to_path_buf()];
         while let Some(at) = left.pop() {
-            let error = |error: std::io::Error| format!("`{}`: {error}", at.display());
+            let error =
+                |error: std::io::Error| format!("`{}`: {error}", shown(&at.display().to_string()));
             for entry in std::fs::read_dir(self.source.join(&at)).map_err(error)? {
                 let entry = entry.map_err(error)?;
                 let name = entry
                     .file_name()
                     .into_string()
-                    .map_err(|name| format!("`{}` is not UTF-8", name.to_string_lossy()))?;
+                    .map_err(|name| format!("`{}` is not UTF-8", shown(&name.to_string_lossy())))?;
                 let kind = entry.file_type().map_err(error)?;
                 let place = at.join(name);
                 if kind.is_dir() {
@@ -563,7 +571,10 @@ impl Read<'_> {
                 } else if kind.is_file() {
                     found.insert((paths::relative(dir, &place), place));
                 } else {
-                    return Err(format!("`{}` is a link", place.display()));
+                    return Err(format!(
+                        "`{}` is a link",
+                        shown(&place.display().to_string())
+                    ));
                 }
             }
         }

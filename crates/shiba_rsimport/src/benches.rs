@@ -16,7 +16,7 @@ use crate::expand::{files_of, moved, Expanded};
 use crate::features::read;
 use crate::layout::words;
 use crate::rules::range;
-use crate::{tree, Finding, Kind};
+use crate::{shown, tree, Finding, Kind};
 
 const CRATE: &str = "criterion";
 
@@ -50,7 +50,10 @@ pub fn run(
                 findings.push(Finding::new(Kind::NotConverted, &bench.path, 0, text));
             };
             let Some(old) = old.filter(|_| crate::paths::inside(source, &bench.path)) else {
-                find(format!("the bench `{}` has no such file", bench.name));
+                find(format!(
+                    "the bench `{}` has no such file",
+                    shown(&bench.name)
+                ));
                 continue;
             };
             match converted(&old.text) {

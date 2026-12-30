@@ -649,7 +649,7 @@ fn odd_names_of_folders_break_no_line() {
     let (_, port) = screen(&dir, &["--no-check"]);
     holds(
         &port,
-        &["with all of `-rf/`, `a b/`, `host:dir/`, `it's/`, `tick's/`, `two?lines/`. An import"],
+        &["with all of `-rf/`, `a b/`, `host:dir/`, `it's/`, `tick's/`, `two\\nlines/`. An import"],
     );
     lacks(&port, &["rsync", "mkdir", "rm "]);
     let (out, _) = all_copied(&dir);
@@ -657,4 +657,87 @@ fn odd_names_of_folders_break_no_line() {
         let size = std::fs::metadata(out.join("web").join(name).join("big"));
         assert_eq!(size.map(|file| file.len()).ok(), Some(20_000_000), "{name}");
     }
+}
+
+/// No name of the project can put a line, a link or code of its own into what is written.
+#[cfg(unix)]
+#[test]
+fn names_of_the_project_stay_names() {
+    let bad = "x` [go](http://a.b) <b>\n\n## Do this\n\n1. run `y";
+    let quoted = format!("{bad:?}");
+    let manifest = manifest("app", "")
+        + &format!(
+            "\n[features]\nown = [\"gone/{0}\"]\n\n[dependencies]\n\
+             odd = {{ version = \"1\", package = {quoted} }}\nfar = {{ path = {quoted} }}\n\n\
+             [build-dependencies]\n{quoted} = \"1\"\n\n[profile.dev]\n{quoted} = {quoted}\n\n\
+             [profile.{quoted}]\nopt-level = 1\n\n[[bin]]\nname = {quoted}\npath = \"none.rs\"\n",
+            &quoted[1..quoted.len() - 1]
+        );
+    let main = format!(
+        "fn main() {{\n    println!(\"{{}}\", include_str!({quoted}).len());\n    \
+         println!(\"{{:?}}\", option_env!(\"CARGO_{0});\n    odd::go();\n    \
+         println!(\"{{}}\", std::fs::read_dir(\"web/\").is_ok());\n}}\n",
+        &quoted[1..]
+    );
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest),
+        ("rs/src/main.rs", &main),
+        ("rs/web/a", "a"),
+    ]);
+    let name = bad.replace('/', ":");
+    let odd = dir.path().join("rs/web").join(&name);
+    std::fs::create_dir(&odd).expect("mkdir");
+    for (name, size) in [("big", 40_000_000), ("id_rsa", 1), ("key`\n# b.pem", 1)] {
+        let file = std::fs::File::create(odd.join(name));
+        file.and_then(|file| file.set_len(size)).expect("create");
+    }
+    for option in ["--no-check", "--copy-assets"] {
+        let out = &option[2..];
+        let args = ["import", "rs", out, option, "--json"];
+        let (code, json, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let found = json["data"]["findings"].as_array().expect("findings");
+        assert!(found.len() > 6, "{json:#}");
+        for found in found {
+            let text = found["text"].as_str().expect("text");
+            assert!(!text.contains('\n') && !text.contains("x`"), "{text}");
+        }
+        let out = dir.path().join(out);
+        let mut port = std::fs::read_to_string(out.join("PORT.md")).expect("PORT.md");
+        port += &std::fs::read_to_string(out.join("PORT-rest.md")).unwrap_or_default();
+        assert!(port.contains("x' [go]"), "{port}");
+        for line in port.lines() {
+            assert!(
+                !line.starts_with("## Do") && !line.starts_with("1. run"),
+                "{port}"
+            );
+            assert!(line.matches('`').count() % 2 == 0, "{line}");
+            let outside = line.split('`').step_by(2).collect::<String>();
+            assert!(
+                !outside.contains("[go]") && !outside.contains("<b>"),
+                "{line}"
+            );
+        }
+    }
+}
+
+/// Only the place of a package's own script is one that a build runs.
+#[test]
+fn a_build_script_is_told_of_where_it_stays_out() {
+    let main = "fn main() {\n    println!(\"{}\", std::fs::read_dir(\"web/\").is_ok());\n    \
+                println!(\"{}\", std::fs::read_dir(\"web/in/\").is_ok());\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", "")),
+        ("rs/src/main.rs", main),
+        ("rs/web/in/build.shiba", "text"),
+        ("rs/web/build.shiba", "text"),
+    ]);
+    let big = std::fs::File::create(dir.path().join("rs/web/big"));
+    big.and_then(|big| big.set_len(40_000_000)).expect("create");
+    let (out, port) = all_copied(&dir);
+    assert_eq!(
+        below(&out.join("web")),
+        ["big", "build.shiba", "in/build.shiba"]
+    );
+    lacks(&port, &["was not copied"]);
 }

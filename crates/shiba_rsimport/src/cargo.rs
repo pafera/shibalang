@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-use crate::{paths, Finding, Kind};
+use crate::{paths, shown, Finding, Kind};
 
 const CARGO: &str = "Cargo.toml";
 const MANIFEST: &str = shiba_pkg::MANIFEST;
@@ -271,7 +271,7 @@ pub fn read(
     for real in paths::unused(used.chain(links.iter().map(PathBuf::as_path))) {
         let text = format!(
             "`--with {}`: no path dependency leads there",
-            paths::argument(&real)
+            shown(&paths::argument(&real))
         );
         findings.push(note(Path::new(""), text));
     }
@@ -350,7 +350,10 @@ fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) 
             .take_while(|at| at.file_name().is_some())
             .find(|at| source.join(base).join(at).join(MANIFEST).is_file());
         let why = above.map_or_else(String::new, |at| {
-            format!(", and `{}` is a shiba package now", paths::slashed(at))
+            format!(
+                ", and `{}` is a shiba package now",
+                shown(&paths::slashed(at))
+            )
         });
         return (format!("which is missing{why}; not imported"), None);
     };
@@ -366,14 +369,14 @@ fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) 
     if shiba {
         let why = format!(
             "outside the project, and a shiba package already: `--with {}` uses it",
-            paths::argument(&real)
+            shown(&paths::argument(&real))
         );
         return (why, Some(real));
     }
     let dir = wanted(&real);
     let why = format!(
         "outside the project; not imported: `--with {}` does that",
-        paths::argument(&dir)
+        shown(&paths::argument(&dir))
     );
     (why, Some(dir))
 }
@@ -552,8 +555,9 @@ fn members(
             findings.push(note(
                 Path::new(""),
                 format!(
-                    "the member `{pattern}` is at `{}`, {why}",
-                    paths::slashed(&dir)
+                    "the member `{}` is at `{}`, {why}",
+                    shown(&pattern),
+                    shown(&paths::slashed(&dir))
                 ),
             ));
         }
@@ -673,7 +677,10 @@ impl Reader<'_> {
             if kinds.iter().any(|kind| kind != "lib" && kind != "rlib") {
                 findings.push(note(
                     dir,
-                    format!("`crate-type = {kinds:?}`: ask for it with `shibac build --lib-type`"),
+                    format!(
+                        "`crate-type = {}`: ask for it with `shibac build --lib-type`",
+                        shown(&format!("{kinds:?}"))
+                    ),
                 ));
             }
         }
@@ -940,7 +947,10 @@ impl Reader<'_> {
                 .into_iter()
                 .flat_map(Table::keys)
             {
-                findings.push(note(dir, format!("build dependency `{key}` was left out")));
+                findings.push(note(
+                    dir,
+                    format!("build dependency `{}` was left out", shown(key)),
+                ));
             }
         }
         let (features, implicit) = features(dir, table, &deps, findings);
@@ -986,14 +996,22 @@ impl Reader<'_> {
                 }
                 Some(Err(why)) => findings.push(note(
                     dir,
-                    format!("`{key}`: the `{MANIFEST}` in `{text}` was not used: {why}"),
+                    format!(
+                        "`{}`: the `{MANIFEST}` in `{}` was not used: {}",
+                        shown(key),
+                        shown(text),
+                        shown(&why)
+                    ),
                 )),
                 None => path = reach(self.source, base, text),
             }
             if path.is_none() && ready.is_none() {
                 let (why, with) = refused(self.source, base, text);
                 left = with;
-                findings.push(note(dir, format!("`{key}` is at `{text}`, {why}")));
+                findings.push(note(
+                    dir,
+                    format!("`{}` is at `{}`, {why}", shown(key), shown(text)),
+                ));
             }
         }
         let defaults = of("default-features").and_then(Value::as_bool) != Some(false);
@@ -1098,7 +1116,11 @@ fn features(
             if !keep {
                 findings.push(note(
                     dir,
-                    format!("feature `{name}` no longer turns on `{other}`"),
+                    format!(
+                        "feature `{}` no longer turns on `{}`",
+                        shown(name),
+                        shown(other)
+                    ),
                 ));
             }
             keep

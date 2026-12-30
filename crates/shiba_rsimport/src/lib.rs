@@ -284,13 +284,36 @@ pub struct Within {
     pub awaited: Vec<String>,
 }
 
+/// `text` on one line, with the characters that have no look of their own written out.
+#[must_use]
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        // Among these are the marks that turn the direction of the text.
+        let unseen = matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}');
+        if ch.is_control() || unseen {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// A text of the project, which may hold anything, for between backquotes.
+#[must_use]
+pub fn shown(text: &str) -> String {
+    visible(text).replace('`', "'")
+}
+
 impl Finding {
     fn new(kind: Kind, file: &Path, line: usize, text: impl Into<String>) -> Finding {
         Finding {
             kind,
             file: file.to_path_buf(),
             line,
-            text: text.into(),
+            text: visible(&text.into()),
             within: None,
         }
     }
