@@ -805,9 +805,12 @@ fn parts_in(ctxt: &GlobalCtxt<'_>, whole: Ty, depth: usize) -> Vec<Ty> {
             }
             TyKind::Tuple(tys) => stack.extend(tys),
             TyKind::Array(ty, _) | TyKind::Slice(ty) => stack.push(ty),
-            // The types of its captures name no region of the body it is made in.
-            TyKind::Closure(def, _) => {
-                if let Some(env) = ctxt.closure_env(def) {
+            // It drops its captures, whose types are its first argument. Those recorded for
+            // it name no region of the body it is made in.
+            TyKind::Closure(def, substs) => {
+                if let Some(env) = substs.ty(0) {
+                    stack.push(env);
+                } else if let Some(env) = ctxt.closure_env(def) {
                     let own = parts_in(ctxt, env, depth + 1);
                     if own.iter().any(|&part| may_borrow(tcx, part)) {
                         parts.push(ty);

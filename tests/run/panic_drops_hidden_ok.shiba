@@ -1,0 +1,167 @@
+//! panic: unwind
+//! wasm: skip no catch point on wasm32-wasip1 (a panic ends the process)
+//! stdout:
+//! reads text
+//! gone text
+//! reads text
+//! gone text
+//! gone text
+//! gone text
+//! gone text
+//! 9
+//! gone text
+//! reads text
+//! gone text
+//! reads text
+//! reads text
+//! gone text
+//! gone text
+//! end
+// A panic drops closures, and what holds them, before what they borrow: accepted, as by rustc.
+// tests/ui/panic_drops_hidden_bad.shiba has the refused neighbours.
+use std::cell::RefCell
+use std::panic::catch_unwind
+use std::rc::Rc
+
+struct Text { s: String }
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        println("gone {}", self.s)
+        self.s.clear()
+    }
+}
+
+struct Reads<'a> { text: &'a Text }
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("reads {}", self.text.s)
+    }
+}
+
+type Shared<'a> = Rc<RefCell<Vec<Reads<'a>>>>
+
+fn make() -> Text {
+    Text { s: "text".to_string() }
+}
+
+fn stop(held: impl Sized) {
+    let _held = held
+    panic("stop")
+}
+
+fn borrowed_first() {
+    let text = make()
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let held = move fn() {
+        let _kept = &x
+    }
+    y.borrow_mut().push(Reads { text: &text })
+    drop(y)
+    stop(1)
+    drop(held)
+}
+
+fn boxed_and_borrowed_first() {
+    let text = make()
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let held: Box<dyn Fn() + '_> = Box::new(
+        move fn() {
+            let _kept = &x
+        },
+    )
+    y.borrow_mut().push(Reads { text: &text })
+    drop(y)
+    stop(1)
+    drop(held)
+}
+
+// The holder is gone before the borrow is made.
+fn moved_away_before() {
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let held = move fn() {
+        let _kept = &x
+    }
+    drop(held)
+    let text = make()
+    let _late = &text
+    stop(1)
+}
+
+// No drop reads what a plain `&` borrows.
+fn plain_borrows() {
+    let x: Rc<RefCell<Vec<&Text>>> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let text = make()
+    let held = move fn() {
+        let _kept = &x
+    }
+    y.borrow_mut().push(&text)
+    stop(1)
+    drop(held)
+}
+
+// The closure holds nothing of the cell.
+fn another_value() {
+    let n = 1
+    let held = move fn() {
+        let _kept = n
+    }
+    let text = make()
+    let y: Rc<RefCell<Vec<&Text>>> = Rc::new(RefCell::new(Vec::new()))
+    y.borrow_mut().push(&text)
+    stop(1)
+    drop(held)
+}
+
+// Each capture is judged by itself: the drop of the callback reads nothing of the list.
+fn a_callback_beside_a_list() {
+    let call: Box<dyn Fn() -> usize> = Box::new(fn() { 7 })
+    let names: Rc<RefCell<Vec<&Text>>> = Rc::new(RefCell::new(Vec::new()))
+    let other = names.clone()
+    let held = move fn() { call() + names.borrow().len() }
+    let both = move fn() { held() + 1 }
+    let text = make()
+    other.borrow_mut().push(&text)
+    println("{}", both())
+    stop(1)
+    drop(both)
+}
+
+// What a function that never returns borrows, it keeps.
+fn stops_with_its_own(outer: &Text) -> ! {
+    let text = make()
+    let mut all: Vec<Reads<'_>> = Vec::new()
+    all.push(Reads { text: &text })
+    all.push(Reads { text: outer })
+    panic("stop")
+}
+
+fn stops_with_the_callers<'a>(all: &mut Vec<Reads<'a>>, text: &'a Text) -> ! {
+    all.push(Reads { text })
+    panic("stop")
+}
+
+fn never_returns() {
+    let text = make()
+    let mut all = Vec::new()
+    if text.s.len() == 4 {
+        stops_with_the_callers(&mut all, &text)
+    }
+    stops_with_its_own(&text)
+}
+
+fn main() {
+    let _ = catch_unwind(borrowed_first)
+    let _ = catch_unwind(boxed_and_borrowed_first)
+    let _ = catch_unwind(moved_away_before)
+    let _ = catch_unwind(plain_borrows)
+    let _ = catch_unwind(another_value)
+    let _ = catch_unwind(a_callback_beside_a_list)
+    let _ = catch_unwind(never_returns)
+    let _ = catch_unwind(fn() { stops_with_its_own(&make()) })
+    println("end")
+}

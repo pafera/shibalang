@@ -1,0 +1,134 @@
+// The drops of a panic, for holders whose type does not name every borrow they hold: closures,
+// boxed ones, and what holds them. The borrow reached the shared cell through another clone that
+// moved, so only the regions of the holder's type show it. rustc's E0597 for each.
+// tests/run/panic_drops_hidden_ok.shiba has the accepted neighbours.
+use std::cell::{Cell, RefCell}
+use std::rc::Rc
+use std::sync::mpsc::channel
+use std::sync::{Arc, Mutex}
+
+struct Text { s: String }
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        self.s.clear()
+    }
+}
+
+struct Reads<'a> { text: &'a Text }
+
+impl Drop for Reads<'_> {
+    fn drop(&mut self) {
+        println("{}", self.text.s)
+    }
+}
+
+type Shared<'a> = Rc<RefCell<Vec<Reads<'a>>>>
+
+fn make() -> Text {
+    Text { s: "text".to_string() }
+}
+
+fn work() {}
+
+fn hide<'a, T>(value: T) -> impl Fn() where T: 'a {
+    move fn() {
+        let _kept = &value
+    }
+}
+
+fn a_closure() {
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let held = move fn() {
+        let _kept = &x
+    }
+    let text = make()
+    let z = y
+    z.borrow_mut().push(Reads { text: &text })
+//~ E0805 48:39
+    work()
+    drop(held)
+}
+
+fn a_boxed_closure() {
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let held: Box<dyn Fn() + '_> = Box::new(
+        move fn() {
+            let _kept = &x
+        },
+    )
+    let text = make()
+    let z = y
+    z.borrow_mut().push(Reads { text: &text })
+//~ E0805 64:39
+    work()
+    drop(held)
+}
+
+fn an_opaque_closure() {
+    let x: Shared<'_> = Rc::new(RefCell::new(Vec::new()))
+    let y = x.clone()
+    let held = hide(x)
+    let text = make()
+    let z = y
+    z.borrow_mut().push(Reads { text: &text })
+//~ E0805 76:39
+    work()
+    drop(held)
+}
+
+fn closures_in_a_vec() {
+    let x: Rc<Cell<Option<Reads<'_>>>> = Rc::new(Cell::new(None))
+    let y = x.clone()
+    let held = vec![
+        move fn() {
+            let _kept = &x
+        },
+    ]
+    let text = make()
+    let z = y
+    z.set(Some(Reads { text: &text }))
+//~ E0805 92:30
+    work()
+    drop(held)
+}
+
+fn a_closure_with_a_mutex() {
+    let x: Arc<Mutex<Vec<Reads<'_>>>> = Arc::new(Mutex::new(Vec::new()))
+    let y = x.clone()
+    let held = Some(
+        move fn() {
+            let _kept = &x
+        },
+    )
+    let text = make()
+    let z = y
+    z.lock().push(Reads { text: &text })
+//~ E0805 108:33
+    work()
+    drop(held)
+}
+
+fn a_closure_with_a_receiver() {
+    let (y, x) = channel::<Reads<'_>>()
+    let held = move fn() {
+        let _kept = &x
+    }
+    let text = make()
+    let z = y
+    z.send(Reads { text: &text }).ok().unwrap()
+//~ E0805 121:26
+    work()
+    drop(held)
+}
+
+fn main() {
+    a_closure()
+    a_boxed_closure()
+    an_opaque_closure()
+    closures_in_a_vec()
+    a_closure_with_a_mutex()
+    a_closure_with_a_receiver()
+}

@@ -50,6 +50,9 @@ pub(crate) struct Solved {
     pub holds: Vec<Option<BitSet>>,
     /// The same of what its drop may read: the borrows in its `drop_parts`.
     pub drop_holds: Vec<Option<BitSet>>,
+    /// Per local whose type hides some borrow it can hold (a closure), those the regions it does
+    /// name show that its drop may read.
+    pub drop_hidden: FxHashMap<shiba_sir::Local, BitSet>,
     pub errors: Vec<(Span, String)>,
     /// Spans the checker could not relate, reported as E0805.
     pub gaps: Vec<Gap>,
