@@ -1433,6 +1433,10 @@ impl Futures<'_> {
         self.here.type_of(expr, &locals)
     }
 
+    fn is_there(&self, path: &[String]) -> bool {
+        (path.first()).is_some_and(|head| self.crates.there.contains(head))
+    }
+
     /// What to do with an `.await` after `call`.
     fn way(&self, call: &Expr) -> Way {
         if self.gives(call) {
@@ -1444,6 +1448,8 @@ impl Futures<'_> {
         let own = &self.crates.asyncs;
         let runs = match (self.called(call), call) {
             (Called::Own(_), _) => false,
+            // The check knows what such a function gives.
+            (Called::Outside(path), _) if self.is_there(&path) => false,
             (Called::Outside(path), _) => {
                 let name = path.last().map_or("", String::as_str);
                 let from = path.first().and_then(|head| self.crates.package(head));

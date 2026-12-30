@@ -2576,6 +2576,9 @@ impl<'a> Files<'a> {
                 crates.given.insert(name.clone(), new);
             }
         }
+        for dep in package.deps.iter().filter(|dep| dep.shiba.is_some()) {
+            crates.there.insert(head(dep));
+        }
         for dep in package.deps.iter().filter(|dep| dep.is_crate()) {
             let head = head(dep);
             let stands = stand_in(&dep.package, bundled).is_some();

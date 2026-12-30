@@ -14,7 +14,7 @@ use syn::{BinOp, Expr, Stmt, Token};
 use crate::edits::Edits;
 use crate::locks::{self, Locals, Scope, Sort};
 use crate::names::Crate;
-use crate::scopes::Here;
+use crate::scopes::{Called, Here};
 use crate::{
     absent, anyhow, aspaths, axum, bindings, blocks, bounds, comments, deps, elses, errors,
     foreign, forms, futures, guards, hashes, heaps, json, locals, maxmind, pins, rusqlite, selects,
@@ -45,6 +45,9 @@ pub fn range(node: &impl Spanned) -> Range<usize> {
 
 pub const APART: &str =
     "if this is of a lock, write `into_inner_result()`: `into_inner()` gives what the lock held";
+
+const UNKNOWN: &str = "`.await` was dropped: if a shiba package gave work here, or a handle of \
+                       it, wait for that by a call of its own";
 
 type Pass<'a> = dyn Fn(&str, &syn::File, &mut Edits, &mut Rewritten) + 'a;
 
@@ -366,6 +369,7 @@ fn names(
                 .any(|item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "main")),
         of: None,
         crates,
+        here,
         holders: comments::holders(file),
         bare: comments::bare(file),
         edits,
@@ -396,6 +400,7 @@ struct Names<'a> {
     /// The type whose `impl` this is.
     of: Option<String>,
     crates: &'a Crate,
+    here: &'a Here<'a>,
     holders: Vec<Range<usize>>,
     /// Where the attributes start that cannot be a doc comment.
     bare: Vec<usize>,
@@ -982,6 +987,21 @@ impl<'ast> Visit<'ast> for Names<'_> {
         visit::visit_expr_await(self, wait);
         let base = range(&*wait.base).end;
         let gap = base..range(&wait.await_token).end;
+        if !self.stands("tokio") && !self.crates.there.is_empty() {
+            match self.here.call(&wait.base, &|_| None) {
+                // Not known here to be done: the check decides.
+                Called::Outside(path)
+                    if (path.first()).is_some_and(|head| self.crates.there.contains(head)) =>
+                {
+                    self.edits.replace(range(&wait.await_token), "wait_task()");
+                    self.count("R13 async");
+                    return;
+                }
+                Called::Unknown => (self.out.differ)
+                    .push((wait.await_token.span.start().line, UNKNOWN.to_string())),
+                _ => {}
+            }
+        }
         comments::erase(self.text, gap, &self.holders, self.edits);
         self.count("R13 async");
     }

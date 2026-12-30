@@ -330,6 +330,8 @@ pub struct Crate {
     pub others: Shared<BTreeMap<String, std::sync::Arc<Crate>>>,
     /// The Cargo packages that a bundled package stands in for.
     pub standing: Shared<BTreeSet<String>>,
+    /// The shiba packages that were there before, by the name the code uses.
+    pub there: Shared<BTreeSet<String>>,
     /// Those that `std` stands in for, and a bundled package for the rest.
     pub beside: Shared<BTreeSet<String>>,
     /// The functions that a `serialize_with` or `deserialize_with` of the

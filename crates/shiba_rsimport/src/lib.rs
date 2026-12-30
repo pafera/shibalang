@@ -143,6 +143,8 @@ pub struct Imported {
     /// Whether it uses shiba packages that were there before, and where they are.
     pub linked: bool,
     pub there: Vec<PathBuf>,
+    /// Where the bundled packages are.
+    pub bundled: Vec<PathBuf>,
     /// `shibac check` would never end.
     pub hangs: bool,
 }
@@ -301,9 +303,16 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
         .flat_map(|package| &package.deps)
         .map(|dep| dep.package.as_str())
         .collect();
+    // What is `async` is written for the bundled one.
+    if options.stand_ins.contains_key("tokio") {
+        return Err(Error::Project(
+            "`--use tokio=..`: the import writes code for the bundled `rs_tokio` only".to_string(),
+        ));
+    }
     if let Some(name) = (options.stand_ins.keys()).find(|name| !named.contains(name.as_str())) {
         return Err(Error::Project(format!(
-            "`--use {name}=..`: no package that is imported depends on a crate `{name}`"
+            "`--use {name}=..`: no package that is imported depends on a crate `{name}`, \
+             other than for its build script"
         )));
     }
     let left = std::mem::take(&mut project.left);
@@ -355,6 +364,7 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     imported.outside = left;
     imported.linked = linked;
     imported.there = there.into_iter().collect();
+    imported.bundled.clone_from(&options.bundled);
     // Lines are those of the files as they are, not as expanded.
     let line = |finding: &mut Finding| {
         if let Some(expanded) = expand::overlaid(&source.join(&finding.file)) {

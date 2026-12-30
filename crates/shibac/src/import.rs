@@ -19,7 +19,7 @@ use crate::context::default_std;
 use crate::import_tests::{self, Results};
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
-use crate::settle;
+use crate::{settle, waits};
 
 /// `shibac import`.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -129,12 +129,14 @@ pub fn import(
         checked = port::check(&dest, &imported, &own, fix, true);
     }
     // Without one wait the type of the next is known.
-    for _ in 0..4 {
-        if !settle::unwait(&dest, &mut imported, &checked) {
+    let mut gone = Vec::new();
+    for _ in 0..8 {
+        if !waits::drop_waits(&dest, &checked, &mut gone) {
             break;
         }
         checked = port::check(&dest, &imported, &own, fix, true);
     }
+    waits::tell(&mut imported, &gone);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {

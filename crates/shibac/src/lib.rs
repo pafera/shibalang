@@ -34,6 +34,7 @@ mod sizes;
 mod target_lock;
 mod targets;
 mod tools;
+mod waits;
 mod watchdog;
 
 pub use cli::{run_in, start};

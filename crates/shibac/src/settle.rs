@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use shiba_rsimport::{
-    code_only, words as words_of, Finding, Imported, Kind, APART, CERTAIN, UNSURE,
-};
+use shiba_rsimport::{code_only, words as words_of, Finding, Imported, APART, CERTAIN, UNSURE};
 
 use crate::port::{Checked, Places};
 use crate::report::Report;
@@ -222,129 +220,6 @@ pub fn unlock(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> bool
     }
     kept.retain(|_| !answers.next().unwrap_or(false) || failed);
     imported.findings = kept;
-    changed
-}
-
-/// A `.wait_task()` after a call of a shiba package's function that gives a plain value.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Done {
-    file: PathBuf,
-    /// The bytes from the call's end to the wait's.
-    from: usize,
-    to: usize,
-    name: String,
-    gives: String,
-}
-
-const WAIT: &str = "wait_task";
-
-/// What the check behind `report` refuses to wait for, where a function of a package in
-/// `there` gave it. Shiba has no `async`, so that function is done when it returns.
-pub fn done(dest: &Path, there: &[PathBuf], report: &Report, into: &mut BTreeSet<Done>) {
-    let is_there = |def: shiba_span::Span| {
-        let path = report.sources.path(def.file);
-        there.iter().any(|dir| path.starts_with(dir))
-    };
-    let refused = (report.diagnostics.iter())
-        .filter(|diag| diag.code == shiba_diag::codes::E0715)
-        .filter_map(|diag| Some((diag.spans.first()?.0, diag.message.as_str())));
-    for (span, message) in refused {
-        let gives = (message.strip_prefix("no method `wait_task` applies to `"))
-            .and_then(|rest| rest.strip_suffix('`'));
-        let (Some(gives), WAIT) = (gives, report.sources.snippet(span)) else {
-            continue;
-        };
-        // Work that is still to run, or a handle of it: then the wait is not to be dropped.
-        let words = words_of(gives);
-        let late = [
-            "fn",
-            "dyn",
-            "impl",
-            "closure",
-            "JoinHandle",
-            "Receiver",
-            "Task",
-            "Notified",
-        ];
-        if late.iter().any(|word| words.contains(*word)) {
-            continue;
-        }
-        let Ok(file) = report.sources.path(span.file).strip_prefix(dest) else {
-            continue;
-        };
-        let text = report.sources.text(span.file);
-        let (lo, hi) = (span.lo as usize, span.hi as usize);
-        let Some(call) = text[..lo].trim_end().strip_suffix('.').map(str::trim_end) else {
-            continue;
-        };
-        if !text[hi..].starts_with("()") {
-            continue;
-        }
-        // The function whose arguments end there.
-        let called = report.names.iter().find(|(name, def)| {
-            name.file == span.file
-                && name.hi as usize <= call.len()
-                && is_arguments(&call[name.hi as usize..])
-                && is_there(*def)
-        });
-        if let Some((name, _)) = called {
-            into.insert(Done {
-                file: file.to_path_buf(),
-                from: call.len(),
-                to: hi + 2,
-                name: last(report.sources.snippet(*name)).to_string(),
-                gives: gives.to_string(),
-            });
-        }
-    }
-}
-
-/// Whether `text` is the arguments of one call and nothing else.
-fn is_arguments(text: &str) -> bool {
-    if !text.starts_with('(') || !text.ends_with(')') {
-        return false;
-    }
-    let code = code_only(text);
-    let mut depth = 0;
-    let closed = code.char_indices().find(|(_, ch)| {
-        depth += i32::from(*ch == '(') - i32::from(*ch == ')');
-        depth == 0
-    });
-    closed.is_some_and(|(at, _)| at + 1 == code.len())
-}
-
-/// Drop the waits that `done` found, each with a finding. Whether a file changed.
-pub fn unwait(dest: &Path, imported: &mut Imported, checked: &[Checked]) -> bool {
-    let all: BTreeSet<&Done> = checked.iter().flat_map(|checked| &checked.done).collect();
-    let mut changed = false;
-    // From the end, so that the places stay right.
-    for one in all.into_iter().rev() {
-        let path = dest.join(&one.file);
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let is_it = (text.get(one.from..one.to)).is_some_and(|wait| {
-            wait.trim_start().starts_with('.') && wait.ends_with("wait_task()")
-        });
-        if !is_it || std::fs::write(&path, [&text[..one.from], &text[one.to..]].concat()).is_err() {
-            continue;
-        }
-        changed = true;
-        let mut sources = imported
-            .packages
-            .iter()
-            .flat_map(|package| &package.sources);
-        let rust = sources.find(|source| source.out == one.file);
-        imported.findings.push(Finding {
-            kind: Kind::Check,
-            file: rust.map_or_else(|| one.file.clone(), |source| source.rust.clone()),
-            line: 0,
-            text: format!(
-                "`{}` of a shiba package gives `{}` when it returns, so its `.await` was dropped: \
-                 a `select!`, `timeout` or `abort` around the call cannot stop it",
-                one.name, one.gives
-            ),
-            within: None,
-        });
-    }
     changed
 }
 
