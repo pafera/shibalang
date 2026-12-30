@@ -2018,6 +2018,10 @@ impl LoanChecker<'_, '_> {
                 let shows = matches!(nll.drop_holds.get(holder.index()), Some(Some(_)));
                 if let Some(live) = live.filter(|_| shows) {
                     held.union(live);
+                } else if let (Some(live), Some(hidden)) = (live, nll.drop_hidden.get(holder)) {
+                    let mut live = live.clone();
+                    live.intersect(hidden);
+                    held.union(&live);
                 }
             }
             let mut found = early.iter().filter(|&index| held.contains(index));

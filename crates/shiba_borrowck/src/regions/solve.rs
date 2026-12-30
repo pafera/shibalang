@@ -166,6 +166,7 @@ pub(crate) fn solve(
     let mut out = Solved {
         holds: Vec::new(),
         drop_holds: Vec::new(),
+        drop_hidden: FxHashMap::default(),
         live: body
             .blocks
             .iter()
@@ -297,6 +298,14 @@ pub(crate) fn solve(
         out
     };
     out.holds = gather(&shown, held);
+    for &(local, index) in dropped
+        .iter()
+        .filter(|(local, _)| !drop_shown[local.index()])
+    {
+        (out.drop_hidden.entry(local))
+            .or_insert_with(|| BitSet::new(loans.len()))
+            .insert(index);
+    }
     out.drop_holds = gather(&drop_shown, dropped);
     errors.sort_by_key(|e| e.0.lo);
     errors.dedup_by_key(|e| e.0.lo);
