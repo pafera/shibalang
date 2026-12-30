@@ -1,5 +1,9 @@
-//! What runs a model.
+//! What runs a model: ONNX Runtime, a library that is opened when the first model is loaded.
+use std::env
+use std::ffi::CString
 use std::path::Path
+use std::path::PathBuf
+use std::sync::Mutex
 
 use rs_anyhow::Error
 
@@ -7,21 +11,248 @@ use pkg::models::OutputKey
 use pkg::pooling::Output
 use pkg::tokenizer::Batch
 
+import c "shiba_ort.h" as ffi
+
+const ERR_CAP: usize = 1024
+
+/// Where to look for the output if the model has several and the table names none.
+const OUTPUTS: [&str; 3] = ["text_embeds", "last_hidden_state", "sentence_embedding"]
+
 pub(package) trait Runner: Send {
     fn run(&mut self, batch: &Batch) -> Result<Output, Error>
 }
 
-/// Whether there is something to run a model with. Asked before anything is downloaded.
-pub(package) fn ready() -> Result<(), Error> {
-    Err(Error::msg("this version of rs_fastembed cannot run models yet"))
+pub(package) trait Engine {
+    /// Load the model in `file`; `threads` is how many it may use.
+    fn open(&self, file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
+        Box<dyn Runner>,
+        Error,
+    >
 }
 
-/// Load the model in `file`; `threads` is how many it may use.
-pub(package) fn open(file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
-    Box<dyn Runner>,
-    Error,
-> {
-    let _ = (file, threads, output)
-    ready()?
-    unreachable()
+/// The library as it is opened, for the rest of the program.
+#[derive(Clone, Copy)]
+pub(package) struct Library { handle: i64 }
+
+static OPENED: Mutex<Option<Library>> = Mutex::new(None)
+
+/// ONNX Runtime, opened at the first call.
+pub(package) fn engine() -> Result<Box<dyn Engine>, Error> {
+    let mut opened = OPENED.lock()
+    let library = match *opened {
+        Some(library) => library
+        None => {
+            let program = env::current_exe().ok()
+            let beside = program.as_ref().and_then(fn(path) { path.parent() })
+            let library = Library::find(env::var("ORT_DYLIB_PATH").ok().as_deref(), beside)?
+            *opened = Some(library)
+            library
+        }
+    }
+    let engine: Box<dyn Engine> = Box::new(library)
+    Ok(engine)
+}
+
+fn library_name() -> &'static str {
+    if cfg(windows) {
+        "onnxruntime.dll"
+    } else if cfg(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    }
+}
+
+impl Library {
+    /// The library at `named`, else the one in the folder `beside`, else, but not on Windows,
+    /// the one that the system finds. Windows has an older one of its own.
+    pub(package) fn find(named: Option<&str>, beside: Option<&Path>) -> Result<Library, Error> {
+        let name = library_name()
+        if let Some(named) = named.filter(fn(named) { !named.is_empty() }) {
+            // As a whole path: the system looks for a bare name in other places.
+            let places = [
+                beside.map(fn(folder) { folder.join(named) }),
+                env::current_dir().ok().map(fn(folder) { folder.join(named) }),
+            ]
+            return match places.iter().flatten().find(fn(path) { path.is_file() }) {
+                Some(path) => Library::open(path)
+                None => Err(
+                    Error::msg(format("ORT_DYLIB_PATH names {named}, and there is no such file")),
+                )
+            }
+        }
+        if let Some(path) = beside.map(fn(folder) { folder.join(name) }).filter(
+            fn(path) { path.is_file() },
+        ) {
+            return Library::open(&path)
+        }
+        let why = if cfg(windows) {
+            "there is none".to_string()
+        } else {
+            match Library::open(Path::new(name)) {
+                Ok(library) => return Ok(library)
+                Err(why) => why.to_string()
+            }
+        }
+        let folder = beside.map_or(
+            "the program".to_string(),
+            fn(path) { path.display().to_string() },
+        )
+        Err(
+            Error::msg(
+                format(
+                    "ONNX Runtime 1.17 or newer is needed to run a model: put {name} in {folder}, or name it in ORT_DYLIB_PATH ({why})",
+                ),
+            ),
+        )
+    }
+    fn open(path: &Path) -> Result<Library, Error> {
+        let name = c_text(path)?
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            ffi::shiba_ort_load(name.as_ptr(), err.as_mut_ptr(), ERR_CAP as i32)
+        }
+        if handle == 0 {
+            return Err(message(&err))
+        }
+        Ok(Library { handle })
+    }
+}
+
+impl Engine for Library {
+    fn open(&self, file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
+        Box<dyn Runner>,
+        Error,
+    > {
+        let name = c_text(file)?
+        let threads = threads.map_or(0, fn(count) { i32::saturating_from(count) })
+        let mut err = vec![0u8; ERR_CAP]
+        let handle = unsafe {
+            ffi::shiba_ort_open(
+                self.handle,
+                name.as_ptr(),
+                threads,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if handle == 0 {
+            return Err(message(&err).context(format("cannot load {}", file.display())))
+        }
+        let mut session = Session { handle, output: CString::new("").unwrap(), types: false }
+        session.types = session.names(false).iter().any(fn(name) { name == "token_type_ids" })
+        let names = session.names(true)
+        let wanted = match output {
+            Some(OutputKey::ByName(name)) => Some(name.to_string())
+            Some(OutputKey::ByOrder(at)) => names.get(at).cloned()
+            _ if names.len() == 1 => names.first().cloned()
+            _ => OUTPUTS.iter().find(fn(name) { names.iter().any(fn(has) { has == *name }) }).map(
+                fn(name) { name.to_string() },
+            )
+        }
+        let Some(wanted) = wanted.filter(fn(name) { names.contains(name) }) else {
+            return Err(
+                Error::msg(
+                    format("{} has no output for embeddings, only {names:?}", file.display()),
+                ),
+            )
+        }
+        session.output = CString::new(wanted)?
+        let runner: Box<dyn Runner> = Box::new(session)
+        Ok(runner)
+    }
+}
+
+/// A loaded model.
+struct Session {
+    handle: i64
+    output: CString
+    types: bool
+}
+
+impl Session {
+    fn names(&self, outputs: bool) -> Vec<String> {
+        let mut names = Vec::new()
+        let mut name = vec![0u8; 256]
+        for at in 0..i32::MAX {
+            let length = unsafe {
+                ffi::shiba_ort_name(self.handle, outputs as i32, at, name.as_mut_ptr(), 256)
+            }
+            if length < 0 {
+                break
+            }
+            names.push(text(&name))
+        }
+        names
+    }
+}
+
+impl Runner for Session {
+    fn run(&mut self, batch: &Batch) -> Result<Output, Error> {
+        let mut err = vec![0u8; ERR_CAP]
+        let mut data: *const f32 = std::ptr::null()
+        let mut dims = [0i64; 8]
+        let mut rank = 0i32
+        let types = if self.types {
+            batch.types.as_ptr()
+        } else {
+            std::ptr::null()
+        }
+        let result = unsafe {
+            ffi::shiba_ort_run(
+                self.handle,
+                batch.ids.as_ptr(),
+                batch.mask.as_ptr(),
+                types,
+                i64::try_from(batch.rows)?,
+                i64::try_from(batch.columns)?,
+                self.output.as_ptr(),
+                &mut data,
+                dims.as_mut_ptr(),
+                &mut rank,
+                err.as_mut_ptr(),
+                ERR_CAP as i32,
+            )
+        }
+        if result == 0 {
+            return Err(message(&err).context("cannot run the model"))
+        }
+        let shape: Vec<usize> = dims[..usize::try_from(rank)?].iter().map(
+            fn(part) { usize::saturating_from(*part) },
+        ).collect()
+        let count = shape.iter().product()
+        let data = if count == 0 {
+            Vec::new()
+        } else {
+            unsafe {
+                std::slice::from_raw_parts(data, count)
+            }.to_vec()
+        }
+        unsafe {
+            ffi::shiba_ort_result_free(self.handle, result)
+        }
+        Ok(Output { shape, data })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::shiba_ort_free(self.handle)
+        }
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(fn(byte) { *byte == 0 }).unwrap_or(bytes.len())
+    String::from_utf8_lossy(&bytes[..end])
+}
+
+fn message(err: &[u8]) -> Error {
+    Error::msg(text(err))
+}
+
+fn c_text(path: &Path) -> Result<CString, Error> {
+    let text = path.to_str().ok_or_else(fn() { Error::msg(format("{path:?} is not UTF-8")) })?
+    Ok(CString::new(text)?)
 }

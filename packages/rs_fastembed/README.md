@@ -2,10 +2,15 @@
 
 Text embeddings with ONNX models, with the API of the Rust crate `fastembed` 5.17.
 
-**It cannot run a model yet.** The tokenizer, the download of models, the cache and the API are
-here, but the link to ONNX Runtime is not: `TextEmbedding::try_new` always returns an error,
-before it downloads anything. So the vectors have not been compared with the crate's, and
-`shibac import` does not use this package.
+**ONNX Runtime 1.17 or newer has to be installed.** The crate brings it along, and this package
+does not: get it from <https://github.com/microsoft/onnxruntime/releases>. It is looked for
+
+1. at the path in `ORT_DYLIB_PATH`,
+2. beside the program, as `onnxruntime.dll`, `libonnxruntime.dylib` or `libonnxruntime.so`,
+3. except on Windows, where the system looks for libraries.
+
+Without it `TextEmbedding::try_new` returns an error that says so, before it downloads anything.
+Linux needs glibc 2.34 or newer.
 
 ```shiba
 use rs_fastembed::EmbeddingModel
@@ -28,8 +33,8 @@ fn main() {
 ## Models
 
 `EmbeddingModel` has all 46 names of the crate, and `list_supported_models` lists them. Only a
-model with a WordPiece tokenizer like BERT's is meant to work, such as `AllMiniLML6V2` and the
-default, `BGESmallENV15`. With any other tokenizer `try_new` returns an error that names the
+model with a WordPiece tokenizer like BERT's works. `AllMiniLML6V2` and the default,
+`BGESmallENV15`, are tested. With any other tokenizer `try_new` returns an error that names the
 model and the part that is not supported.
 
 ## Where models are kept

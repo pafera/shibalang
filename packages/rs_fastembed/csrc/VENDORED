@@ -1,0 +1,6 @@
+onnxruntime_c_api.h
+url:     https://raw.githubusercontent.com/microsoft/onnxruntime/v1.17.0/include/onnxruntime/core/session/onnxruntime_c_api.h
+version: 1.17.0, the oldest runtime that is accepted
+sha256:  7e47eb78563da119f740dc0ddfda96800e779e0bcbd169a9a49e9c10746c4cd5
+Used only for types and the table of functions, which newer versions keep and only add to. The
+shim never links the library.

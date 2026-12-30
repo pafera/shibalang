@@ -43,3 +43,13 @@ fn layers_on_a_registry_write_the_same_lines() {
         include_str!("import_fixtures/crates/layers.txt"),
     );
 }
+
+/// Without ONNX Runtime: what a program asks of the crate's table of models.
+#[test]
+fn a_program_with_embeddings_knows_the_same_models() {
+    same(
+        "anyhow = \"1\"\nfastembed = \"5\"\n",
+        include_str!("import_fixtures/crates/embed.rs"),
+        include_str!("import_fixtures/crates/embed.txt"),
+    );
+}
