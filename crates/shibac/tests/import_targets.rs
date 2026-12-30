@@ -1,8 +1,9 @@
-//! What `shibac import` makes of a project's own macros (docs/design/importer.md §3).
+//! What `shibac import` makes of a project's macros, integers, examples, benches, profiles and
+//! folders (docs/design/importer.md §5.2, §5.3, §7).
 
 use tempfile::TempDir;
 
-use crate::import::{shibac, tree};
+use crate::import::{import, shibac, tree};
 
 fn manifest(name: &str, rest: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
@@ -99,5 +100,102 @@ fn no_first_step_without_a_derive_to_run() {
     holds(
         &port,
         &["the project's own macro `traced` was not run, also not by `--run-macros`"],
+    );
+}
+
+/// The text of `main` after the import, `PORT.md`, and what the program prints.
+fn ran(main: &str) -> (String, String, String) {
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("app", "")),
+        ("rs/src/main.rs", main),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    (
+        files["src/main.shiba"].clone(),
+        files["PORT.md"].clone(),
+        all,
+    )
+}
+
+#[test]
+fn an_integer_whose_type_shows_gets_it() {
+    let (text, port, all) = ran(r#"
+fn size<T>(_: T) -> usize {
+    std::mem::size_of::<T>()
+}
+
+fn main() {
+    println!("{}", 1 << 31);
+    println!("{:x}", -1);
+    println!("{}", size(1));
+    let mut n = 0;
+    for word in "a b c".split(' ') {
+        n += word.len() as i32 * 0 + 1;
+    }
+    println!("{n}");
+    let mut count = 0;
+    for _ in "abc".chars() {
+        count += 1;
+    }
+    println!("{count}");
+    let bits = 6;
+    println!("{:?}", bits.to_string());
+}
+"#);
+    assert!(
+        all.starts_with("-2147483648\nffffffff\n4\n3\n3\n\"6\"\n"),
+        "{all}"
+    );
+    holds(
+        &text,
+        &[
+            "1i32 << 31",
+            "-1i32",
+            "size(1i32)",
+            "let mut count = 0i32\n",
+            "let bits = 6\n",
+        ],
+    );
+    lacks(&port, &["An integer that nothing gives a type"]);
+}
+
+#[test]
+fn an_integer_of_which_only_the_value_counts_stays() {
+    let (text, port, all) = ran(r#"
+fn main() {
+    for i in 0..3 {
+        print!("{i} {} ", i * 2);
+    }
+    let rows = [("a", 1), ("b", 2)];
+    for (name, n) in rows {
+        print!("{name}{n} ");
+    }
+    println!("{}", (1 << 20) as u64);
+}
+"#);
+    assert!(all.starts_with("0 0 1 2 2 4 a1 b2 1048576\n"), "{all}");
+    lacks(&text, &["i32"]);
+    lacks(&port, &["An integer that nothing gives a type"]);
+}
+
+#[test]
+fn an_integer_that_is_not_followed_is_reported() {
+    let (text, port, _) = ran(r#"
+struct Pair<T> {
+    one: T,
+}
+
+fn main() {
+    let pair = Pair { one: 7 };
+    println!("{}", pair.one);
+}
+"#);
+    lacks(&text, &["i32"]);
+    holds(
+        &port,
+        &["An integer that nothing gives a type is `i64`, not `i32`"],
     );
 }

@@ -17,6 +17,7 @@ use crate::cli::Globals;
 use crate::commands::printable;
 use crate::context::default_std;
 use crate::import_tests::{self, Results};
+use crate::integers;
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
 use crate::settle;
@@ -108,9 +109,22 @@ pub fn import(
     // A package that was there before is not asked for its script.
     own.scripts_in = (!macros).then_some(options.bundled);
     let mut checked = port::check(&dest, &imported, &own, fix, false);
-    if settle::unlock(&dest, &mut imported, &checked) {
+    let integers = integers::judge(&dest, &checked);
+    let unlocked = settle::unlock(&dest, &mut imported, &checked);
+    let typed = integers::write(&dest, &integers);
+    if unlocked || !typed.is_empty() {
+        let before = std::mem::take(&mut checked);
+        let fix = fix && unlocked;
         checked = port::check(&dest, &imported, &own, fix, true);
+        if integers::revert(&dest, &imported, &typed, &before, &checked) {
+            checked = port::check(&dest, &imported, &own, fix, true);
+        }
+        for (new, old) in checked.iter_mut().zip(before) {
+            new.fixes += old.fixes;
+        }
     }
+    port::clean();
+    integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {

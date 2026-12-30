@@ -1408,7 +1408,7 @@ fn import_runs_the_tests_of_a_workspace_on_both_sides() {
 
 #[test]
 fn import_lists_the_tests_that_differ() {
-    // An integer that nothing gives a type is `i64` in shiba, so `big` is positive there.
+    // The importer does not follow the integer out of the closure, so it is an `i64`.
     let source = r#"
 #[cfg(test)]
 mod tests {
@@ -1417,7 +1417,7 @@ mod tests {
 
     #[test]
     fn differs() {
-        let big = 1 << 31;
+        let big = (|| 1 << 31)();
         assert!(big < 0, "a `b`\u{1b}[31m | c\nsecond");
     }
 
@@ -1434,7 +1434,7 @@ mod tests {
 
     #[test]
     fn hangs() {
-        let big = 1 << 31;
+        let big = (|| 1 << 31)();
         if big > 0 {
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1482,7 +1482,7 @@ fn import_runs_a_failed_test_again_alone() {
     let source = r#"
 #[test]
 fn second_time() {
-    let big = 1 << 31;
+    let big = (|| 1 << 31)();
     let side = if big < 0 { "rs" } else { "shiba" };
     let mark = format!("{}/{side}", std::env::var("MARK_DIR").unwrap());
     let before = std::path::Path::new(&mark).exists();
@@ -1533,7 +1533,7 @@ fn import_finds_each_test_where_it_went() {
     // Of this run: another may be beside it.
     let nap = format!("86.{}", std::process::id());
     let inner =
-        "#[test]\nfn deep() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n#[test]\n\
+        "#[test]\nfn deep() {\n    let big = (|| 1 << 31)();\n    assert!(big < 0);\n}\n\n#[test]\n\
              fn child() {\n    std::process::Command::new(\"sleep\").arg(\"NAP\").status()\
              .unwrap();\n}\n"
             .replace("NAP", &nap);
@@ -1606,13 +1606,13 @@ fn differences(tests: &Value) -> Vec<(&str, &str)> {
 #[test]
 fn import_tells_apart_tests_with_like_names() {
     let dir = library(
-        "mod app;\nmod r#match;\n\n#[test]\nfn x() {\n    let big = 1 << 31;\n    \
+        "mod app;\nmod r#match;\n\n#[test]\nfn x() {\n    let big = (|| 1 << 31)();\n    \
          assert!(big < 0);\n}\n",
         &[
             ("rs/src/app.rs", "#[test]\nfn x() {}\n"),
             (
                 "rs/src/match.rs",
-                "#[test]\nfn r#type() {\n    let big = 1 << 31;\n    assert!(big < 0);\n}\n\n\
+                "#[test]\nfn r#type() {\n    let big = (|| 1 << 31)();\n    assert!(big < 0);\n}\n\n\
                  #[test]\nfn type_() {}\n",
             ),
         ],
@@ -1659,7 +1659,7 @@ fn import_runs_the_tests_of_a_root_beside_its_default_members() {
 fn import_keeps_a_difference_that_a_second_run_would_hide() {
     let dir = library(
         "#[test]\nfn once() {\n    std::fs::create_dir(\"made\").unwrap();\n    \
-         let big = 1 << 31;\n    assert!(big < 0, \"differs\");\n}\n",
+         let big = (|| 1 << 31)();\n    assert!(big < 0, \"differs\");\n}\n",
         &[],
     );
     let (tests, port, all) = compare(&dir, &[], &[]);
@@ -1822,7 +1822,7 @@ fn import_ends_its_tests_on_a_signal() {
     for (side, sign) in [("rust", "<"), ("shiba", ">")] {
         let nap = format!("98.{}{}", std::process::id(), side.len());
         let text = format!(
-            "#[test]\nfn hangs() {{\n    let big = 1 << 31;\n    if big {sign} 0 {{\n        \
+            "#[test]\nfn hangs() {{\n    let big = (|| 1 << 31)();\n    if big {sign} 0 {{\n        \
              std::process::Command::new(\"sleep\").arg(\"{nap}\").status().unwrap();\n    }}\n}}\n"
         );
         let dir = library(&text, &[("tmp/x", "")]);
@@ -2148,7 +2148,7 @@ fn import_names_the_tests_that_fail_in_both() {
          let done = std::process::Command::new(\"git\").args([\"rev-parse\", \"HEAD\"])\
          .output().unwrap();\n    \
          assert!(done.status.success(), \"no repository\");\n    \
-         let big = 1 << 31;\n    assert!(big < 0);\n}\n";
+         let big = (|| 1 << 31)();\n    assert!(big < 0);\n}\n";
     let dir = library(text, &[]);
     let git = |args: &[&str]| {
         let done = std::process::Command::new("git")
