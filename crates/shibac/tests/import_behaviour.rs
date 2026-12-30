@@ -449,6 +449,25 @@ fn main() {
     );
 }
 
+/// Only where the last one still wins, not for each word `tag` or `with`.
+#[test]
+fn a_member_that_is_there_twice() {
+    let found = check(
+        "2021",
+        "serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n",
+        "use serde::Deserialize;
+// with a tag, an alias
+#[derive(Deserialize)]
+#[serde(tag = \"t\")]
+enum A { B { #[serde(alias = \"y\")] x: i64 } }
+#[derive(Deserialize)]
+struct C { #[serde(flatten)] a: A }
+fn main() { let all: Vec<i64> = vec![vec![1]].into_iter().flatten().collect(); }
+",
+    );
+    assert_eq!(lines(&found, "there twice"), [4, 5, 7], "{found:#?}");
+}
+
 /// A closure that gives a `sleep` starts it when called; in shiba the `.await` does.
 #[test]
 fn a_sleep_from_a_closure_that_is_kept() {

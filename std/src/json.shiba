@@ -3243,7 +3243,23 @@ impl<T, E> Serialize for Result<T, E> where T: Serialize, E: Serialize {
     }
 }
 
+const NO_RESULT: &str = "expected an object with one member, `Ok` or `Err`"
+
 impl<T, E> Deserialize for Result<T, E> where T: Deserialize, E: Deserialize {
+    fn __json_read(input: &mut Reader) -> Result<Result<T, E>, JsonError> {
+        if !input.open_object()? {
+            return read_leaf(input)
+        }
+        let read = match input.next_key()?.as_deref() {
+            Some("Ok") => Some(Ok(input.read()?))
+            Some("Err") => Some(Err(input.read()?))
+            _ => None
+        }
+        match read {
+            Some(read) if input.next_key()?.is_none() => Ok(read)
+            _ => input.told(Err(JsonError::of(NO_RESULT)))
+        }
+    }
     fn from_json(value: &Value) -> Result<Result<T, E>, JsonError> {
         if let Some(members) = value.as_object() {
             if members.len() == 1 {
@@ -3255,7 +3271,7 @@ impl<T, E> Deserialize for Result<T, E> where T: Deserialize, E: Deserialize {
                 }
             }
         }
-        Err(JsonError::of("expected an object with one member, `Ok` or `Err`"))
+        Err(JsonError::of(NO_RESULT))
     }
 }
 
@@ -5050,45 +5066,24 @@ pub fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, JsonError> 
     }
 }
 
-/// The member `name` of `value`, or else the first of `aliases` it has, when
-/// it is an object that has one.
-pub fn member_opt<'a>(value: &'a Value, name: &str, aliases: &[&str]) -> Option<&'a Value> {
-    let members = match value.as_object() {
-        Some(members) => {
-            members
-        }
-        None => {
-            return None
-        }
-    }
-    match members.get(name) {
-        Some(found) => {
+/// The first of the members `names` that `value` has, when it is an object.
+pub fn member_opt<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    let members = value.as_object()?
+    for name in names {
+        if let Some(found) = members.get(*name) {
             return Some(found)
         }
-        None => {}
-    }
-    let mut at = 0
-    while at < aliases.len() {
-        if aliases[at] != name {
-            match members.get(aliases[at]) {
-                Some(found) => {
-                    return Some(found)
-                }
-                None => {}
-            }
-        }
-        at += 1
     }
     None
 }
 
-/// The member `name` of `value` (or one of `aliases`) read as a `T`: `None`
+/// The first member of `value` that `names` has, the field `name`, read as a `T`: `None`
 /// when it is missing, an error naming the field when it does not read.
-pub fn read_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+pub fn read_field<T>(value: &Value, name: &str, names: &[&str]) -> Result<
     Option<T>,
     JsonError,
 > where T: Deserialize {
-    let Some(found) = member_opt(value, name, aliases) else {
+    let Some(found) = member_opt(value, names) else {
         return Ok(None)
     }
     let read: Result<T, JsonError> = Deserialize::from_json(found)
@@ -5103,11 +5098,11 @@ pub fn read_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
 }
 
 /// [`read_field`], with `T::default()` when the member is missing.
-pub fn read_field_or_default<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+pub fn read_field_or_default<T>(value: &Value, name: &str, names: &[&str]) -> Result<
     T,
     JsonError,
 > where T: Deserialize + Default {
-    match read_field(value, name, aliases)? {
+    match read_field(value, name, names)? {
         Some(inner) => {
             Ok(inner)
         }
@@ -5119,11 +5114,11 @@ pub fn read_field_or_default<T>(value: &Value, name: &str, aliases: &[&str]) -> 
 
 /// [`read_field`], with a "missing field" error when the member is missing, unless `T` is an
 /// `Option` under another name.
-pub fn require_field<T>(value: &Value, name: &str, aliases: &[&str]) -> Result<
+pub fn require_field<T>(value: &Value, name: &str, names: &[&str]) -> Result<
     T,
     JsonError,
 > where T: Deserialize {
-    match read_field(value, name, aliases)? {
+    match read_field(value, name, names)? {
         Some(inner) => {
             Ok(inner)
         }
@@ -5260,20 +5255,19 @@ pub fn read_by_position<T>(
     T::from_json(&whole)
 }
 
-/// For derived code: fail when `value` has more than one of the member `name` and its `aliases`.
-pub fn check_once(value: &Value, name: &str, aliases: &[&str]) -> Result<(), JsonError> {
+/// For derived code: fail when `value` has more than one of `names`, all of the field `name`.
+pub fn check_once(value: &Value, name: &str, names: &[&str]) -> Result<(), JsonError> {
     let Some(members) = value.as_object() else {
         return Ok(())
     }
-    let mut found = members.contains_key(name)
-    for (index, alias) in aliases.iter().enumerate() {
-        if *alias == name || aliases[..index].contains(alias) || !members.contains_key(alias) {
-            continue
+    let mut found = false
+    for one in names {
+        if members.contains_key(*one) {
+            if found {
+                return Err(duplicate_field(name))
+            }
+            found = true
         }
-        if found {
-            return Err(JsonError::of(&format("duplicate field `{name}`")))
-        }
-        found = true
     }
     Ok(())
 }
@@ -5292,6 +5286,11 @@ pub fn check_length(value: &Value, expected: &str, count: usize) -> Result<(), J
 /// The error of a derived read for a member that no field reads.
 pub fn unknown_field(name: &str) -> JsonError {
     JsonError::of(&format("unknown field `{name}`"))
+}
+
+/// The error of a member that a struct has twice.
+pub fn duplicate_field(name: &str) -> JsonError {
+    JsonError::of(&format("duplicate field `{name}`"))
 }
 
 /// Fail when `value` holds a member that no name in `known` names.
