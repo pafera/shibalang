@@ -251,72 +251,16 @@ impl From<usize> for Number {
     }
 }
 
+/// `1` and `1.0` are not equal, as in serde_json: `as_f64` compares them as floats.
 impl PartialEq<Number> for Number {
     fn eq(&self, other: &Number) -> bool {
-        match self.repr {
-            NumberRepr::Int(a) => {
-                match other.repr {
-                    NumberRepr::Int(b) => {
-                        a == b
-                    }
-                    NumberRepr::UInt(b) => {
-                        a >= 0 && a as u64 == b
-                    }
-                    NumberRepr::Float(b) => {
-                        float_is_int(b, a)
-                    }
-                }
-            }
-            NumberRepr::UInt(a) => {
-                match other.repr {
-                    NumberRepr::Int(b) => {
-                        b >= 0 && b as u64 == a
-                    }
-                    NumberRepr::UInt(b) => {
-                        a == b
-                    }
-                    NumberRepr::Float(b) => {
-                        float_is_uint(b, a)
-                    }
-                }
-            }
-            NumberRepr::Float(a) => {
-                match other.repr {
-                    NumberRepr::Int(b) => {
-                        float_is_int(a, b)
-                    }
-                    NumberRepr::UInt(b) => {
-                        float_is_uint(a, b)
-                    }
-                    NumberRepr::Float(b) => {
-                        a == b
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Whether `value` is exactly the integer `whole`.
-fn float_is_int(value: f64, whole: i64) -> bool {
-    match whole_number(value) {
-        Some(exact) => {
-            exact == whole
-        }
-        None => {
-            false
-        }
-    }
-}
-
-/// Whether `value` is exactly the integer `whole`.
-fn float_is_uint(value: f64, whole: u64) -> bool {
-    match unsigned_number(value) {
-        Some(exact) => {
-            exact == whole
-        }
-        None => {
-            false
+        match (self.repr, other.repr) {
+            (NumberRepr::Float(a), NumberRepr::Float(b)) => a == b
+            (NumberRepr::Int(a), NumberRepr::Int(b)) => a == b
+            (NumberRepr::UInt(a), NumberRepr::UInt(b)) => a == b
+            (NumberRepr::Int(a), NumberRepr::UInt(b)) => a >= 0 && a as u64 == b
+            (NumberRepr::UInt(a), NumberRepr::Int(b)) => b >= 0 && b as u64 == a
+            _ => false
         }
     }
 }

@@ -421,9 +421,15 @@ fn main() {
     let count = |found: &[String], text: &str| found.iter().filter(|f| f.contains(text)).count();
     let order = "iterate in the order of insertion";
     assert_eq!(lines(&found, order), [3, 4], "{found:#?}");
-    assert_eq!(lines(&found, "are equal as JSON"), [3], "{found:#?}");
     assert_eq!(lines(&found, "made of NaN"), [3], "{found:#?}");
-    for text in ["`remove` on a JSON", "`f32`", "is compact", "RawValue"] {
+    for text in [
+        "`remove` on a JSON",
+        "`f32`",
+        "is compact",
+        "are equal as JSON",
+        "there twice",
+        "RawValue",
+    ] {
         assert_eq!(count(&found, text), 0, "{found:#?}");
     }
     assert_eq!(

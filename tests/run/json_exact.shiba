@@ -1,13 +1,13 @@
 //! stdout:
 //! 2.0 true 2.0
 //! -0.0 true
-//! false true false true
+//! false false false false
 //! 20 k13 99 k19 none
 //! 19 k14 none 14
 //! k0 k18
 //! exit: 0
-// An integral float prints with `.0` and reads back as a float. Numbers of
-// different kinds are equal only when exactly equal. A big object's index
+// An integral float prints with `.0` and reads back as a float. An integer and a
+// float are never equal, as in serde_json. A big object's index
 // follows inserts, in-place replaces and removes.
 use std::json
 use std::json::Number
