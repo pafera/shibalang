@@ -175,6 +175,17 @@ relative to C: below 1.00 is faster than C.
 shiba is slowest against C in `life`, `pipe` and `tokenize`, where it takes
 about twice as long. Rust is also faster than shiba in those three.
 
+Most of that is not the generated code:
+
+- shiba checks integer overflow in release builds, and `rustc -O` does not. With
+  the checks on in both, or off in both, `pipe` takes the same time in shiba
+  and Rust, and `life` takes 15 to 18% longer in shiba.
+- The shiba source of `tokenize` chose each letter with a chain of `if`s, and the
+  other two computed it. The source is the same now, and shiba takes about 10%
+  longer than Rust. The table still has the old figures.
+
+`overflow-checks = false` under `[profile.release]` turns the checks off.
+
 ## Run them yourself
 
 The port benchmarks need checkouts of the ports and their originals beside this
