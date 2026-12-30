@@ -62,6 +62,10 @@ struct Step { run: fn(i64) -> i64 }
 /// Another thread, a hash or a comparison may write to it.
 static mut COUNT: i64 = 0
 
+static SMALL: [i64; 1] = [1]
+
+static LARGE: [i64; 100000] = [7; 100000]
+
 struct Counted(i64)
 
 impl PartialEq for Counted {
@@ -237,14 +241,13 @@ fn main() {
     }] = s
     println("{list:?}")
     // What a closure that runs once has captured changes in it as well.
-    let small: &'static [i64] = vec![1].leak()
-    let mut slice: &'static [i64] = vec![7; 100000].leak()
+    let mut slice: &'static [i64] = &LARGE
     let mut n = 2
     let once = move fn() {
         drop(list)
         let first = slice[99999] +
             {
-                slice = small
+                slice = &SMALL
                 1
             }
         let second = n +
