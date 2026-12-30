@@ -25,10 +25,10 @@ to = "std::json"
 plain = ["Map", "map::Map"]
 drop = []
 notes = [
-    { text = "JSON objects keep insertion order; serde_json sorted their keys", when = ["Value", "Map", "json", "to_value"], without = "preserve_order" },
+    { text = "JSON objects keep insertion order; serde_json sorted their keys: `sort_keys` on a `Value` sorts them, the nested ones too, and on an object only its own", when = ["Value", "Map", "json", "to_value"], without = "preserve_order" },
     { text = "`remove` on a JSON object keeps the rest in order", when = ["remove"] },
-    { text = "An `f32` made a JSON value prints `0.1`, not `0.10000000149011612`", when = ["f32"] },
-    { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written", when = ["Value", "Number", "json", "to_value"] },
+    { text = "An `f32` made a JSON value prints `0.1`, not `0.10000000149011612`: `x as f64` gives that", when = ["f32"] },
+    { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written: test it with `is_finite` before", when = ["Value", "Number", "json", "to_value"] },
     { text = "Typed reads of JSON accept a member twice, and the last one wins", when = ["Deserialize"] },
     { text = "Of two faults in one JSON text, a typed read may report the other one", when = ["Deserialize"] },
     { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"] },
