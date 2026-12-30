@@ -20,7 +20,6 @@ text. The others go back and try other ways, at most `backtrack_limit` times
 Differences from Rust:
 
 - A look-behind may have any length.
-- `find_iter` and `captures_iter` search the whole text before they give the first match.
 - Messages of errors are worded differently, and `Error` has three kinds.
 
 Left out: conditionals `(?(1)..)`, calls of groups `\g<1>`, `\G`, `split`, `Expr`,

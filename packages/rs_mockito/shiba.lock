@@ -58,9 +58,9 @@ checksum = "sha256:14af489259429b411d3512ffcf978a5827799c51ca4651ccc8200ab659648
 
 [[package]]
 name = "rs_regex"
-version = "0.1.1"
+version = "0.1.2"
 source = "path+../rs_regex"
-checksum = "sha256:c7954281b0350ab235b6932c4b0b1b232026428b91a4dc6564ae65fe2e0354e9"
+checksum = "sha256:d4d4f5c56b91fb10b7cff86414cdb3cd883f46c655e23ce5ae064b3f086ccd09"
 dependencies = ["regex"]
 
 [[package]]

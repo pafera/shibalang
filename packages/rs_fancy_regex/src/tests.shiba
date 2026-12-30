@@ -77,6 +77,32 @@ fn a_search_that_tries_too_much_gives_up() {
 }
 
 #[test]
+fn an_error_comes_after_the_matches_before_it() {
+    let regex = RegexBuilder::new("(?=x)|c|(a|a)*(?!a)b").backtrack_limit(10000).build().unwrap()
+    let text = String::from("cc") + "a".repeat(40).as_str() + "c"
+    let mut matches = regex.find_iter(&text)
+    assert(matches.next().unwrap().unwrap().start() == 0)
+    assert(matches.next().unwrap().unwrap().start() == 1)
+    assert(matches.next().unwrap().is_err() && matches.next().is_none())
+    let kinds: Vec<bool> = regex.captures_iter(&text).map(fn(c) { c.is_ok() }).collect()
+    assert(kinds == vec![true, true, false])
+    // What is not asked for is not searched.
+    assert_eq(regex.replacen(&text, 2, "-").len(), text.len())
+}
+
+#[test]
+fn an_empty_match_right_after_another_is_none() {
+    let regex = Regex::new("a*(?!x)").unwrap()
+    let all: Vec<(usize, usize)> = regex.find_iter("éaab").map(
+        fn(m) {
+            let m = m.unwrap()
+            (m.start(), m.end())
+        },
+    ).collect()
+    assert(all == vec![(0, 0), (2, 4), (5, 5)])
+}
+
+#[test]
 fn a_wrong_pattern_is_an_error() {
     for pattern in ["(a", "a)", "[a", "(?<=a", "*a", "\\2(a)", "(?z)a", "\\", "(?=a{2,1})", "\\y"] {
         assert(Regex::new(pattern).is_err(), pattern)

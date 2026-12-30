@@ -88,11 +88,11 @@ advice = "`std::random`: free functions, integer ranges"
 api = ["std::random"]
 
 [regex]
-differs = "`regex`: `find_iter`, `captures_iter` and `split` search the whole text before the first match; no `regex::bytes`, `RegexSet`, `\\<` or `\\>`"
+differs = "`regex`: no `regex::bytes`, `RegexSet`, `\\<` or `\\>`"
 package = "regex"
 
 [fancy-regex]
-differs = "`fancy-regex`: `find_iter` and `captures_iter` search the whole text before the first match; no conditionals, `\\g<1>`, `\\G`, `split`, `\\<` or `\\>`"
+differs = "`fancy-regex`: no conditionals, `\\g<1>`, `\\G`, `split`, `\\<` or `\\>`"
 
 [portable-pty]
 differs = "`portable-pty`: the terminal opens when its program starts, so a reader waits and `as_raw_fd` is `None` until then; a terminal takes one program; no `tty_name`"

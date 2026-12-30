@@ -3,6 +3,8 @@
 //! A pattern becomes steps for a small machine. Going back is a list of its
 //! own rather than recursion, so long texts take no stack; only a
 //! look-around or an atomic group, which nest as the pattern does, recurse.
+use std::sync::Arc
+
 use error::Error
 use error::RuntimeError
 use parse::Node
@@ -91,7 +93,7 @@ pub(package) struct Program {
     /// Two for each group, and one for each loop.
     slots: usize
     pub(package) groups: usize
-    pub(package) names: Vec<(String, usize)>
+    pub(package) names: Arc<Vec<(String, usize)>>
 }
 
 struct Builder {
@@ -292,6 +294,26 @@ enum Undo {
     Slot(usize, usize)
 }
 
+/// What a search needs besides the program, kept for the next one.
+pub(package) struct Memory {
+    slots: Vec<usize>
+    undo: Vec<Undo>
+}
+
+impl Memory {
+    pub(package) fn new() -> Memory {
+        Memory { slots: Vec::new(), undo: Vec::new() }
+    }
+    /// Where a group of the match found last is.
+    pub(package) fn group(&self, group: usize) -> Option<(usize, usize)> {
+        let (low, high) = (self.slots[group * 2], self.slots[group * 2 + 1])
+        if low == NOWHERE || high == NOWHERE {
+            return None
+        }
+        Some((low, high))
+    }
+}
+
 struct Machine<'p> {
     program: &'p Program
     text: &'p str
@@ -322,25 +344,39 @@ impl Program {
                 word,
                 slots: builder.slots,
                 groups: tree.groups,
-                names: tree.names,
+                names: Arc::new(tree.names),
             },
         )
     }
-    /// The groups of the first match that starts at `from` or later. `limit`
-    /// is how often it may go back.
-    pub(package) fn search(&self, text: &str, from: usize, limit: usize) -> Result<
-        Option<Vec<Option<(usize, usize)>>>,
-        Error,
-    > {
+    /// Whether there is a match that starts at `from` or later; `memory` then
+    /// has the groups of the first. `limit` is how often it may go back.
+    pub(package) fn search(
+        &self,
+        text: &str,
+        from: usize,
+        limit: usize,
+        memory: &mut Memory,
+    ) -> Result<bool, Error> {
+        memory.slots.resize(self.slots, NOWHERE)
         let mut machine = Machine {
             program: self,
             text,
-            slots: vec![NOWHERE; self.slots],
-            undo: Vec::new(),
+            slots: std::mem::take(&mut memory.slots),
+            undo: std::mem::take(&mut memory.undo),
             left: limit,
         }
+        let found = machine.search(from)
+        memory.slots = machine.slots
+        memory.undo = machine.undo
+        found
+    }
+}
+
+impl<'p> Machine<'p> {
+    fn search(&mut self, from: usize) -> Result<bool, Error> {
+        let text = self.text
         // Most patterns start with a character, and most places lack it.
-        let first = match &self.steps[0] {
+        let first = match &self.program.steps[0] {
             Step::Literal(c) => Some(*c)
             _ => None
         }
@@ -348,37 +384,23 @@ impl Program {
         loop {
             if let Some(c) = first {
                 let Some(at) = text[start..].find(c) else {
-                    return Ok(None)
+                    return Ok(false)
                 }
                 start += at
             }
-            machine.slots.fill(NOWHERE)
-            machine.slots[0] = start
-            machine.undo.clear()
-            if let Some(end) = machine.run(0, start, None)? {
-                machine.slots[1] = end
-                let mut groups: Vec<Option<(usize, usize)>> = Vec::new()
-                for group in 0..self.groups {
-                    let (low, high) = (machine.slots[group * 2], machine.slots[group * 2 + 1])
-                    groups.push(
-                        if low == NOWHERE || high == NOWHERE {
-                            None
-                        } else {
-                            Some((low, high))
-                        },
-                    )
-                }
-                return Ok(Some(groups))
+            self.slots.fill(NOWHERE)
+            self.slots[0] = start
+            self.undo.clear()
+            if let Some(end) = self.run(0, start, None)? {
+                self.slots[1] = end
+                return Ok(true)
             }
             let Some(c) = text[start..].chars().next() else {
-                return Ok(None)
+                return Ok(false)
             }
             start += c.len_utf8()
         }
     }
-}
-
-impl<'p> Machine<'p> {
     fn next(&self, at: usize) -> Option<char> {
         self.text[at..].chars().next()
     }
@@ -545,7 +567,8 @@ impl<'p> Machine<'p> {
                     let mut back = 0
                     let mut from = at
                     loop {
-                        if back >= *least && self.run(step + 1, from, Some(at))?.is_some() {
+                        if back >= *least && self.starts(step + 1, from)? &&
+                            self.run(step + 1, from, Some(at))?.is_some() {
                             found = true
                             break
                         }
@@ -592,6 +615,21 @@ impl<'p> Machine<'p> {
                 }
             }
         }
+    }
+    /// Whether the character that `step` may ask for is at `at`. One that is not
+    /// counts as going back, as in `run`.
+    #[inline]
+    fn starts(&mut self, step: usize, at: usize) -> Result<bool, Error> {
+        if let Step::Literal(c) = &self.program.steps[step] {
+            if self.next(at) != Some(*c) {
+                if self.left == 0 {
+                    return Err(Error::RuntimeError(RuntimeError::BacktrackLimitExceeded))
+                }
+                self.left -= 1
+                return Ok(false)
+            }
+        }
+        Ok(true)
     }
     /// End a look-around that began at `mark`: whether it holds.
     fn looked(&mut self, mark: usize, found: bool, not: bool) -> bool {
