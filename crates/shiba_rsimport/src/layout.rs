@@ -602,6 +602,7 @@ fn convert<'env>(
             crates: BTreeMap::new(),
             externs: BTreeMap::new(),
             sources: Vec::new(),
+            names_future: false,
         };
         if !plan.is_script() && seen.insert(plan.cargo) {
             summary.unmapped = unmapped(&package.deps);
@@ -3416,6 +3417,7 @@ impl<'a> Files<'a> {
                 text
             }
             Some(Ok(new)) => {
+                summary.names_future |= new.names_future;
                 for (rule, times) in new.counts {
                     *summary.rules.entry(rule).or_default() += times;
                 }

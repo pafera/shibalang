@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
+use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -26,6 +27,15 @@ pub fn is_wait(name: &str, of_std: bool) -> bool {
         return name == "ready" || name != "scope" && WAITS.contains(&name);
     }
     ["insert", "remove"].contains(&name) || !TAKES.contains(&name)
+}
+
+/// Whether the function `name` of a bundled package runs the futures of the function it is
+/// given: that does the work when it is called.
+#[must_use]
+pub fn is_run(name: &str) -> bool {
+    FLAT_STREAMS.contains(&name)
+        || FLAT_CELLS.contains(&name)
+        || ["try_unfold", "unfold"].contains(&name)
 }
 
 /// Whether the rule is on.
@@ -76,8 +86,10 @@ pub fn rewrite(
         wanted: HashMap::new(),
         used_up: BTreeSet::new(),
         flat: BTreeSet::new(),
+        once: BTreeSet::new(),
+        copies: BTreeSet::new(),
         detached: BTreeSet::new(),
-        owned: false,
+        own: None,
         awaited: false,
         joined: false,
         mapped: false,
@@ -190,6 +202,8 @@ struct Name {
     each: Option<Ty>,
     /// Whether it is declared a `&mut`.
     lends: bool,
+    /// Whether it is surely a `&`.
+    shared: bool,
 }
 
 /// The type parameters of a function that are futures, that give one, and that wait.
@@ -243,10 +257,14 @@ struct Futures<'a> {
     used_up: BTreeSet<(usize, usize)>,
     /// What a closure given to one of `FLAT` ends with.
     flat: BTreeSet<(usize, usize)>,
+    /// Those of a closure that may be called only once.
+    once: BTreeSet<(usize, usize)>,
+    /// Where one starts that has values of its own at each call.
+    copies: BTreeSet<usize>,
     /// The calls given to what surely, or by its name, starts a task: it can borrow no local.
     detached: BTreeSet<(usize, usize)>,
-    /// Whether the function at hand owns its `self`.
-    owned: bool,
+    /// How the function at hand takes its `self`.
+    own: Option<Own>,
     /// Whether what is at hand is waited for before the statement ends.
     awaited: bool,
     /// Whether the next call is a `sleep` or `timeout` given to `join!`.
@@ -1059,6 +1077,142 @@ impl<'a> Visit<'a> for Ends<'a> {
     fn visit_item(&mut self, _: &'a syn::Item) {}
 }
 
+/// The names in a closure before its `async` block, and those bound there.
+struct Outer {
+    block: usize,
+    words: BTreeSet<String>,
+    bound: BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for Outer {
+    fn visit_expr_async(&mut self, block: &'a syn::ExprAsync) {
+        if range(block).start != self.block {
+            visit::visit_expr_async(self, block);
+        }
+    }
+    fn visit_pat_ident(&mut self, name: &'a syn::PatIdent) {
+        self.bound.insert(name.ident.to_string());
+        visit::visit_pat_ident(self, name);
+    }
+    fn visit_expr_path(&mut self, path: &'a syn::ExprPath) {
+        self.words
+            .extend(path.path.get_ident().map(ToString::to_string));
+    }
+    fn visit_macro(&mut self, call: &'a syn::Macro) {
+        names::words(call.tokens.clone(), &mut self.words);
+    }
+}
+
+/// Whether `block` may change `name`, which is a `mut`: it does where it is not known to read it.
+fn changes(block: &syn::Block, name: &str) -> bool {
+    struct Changes<'n>(&'n str, bool);
+    impl Changes<'_> {
+        fn read(&mut self, value: &Expr) {
+            match bare(value) {
+                Expr::Path(_) => {}
+                Expr::Field(of) => self.read(&of.base),
+                Expr::Unary(of) => self.read(&of.expr),
+                Expr::Index(of) => {
+                    self.read(&of.expr);
+                    self.read(&of.index);
+                }
+                value => self.visit_expr(value),
+            }
+        }
+        fn names(&mut self, tokens: TokenStream) {
+            let mut words = BTreeSet::new();
+            names::words(tokens, &mut words);
+            self.1 |= words.contains(self.0);
+        }
+        fn matched(&mut self, pattern: &Pat, value: &Expr) {
+            let mut words = BTreeSet::new();
+            names::words(pattern.to_token_stream(), &mut words);
+            if words.contains("ref") {
+                self.names(value.to_token_stream());
+            }
+            self.read(value);
+        }
+    }
+    impl<'a> Visit<'a> for Changes<'_> {
+        fn visit_expr(&mut self, expr: &'a Expr) {
+            match expr {
+                Expr::Path(_) => self.1 |= ident(expr).is_some_and(|name| name == self.0),
+                Expr::Assign(set) => {
+                    self.names(set.left.to_token_stream());
+                    self.read(&set.right);
+                }
+                Expr::Binary(both) => {
+                    if is_assign(&both.op) {
+                        self.visit_expr(&both.left);
+                    } else {
+                        self.read(&both.left);
+                    }
+                    self.read(&both.right);
+                }
+                Expr::Reference(of) if of.mutability.is_none() => self.read(&of.expr),
+                Expr::Call(call) => {
+                    self.visit_expr(&call.func);
+                    call.args.iter().for_each(|given| self.read(given));
+                }
+                Expr::MethodCall(call) => {
+                    self.visit_expr(&call.receiver);
+                    call.args.iter().for_each(|given| self.read(given));
+                }
+                Expr::Tuple(all) => all.elems.iter().for_each(|one| self.read(one)),
+                Expr::Let(head) => self.matched(&head.pat, &head.expr),
+                _ => visit::visit_expr(self, expr),
+            }
+        }
+        fn visit_local(&mut self, local: &'a syn::Local) {
+            if let Some(init) = &local.init {
+                self.matched(&local.pat, &init.expr);
+                if let Some((_, other)) = &init.diverge {
+                    self.visit_expr(other);
+                }
+            }
+        }
+        fn visit_stmt(&mut self, stmt: &'a Stmt) {
+            match stmt {
+                Stmt::Expr(value, _) => self.read(value),
+                _ => visit::visit_stmt(self, stmt),
+            }
+        }
+        fn visit_macro(&mut self, call: &'a syn::Macro) {
+            let given = arguments(call);
+            let is_read = (call.path.segments.last())
+                .is_some_and(|last| READS.iter().any(|name| last.ident == name));
+            if is_read && !given.is_empty() {
+                for given in &given {
+                    self.read(given);
+                }
+            } else {
+                self.names(call.tokens.clone());
+            }
+        }
+    }
+    let mut found = Changes(name, false);
+    found.visit_block(block);
+    found.1
+}
+
+/// Macros that only read what they are given.
+const READS: [&str; 9] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "panic",
+    "print",
+    "println",
+];
+
+fn is_assign(op: &syn::BinOp) -> bool {
+    let text = op.to_token_stream().to_string();
+    text.ends_with('=') && !["==", "!=", "<=", ">="].contains(&text.as_str())
+}
+
 /// Whether `call`, of `called`, calls what it is given and waits for its future at once.
 pub fn is_flat(called: &Called, call: &Expr, crates: &Crate) -> bool {
     let standing = |name: &str| crates.standing.contains(name);
@@ -1346,6 +1500,7 @@ impl Futures<'_> {
             bound.inside = inside;
             bound.each = each;
             bound.lends = matches!(ty, Type::Reference(ty) if ty.mutability.is_some());
+            bound.shared = bound.refers && !bound.lends;
         }
     }
 
@@ -1368,6 +1523,7 @@ impl Futures<'_> {
                     inside: None,
                     each: None,
                     lends: false,
+                    shared: false,
                 },
             );
         }
@@ -1656,12 +1812,13 @@ impl Futures<'_> {
         else {
             return;
         };
-        let keeps = match call {
+        let name = match call {
             Expr::Call(call) => ident_of(&call.func),
             Expr::MethodCall(call) => Some(&call.method),
             _ => None,
         }
-        .is_some_and(|name| KEEPS.iter().any(|keeps| name == keeps));
+        .map(ToString::to_string);
+        let keeps = (name.as_deref()).is_some_and(|name| KEEPS.contains(&name));
         let is_method = |names: &[&str]| matches!(call, Expr::MethodCall(call) if names.iter().any(|name| call.method == name));
         // Those of an iterator have the names too.
         let is_flat = match call {
@@ -1674,7 +1831,18 @@ impl Futures<'_> {
             _ => true,
         };
         let there = is_flat && !self.crates.there.is_empty();
-        for given in args {
+        // Not of an iterator, a `bool` or a type of the project: only the check knows of others.
+        let is_certain = match call {
+            Expr::MethodCall(made) if is_method(&FLAT_CELLS) => {
+                matches!(self.type_of(&made.receiver), Ty::Outside(path)
+                    if path.last().is_some_and(|last| last == "OnceCell"))
+                    && self.settled.contains(&key(call))
+            }
+            Expr::MethodCall(made) => self.is_stream(&made.receiver),
+            _ => name.as_deref().is_some_and(is_run),
+        };
+        for (at, given) in args.iter().enumerate() {
+            let is_last = at + 1 == args.len();
             // `s.then(far::go)`
             if let (true, Expr::Path(path), Expr::MethodCall(made)) = (there, bare(given), call) {
                 let of = match path.path.get_ident() {
@@ -1694,13 +1862,26 @@ impl Futures<'_> {
                     self.edits.after(end, format!("({names}).wait_task()"));
                 }
             }
+            if is_last && is_certain {
+                self.calls_made(given, name.as_deref());
+            }
             if let Expr::Closure(closure) = bare(given) {
                 let body = tail(&closure.body);
+                let mut ends = Ends::default();
+                ends.add(&closure.body);
+                ends.visit_expr(&closure.body);
+                // `|x| make(x)`. A type that is written would be wrong then.
+                let is_free = matches!(closure.output, syn::ReturnType::Default);
+                for end in &ends.0 {
+                    self.out.names_future |=
+                        is_certain && matches!(end, Expr::Path(_) | Expr::Field(_));
+                    if is_certain && is_free && self.gives(end) {
+                        self.settled.insert(key(end));
+                        self.edits.after(range(end).end, "()");
+                    }
+                }
                 // `is_paid.then(|| ..)` is of `std`.
                 if there && !(closure.inputs.is_empty() && is_method(&["then"])) {
-                    let mut ends = Ends::default();
-                    ends.add(&closure.body);
-                    ends.visit_expr(&closure.body);
                     for end in ends.0 {
                         let waits = match end {
                             Expr::Call(_) | Expr::MethodCall(_) => match self.way(end) {
@@ -1722,7 +1903,100 @@ impl Futures<'_> {
                     self.out.differ.push((line, LOST.to_string()));
                 }
                 self.flat.insert(key(body));
+                let is_stream = |name: &str| is_run(name) && !FLAT_CELLS.contains(&name);
+                if !name.as_deref().is_some_and(is_stream) {
+                    self.once.insert(key(body));
+                }
             }
+        }
+    }
+
+    /// `s.then(k)`, where `k` gives a future, as `s.then(move |one| k(one)())`.
+    fn calls_made(&mut self, given: &Expr, name: Option<&str>) {
+        let mut made = bare(given);
+        while let Expr::Reference(of) = made {
+            made = bare(&of.expr);
+        }
+        let names = match name {
+            Some("fold") => "all, one",
+            Some("get_or_init" | "get_or_try_init") => "",
+            _ => "one",
+        };
+        let Ok(call) = syn::parse_str::<Expr>(&format!("made({names})")) else {
+            return;
+        };
+        let Expr::Call(mut call) = call else {
+            return;
+        };
+        *call.func = made.clone();
+        if !matches!(made, Expr::Path(_) | Expr::Field(_)) || !self.gives(&Expr::Call(call)) {
+            return;
+        }
+        let is_local = ident(made).is_some_and(|name| self.find(&name).is_some());
+        let (open, close) = match made {
+            Expr::Field(_) => ("(", ")"),
+            _ => ("", ""),
+        };
+        // What is lent stays where it is, with what it counts.
+        let is_lent = matches!(bare(given), Expr::Reference(_));
+        let word = if is_local && !is_lent { "move " } else { "" };
+        let place = range(given).start..range(made).start;
+        self.edits.replace(place, format!("{word}|{names}| {open}"));
+        self.edits
+            .after(range(made).end, format!("{close}({names})()"));
+        self.count();
+    }
+
+    /// `closure`, whose flat `block` is an `async move`: what is before the block changes and reads
+    /// what is outside, which a `move` would copy unless it is a `&`, and each call gives the block
+    /// what it takes, by a closure of its own if that matters.
+    fn capture(&mut self, closure: &syn::ExprClosure, block: &syn::ExprAsync) {
+        let mut before = Outer {
+            block: range(block).start,
+            words: BTreeSet::new(),
+            bound: BTreeSet::new(),
+        };
+        for given in &closure.inputs {
+            before.visit_pat(given);
+        }
+        let given = std::mem::take(&mut before.words);
+        let params = before.bound.clone();
+        if let Expr::Block(body) = bare(&closure.body) {
+            for stmt in &body.block.stmts {
+                if let Stmt::Local(local) = stmt {
+                    before.visit_pat(&local.pat);
+                }
+            }
+        }
+        // Not what only a closure or a block before it binds.
+        let bound = before.bound.clone();
+        before.visit_expr(&closure.body);
+        // A `&` is the same one in the closure.
+        let is_out = |name: &String| match self.find(name) {
+            _ if name == "self" => self.own != Some(Own::Shared),
+            Some(found) => !(params.contains(name) || found.shared && found.fixed.is_some()),
+            None => false,
+        };
+        let reads = !given.is_empty() || before.words.iter().any(is_out);
+        if closure.capture.is_none() && !reads {
+            self.edits.before(range(closure).start, "move ");
+        }
+        let mut words = BTreeSet::new();
+        names::words(block.block.to_token_stream(), &mut words);
+        // Where the closure is called once, the block may own the value, and drops it.
+        let owns =
+            closure.capture.is_none() && reads && self.once.contains(&key(tail(&closure.body)));
+        let is_own = |word: &String| {
+            let is_mut = match self.find(word) {
+                _ if word == "self" && self.own == Some(Own::Value) => true,
+                Some(_) if bound.contains(word) => return false,
+                Some(name) => name.fixed.is_none(),
+                None => return false,
+            };
+            owns || is_mut && changes(&block.block, word)
+        };
+        if words.iter().any(is_own) {
+            self.copies.insert(range(block).start);
         }
     }
 
@@ -1868,7 +2142,11 @@ impl Futures<'_> {
                     if let syn::Member::Named(name) = &field.member {
                         let name = format!(".{name}");
                         let makers = self.generics.makers.iter().map(String::as_str);
-                        return (["Future", "BoxFuture"].into_iter().chain(makers))
+                        let aliases = self.crates.aliases.keys().map(String::as_str);
+                        let aliases = aliases.filter(|name| self.alias(name) != Kind::Other);
+                        return (["Future", "BoxFuture"].into_iter())
+                            .chain(makers)
+                            .chain(aliases)
                             .any(|word| self.crates.all_have(&name, word));
                     }
                 }
@@ -2287,7 +2565,7 @@ impl Futures<'_> {
                 return mutable || matches!(value, Expr::Index(all) if !(detached && local(all)));
             }
             if is_self(value) {
-                let shared = self.owned && own == Some(Own::Shared);
+                let shared = self.own == Some(Own::Value) && own == Some(Own::Shared);
                 return lent || place == Place::Here && (mutable || shared);
             }
             is_place(value)
@@ -2431,7 +2709,7 @@ impl Futures<'_> {
         let on = bare(&call.receiver);
         // Whether it is a name that holds what is changed, not a `&mut` to it.
         let holds = if is_self(on) {
-            Some(self.owned)
+            Some(self.own == Some(Own::Value))
         } else {
             (ident(on).and_then(|name| self.find(&name))).map(|name| name.fixed.is_none())
         };
@@ -2477,7 +2755,7 @@ impl Futures<'_> {
     /// Whether `value` is a name, or `self`, that is not a reference as far as is known.
     fn holds(&self, value: &Expr) -> bool {
         if is_self(value) {
-            return self.owned;
+            return self.own == Some(Own::Value);
         }
         ident(value)
             .and_then(|name| self.find(&name))
@@ -2500,7 +2778,9 @@ impl Futures<'_> {
             Expr::Async(work) => {
                 let mut words = BTreeSet::new();
                 names::words(work.block.to_token_stream(), &mut words);
-                let own = |word: &String| word == "self" && self.owned || self.find(word).is_some();
+                let own = |word: &String| {
+                    word == "self" && self.own == Some(Own::Value) || self.find(word).is_some()
+                };
                 work.capture.is_some() && words.iter().any(own)
             }
             Expr::MethodCall(call) => is_made(root(&call.receiver)),
@@ -2666,7 +2946,7 @@ impl Futures<'_> {
 
     fn function(&mut self, signature: &syn::Signature, block: &syn::Block) {
         let scopes = std::mem::take(&mut self.scopes);
-        let owned = std::mem::replace(&mut self.owned, scopes::own(signature) == Some(Own::Value));
+        let own = std::mem::replace(&mut self.own, scopes::own(signature));
         let generics = self.generics.clone();
         // A nested function still sees the items of the block it is in.
         let params = self.here.generics(&signature.generics);
@@ -2695,7 +2975,7 @@ impl Futures<'_> {
             futures.visit_block(block);
         });
         (self.scopes, self.generics, self.here.params) = (scopes, generics, params);
-        self.owned = owned;
+        self.own = own;
     }
 }
 
@@ -3063,6 +3343,7 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                         inside: None,
                         each: None,
                         lends: false,
+                        shared: false,
                     };
                     let before = scope.insert(format!("#[cfg] {}", name.ident), mark);
                     before.is_some_and(|before| before.kind == Kind::Future) && kind == Kind::Future
@@ -3084,6 +3365,9 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 if let Some(bound) = bound {
                     bound.owns = owns;
                     bound.stream = gives.filter(|_| !picked);
+                    bound.shared = (local.init.as_ref()).is_some_and(|init| {
+                        matches!(bare(&init.expr), Expr::Reference(of) if of.mutability.is_none())
+                    });
                 }
             }
             other => {
@@ -3205,8 +3489,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
                 }
                 match last {
                     // What the block moves, the closure must have.
-                    Expr::Async(block) if block.capture.is_some() && closure.capture.is_none() => {
-                        futures.edits.before(range(closure).start, "move ");
+                    Expr::Async(block) if block.capture.is_some() => {
+                        futures.capture(closure, block);
                     }
                     Expr::Call(_) | Expr::MethodCall(_) if futures.is_work(last) => {
                         futures.settled.insert(key(last));
@@ -3217,7 +3501,8 @@ impl<'ast> Visit<'ast> for Futures<'_> {
             // shiba does not see through an `Arc` what the closure is to give.
             if let Expr::Call(call) = tail(&closure.body) {
                 let boxed = call.func.to_token_stream().to_string() == "Box :: pin";
-                if boxed && futures.kind(tail(&closure.body)) == Kind::Future {
+                let is_called = futures.settled.contains(&key(tail(&closure.body)));
+                if boxed && !is_called && futures.kind(tail(&closure.body)) == Kind::Future {
                     futures.typed.insert(range(call).start);
                     futures
                         .edits
@@ -3236,7 +3521,15 @@ impl<'ast> Visit<'ast> for Futures<'_> {
         let body = range(&block.block).start;
         let word = range(&block.async_token);
         if self.flat.contains(&(range(block).start, range(block).end)) {
-            self.edits.replace(word.start..body, "");
+            if self.copies.contains(&word.start) {
+                let ty =
+                    told(&block.block, self.text).map_or(String::new(), |ty| format!("-> {ty} "));
+                self.edits
+                    .replace(word.start..body, format!("(move || {ty}"));
+                self.edits.after(range(&block.block).end, ")()");
+            } else {
+                self.edits.replace(word.start..body, "");
+            }
         } else {
             let next = (block.capture.as_ref()).map_or(body, |word| range(word).start);
             self.edits.replace(word.start..next, "");

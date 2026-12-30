@@ -78,7 +78,7 @@ use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
 pub use builds::{BuildScript, Builder, Built, MAY_HOLD};
-pub use futures::is_wait;
+pub use futures::{is_run, is_wait};
 pub use rules::APART;
 
 /// Whether many places have what a finding says, so that a few of them do.
@@ -228,6 +228,8 @@ pub struct Package {
     /// The name each outside crate has in the code, and its Cargo package.
     pub externs: BTreeMap<String, String>,
     pub sources: Vec<Source>,
+    /// Whether a closure given to a stream or a cell ends in the name of a future.
+    pub names_future: bool,
 }
 
 /// One Rust file of a package.

@@ -37,6 +37,8 @@ pub struct Rewritten {
     pub dropped: BTreeMap<(String, String), usize>,
     /// What it now needs of a crate: the Cargo package, the item.
     pub needs: BTreeSet<(&'static str, &'static str)>,
+    /// Whether a closure given to a stream or a cell ends in the name of a future.
+    pub names_future: bool,
 }
 
 pub fn range(node: &impl Spanned) -> Range<usize> {

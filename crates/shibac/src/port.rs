@@ -107,6 +107,8 @@ pub struct Checked {
     /// Calls of shiba packages that were there before.
     pub waits: waits::Waits,
     pub left: waits::Left,
+    /// Where nothing runs the futures of a function that is given.
+    pub idle: waits::Left,
     /// Packages it uses whose `build.shiba` was not run.
     pub scripts: Vec<String>,
     /// Whether the errors are those of all its code.

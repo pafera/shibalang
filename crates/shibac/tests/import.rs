@@ -1377,6 +1377,144 @@ fn import_tells_of_code_that_was_not_checked() {
     }
 }
 
+/// `main` imported, with `--use` or without it: also the lines of the new file.
+fn given(main: &str, used: bool) -> (TempDir, Vec<String>, Value, String) {
+    let cargo = format!("{TOKIO}futures = \"0.3\"\n");
+    let dir = with_far_files(&cargo, &[("rs/src/main.rs", main)], FAR_WORK);
+    let mut args = vec!["import", "rs", "new", "--json"];
+    if used {
+        args.extend(["--use", "far=far"]);
+    } else {
+        let path = dir.path().join("rs/Cargo.toml");
+        let text = fs::read_to_string(&path).expect("read");
+        fs::write(&path, text.replace("far = \"1\"\n", "")).expect("write");
+    }
+    let (_, json, all) = shibac(dir.path(), &args);
+    let text = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
+    let lines = text.lines().map(|line| line.trim().to_string()).collect();
+    (dir, lines, json["data"].clone(), all)
+}
+
+/// The work of the future that a function gives runs once, and when Rust runs it, where a stream,
+/// a cell or a function of the project is given the function: a closure, its name, an
+/// `async fn`, a parameter or a field. The text is what Rust prints.
+#[test]
+fn import_runs_the_futures_of_a_function_that_is_given() {
+    prints_the_same(
+        include_str!("import_fixtures/given/runs.rs"),
+        include_str!("import_fixtures/given/runs.txt"),
+    );
+}
+
+/// A closure that is lent keeps its count, and a method of the project of the same name is given
+/// what it was.
+#[test]
+fn import_lends_a_given_function() {
+    prints_the_same(
+        include_str!("import_fixtures/given/lent.rs"),
+        include_str!("import_fixtures/given/lent.txt"),
+    );
+}
+
+/// What a closure changes outside is changed there, and its `async move` gets a copy at each call.
+#[test]
+fn import_changes_what_is_outside_of_a_closure() {
+    prints_the_same(
+        include_str!("import_fixtures/given/outer.rs"),
+        include_str!("import_fixtures/given/outer.txt"),
+    );
+}
+
+fn prints_the_same(main: &str, rust: &str) {
+    for used in [false, true] {
+        let (dir, _, data, all) = given(main, used);
+        assert_eq!(data["errors"], 0, "{all}");
+        assert!(!all.contains("nothing runs that"), "{all}");
+        assert!(!all.contains("did not reach all code"), "{all}");
+        let (code, _, all) = shibac(&dir.path().join("new"), &["run"]);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.starts_with(rust), "{all}");
+    }
+}
+
+/// Where no check looked at the types, a function given by its name is told of in general.
+#[test]
+fn import_tells_that_given_functions_were_not_checked() {
+    let cargo =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+                 futures = \"0.3\"\ntokio = \"1\"\n";
+    let head = "use futures::{stream, StreamExt};\nfn main() {}\n";
+    let named = "async fn f(k: (fn(i64) -> i64, i64)) { stream::iter(0..2).map(k.0).then(pick()).count().await; }\n\
+                 fn pick() -> fn(i64) -> futures::future::Ready<i64> { futures::future::ready }\n";
+    let literal = "async fn f() { stream::iter(0..2).then(|x| async move { x }).count().await; }\n";
+    let kept = "async fn f() { stream::iter(0..2).then(|x| { let k = futures::future::ready(x); k }).count().await; }\n";
+    let hidden = format!(
+        "#[cfg(windows)]\nmod w {{\n    use futures::{{stream, StreamExt}};\n    {named}}}\n"
+    );
+    for (body, more, wanted) in [
+        (named, &["--no-check"][..], true),
+        (literal, &["--no-check"], false),
+        (kept, &["--no-check"], true),
+        (&hidden, &[], true),
+    ] {
+        let main = format!("{head}{body}");
+        let dir = tree(&[("rs/Cargo.toml", cargo), ("rs/src/main.rs", &main)]);
+        let args = [&["import", "rs", "new", "--json"][..], more].concat();
+        let (_, _, all) = shibac(dir.path(), &args);
+        let told = all.contains("nothing tells if the future that it gives never runs");
+        assert_eq!(told, wanted, "{body} {all}");
+    }
+}
+
+/// Where the importer does not see what the function gives, the types of the check tell, or it
+/// is an error.
+#[test]
+fn import_tells_where_the_future_of_a_given_function_does_not_run() {
+    let calls = |line: &String| line.starts_with("let _ = ");
+    let idle = include_str!("import_fixtures/given/idle.rs");
+    let (_, lines, data, all) = given(idle, false);
+    let wanted: Vec<String> = (lines.iter().enumerate())
+        .filter(|(_, line)| calls(line))
+        .map(|(at, _)| (at + 1).to_string())
+        .collect();
+    assert_eq!(wanted.len(), 11, "{lines:?}");
+    let told = format!("nothing runs that, on line(s) {} of", wanted.join(", "));
+    assert!(
+        findings(&data).iter().any(|found| found.contains(&told)),
+        "{told} {all}"
+    );
+    let wrong = include_str!("import_fixtures/given/wrong.rs");
+    let (_, lines, data, all) = given(wrong, false);
+    assert_eq!(
+        lines.iter().filter(|line| calls(line)).count(),
+        4,
+        "{lines:?}"
+    );
+    assert!(data["errors"].as_u64() >= Some(4), "{all}");
+}
+
+/// The response of a service of the package, which `oneshot` gives when it is there.
+#[test]
+fn import_tells_of_work_in_a_response() {
+    let far = format!(
+        "use rs_tower::Service\n{FAR_WORK}\npub struct Svc {{}}\n\nimpl Service<i64> for Svc {{\n    \
+         type Response = Job\n    type Error = String\n\n    \
+         fn call(&mut self, n: i64) -> Result<Job, String> {{\n        Ok(after(n))\n    }}\n}}\n"
+    );
+    let main = "use tower::ServiceExt;\nasync fn f(s: far::Svc) {\n    let _ = s.oneshot(1).await;\n}\nfn main() {}\n";
+    let cargo = format!("{TOKIO}tower = {{ version = \"0.5\", features = [\"util\"] }}\n");
+    let dir = with_far_files(&cargo, &[("rs/src/main.rs", main)], &far);
+    let tower = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tower");
+    let path = dir.path().join("far/shiba.toml");
+    let text = fs::read_to_string(&path).expect("read");
+    let needs = format!("[dependencies]\nrs_tower = {{ path = {tower:?} }}\n");
+    fs::write(&path, text.replace("[dependencies]\n", &needs)).expect("write");
+    let args = ["import", "rs", "new", "--json", "--use", "far=far"];
+    let (_, json, all) = shibac(dir.path(), &args);
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    has(&findings(&json["data"]), "waited for at once, on 1 line(s)");
+}
+
 /// A wait that only the build without the tests refuses stays.
 #[test]
 fn import_keeps_a_wait_that_the_tests_need() {

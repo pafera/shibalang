@@ -9,11 +9,11 @@ use shiba_ast::Symbol;
 use shiba_diag::{codes, ErrorSink};
 use shiba_lexer::{tokenize, Punct, Token};
 use shiba_pkg::Package;
-use shiba_rsimport::{is_wait, words, Finding, Imported, Kind, There};
+use shiba_rsimport::{is_run, is_wait, words, Finding, Imported, Kind, Source, There};
 use shiba_span::{FileId, Span};
 
 use crate::follow::Edit;
-use crate::port::Checked;
+use crate::port::{self, Checked};
 use crate::report::Report;
 use crate::settle;
 
@@ -174,6 +174,17 @@ pub fn read(
     report: &Report,
     checked: &mut Checked,
 ) {
+    for made in report.made.iter().filter(|made| made.idle) {
+        let of = made.of.first().map(|def| report.sources.path(def.file));
+        if is_run(made.name.as_str())
+            && of.is_some_and(|path| imported.bundled.iter().any(|dir| path.starts_with(dir)))
+        {
+            if let Ok(file) = report.sources.path(made.span.file).strip_prefix(dest) {
+                let line = report.sources.lookup(made.span).line;
+                checked.idle.insert((file.to_path_buf(), line));
+            }
+        }
+    }
     if imported.there.is_empty() {
         return;
     }
@@ -310,6 +321,57 @@ fn is_conditional(text: &str) -> bool {
     })
 }
 
+fn read_new(dest: &Path, source: &Source) -> String {
+    std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default()
+}
+
+/// Whether there is code that the last check did not read, or not to its end.
+fn is_partial(dest: &Path, imported: &Imported, checked: &[Checked]) -> bool {
+    let files: BTreeSet<&PathBuf> = checked
+        .iter()
+        .flat_map(|checked| checked.read.keys())
+        .collect();
+    let is_clean = |one: &Checked| one.in_tests.is_some() && one.errors.is_empty();
+    // A build script is checked by itself, and calls no such package.
+    let mut sources = (imported.packages.iter()).flat_map(|package| {
+        let all = package.sources.iter();
+        all.filter(|source| !port::is_script(package, source))
+    });
+    checked.is_empty()
+        || !checked.iter().all(is_clean)
+        || sources
+            .any(|source| !files.contains(&source.out) || is_conditional(&read_new(dest, source)))
+}
+
+/// Whether `text` gives a function that runs futures one that is no literal closure: `s.then(k)`.
+fn gives_name(text: &str) -> bool {
+    let tokens = tokenize(FileId(0), text, &mut ErrorSink::new());
+    let word = |at: usize| {
+        let token = tokens.get(at);
+        token.map_or("", |token| {
+            &text[token.span.lo as usize..token.span.hi as usize]
+        })
+    };
+    (0..tokens.len()).any(|at| {
+        if !is_run(word(at)) || word(at + 1) != "(" {
+            return false;
+        }
+        // Where the last argument starts.
+        let (mut depth, mut last, mut next) = (0, at + 2, at + 2);
+        while next < tokens.len() {
+            match word(next) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" if depth == 0 => break,
+                ")" | "]" | "}" => depth -= 1,
+                "," if depth == 0 && word(next + 1) != ")" => last = next + 1,
+                _ => {}
+            }
+            next += 1;
+        }
+        last < next && !["fn", "move", "|", "||"].contains(&word(last))
+    })
+}
+
 /// The file and the text of the finding on each wait that `--done` let go.
 pub type Gone = BTreeSet<(PathBuf, String)>;
 
@@ -370,10 +432,70 @@ pub fn edits(dest: &Path, checked: &[Checked], made: bool, gone: &mut Gone) -> V
 
 /// The findings: the waits that are `gone`, those refused, and that some were not settled.
 pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Gone) {
-    if imported.there.is_empty() {
-        return;
-    }
     let mut all = gone.clone();
+    for (file, lines) in by_file(checked.iter().flat_map(|checked| &checked.idle)) {
+        let text = format!(
+            "a function is given that gives a future, and nothing runs that, on line(s) {lines} of \
+             `{}`: call what it gives there, as in `|one| make(one)()`, or wait for it",
+            file.display()
+        );
+        all.insert((file.clone(), text));
+    }
+    if !imported.there.is_empty() {
+        tell_there(dest, imported, checked, &mut all);
+    }
+    let runs = |package: &shiba_rsimport::Package| {
+        let crates = ["futures", "futures-util", "tokio", "tokio-stream"];
+        crates
+            .iter()
+            .any(|name| package.provided.contains_key(*name))
+            && (package.names_future
+                || (package.sources.iter()).any(|source| gives_name(&read_new(dest, source))))
+    };
+    let is_unread = imported.packages.iter().any(runs) && is_partial(dest, imported, checked);
+    if is_unread {
+        let text =
+            "the check did not reach all code, as under a `cfg`, beside an error or without \
+                    a check: where a stream or a cell is given a function by its name there, \
+                    nothing tells if the future that it gives never runs";
+        all.insert((PathBuf::from("Cargo.toml"), text.to_string()));
+    }
+    let sources = (imported.packages.iter()).flat_map(|package| &package.sources);
+    let findings: Vec<Finding> = (all.into_iter())
+        .map(|(file, text)| Finding {
+            kind: Kind::Check,
+            file: (sources.clone().find(|source| source.out == file))
+                .map_or(file, |source| source.rust.clone()),
+            line: 0,
+            text,
+            within: None,
+            is_apart: false,
+        })
+        .collect();
+    imported.findings.extend(findings);
+}
+
+/// The lines of each file, as text.
+fn by_file<'a>(left: impl Iterator<Item = &'a (PathBuf, u32)>) -> BTreeMap<&'a PathBuf, String> {
+    let mut files: BTreeMap<&PathBuf, BTreeSet<u32>> = BTreeMap::new();
+    for (file, line) in left {
+        files.entry(file).or_default().insert(*line);
+    }
+    let shown = |lines: BTreeSet<u32>| {
+        let lines: Vec<String> = lines.iter().map(u32::to_string).collect();
+        lines.join(", ")
+    };
+    (files.into_iter())
+        .map(|(file, lines)| (file, shown(lines)))
+        .collect()
+}
+
+fn tell_there(
+    dest: &Path,
+    imported: &Imported,
+    checked: &[Checked],
+    all: &mut BTreeSet<(PathBuf, String)>,
+) {
     let waits = || checked.iter().flat_map(|checked| &checked.waits);
     for ((file, _), waits) in waits() {
         for of in waits.iter().filter_map(|wait| match wait {
@@ -394,35 +516,17 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
             all.insert((file.clone(), text));
         }
     }
-    let sources = (imported.packages.iter()).flat_map(|package| &package.sources);
-    let files: BTreeSet<&PathBuf> = checked
-        .iter()
-        .flat_map(|checked| checked.read.keys())
-        .collect();
-    let is_clean = |one: &Checked| one.in_tests.is_some() && one.errors.is_empty();
-    let is_partial = checked.is_empty()
-        || !checked.iter().all(is_clean)
-        || sources.clone().any(|source| {
-            let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
-            !files.contains(&source.out) || is_conditional(&text)
-        });
-    let mut left: BTreeMap<&PathBuf, BTreeSet<u32>> = BTreeMap::new();
-    for (file, line) in checked.iter().flat_map(|checked| &checked.left) {
-        left.entry(file).or_default().insert(*line);
-    }
-    for (file, lines) in left {
-        let shown: Vec<String> = lines.iter().map(u32::to_string).collect();
+    for (file, lines) in by_file(checked.iter().flat_map(|checked| &checked.left)) {
         let text = format!(
             "a function of a shiba package gives what may hold running work, and that is not \
-             waited for at once, on {} line(s) of `{}`: {}. Rust may wait for it later, or not at \
-             all",
-            lines.len(),
-            file.display(),
-            shown.join(", ")
+             waited for at once, on {} line(s) of `{}`: {lines}. Rust may wait for it later, or \
+             not at all",
+            lines.split(',').count(),
+            file.display()
         );
         all.insert((file.clone(), text));
     }
-    if is_partial {
+    if is_partial(dest, imported, checked) {
         let text =
             "the check did not reach all code, as under a `cfg`, beside an error or without \
                     a check: there a `.wait_task()` after a call that is done when it returns is \
@@ -430,16 +534,4 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
                     work that nothing waits for";
         all.insert((PathBuf::from("Cargo.toml"), text.to_string()));
     }
-    let findings: Vec<Finding> = (all.into_iter())
-        .map(|(file, text)| Finding {
-            kind: Kind::Check,
-            file: (sources.clone().find(|source| source.out == file))
-                .map_or(file, |source| source.rust.clone()),
-            line: 0,
-            text,
-            within: None,
-            is_apart: false,
-        })
-        .collect();
-    imported.findings.extend(findings);
 }

@@ -61,6 +61,9 @@ pub struct Made {
     pub then: Option<Symbol>,
     /// The function that it is a direct argument of.
     pub taken: Option<(Symbol, Span)>,
+    pub name: Symbol,
+    /// Whether a function it is given gives what has yet to be called or waited for.
+    pub idle: bool,
 }
 
 /// The method that waits for work.
@@ -177,7 +180,59 @@ impl Maker<'_, '_> {
         package.def(top).name.as_str() == "std"
     }
 
-    fn push(&mut self, expr: &HirExpr, def: DefId, args: &Substs, gives: Ty) {
+    /// Whether a type that `def` is called at, of those it declares, is work: not that of an
+    /// argument.
+    fn idle(&self, def: DefId, args: &Substs, given: &[HirExpr]) -> bool {
+        let (ctxt, results) = (self.ctxt, self.results);
+        // A trait's `Self` is not one of them.
+        let first = ctxt.pkg().def(def).parent.map_or(0, |owner| {
+            let params = ctxt.generics_of(owner).params.len();
+            match ctxt.pkg().def(owner).kind {
+                DefKind::Trait => params + 1,
+                DefKind::Impl => 0,
+                _ => params,
+            }
+        });
+        let mut own = args.tys().skip(first);
+        own.any(|ty| {
+            let is = |given: &HirExpr| results.expr(HirId::new(self.def, given.id)) == Some(ty);
+            !given.iter().any(is) && self.calls(ty)
+        })
+    }
+
+    /// Whether `ty`, or what an `Option` and the like holds, is what can be called or a task.
+    fn calls(&self, ty: Ty) -> bool {
+        match self.ctxt.tcx().kind(ty) {
+            TyKind::Adt(adt, args) => {
+                self.waits(adt) || self.of_std(adt) && args.tys().any(|ty| self.calls(ty))
+            }
+            TyKind::Tuple(tys) => tys.into_iter().any(|ty| self.calls(ty)),
+            TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..) => true,
+            TyKind::Dyn(traits, ..) => traits.iter().any(|of| self.is_call(of.trait_)),
+            TyKind::Opaque(def, index, args) => {
+                let bounds = self.ctxt.opaque_bounds(def, index, &args);
+                bounds.traits.iter().any(|of| self.is_call(of.trait_))
+            }
+            TyKind::Param(..) => {
+                let mut owner = Some(self.def);
+                while let Some(def) = owner {
+                    let mut bounds = self.ctxt.predicates_of(def).iter();
+                    if bounds.any(|of| of.self_ty == ty && self.is_call(of.trait_)) {
+                        return true;
+                    }
+                    owner = self.ctxt.pkg().def(def).parent;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn is_call(&self, trait_: DefId) -> bool {
+        matches!(self.ctxt.lang_name(trait_), Some("Fn" | "FnMut" | "FnOnce"))
+    }
+
+    fn push(&mut self, expr: &HirExpr, def: DefId, args: &Substs, gives: Ty, given: &[HirExpr]) {
         let (tcx, package) = (self.ctxt.tcx(), self.ctxt.pkg());
         let mut of = vec![package.def(def).span];
         // A trait's `Self` comes after its parameters; what is in a pointer has its methods too.
@@ -204,6 +259,8 @@ impl Maker<'_, '_> {
             works,
             then: self.then.get(&expr.id.0).copied(),
             taken,
+            name: package.def(def).name,
+            idle: self.idle(def, args, given),
         });
     }
 }
@@ -227,10 +284,10 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
                 if let (Some((def, args)), Some(gives)) = (function(callee), ty(expr)) {
                     self.taken
                         .extend(given.iter().map(|given| (given.id.0, def)));
-                    self.push(expr, def, &args, gives);
+                    self.push(expr, def, &args, gives, given);
                 }
             }
-            ExprKind::MethodCall(on, name, _, _) => {
+            ExprKind::MethodCall(on, name, _, given) => {
                 let passes = ["unwrap", "expect"].contains(&name.name.as_str());
                 self.then
                     .insert(on.id.0, then.filter(|_| passes).unwrap_or(name.name));
@@ -238,7 +295,7 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
                     .method_resolutions
                     .get(&HirId::new(self.def, expr.id));
                 if let (Some(method), Some(gives)) = (method, ty(expr)) {
-                    self.push(expr, method.def, &method.substs, gives);
+                    self.push(expr, method.def, &method.substs, gives, given);
                 }
             }
             ExprKind::Try(on) => {
@@ -254,7 +311,7 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
                 if let Some((def, args)) = found {
                     if let Some(sig) = self.ctxt.fn_sig(def) {
                         let gives = args.subst(self.ctxt.tcx(), sig.output);
-                        self.push(expr, def, &args, gives);
+                        self.push(expr, def, &args, gives, &[]);
                     }
                 }
             }
