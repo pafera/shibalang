@@ -76,6 +76,7 @@ mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use shiba_diag::progress;
 
 pub use behaviour::{EARLY as CERTAIN, MAYBE as UNSURE};
@@ -95,6 +96,35 @@ pub fn is_general(text: &str) -> bool {
     ]
     .contains(&text)
         || (deps::table().values()).any(|entry| entry.notes.iter().any(|note| note.text == text))
+}
+/// What a difference that much of a project may have depends on: the check can tell where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Concern {
+    /// JSON values are compared.
+    Equal,
+    /// A float becomes a JSON value.
+    Float,
+    /// The keys of a JSON object are put in order.
+    Order,
+    /// JSON is read, and what is wrong with it told.
+    Faults,
+    Overflow,
+    /// A `HashMap` or a `HashSet` is gone through.
+    Hashed,
+}
+
+/// What the check can tell of, by the text of its finding.
+#[must_use]
+pub fn concerns() -> BTreeMap<&'static str, Concern> {
+    let notes = deps::table().values().flat_map(|entry| &entry.notes);
+    notes
+        .filter_map(|note| Some((note.text.as_str(), note.concern?)))
+        .chain([
+            (behaviour::HASHED, Concern::Hashed),
+            (sums::OVERFLOW, Concern::Overflow),
+        ])
+        .collect()
 }
 pub use cargo::Unmapped;
 pub use comments::code_only;
@@ -299,6 +329,8 @@ pub struct Finding {
     pub within: Option<Within>,
     /// Whether it is about a build script whose file is another shiba file too, or several.
     pub is_apart: bool,
+    /// The shiba file and its line, where the check found them.
+    pub at: Option<(PathBuf, usize)>,
 }
 
 /// A method of a trait of the project, on another's type.
@@ -379,7 +411,7 @@ pub fn shown(text: &str) -> String {
 }
 
 impl Finding {
-    fn new(kind: Kind, file: &Path, line: usize, text: impl Into<String>) -> Finding {
+    pub fn new(kind: Kind, file: &Path, line: usize, text: impl Into<String>) -> Finding {
         Finding {
             kind,
             file: file.to_path_buf(),
@@ -387,6 +419,7 @@ impl Finding {
             text: visible(&text.into()),
             within: None,
             is_apart: false,
+            at: None,
         }
     }
 }

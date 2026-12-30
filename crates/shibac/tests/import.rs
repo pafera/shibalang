@@ -227,6 +227,7 @@ fn import_splits_a_library_from_its_programs() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "crates/app-bin/shiba.lock",
             "crates/app-bin/shiba.toml",
@@ -324,6 +325,7 @@ fn import_copies_only_reachable_files() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "app-bin/shiba.lock",
             "app-bin/shiba.toml",
@@ -442,7 +444,10 @@ fn import_follows_no_link_out_of_the_project_or_into_a_hidden_directory() {
     }
     let (data, files) = import(&dir);
     let names: Vec<&str> = files.keys().map(String::as_str).collect();
-    assert_eq!(names, ["PORT.md", "shiba.toml", "src/main.shiba"]);
+    assert_eq!(
+        names,
+        ["PORT-notes.json", "PORT.md", "shiba.toml", "src/main.shiba"]
+    );
     let found = findings(&data);
     has(&found, "`mod away;` leads outside the project");
     has(&found, "`key.txt`, outside the project");
@@ -463,7 +468,7 @@ fn import_keeps_windows_subsystem_in_a_program_only() {
     ]);
     let (data, files) = import(&dir);
     let kept: Vec<&str> = (files.iter())
-        .filter(|(name, text)| name.as_str() != "PORT.md" && text.contains("windows_subsystem"))
+        .filter(|(name, text)| !name.starts_with("PORT") && text.contains("windows_subsystem"))
         .map(|(name, _)| name.as_str())
         .collect();
     assert!(
@@ -496,6 +501,7 @@ fn import_moves_integration_tests_into_the_library() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "shiba.toml",
             "src/api_tests.shiba",
@@ -724,6 +730,7 @@ fn import_converts_the_directories_outside_that_it_is_given() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "libs-2/crates/base/shiba.toml",
             "libs-2/crates/base/src/lib.shiba",

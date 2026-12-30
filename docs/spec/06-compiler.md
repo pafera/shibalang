@@ -56,6 +56,7 @@ shibac new <name> [--lib]           create package
 shibac init                         create package in current dir
 shibac import <src> <dst> [--member <name>] [--with <dir>] [--use <crate>=<dir>] [--done <crate>] [--copy-assets] [--no-fix] [--no-check] [--run-macros] [--run-tests]
                                     convert a Cargo project into a new directory
+shibac import --notes <path>        print what the import noted of a file or folder
 shibac build [--release] [--target <triple>] [--lib-type bin|lib|staticlib|cdylib] [--bin <name>]
 shibac run [--release] [--bin <name>] [-- args]
                                     a `.shiba` path runs that one file as a script
@@ -119,7 +120,7 @@ All commands accept `--json` and then print one JSON result object on stdout; pr
 - It converts only files reachable from a crate root, and copies only files that an `include_str!`/`include_bytes!` literal names, and what other strings name below the package, up to 32 MB and 4000 files for each (`--copy-assets`: all). `--member` (repeatable) takes one workspace member and its path dependencies. A Cargo package with a library and programs becomes two packages.
 - The rewrites keep a program's meaning. Each function is read by Rust's parser and by shiba's, and the two statement lists are compared.
 - One pass of `shibac fix` then rewrites the new packages, with only the idioms that keep behaviour (`--no-fix`: not), and they are checked (`--no-check`: neither). The exit code is 0 whatever errors remain and whichever tests differ.
-- `<dst>/PORT.md`, at most 24 KiB, says what is left: the state of each package, code that may compile and behave differently, each outside crate with its uses and replacement, the files with errors in the order to work through them, the errors by cause, what shiba lacks, what was not converted, and the tests to run last. `PORT-rest.md` holds what did not fit, except errors, which `shibac check` shows.
+- `<dst>/PORT.md`, at most 24 KiB, says what is left: the state of each package, code that may compile and behave differently, each outside crate with its uses and replacement, the files with errors in the order to work through them, the errors by cause, what shiba lacks, what was not converted, and the tests to run last. `PORT-rest.md` holds what did not fit, except errors, which `shibac check` shows. `shibac import --notes <path>` prints what the import noted of one file or folder of the new project, by line, and says so if the file has changed since; it reads `PORT-notes.json` and checks nothing.
 - On a terminal a line on stderr shows the step, how much of it is done and what it works on (`--progress`). The report ends with a summary: files, lines, tests and errors by package, what was rewritten, replaced and left out, and what to do next.
 - `--json` has `data.packages` (`name`, `path`, `errors` or `failed`, `programs`, `rules`), `data.findings`, `data.causes`, `data.errors` and `data.tests`; `errors` is null where nothing was checked, and `tests` without `--run-tests`.
 

@@ -350,8 +350,11 @@ fn noted(out: &Path) -> BTreeSet<usize> {
             .filter(|line| line.contains("An integer that nothing"))
         {
             for place in line.split("src/main.shiba:").skip(1) {
-                let end = place.find(|ch: char| !ch.is_ascii_digit());
-                lines.extend(place[..end.unwrap_or(place.len())].parse::<usize>());
+                // `src/main.shiba:3`, 7
+                for one in place.split(", ") {
+                    let end = one.find(|ch: char| !ch.is_ascii_digit());
+                    lines.extend(one[..end.unwrap_or(one.len())].parse::<usize>());
+                }
             }
         }
     }

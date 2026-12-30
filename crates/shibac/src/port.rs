@@ -21,6 +21,7 @@ use crate::context::Context;
 use crate::follow;
 use crate::import_tests::Results;
 use crate::integers;
+use crate::notes;
 use crate::report::Report;
 use crate::settle::{self, Calls};
 use crate::waits;
@@ -99,6 +100,7 @@ pub struct Checked {
     pub in_tests: Option<usize>,
     pub calls: Calls,
     pub integers: integers::Known,
+    pub notes: notes::Known,
     /// The lines of the new files with an integer that is `i64` for want of a type, where that
     /// may matter.
     pub defaulted: BTreeSet<(PathBuf, usize)>,
@@ -334,7 +336,7 @@ fn fixed(dest: &Path, imported: &Imported, package: &Package, globals: &Globals)
     // The step after it checks them.
     ctx.trusts.set(true);
     ctx.unsized_.set(true);
-    ctx.names.set(true);
+    *ctx.names.borrow_mut() = Some(dest.to_path_buf());
     let mut out = Checked::default();
     let mut all = BTreeSet::new();
     let mut known = Vec::new();
@@ -360,6 +362,7 @@ fn learn(dest: &Path, imported: &Imported, ctx: &Context, report: &Report, out: 
     settle::calls(dest, std, imported, report, &mut out.calls);
     settle::values(dest, std, report, out);
     waits::read(dest, std, imported, &ctx.packages, report, out);
+    notes::facts(dest, std, report, &mut out.notes);
     follow::read(dest, report, &mut out.read);
 }
 
@@ -381,7 +384,7 @@ fn check_one(
         Ok(programs) => programs,
         Err(report) => return first_message(report, imported.made),
     };
-    ctx.names.set(true);
+    *ctx.names.borrow_mut() = Some(dest.to_path_buf());
     let mut out = Checked {
         scripts: ctx.scripts_left_out(),
         unsafe_here: no_sandbox(globals),
@@ -869,7 +872,7 @@ pub fn hidden(imported: &mut Imported, std: Option<&Path>) {
     }
 }
 
-const LITERAL: &str = "An integer that nothing gives a type is `i64`, not `i32`: `1 << 31` is \
+pub const LITERAL: &str = "An integer that nothing gives a type is `i64`, not `i32`: `1 << 31` is \
      positive";
 
 /// Why an error is there.
@@ -1099,6 +1102,9 @@ pub struct Written {
 
 pub const REST: &str = "PORT-rest.md";
 
+pub const NOTES: &str = "`shibac import --notes <file or folder>` prints what the import noted of \
+                         a file, by line, so work on one needs no other list";
+
 /// `checked` is `None` while the packages are being checked.
 pub fn write(
     dest: &Path,
@@ -1204,7 +1210,7 @@ fn render(sections: Vec<Section>) -> Written {
     let mut shown: Vec<String> = Vec::new();
     // The errors get what the others leave, so they are laid out last.
     let mut late = None;
-    let mut used = 256;
+    let mut used = 256 + NOTES.len();
     let mut lay = |section: &Section, limit: usize| {
         let mut text = format!("\n## {}\n\n", section.title);
         if !section.intro.is_empty() {
@@ -1256,7 +1262,7 @@ fn render(sections: Vec<Section>) -> Written {
         if !section.whole.is_empty() {
             let _ = writeln!(rest, "\n## {}: every place\n", section.title);
             for line in &section.whole {
-                let _ = writeln!(rest, "{line}");
+                let _ = writeln!(rest, "{}", by_file(line));
             }
         }
         text
@@ -1279,7 +1285,7 @@ fn render(sections: Vec<Section>) -> Written {
     }
     Written {
         port: format!(
-            "# Port status\n\nWritten by `shibac import`, once: it is not kept up to date.\n{}",
+            "# Port status\n\nWritten by `shibac import`, once: it is not kept up to date. {NOTES}.\n{}",
             shown.concat()
         ),
         rest: (!rest.is_empty()).then(|| format!("# What did not fit in `PORT.md`\n{rest}")),
@@ -1452,6 +1458,8 @@ fn of_macro(own: &shiba_rsimport::OwnMacros, error: &Problem) -> bool {
 pub struct Places<'a> {
     /// By Rust file, its first shiba file.
     files: HashMap<&'a Path, &'a Source>,
+    /// By shiba file.
+    outs: HashMap<&'a Path, &'a Source>,
     /// By shiba file, its lines and whether it holds other modules.
     texts: HashMap<&'a Path, (Vec<String>, bool)>,
     /// By shiba file and name, the lines its functions start in, from 0.
@@ -1547,7 +1555,9 @@ impl<'a> Places<'a> {
                 }
             }
         }
+        let outs = sources().filter(|(_, source)| !source.inlined);
         Places {
+            outs: outs.map(|(_, one)| (one.out.as_path(), one)).collect(),
             files,
             texts,
             starts,
@@ -1560,6 +1570,9 @@ impl<'a> Places<'a> {
     pub fn line(&self, found: &Finding) -> Option<(&'a Source, Option<usize>)> {
         if found.is_apart {
             return None;
+        }
+        if let Some((out, line)) = &found.at {
+            return Some((*self.outs.get(out.as_path())?, Some(*line)));
         }
         let source = *self.files.get(found.file.as_path())?;
         Some((source, self.place(source, found)))
@@ -1624,7 +1637,7 @@ impl<'a> Places<'a> {
                         line.to_string()
                     };
                     match at {
-                        _ if line == 0 => format!("`{out}`"),
+                        _ if line == 0 && finding.at.is_none() => format!("`{out}`"),
                         Some(at) if brief(finding) => format!("`{out}:{at}`"),
                         Some(at) => format!("`{out}:{at}` (Rust {from})"),
                         None => format!("`{out}` (Rust {from})"),
@@ -1671,6 +1684,28 @@ const PLACES: usize = 8;
 
 /// The same for what may be true of much of the code.
 const FEW: usize = 3;
+
+/// `line` with each file named once for the places in it that follow each other:
+/// `` `a.shiba:3`, 7 ``.
+fn by_file(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut last = "";
+    for (at, piece) in line.split(", ").enumerate() {
+        let place = piece.rsplit(' ').next().and_then(|one| {
+            let (file, line) = one.strip_prefix('`')?.strip_suffix('`')?.rsplit_once(':')?;
+            line.parse::<usize>().ok().map(|_| (file, line))
+        });
+        if at > 0 {
+            out.push_str(", ");
+        }
+        match place {
+            Some((file, line)) if file == last && piece.starts_with('`') => out.push_str(line),
+            _ => out.push_str(piece),
+        }
+        last = place.map_or("", |(file, _)| file);
+    }
+    out
+}
 
 /// The line on integers that nothing gives a type, and the same with every place if that has
 /// more. `None` when the check knows that there is none.
@@ -2198,6 +2233,22 @@ fn tests(imported: &Imported, ran: bool) -> Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_name_a_file_once() {
+        for (line, wanted) in [
+            (
+                "- a, `b`: `a.shiba:1`, `a.shiba:22`, `b.shiba:3`, `b.shiba:4`",
+                "- a, `b`: `a.shiba:1`, 22, `b.shiba:3`, 4",
+            ),
+            (
+                "- a: `a.shiba:1`, `a.shiba:2` (Rust 9), `a.shiba:3`, `a.shiba`",
+                "- a: `a.shiba:1`, `a.shiba:2` (Rust 9), `a.shiba:3`, `a.shiba`",
+            ),
+        ] {
+            assert_eq!(super::by_file(line), wanted);
+        }
+    }
 
     #[test]
     fn a_file_reaches_what_uses_its_package() {

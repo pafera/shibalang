@@ -272,7 +272,7 @@ fn main() {
     println!(\"{a} {b} {}\", 1u64 << n);
     let c: i64 = 7;
     let m: HashMap<i64, u8> = HashMap::new();
-    println!(\"{c} {} {}\", m.len(), temporary());
+    println!(\"{c} {} {}\", m.keys().count(), temporary());
 }
 ";
     let port = first("2021", "", text);

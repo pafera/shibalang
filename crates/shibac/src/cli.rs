@@ -13,6 +13,7 @@ use crate::harness;
 use crate::import;
 use crate::import_tests;
 use crate::lsp;
+use crate::record;
 use crate::report::{Rendered, Report};
 use crate::targets;
 use crate::tools;
@@ -283,9 +284,15 @@ pub enum Command {
     /// Convert a Cargo project into a new shiba one; `PORT.md` lists the rest.
     Import {
         /// The directory with the project's `Cargo.toml`. Only read.
-        source: PathBuf,
+        #[arg(required_unless_present = "notes")]
+        source: Option<PathBuf>,
         /// The directory to create.
-        dest: PathBuf,
+        #[arg(required_unless_present = "notes")]
+        dest: Option<PathBuf>,
+        /// Import nothing: print what the import noted of this file or folder of
+        /// the new project, by line.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["source", "dest", "members", "with", "copy_assets", "no_fix", "no_check", "run_macros", "run_tests"])]
+        notes: Option<PathBuf>,
         /// Import only this workspace member and what it depends on
         /// (repeatable).
         #[arg(long = "member")]
@@ -718,7 +725,12 @@ pub fn run(cli: Cli) -> u8 {
         // SAFETY: set before any other thread starts.
         unsafe { std::env::set_var("SHIBA_SANITIZE", "1") };
     }
-    if let Command::Import { source, dest, .. } = &command {
+    if let Command::Import {
+        source: Some(source),
+        dest: Some(dest),
+        ..
+    } = &command
+    {
         if let Some(code) = import::apart(source, dest) {
             return code;
         }
@@ -735,8 +747,12 @@ pub fn run(cli: Cli) -> u8 {
         } => ("new", commands::new(name, *lib, !*no_agent_files)),
         Command::Init { no_agent_files } => ("init", commands::init(!*no_agent_files)),
         Command::Import {
+            notes: Some(path), ..
+        } => ("import", record::show(path)),
+        Command::Import {
             source,
             dest,
+            notes: _,
             members,
             with,
             copy_assets,
@@ -751,8 +767,8 @@ pub fn run(cli: Cli) -> u8 {
             "import",
             import::import(
                 &globals,
-                source,
-                dest,
+                source.as_deref().unwrap_or(Path::new("")),
+                dest.as_deref().unwrap_or(Path::new("")),
                 members,
                 with,
                 *copy_assets,

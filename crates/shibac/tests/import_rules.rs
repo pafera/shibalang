@@ -278,6 +278,7 @@ fn a_module_under_cfg_moves_into_its_parent() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "shiba.toml",
             "src/deep/x.txt",

@@ -69,8 +69,8 @@ pub struct Report {
     pub digests: Vec<shiba_driver::BodyDigest>,
     /// Each name and where it is defined, when the check was asked for them.
     pub names: Vec<(Span, Span)>,
-    /// With them, what the type of each expression and variable is made of.
-    pub types: Vec<(Span, shiba_driver::Shape)>,
+    /// With them, what the type of each expression and variable is made of, and has in it.
+    pub types: Vec<(Span, shiba_driver::Shape, shiba_driver::Holds)>,
     /// With them, the integer literals that are `i64` for want of a type.
     pub defaulted: Vec<Span>,
     /// With them too, the calls and the functions named as values.

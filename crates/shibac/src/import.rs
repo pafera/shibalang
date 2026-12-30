@@ -21,7 +21,7 @@ use crate::import_tests::{self, Results};
 use crate::integers;
 use crate::port::{self, dir_name, slashed, Cause, Checked, Places};
 use crate::report::Report;
-use crate::{settle, stopped, waits};
+use crate::{notes, record, settle, stopped, waits};
 
 /// `shibac import`.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -157,6 +157,7 @@ pub fn import(
     integers::settle(&dest, &mut checked);
     progress::step(REPORTING, "", 0, 0);
     settle::settle(&dest, &mut imported, &checked);
+    notes::narrow(&dest, &mut imported, &checked);
     if let Err(why) = write_port(&dest, &imported, Some(&checked), std, None) {
         return Report::internal(lines(&why));
     }
@@ -387,6 +388,7 @@ fn write(
             text,
             within: None,
             is_apart: false,
+            at: None,
         });
     }
     for (path, why) in unread {
@@ -401,6 +403,7 @@ fn write(
             text,
             within: None,
             is_apart: false,
+            at: None,
         });
     }
     write_port(staging, imported, None, std, None)?;
@@ -432,6 +435,12 @@ fn write_port(
     let text = port::write(root, imported, checked, std, ran);
     let port = root.join("PORT.md");
     fs::write(&port, text.port).map_err(|why| failure(&port, why))?;
+    let notes = root.join(record::FILE);
+    if let Some(text) = record::write(root, imported, checked.unwrap_or(&[])) {
+        fs::write(&notes, text).map_err(|why| failure(&notes, why))?;
+    } else {
+        let _ = fs::remove_file(notes);
+    }
     let rest = root.join(port::REST);
     let Some(text) = text.rest else {
         let _ = fs::remove_file(rest);
@@ -684,8 +693,9 @@ fn summary(
     let port = dest.join("PORT.md");
     let _ = writeln!(
         text,
-        "\n`{}` says what is left to do",
-        printable(&port.display().to_string())
+        "\n`{}` says what is left to do; {}",
+        printable(&port.display().to_string()),
+        port::NOTES
     );
     text
 }

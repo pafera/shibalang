@@ -39,6 +39,7 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 
 ```
 shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--use <crate>=<dir>]... [--done <crate>]... [--copy-assets] [--no-fix | --no-check] [--run-macros] [--run-tests] [--json]
+shibac import --notes <PATH> [--json]
 ```
 
 - `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` or `--run-tests` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
@@ -52,6 +53,7 @@ shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--use <crate>=
 - Text of the project in `PORT.md`, such as a file name, cannot end its line or its backquotes: line breaks and all other characters of the Unicode classes for unseen ones (Cc, Cf, Co, Zl, Zp), and marks and letters that are drawn as nothing (but not U+FE0F after a symbol), are written as `\n` and the like, a backquote as `'`.
 - `--run-macros` runs the project's own derive macros (R34), and the build scripts whose files the code includes (R48). This runs code of the project and of what its macro crate depends on, and cargo may download that. Use it only on a project you would also build. Files that a build script makes go into the new project and may hold values of this computer, from its environment, a `.env` file or the home folder: `PORT.md` names each, to be read before the project is shared. It also lets the check run each `build.shiba`: the converted ones, and that of a shiba package that was there before (see below). A machine without a sandbox runs none of them unless the user gives `--allow-unsandboxed-build`; the summary and `PORT.md` say which were not run, and why. Without it, a project whose own derives were not run has this option as the first step, on the screen and in `PORT.md`, with their names and about how many errors come from them. No option runs attribute or function macros; `PORT.md` names those the code uses. What only a macro crate uses, such as `syn`, is not listed as a crate to replace.
 - `--run-tests` runs the project's tests in Rust and in shiba and compares them (§5.7). This runs code of the project, and cargo may download what that depends on. Use it only on a project you would also build. It does not go with `--no-check`.
+- `--notes` imports nothing. It prints what the import noted of a file or a folder of the new project, by line, from `PORT-notes.json`, and checks nothing. A file that is not as the import left it is named as changed, as its lines may have moved.
 - Exit codes: 0 when the import finished, even if errors remain in the new code or tests differ; 2 for wrong usage; 3 for an internal error.
 - A Rust file that `syn` cannot parse is copied unchanged and listed in `PORT.md`.
 - Output is written beside `DST` and renamed at the end, so an interrupted run leaves nothing half done.
@@ -101,7 +103,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `apart.rs` | puts what R28 and R54 write into files of its own (R59) |
 | `edits.rs` | applies edits by byte offset |
 
-In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check, `integers.rs` gives integers their type, `stopped.rs` cleans up on a signal and `port.rs` writes `PORT.md`.
+In `shibac`, `import.rs` runs the import, `import_macros.rs` runs derive macros, `import_tests.rs` compares the tests, `settle.rs` settles guesses with the check, `integers.rs` gives integers their type, `notes.rs` finds where a common difference can matter (§7), `record.rs` keeps the notes of each file for `--notes`, `stopped.rs` cleans up on a signal and `port.rs` writes `PORT.md`.
 
 The importer parses Rust with `syn` and edits byte ranges of the original text, so comments and layout survive. `syn` sees macro arguments as plain tokens. For well-known macros the importer parses the arguments as expressions; other arguments are left alone.
 
@@ -211,7 +213,7 @@ Each file that parses is formatted. If formatting would change the syntax tree, 
 
 ### 5.6 `PORT.md`
 
-This file is the starting point for a person or a model, so its size is capped. Lines that do not fit go to `PORT-rest.md`. Its order:
+This file is the starting point for a person or a model, so its size is capped. Lines that do not fit go to `PORT-rest.md`. `PORT-notes.json` has all notes by file, with a hash of each file, for `--notes`. Its order:
 
 1. the state of each package
 2. with `--run-tests`, how the tests compare (§5.7)
@@ -263,6 +265,17 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 - hash maps keep insertion order, and `notes` in `deps.toml` says what differs in JSON
 
 A line is written only when the code has something that it can apply to, with the places. Where that is not certain, such as for literals in code with errors, the line stays.
+
+Some differences could be true of most of a project, so `notes.rs` names only where they can matter. It asks the check for the type of each expression, and reads the new files, so each line it names is right. A type parameter, a `dyn` and a type with an error may be anything, so such a place stays. Of code that the check does not read, such as that for another system, the places that the importer guessed stay, and so do all with `--no-check`.
+
+| Difference | A place is left out if |
+|---|---|
+| `1` and `1.0` are equal as JSON values | nothing is compared there; or neither side can have a JSON value in it; or one side has no number: a text, `true`, `null`, or a `json!` of these |
+| NaN and infinity in JSON | no value becomes JSON there; or it has no float; or the float is a literal or was an integer |
+| the order of the keys of an object | no object is made or gets a key there; the keys of a `json!` are in order, or there is one; the value is made of a text, a number or a list of these |
+| the texts of JSON errors | nothing is read there; or the error goes nowhere, as with `.ok()`, `if let Ok(..)` and `Err(_)` |
+| integer overflow | the operands are floats, texts or a type of `std` or a package; or it is a sum of at most two lengths, which fits a `usize` |
+| the order of a `HashMap` | nothing goes through the map there or gives it to a function outside the project |
 
 It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 

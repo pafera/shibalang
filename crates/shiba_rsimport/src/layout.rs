@@ -2944,8 +2944,10 @@ impl<'a> Files<'a> {
             texts.insert(at, text);
         }
         let shared = self.share(plan, package, &mut texts, summary);
-        let mut names = (["bindings", "generated_bindings"].map(str::to_string).into_iter())
-            .chain((2..).map(|at| format!("generated_bindings{at}")));
+        let mut names = (["bindings", "generated_bindings"]
+            .map(str::to_string)
+            .into_iter())
+        .chain((2..).map(|at| format!("generated_bindings{at}")));
         let name = names.find(|name| apart::is_free(name, texts.values()));
         let name = name.unwrap_or_default();
         for (at, mut text) in texts.into_iter().rev() {

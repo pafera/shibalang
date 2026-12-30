@@ -407,7 +407,7 @@ fn an_import_shows_its_steps_and_a_summary() {
         "\n  total        2 ",
         "\n  compared ",
         "\nnext:\n  1. ",
-        "PORT.md` says what is left to do\n",
+        "PORT.md` says what is left to do; ",
     ] {
         assert!(
             run.stdout.contains(wanted),

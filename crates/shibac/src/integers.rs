@@ -97,7 +97,7 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
         };
         facts.names.insert(span.lo as usize + last, origin);
     }
-    for (span, shape) in &report.types {
+    for (span, shape, _) in &report.types {
         if files.contains(&span.file.0) {
             if let Some(facts) = place(span.file).and_then(|path| into.get_mut(path)) {
                 facts.add_type((span.lo as usize, span.hi as usize), *shape);

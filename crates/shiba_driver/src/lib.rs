@@ -32,7 +32,7 @@ mod store;
 mod tests;
 
 pub use incremental::{content_key, know_compiler, Key};
-pub use index::{IndexEntry, Made, Shape};
+pub use index::{Holds, IndexEntry, Made, Shape};
 pub use parses::ParseCache;
 pub use resident::{Held, Resident, ResidentStats};
 pub use shared::{StdCache, StdCacheStats};
@@ -1191,7 +1191,7 @@ pub struct Session {
     /// The facts of digested bodies, shared between the checks of one `fix`.
     digest_cache: Option<Arc<DigestCache>>,
     /// The index is wanted of the package's own files only.
-    index_own: bool,
+    index_own: Option<PathBuf>,
     /// Dependencies' bodies are not checked, as std's are not.
     trust_deps: bool,
     /// Sizes are not checked: a later check does.
@@ -1783,7 +1783,7 @@ impl Session {
             std_reach: None,
             digests: None,
             digest_cache: None,
-            index_own: false,
+            index_own: None,
             trust_deps: false,
             skip_sizes: false,
             keep_bodies: false,
@@ -2549,9 +2549,10 @@ impl Session {
 
     /// [`Session::enable_index`] for the package's own files: a dependency's
     /// clean bodies are skipped.
-    pub fn enable_own_index(&mut self) {
+    /// `project`: the folder of all that is no package of others.
+    pub fn enable_own_index(&mut self, project: &Path) {
         self.enable_index();
-        self.index_own = true;
+        self.index_own = Some(project.to_path_buf());
     }
 
     /// What [`Session::enable_index`] recorded: empty when bodies were not checked.
@@ -2566,7 +2567,8 @@ impl Session {
         &self.defaulted
     }
 
-    /// The calls in the bodies checked, and the functions named there, with the index on.
+    /// The calls in the bodies checked, and the functions named there, with the index of its own
+    /// files on.
     #[must_use]
     pub fn made(&self) -> &[Made] {
         &self.made
@@ -4962,7 +4964,7 @@ impl Session {
         let mut replays = Vec::new();
         // Facts of skipped bodies, by definition.
         let mut facts = Vec::new();
-        let all_indexed = self.index.is_some() && !self.index_own;
+        let all_indexed = self.index.is_some() && self.index_own.is_none();
         if let (Some(old), Some(keys), false) = (&self.manifest, &self.keys, all_indexed) {
             let mut skipped = FxHashSet::default();
             let mut invalidated = 0;
@@ -5219,6 +5221,10 @@ impl Session {
             }
         }
         shiba_diag::progress::count("", defs.len(), 0.0, 1.0);
+        let telling: Option<Vec<bool>> = (self.index_own.as_ref()).map(|project| {
+            let files = self.sources.files().iter();
+            files.map(|file| file.path.starts_with(project)).collect()
+        });
         let all = parallel_map(self.threads, &defs, |&def| {
             let own = digesting && self.is_own(package.def(def).span.file);
             let checked = check_one(
@@ -5226,6 +5232,7 @@ impl Session {
                 def,
                 Mode {
                     indexing,
+                    telling: telling.as_deref(),
                     digest: own,
                     poisoned: poisoned.contains(&def),
                     check_only,
@@ -5551,6 +5558,7 @@ impl Session {
                     def,
                     Mode {
                         indexing: false,
+                        telling: None,
                         digest: false,
                         poisoned: false,
                         check_only: false,
@@ -5750,6 +5758,7 @@ impl Session {
             parallel_map(self.threads, defs, |&def| {
                 let mode = Mode {
                     indexing: false,
+                    telling: None,
                     digest: false,
                     poisoned: false,
                     check_only: false,
@@ -6151,9 +6160,11 @@ pub struct BodyDigest {
 
 /// What a body's check should do beyond the passes it always runs.
 #[derive(Clone, Copy)]
-struct Mode {
+struct Mode<'a> {
     /// Collect the body's name index (`--index`).
     indexing: bool,
+    /// With what each type holds: whether each file is the project's.
+    telling: Option<&'a [bool]>,
     /// Record the body's digest for the incremental store.
     digest: bool,
     /// A name in the body did not resolve.
@@ -6167,9 +6178,10 @@ struct Mode {
 /// Type-check, lower, borrow-check and drop-elaborate the body of `def`.
 /// `mode.poisoned`: a name in the body did not resolve; it is type-checked
 /// for its other errors but goes no further.
-fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
+fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode<'_>) -> Checked {
     let Mode {
         indexing,
+        telling,
         digest,
         poisoned,
         ..
@@ -6190,9 +6202,11 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
     let (results, sink) = typeck_body(ctxt, def);
     body_time(0, start);
     if indexing {
-        checked.index = index::index_body(ctxt, def, &results);
+        checked.index = index::index_body(ctxt, def, &results, telling);
         checked.defaulted.clone_from(&results.defaulted);
-        checked.made = index::made(ctxt, def, &results);
+        if telling.is_some() {
+            checked.made = index::made(ctxt, def, &results);
+        }
     }
     // An unresolved name can leave a type unconstrained: not its own error.
     let sink = if poisoned {
@@ -6387,7 +6401,13 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode) -> Checked {
 /// map was 75 KB per body, +1.2 GB over the plain pass and +2.0 GB over the test
 /// pass. `build`, `test` and `run` keep
 /// it, because mono and codegen need it.
-fn keep_body(ctxt: &GlobalCtxt<'_>, checked: &mut Checked, def: DefId, mut body: Body, mode: Mode) {
+fn keep_body(
+    ctxt: &GlobalCtxt<'_>,
+    checked: &mut Checked,
+    def: DefId,
+    mut body: Body,
+    mode: Mode<'_>,
+) {
     checked.growth += shiba_mono::growth(ctxt, &body);
     if !mode.check_only {
         // Kept until mono, most of what `bodies` leaves behind.

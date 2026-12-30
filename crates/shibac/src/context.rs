@@ -46,7 +46,7 @@ pub struct Context {
     /// What those digests hold, by body.
     pub facts: std::sync::Arc<shiba_driver::DigestCache>,
     /// Ask the check where each name is defined.
-    pub names: std::cell::Cell<bool>,
+    pub names: std::cell::RefCell<Option<PathBuf>>,
     /// The bodies of dependencies are not checked: another check of this command does.
     pub trusts: std::cell::Cell<bool>,
     /// Nor are sizes: a later check does.
@@ -284,7 +284,7 @@ impl Context {
             bin: RefCell::new(None),
             digests: std::cell::Cell::new(false),
             facts: std::sync::Arc::default(),
-            names: std::cell::Cell::new(false),
+            names: std::cell::RefCell::new(None),
             trusts: std::cell::Cell::new(false),
             unsized_: std::cell::Cell::new(false),
             wide: std::cell::Cell::new(false),
@@ -424,7 +424,7 @@ impl Context {
             bin: RefCell::new(bin),
             digests: std::cell::Cell::new(self.digests.get()),
             facts: self.facts.clone(),
-            names: std::cell::Cell::new(self.names.get()),
+            names: self.names.clone(),
             trusts: std::cell::Cell::new(self.trusts.get()),
             unsized_: std::cell::Cell::new(self.unsized_.get()),
             wide: std::cell::Cell::new(self.wide.get()),
@@ -901,7 +901,7 @@ impl Context {
                 report.digests.push(digest);
             }
         }
-        let known = self.names.get().then(|| {
+        let known = self.names.borrow().is_some().then(|| {
             let mut known = Report::new();
             known.sources = tests.sources.clone();
             known.names = std::mem::take(&mut tests.names);
@@ -981,8 +981,8 @@ impl Context {
         } else if self.wide.get() && !self.digests.get() {
             session.keep_bodies();
         }
-        if self.names.get() {
-            session.enable_own_index();
+        if let Some(project) = &*self.names.borrow() {
+            session.enable_own_index(project);
         }
         shiba_driver::mark("session (manifest read)");
         let mut report = Report::new();
@@ -1050,7 +1050,7 @@ impl Context {
             .filter_map(|entry| Some((entry.span, entry.def?)))
             .collect();
         report.types = (session.index().iter())
-            .filter_map(|entry| Some((entry.span, entry.shape?)))
+            .filter_map(|entry| Some((entry.span, entry.shape?, entry.holds)))
             .collect();
         report.defaulted = session.defaulted().to_vec();
         report.made = session.made().to_vec();

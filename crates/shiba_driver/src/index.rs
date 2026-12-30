@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use shiba_ast::Symbol;
+use shiba_ast::{Symbol, Vis};
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{
     Body, DefId, DefKind, ExprKind, HirExpr, HirId, HirPat, HirType, Package, PatKind, Res,
@@ -24,6 +24,51 @@ pub enum Shape {
     Other,
 }
 
+/// What a type is or has in it, however deep. What cannot be told counts as all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Holds(pub u16);
+
+impl Holds {
+    /// A value of `std::json`.
+    pub const JSON: Holds = Holds(1);
+    /// A `dyn`, a closure or a function: what it holds does not show.
+    pub const HIDDEN: Holds = Holds(2);
+    pub const INT: Holds = Holds(4);
+    pub const FLOAT: Holds = Holds(8);
+    /// It is an integer, or a reference to one.
+    pub const IS_INT: Holds = Holds(16);
+    /// A `HashMap` or a `HashSet`, which are `Map` and `Set` in `std`, and one with JSON in its keys.
+    pub const MAP: Holds = Holds(32);
+    pub const KEYED: Holds = Holds(64);
+    /// It is a value of `std::json`, or a pointer to one.
+    pub const IS_JSON: Holds = Holds(128);
+    /// An error of `std::json`.
+    pub const FAULT: Holds = Holds(256);
+    /// A type of a package.
+    pub const OWN: Holds = Holds(512);
+    /// A type parameter, or a type that is not known.
+    pub const UNSURE: Holds = Holds(1024);
+    /// A value of `std::json` that the project can see: not in a private field of a package's.
+    pub const NEAR: Holds = Holds(2048);
+    /// It is a `HashMap` or a `HashSet`, or a pointer to one.
+    pub const IS_MAP: Holds = Holds(4096);
+    const ALL: Holds = Holds(8191);
+
+    #[must_use]
+    pub fn has(self, any: Holds) -> bool {
+        self.0 & any.0 != 0
+    }
+
+    #[must_use]
+    pub const fn with(self, more: Holds) -> Holds {
+        Holds(self.0 | more.0)
+    }
+
+    fn add(&mut self, more: Holds) {
+        self.0 |= more.0;
+    }
+}
+
 /// One named or typed span of the package.
 #[derive(Debug, Clone)]
 pub struct IndexEntry {
@@ -37,6 +82,7 @@ pub struct IndexEntry {
     /// A field name that is also the value or binding: `P { x }`.
     pub shorthand: bool,
     pub shape: Option<Shape>,
+    pub holds: Holds,
 }
 
 /// An entry before definitions are turned into spans.
@@ -47,6 +93,7 @@ pub(crate) struct Raw {
     at: Option<Span>,
     shorthand: bool,
     shape: Option<Shape>,
+    holds: Holds,
 }
 
 /// A call, or a function that is named as a value.
@@ -321,8 +368,14 @@ impl<'hir, 'pkg: 'hir> Visitor<'hir> for Maker<'_, 'pkg> {
     }
 }
 
-/// The entries of one checked body.
-pub(crate) fn index_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResults) -> Vec<Raw> {
+/// The entries of one checked body. `telling`: with what the types hold, and whether
+/// each file is the project's.
+pub(crate) fn index_body(
+    ctxt: &GlobalCtxt<'_>,
+    def: DefId,
+    results: &TypeckResults,
+    telling: Option<&[bool]>,
+) -> Vec<Raw> {
     let Some(body) = ctxt.pkg().bodies.get(&def) else {
         return Vec::new();
     };
@@ -343,6 +396,8 @@ pub(crate) fn index_body(ctxt: &GlobalCtxt<'_>, def: DefId, results: &TypeckResu
         derefs: &results.overloaded_derefs,
         out: Vec::new(),
         shapes: FxHashMap::default(),
+        project: telling.unwrap_or_default(),
+        held: telling.map(|_| FxHashMap::default()),
         aliases: FxHashMap::default(),
     };
     indexer.walk_body(body);
@@ -361,6 +416,8 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
         derefs: &[],
         out: raw,
         shapes: FxHashMap::default(),
+        project: &[],
+        held: None,
         aliases: FxHashMap::default(),
     };
     for (id, data) in package.iter_defs() {
@@ -375,6 +432,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
                 at: None,
                 shorthand: false,
                 shape: None,
+                holds: Holds::default(),
             });
         }
     }
@@ -393,6 +451,7 @@ pub(crate) fn finish(ctxt: &GlobalCtxt<'_>, sources: &SourceMap, raw: Vec<Raw>) 
                 .filter(|span| valid(sources, *span)),
             shorthand: raw.shorthand,
             shape: raw.shape,
+            holds: raw.holds,
         })
         .collect()
 }
@@ -411,6 +470,10 @@ struct Indexer<'a, 'pkg> {
     derefs: &'a [(Ty, Ty, bool)],
     out: Vec<Raw>,
     shapes: FxHashMap<Ty, Shape>,
+    /// Whether each file is the project's.
+    project: &'a [bool],
+    /// When asked for.
+    held: Option<FxHashMap<Ty, Holds>>,
     /// A later `|` alternative's binding, to the first one of its name.
     aliases: FxHashMap<usize, shiba_hir::LocalId>,
 }
@@ -442,15 +505,158 @@ impl Indexer<'_, '_> {
             at,
             shorthand: false,
             shape: None,
+            holds: Holds::default(),
         });
     }
 
     /// The last entry is of the type `ty`.
     fn shaped(&mut self, ty: Option<Ty>) {
         let shape = ty.map(|ty| self.shape(ty));
+        let holds = ty.map(|ty| self.holds(ty)).unwrap_or_default();
         if let Some(raw) = self.out.last_mut() {
-            raw.shape = shape;
+            (raw.shape, raw.holds) = (shape, holds);
         }
+    }
+
+    fn holds(&mut self, ty: Ty) -> Holds {
+        let Some(all) = &mut self.held else {
+            return Holds::default();
+        };
+        if let Some(known) = all.get(&ty) {
+            return *known;
+        }
+        // For a map in its own key.
+        all.insert(ty, Holds::ALL);
+        let mut held = Holds::default();
+        let mut seen = FxHashSet::from_iter([(ty, false)]);
+        // Whether a value of `ty` is one of this type, but for pointers, and whether it is not
+        // of the project, which cannot see all in it.
+        let mut left = vec![(ty, true, false)];
+        while let Some((ty, is_it, is_far)) = left.pop() {
+            if held.has(Holds::UNSURE) {
+                break;
+            }
+            let mut inside = Vec::new();
+            let mut below = false;
+            let mut fields = Vec::new();
+            match self.ctxt.tcx().kind(ty) {
+                TyKind::Int(_) | TyKind::Uint(_) => {
+                    held.add(Holds::INT);
+                    if is_it {
+                        held.add(Holds::IS_INT);
+                    }
+                }
+                TyKind::Float(_) => held.add(Holds::FLOAT),
+                TyKind::Bool
+                | TyKind::Char
+                | TyKind::Str
+                | TyKind::Unit
+                | TyKind::Never
+                | TyKind::Const(_) => {}
+                TyKind::Tuple(all) => inside = all,
+                TyKind::Array(one, _) | TyKind::Slice(one) => inside = vec![one],
+                TyKind::Ref(_, _, one) | TyKind::Ptr(_, one) => {
+                    (inside, below) = (vec![one], is_it);
+                }
+                TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::Dyn(..) => {
+                    held.add(Holds::HIDDEN);
+                }
+                TyKind::Adt(id, substs) => {
+                    inside = substs.tys().collect();
+                    let package = self.ctxt.pkg();
+                    let parent = package.def(id).parent;
+                    if !self.is_std(id) {
+                        held.add(Holds::OWN);
+                        let Some(adt) = self.ctxt.adt_def(id) else {
+                            held.add(Holds::ALL);
+                            break;
+                        };
+                        let file = package.def(id).span.file.0 as usize;
+                        let is_own = self.project.get(file) == Some(&true);
+                        for field in adt.variants.iter().flat_map(|one| &one.fields) {
+                            let is_seen = is_own || field.vis == Vis::Public;
+                            fields.push((self.ctxt.field_ty(field, &substs), !is_seen));
+                        }
+                    } else if parent
+                        .is_some_and(|parent| package.def(parent).name.as_str() == "json")
+                    {
+                        match package.def(id).name.as_str() {
+                            "JsonError" => held.add(Holds::FAULT),
+                            "Category" | "Writer" => {}
+                            _ => {
+                                held.add(Holds::JSON);
+                                if !is_far {
+                                    held.add(Holds::NEAR);
+                                }
+                                if is_it {
+                                    held.add(Holds::IS_JSON);
+                                }
+                            }
+                        }
+                    } else {
+                        let name = package.def(id).name;
+                        let is_map = parent.is_some_and(|parent| {
+                            package.def(parent).name.as_str() == "collections"
+                        });
+                        if is_map && matches!(name.as_str(), "Map" | "Set") {
+                            if !is_far {
+                                held.add(Holds::MAP);
+                            }
+                            if is_it {
+                                held.add(Holds::IS_MAP);
+                            }
+                            if !is_far
+                                && (substs.ty(0))
+                                    .is_some_and(|key| self.holds(key).has(Holds::JSON))
+                            {
+                                held.add(Holds::KEYED);
+                            }
+                        }
+                        const POINTERS: [&str; 8] = [
+                            "Arc",
+                            "Box",
+                            "Cow",
+                            "MutexGuard",
+                            "Rc",
+                            "RefMut",
+                            "RwLockReadGuard",
+                            "RwLockWriteGuard",
+                        ];
+                        below = is_it && POINTERS.contains(&name.as_str());
+                    }
+                }
+                // What a package gives is of what it is given.
+                TyKind::Opaque(id, _, substs)
+                    if (self
+                        .project
+                        .get(self.ctxt.pkg().def(id).span.file.0 as usize))
+                        != Some(&true) =>
+                {
+                    held.add(Holds::HIDDEN);
+                    held.add(Holds::OWN);
+                    inside = substs.tys().collect();
+                }
+                TyKind::Opaque(..)
+                | TyKind::Projection { .. }
+                | TyKind::Param(..)
+                | TyKind::Infer(_)
+                | TyKind::Error => held.add(Holds::ALL),
+            }
+            for one in inside {
+                if seen.insert((one, is_far)) {
+                    left.push((one, below, is_far));
+                }
+            }
+            for (one, is_hidden) in fields {
+                if seen.insert((one, is_far || is_hidden)) {
+                    left.push((one, false, is_far || is_hidden));
+                }
+            }
+        }
+        if let Some(all) = &mut self.held {
+            all.insert(ty, held);
+        }
+        held
     }
 
     fn shape(&mut self, ty: Ty) -> Shape {

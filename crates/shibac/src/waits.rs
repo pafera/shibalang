@@ -474,6 +474,7 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
             text,
             within: None,
             is_apart: false,
+            at: None,
         })
         .collect();
     imported.findings.extend(findings);

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::Deserialize;
 use syn::spanned::Spanned;
@@ -13,7 +13,7 @@ use syn::visit::{self, Visit};
 use crate::edits::Edits;
 use crate::names::{self, Crate, Leaf, Use, Written};
 use crate::rules::{range, Rewritten};
-use crate::{comments, serdes, shown, tree, zones};
+use crate::{comments, serdes, shown, tree, zones, Concern};
 
 /// What a crate becomes. The fields are explained in `deps.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -48,31 +48,62 @@ pub struct Note {
     pub when: Vec<String>,
     /// A feature that makes it the same.
     pub without: Option<String>,
+    /// What the check looks for instead.
+    pub concern: Option<Concern>,
 }
 
 impl Note {
-    /// The lines of `text`, from 1, it is about.
+    /// The lines of `text`, from 1, it is about: those with one of its names in the code, not in
+    /// a comment or a string.
     pub fn lines(&self, text: &str) -> Vec<usize> {
         let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let has = |line: &str| {
-            self.when.iter().any(|wanted| {
-                if wanted.chars().all(is_name) {
-                    line.split(|ch| !is_name(ch)).any(|word| {
-                        // `0.1f32` and `1_f32` too.
-                        word == wanted
-                            || word.starts_with(|ch: char| ch.is_ascii_digit())
-                                && word.ends_with(wanted.as_str())
-                    })
-                } else {
-                    line.contains(wanted.as_str())
-                }
-            })
+        let (names, parts): (Vec<&str>, Vec<&str>) = (self.when.iter().map(String::as_str))
+            .partition(|one| one.trim_end_matches('!').chars().all(is_name));
+        let mut lines = BTreeSet::new();
+        match text.parse::<TokenStream>() {
+            Ok(tokens) => named(tokens, &names, &mut lines),
+            Err(_) => lines.extend(1..=text.lines().count()),
+        }
+        for (at, line) in text.lines().enumerate() {
+            if parts.iter().any(|part| line.contains(part)) {
+                lines.insert(at + 1);
+            }
+        }
+        lines.into_iter().collect()
+    }
+}
+
+/// The lines of `tokens` with one of `names`. `json!` is only the macro, `json` anything else.
+fn named(tokens: TokenStream, names: &[&str], lines: &mut BTreeSet<usize>) {
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        let line = token.span().start().line;
+        let is_wanted = match token {
+            TokenTree::Group(group) => {
+                named(group.stream(), names, lines);
+                false
+            }
+            TokenTree::Ident(name) => {
+                let is_macro = matches!(tokens.peek(), Some(TokenTree::Punct(next))
+                    if next.as_char() == '!' && next.spacing() == Spacing::Alone);
+                let name = name.to_string();
+                let name = name.trim_start_matches("r#");
+                names.iter().any(|one| match one.strip_suffix('!') {
+                    Some(one) => is_macro && one == name,
+                    None => !is_macro && *one == name,
+                })
+            }
+            // `0.1f32` and `1_f32` too.
+            TokenTree::Literal(value) => {
+                let value = value.to_string();
+                value.starts_with(|ch: char| ch.is_ascii_digit())
+                    && names.iter().any(|one| value.ends_with(one))
+            }
+            TokenTree::Punct(_) => false,
         };
-        let lines = text.lines().enumerate();
-        lines
-            .filter(|(_, line)| has(line))
-            .map(|(at, _)| at + 1)
-            .collect()
+        if is_wanted {
+            lines.insert(line);
+        }
     }
 }
 

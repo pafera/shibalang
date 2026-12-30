@@ -395,6 +395,7 @@ fn leave_benches(
             text: left_behind(&why),
             within: None,
             is_apart: false,
+            at: None,
         });
     }
     Ok(gone)
