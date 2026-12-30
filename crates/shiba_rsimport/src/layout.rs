@@ -26,7 +26,7 @@ use crate::tree::{self, Module, Root};
 use crate::writes::OPERATORS;
 use crate::{
     apart, behaviour, bindings, builds, deps, elses, errors, expand, foreign, paths, rules,
-    scripts, shared, shown, sources, specta, sums, tauri, turns, Error, Extension, Finding,
+    scripts, shared, shown, soa, sources, specta, sums, tauri, turns, Error, Extension, Finding,
     Imported, Kind, Options, OutFile, Package, Source, Within,
 };
 
@@ -751,10 +751,10 @@ fn convert<'env>(
     }
     // Nothing is left to do for a crate that only derived.
     let mut derived = std::mem::take(&mut files.derived);
+    derived.retain(|(cargo, name)| *name != soa::CRATE || !files.underived.contains(cargo));
     for package in &out.packages {
-        if package.crates.contains_key(errors::CRATE) {
-            derived.remove(&package.cargo);
-        }
+        derived
+            .retain(|(cargo, name)| *cargo != package.cargo || !package.crates.contains_key(*name));
     }
     let provided: BTreeSet<(String, String)> = (out.packages.iter())
         .flat_map(|package| {
@@ -764,10 +764,9 @@ fn convert<'env>(
         .collect();
     for package in &mut out.packages {
         let cargo = package.cargo.clone();
-        let done = derived.contains(&cargo);
         (package.unmapped).retain(|dep| {
             !(provided.contains(&(cargo.clone(), dep.name.clone()))
-                || done && dep.name == errors::CRATE)
+                || (derived.iter()).any(|(of, name)| *of == cargo && dep.name == *name))
         });
     }
     out.hangs = files.stuck;
@@ -2182,8 +2181,11 @@ struct Files<'a> {
     pastes: bool,
     /// The project says whether an overflow panics in a release build.
     checked: bool,
-    /// The Cargo packages with a rewritten `thiserror` derive.
-    derived: BTreeSet<String>,
+    /// The Cargo packages with rewritten derives, and whose they were.
+    derived: BTreeSet<(String, &'static str)>,
+    /// Those with a file that names the derive of `soa_derive` and keeps it: it may have it
+    /// from another module.
+    underived: BTreeSet<String>,
     /// Each converted file's places, with the package's index.
     converted: HashMap<PathBuf, Vec<(PathBuf, PathBuf)>>,
     /// Source directories whose contents move, longest first.
@@ -2317,8 +2319,8 @@ struct First {
     lines: usize,
     counts: rules::Counts,
     findings: Vec<Finding>,
-    /// Whether its `thiserror` derives were rewritten.
-    replaced: bool,
+    /// The crates that only derived, once their derives were rewritten.
+    replaced: Vec<&'static str>,
     /// The crate and the name of each use of one.
     sites: Vec<(String, String)>,
     extensions: Vec<Extension>,
@@ -2375,7 +2377,7 @@ impl Look<'_> {
         let crates = seen.as_ref().unwrap_or(&self.crates);
         let replaced = errors::replaced(&text, crates);
         let sites = (deps::sites(&text, crates).into_iter())
-            .filter(|(package, ..)| !(replaced && package == errors::CRATE))
+            .filter(|(package, ..)| !replaced.contains(&package.as_str()))
             .map(|(package, item, _)| (package, item))
             .collect();
         let held = (!self.pastes)
@@ -2535,6 +2537,7 @@ impl<'a> Files<'a> {
             pastes: false,
             checked: false,
             derived: BTreeSet::new(),
+            underived: BTreeSet::new(),
             converted,
             moved,
             copied: BTreeSet::new(),
@@ -3507,8 +3510,11 @@ impl<'a> Files<'a> {
         for (rule, times) in first.counts {
             *summary.rules.entry(rule).or_default() += times;
         }
-        if first.replaced {
-            self.derived.insert(package.name.clone());
+        if !first.replaced.contains(&soa::CRATE) && soa::names_it(&first.text) {
+            self.underived.insert(package.name.clone());
+        }
+        for name in first.replaced {
+            self.derived.insert((package.name.clone(), name));
         }
         for (package, item) in first.sites {
             let used = summary.crates.entry(package).or_default();

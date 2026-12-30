@@ -1835,6 +1835,81 @@ fn main() {
 }
 
 #[test]
+fn a_soa_derive_does_what_the_crate_does() {
+    let source = r#"
+mod particle {
+    use soa_derive::StructOfArray;
+
+    #[derive(Debug, Clone, PartialEq, StructOfArray)]
+    #[soa_derive(Debug, PartialEq)]
+    pub struct Particle {
+        pub mass: f64,
+        pub name: String,
+    }
+}
+use particle::{Particle, ParticleRef, ParticleVec};
+
+fn heavy(one: ParticleRef<'_>) -> bool {
+    *one.mass > 2.0
+}
+
+fn main() {
+    let mut all = ParticleVec::new();
+    for (mass, name) in [(1.0, "H"), (16.0, "O"), (4.0, "He")] {
+        all.push(Particle { mass, name: name.to_string() });
+    }
+    for mass in &mut all.mass {
+        *mass *= 0.5;
+    }
+    for one in all.iter_mut() {
+        one.name.push('.');
+    }
+    println!("{:?}", all.iter().filter(|one| heavy(*one)).map(|one| one.name.as_str()).collect::<Vec<_>>());
+    println!("{:?} {:?}", all.swap_remove(0), all);
+    println!("{:?}", all.get(1));
+}
+"#;
+    let cargo = manifest_with("soa_derive = \"0.14\"\n");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", source)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    assert_eq!(data["packages"][0]["unmapped"], serde_json::json!([]));
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What soa_derive 0.14 prints.
+    let wanted = r#"["O."]
+Particle { mass: 0.5, name: "H." } ParticleVec { mass: [2.0, 8.0], name: ["He.", "O."] }
+Some(ParticleRef { mass: 8.0, name: "O." })
+"#;
+    assert!(all.starts_with(wanted), "{all}");
+
+    // A module that has the derive from its parent keeps it, and the crate is still to do.
+    let dir = tree(&[
+        ("rs/Cargo.toml", &cargo),
+        (
+            "rs/src/main.rs",
+            "use soa_derive::StructOfArray;\nmod d;\nfn main() {}\n#[derive(StructOfArray)]\nstruct Q {\n    x: f32,\n}\n",
+        ),
+        (
+            "rs/src/d.rs",
+            "use super::*;\n#[derive(StructOfArray)]\npub struct P {\n    pub x: f32,\n}\n",
+        ),
+    ]);
+    let (data, _) = import(&dir);
+    assert_eq!(
+        data["packages"][0]["unmapped"][0]["name"], "soa_derive",
+        "{data:#}"
+    );
+
+    // What has no counterpart is said, and is an error.
+    let zip = source.replace("    println!(\"{:?}\", all.get(1));", "    for (mass, _) in soa_derive::soa_zip!(&all, [mass, name]) {\n        println!(\"{mass}\");\n    }");
+    let dir = tree(&[("rs/Cargo.toml", &cargo), ("rs/src/main.rs", &zip)]);
+    let (data, _) = import(&dir);
+    has(&findings(&data), "`soa_zip!` has no counterpart");
+    assert_ne!(data["errors"], 0, "{data:#}");
+}
+
+#[test]
 fn a_thiserror_derive_does_what_the_crate_does() {
     let source = r#"
 use std::error::Error as _;

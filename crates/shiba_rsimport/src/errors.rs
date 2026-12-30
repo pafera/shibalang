@@ -10,6 +10,7 @@ use syn::{Attribute, Data, DeriveInput, Fields, Type};
 use crate::edits::Edits;
 use crate::names::{self, Crate};
 use crate::rules::{conditions, count, range, whole_line, Rewritten};
+use crate::soa;
 
 const RULE: &str = "R21 thiserror";
 pub const CRATE: &str = "thiserror";
@@ -66,20 +67,28 @@ pub fn rewrite(
     }
 }
 
-/// Whether the crate is in `text`, and not once this has rewritten it.
-pub fn replaced(text: &str, crates: &Crate) -> bool {
-    let has = |text: &str| {
-        (crate::deps::sites(text, crates).iter()).any(|(package, _, _)| package == CRATE)
+/// The crates of derives that are in `text`, and not once their rule has rewritten it.
+pub fn replaced(text: &str, crates: &Crate) -> Vec<&'static str> {
+    type Rule = fn(&str, &syn::File, &Crate, &mut Edits, &mut Rewritten);
+    let rules: [(&str, &str, Rule); 2] = [
+        (CRATE, "Error", rewrite),
+        (soa::CRATE, soa::TRAIT, soa::rewrite),
+    ];
+    let has = |text: &str, name: &str| {
+        (crate::deps::sites(text, crates).iter()).any(|(package, _, _)| package == name)
     };
-    if !text.contains("Error") || !has(text) {
-        return false;
-    }
-    let Ok(file) = crate::tree::parse(text, syn::parse_file) else {
-        return false;
-    };
-    let mut edits = Edits::default();
-    rewrite(text, &file, crates, &mut edits, &mut Rewritten::default());
-    edits.apply(text).is_some_and(|new| !has(&new))
+    (rules.into_iter())
+        .filter(|(name, word, _)| text.contains(word) && has(text, name))
+        .filter(|(name, _, rule)| {
+            let Ok(file) = crate::tree::parse(text, syn::parse_file) else {
+                return false;
+            };
+            let mut edits = Edits::default();
+            rule(text, &file, crates, &mut edits, &mut Rewritten::default());
+            edits.apply(text).is_some_and(|new| !has(&new, name))
+        })
+        .map(|(name, _, _)| name)
+        .collect()
 }
 
 fn is_derive(path: &[String], crates: &Crate) -> bool {

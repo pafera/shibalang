@@ -255,6 +255,9 @@ drop = ["Jemalloc"]
 [async-trait]
 drop = ["async_trait"]
 
+[soa_derive]
+advice = "`#[derive(SoA)]` stands for it, without slices, pointers, `soa_zip!` and `#[nested_soa]`"
+
 [thiserror]
 advice = "write `impl Display` and `impl Error` for the enum, and `From` for each `#[from]`"
 

@@ -56,6 +56,7 @@ mod scripts;
 mod selects;
 mod serdes;
 mod shared;
+mod soa;
 mod sources;
 mod specta;
 mod spells;

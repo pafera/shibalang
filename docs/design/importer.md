@@ -99,6 +99,7 @@ A path dependency whose directory has a `shiba.toml` is a shiba package already,
 | `sources.rs` | renames the source files the code itself reads (R46) |
 | `shared.rs` | puts a module that several tests have into the package once (R6) |
 | `bindings.rs` | writes what is used of `windows-sys` as a package (R53) |
+| `soa.rs` | `soa_derive` (R60) |
 | `specta.rs` | writes what `specta` and `tauri-specta` tell of types and commands (R54) |
 | `apart.rs` | puts what R28 and R54 write into files of its own (R59) |
 | `edits.rs` | applies edits by byte offset |
@@ -200,6 +201,7 @@ A rule changes code only when the syntax alone proves the result equal. Otherwis
 | R57 | in a package whose build script uses `tauri-build` or `tauri-plugin`, `desktop` in a `cfg`, `cfg!` or `cfg_attr` is `all()` and `mobile` is `any()`, since shiba builds for no phone; a `cfg_attr` that they alone decide becomes its attributes or goes. `PORT.md` has one line about it for the project. Elsewhere the two stay, as cargo would not set them either |
 | R58 | with a bundled `rs_rust_decimal`: write `dec!(-1.5)` as the constant it makes, `Decimal::from_parts(15, 0, 0, true, 1)` |
 | R59 | what R28 and R54 write beside an item of a module, `name__command`, `name__specta` and the impls for `specta`, goes to a child module in a file of its own, `bindings.shiba`, or `generated_bindings.shiba` where the project has that word. Its first lines say what it was made from. The child sees the private items and the `use` lines of its parent, which gets `pub use pkg::name::bindings::*`, so every path stays; a private function is `pub(super)` there. What is written in a `mod name { .. }`, in a file with `#![cfg]` or in a program of `src/bin` stays there |
+| R60 | turn `#[derive(StructOfArray)]` of `soa_derive` into `#[derive(SoA)]`, and drop `#[soa_derive(..)]` when the struct derives what it lists of `Clone`, `Debug` and `PartialEq`; another trait there, `#[soa_attr(..)]`, `#[nested_soa]`, a generic or tuple struct and `soa_zip!` stay and are reported |
 
 R22, R23, R24, R26, R27, R28, R37, R38, R39, R41, R42, R43, R54 and R58 need the package. Without it that code stays, and `PORT.md` explains the shiba form.
 
