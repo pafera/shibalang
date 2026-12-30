@@ -571,6 +571,7 @@ fn import_moves_only_cargos_test_targets() {
     assert_eq!(
         names,
         [
+            "PORT-notes.json",
             "PORT.md",
             "shiba.toml",
             "src/lib.shiba",

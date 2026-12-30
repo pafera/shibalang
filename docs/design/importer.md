@@ -266,16 +266,20 @@ Add an `items` entry only with a test that compares the output of the Rust and s
 
 A line is written only when the code has something that it can apply to, with the places. Where that is not certain, such as for literals in code with errors, the line stays.
 
-Some differences could be true of most of a project, so `notes.rs` names only where they can matter. It asks the check for the type of each expression, and reads the new files, so each line it names is right. A type parameter, a `dyn` and a type with an error may be anything, so such a place stays. Of code that the check does not read, such as that for another system, the places that the importer guessed stay, and so do all with `--no-check`.
+Some differences could be true of most of a project, so `notes.rs` names only where they can matter. A place is left out only if something proves that it cannot matter, and all that is not understood stays. Two things prove it: the types that the check gives the expressions, and the line that defines the called function, since a generic function of `std` can do no more to a value than its bounds say. A type parameter and a type with an error may be anything. Of code that the check does not read, such as that for another system, the places that the importer guessed stay, and so do all with `--no-check`.
 
-| Difference | A place is left out if |
+| Difference | What proves that a place cannot matter |
 |---|---|
-| `1` and `1.0` are equal as JSON values | nothing is compared there; or neither side can have a JSON value in it; or one side has no number: a text, `true`, `null`, or a `json!` of these |
-| NaN and infinity in JSON | no value becomes JSON there; or it has no float; or the float is a literal or was an integer |
-| the order of the keys of an object | no object is made or gets a key there; the keys of a `json!` are in order, or there is one; the value is made of a text, a number or a list of these |
-| the texts of JSON errors | nothing is read there; or the error goes nowhere, as with `.ok()`, `if let Ok(..)` and `Err(_)` |
-| integer overflow | the operands are floats, texts or a type of `std` or a package; or it is a sum of at most two lengths, which fits a `usize` |
-| the order of a `HashMap` | nothing goes through the map there or gives it to a function outside the project |
+| `1` and `1.0` are equal as JSON values | Neither side has a JSON value in it, or one side has no number: a text, `true`, `null` or a `json!` of these. A function of `std` has neither `PartialEq` nor `Hash` in its line. A package is given no JSON value with a number, or only keeps, sends or writes it |
+| NaN and infinity in JSON | What is given has no float, or the float is a literal or was an integer. No JSON value comes out. The value was read from a text |
+| the order of the keys of an object | The keys of a `json!` are in order, or there is one. A value is made of numbers, texts, lists and maps by a text only. Items are collected into a list. A function of `std` neither converts, collects nor reads, so it gives what it was given |
+| the texts of JSON errors | The result has no such error, or it goes nowhere, as with `.ok()`, `if let Ok(..)` and `Err(_)` |
+| integer overflow | An operand is no integer, nor an `Option` or a `Result` of one. It is a sum of at most two lengths of texts, or of lists whose items take room, which fits a `usize` |
+| the order of a `HashMap` | Nothing reaches the map as if it were it, through a pointer, a guard, `Deref` or an `Option`. Or the method neither goes through it nor shows it. A package is given none |
+
+The functions of the project are looked at by themselves. The parameters of a function or closure that a package may call are named if they hold JSON, unless their type says itself how it is read from a request.
+
+Three things are taken as known: a bundled package behaves as its crate with what it hides in private fields; `unwrap` shows a `HashMap` in an error only when it panics; and a short list of functions of common packages, such as `bind` and `route`, only gives on what it is given.
 
 It sees inside a macro only if the arguments are expressions, as in `join!` or `assert!`. An `await` or a lock inside `select!` is not found.
 

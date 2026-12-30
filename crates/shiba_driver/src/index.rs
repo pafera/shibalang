@@ -26,21 +26,23 @@ pub enum Shape {
 
 /// What a type is or has in it, however deep. What cannot be told counts as all of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Holds(pub u16);
+pub struct Holds(pub u32);
 
 impl Holds {
     /// A value of `std::json`.
     pub const JSON: Holds = Holds(1);
-    /// A `dyn`, a closure or a function: what it holds does not show.
+    /// A `dyn`, a closure, a function or what an `impl` of a package's gives: what it holds does
+    /// not show.
     pub const HIDDEN: Holds = Holds(2);
     pub const INT: Holds = Holds(4);
     pub const FLOAT: Holds = Holds(8);
-    /// It is an integer, or a reference to one.
+    /// It is an integer, or one of `std`'s types around one, but for lists and `Wrapping`.
     pub const IS_INT: Holds = Holds(16);
     /// A `HashMap` or a `HashSet`, which are `Map` and `Set` in `std`, and one with JSON in its keys.
     pub const MAP: Holds = Holds(32);
     pub const KEYED: Holds = Holds(64);
-    /// It is a value of `std::json`, or a pointer to one.
+    /// It is a value of `std::json` or may give one as if it were it: a pointer, a guard, an
+    /// `Option`, or what has one in a field. A list is no such type.
     pub const IS_JSON: Holds = Holds(128);
     /// An error of `std::json`.
     pub const FAULT: Holds = Holds(256);
@@ -50,9 +52,17 @@ impl Holds {
     pub const UNSURE: Holds = Holds(1024);
     /// A value of `std::json` that the project can see: not in a private field of a package's.
     pub const NEAR: Holds = Holds(2048);
-    /// It is a `HashMap` or a `HashSet`, or a pointer to one.
+    /// The same of a `HashMap` or a `HashSet`.
     pub const IS_MAP: Holds = Holds(4096);
-    const ALL: Holds = Holds(8191);
+    /// What may be written as an object whose keys are not in order, or put keys into one: all
+    /// but numbers, texts, lists and maps by a text.
+    pub const OBJECT: Holds = Holds(8192);
+    /// What takes no room, or may be such.
+    pub const VOID: Holds = Holds(16384);
+    pub const DYN: Holds = Holds(32768);
+    /// It goes through a `HashMap` or a `HashSet`.
+    pub const WALKS: Holds = Holds(65536);
+    const ALL: Holds = Holds(131_071);
 
     #[must_use]
     pub fn has(self, any: Holds) -> bool {
@@ -491,6 +501,18 @@ impl<'hir> Visitor<'hir> for Binds {
     }
 }
 
+/// A type in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Part {
+    ty: Ty,
+    /// Whether a value of the whole may give this one as if it were it.
+    is_it: bool,
+    /// The same for the sums of `std`.
+    is_int: bool,
+    /// In a private field of a package's type.
+    is_far: bool,
+}
+
 impl Indexer<'_, '_> {
     fn show(&self, ty: Ty) -> Option<String> {
         let tcx = self.ctxt.tcx();
@@ -528,101 +550,81 @@ impl Indexer<'_, '_> {
         // For a map in its own key.
         all.insert(ty, Holds::ALL);
         let mut held = Holds::default();
-        let mut seen = FxHashSet::from_iter([(ty, false)]);
-        // Whether a value of `ty` is one of this type, but for pointers, and whether it is not
-        // of the project, which cannot see all in it.
-        let mut left = vec![(ty, true, false)];
-        while let Some((ty, is_it, is_far)) = left.pop() {
+        let mut seen = FxHashSet::default();
+        let mut left = vec![Part {
+            ty,
+            is_it: true,
+            is_int: true,
+            is_far: false,
+        }];
+        while let Some(part) = left.pop() {
             if held.has(Holds::UNSURE) {
                 break;
             }
-            let mut inside = Vec::new();
-            let mut below = false;
-            let mut fields = Vec::new();
-            match self.ctxt.tcx().kind(ty) {
+            if !seen.insert(part) {
+                continue;
+            }
+            // What is in a list or beside others.
+            let beside = Part {
+                is_it: false,
+                is_int: false,
+                ..part
+            };
+            match self.ctxt.tcx().kind(part.ty) {
                 TyKind::Int(_) | TyKind::Uint(_) => {
                     held.add(Holds::INT);
-                    if is_it {
+                    if part.is_int {
                         held.add(Holds::IS_INT);
                     }
                 }
                 TyKind::Float(_) => held.add(Holds::FLOAT),
-                TyKind::Bool
-                | TyKind::Char
-                | TyKind::Str
-                | TyKind::Unit
-                | TyKind::Never
-                | TyKind::Const(_) => {}
-                TyKind::Tuple(all) => inside = all,
-                TyKind::Array(one, _) | TyKind::Slice(one) => inside = vec![one],
-                TyKind::Ref(_, _, one) | TyKind::Ptr(_, one) => {
-                    (inside, below) = (vec![one], is_it);
+                TyKind::Bool | TyKind::Char | TyKind::Str | TyKind::Const(_) => {}
+                TyKind::Unit | TyKind::Never => held.add(Holds::VOID),
+                TyKind::Tuple(all) => {
+                    held.add(Holds::OBJECT);
+                    left.extend(all.into_iter().map(|ty| Part { ty, ..part }));
                 }
-                TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..) | TyKind::Dyn(..) => {
-                    held.add(Holds::HIDDEN);
+                TyKind::Array(ty, _) => {
+                    held.add(Holds::VOID);
+                    left.push(Part { ty, ..beside });
+                }
+                TyKind::Slice(ty) => left.push(Part { ty, ..beside }),
+                TyKind::Ref(_, _, ty) | TyKind::Ptr(_, ty) => left.push(Part { ty, ..part }),
+                TyKind::FnPtr(..) | TyKind::FnDef(..) | TyKind::Closure(..) => {
+                    held.add(Holds::HIDDEN.with(Holds::OBJECT).with(Holds::VOID));
+                }
+                TyKind::Dyn(..) => {
+                    held.add(Holds::HIDDEN.with(Holds::OBJECT).with(Holds::DYN));
                 }
                 TyKind::Adt(id, substs) => {
-                    inside = substs.tys().collect();
-                    let package = self.ctxt.pkg();
-                    let parent = package.def(id).parent;
-                    if !self.is_std(id) {
-                        held.add(Holds::OWN);
-                        let Some(adt) = self.ctxt.adt_def(id) else {
-                            held.add(Holds::ALL);
-                            break;
-                        };
-                        let file = package.def(id).span.file.0 as usize;
-                        let is_own = self.project.get(file) == Some(&true);
-                        for field in adt.variants.iter().flat_map(|one| &one.fields) {
-                            let is_seen = is_own || field.vis == Vis::Public;
-                            fields.push((self.ctxt.field_ty(field, &substs), !is_seen));
-                        }
-                    } else if parent
-                        .is_some_and(|parent| package.def(parent).name.as_str() == "json")
-                    {
-                        match package.def(id).name.as_str() {
-                            "JsonError" => held.add(Holds::FAULT),
-                            "Category" | "Writer" => {}
-                            _ => {
-                                held.add(Holds::JSON);
-                                if !is_far {
-                                    held.add(Holds::NEAR);
-                                }
-                                if is_it {
-                                    held.add(Holds::IS_JSON);
-                                }
-                            }
-                        }
-                    } else {
-                        let name = package.def(id).name;
-                        let is_map = parent.is_some_and(|parent| {
-                            package.def(parent).name.as_str() == "collections"
+                    let all: Vec<Ty> = substs.tys().collect();
+                    if self.is_std(id) {
+                        left.extend(self.std_parts(id, &all, part, &mut held));
+                        continue;
+                    }
+                    held.add(Holds::OWN.with(Holds::OBJECT));
+                    left.extend(all.into_iter().map(|ty| Part {
+                        ty,
+                        is_int: false,
+                        ..part
+                    }));
+                    let Some(adt) = self.ctxt.adt_def(id) else {
+                        held.add(Holds::ALL);
+                        break;
+                    };
+                    let file = self.ctxt.pkg().def(id).span.file.0 as usize;
+                    let is_own = self.project.get(file) == Some(&true);
+                    let mut fields = adt.variants.iter().flat_map(|one| &one.fields).peekable();
+                    if fields.peek().is_none() {
+                        held.add(Holds::VOID);
+                    }
+                    for field in fields {
+                        left.push(Part {
+                            ty: self.ctxt.field_ty(field, &substs),
+                            is_int: false,
+                            is_far: part.is_far || !is_own && field.vis != Vis::Public,
+                            ..part
                         });
-                        if is_map && matches!(name.as_str(), "Map" | "Set") {
-                            if !is_far {
-                                held.add(Holds::MAP);
-                            }
-                            if is_it {
-                                held.add(Holds::IS_MAP);
-                            }
-                            if !is_far
-                                && (substs.ty(0))
-                                    .is_some_and(|key| self.holds(key).has(Holds::JSON))
-                            {
-                                held.add(Holds::KEYED);
-                            }
-                        }
-                        const POINTERS: [&str; 8] = [
-                            "Arc",
-                            "Box",
-                            "Cow",
-                            "MutexGuard",
-                            "Rc",
-                            "RefMut",
-                            "RwLockReadGuard",
-                            "RwLockWriteGuard",
-                        ];
-                        below = is_it && POINTERS.contains(&name.as_str());
                     }
                 }
                 // What a package gives is of what it is given.
@@ -632,9 +634,9 @@ impl Indexer<'_, '_> {
                         .get(self.ctxt.pkg().def(id).span.file.0 as usize))
                         != Some(&true) =>
                 {
-                    held.add(Holds::HIDDEN);
-                    held.add(Holds::OWN);
-                    inside = substs.tys().collect();
+                    let hidden = Holds::HIDDEN.with(Holds::OBJECT).with(Holds::VOID);
+                    held.add(hidden.with(Holds::OWN));
+                    left.extend(substs.tys().map(|ty| Part { ty, ..part }));
                 }
                 TyKind::Opaque(..)
                 | TyKind::Projection { .. }
@@ -642,21 +644,133 @@ impl Indexer<'_, '_> {
                 | TyKind::Infer(_)
                 | TyKind::Error => held.add(Holds::ALL),
             }
-            for one in inside {
-                if seen.insert((one, is_far)) {
-                    left.push((one, below, is_far));
-                }
-            }
-            for (one, is_hidden) in fields {
-                if seen.insert((one, is_far || is_hidden)) {
-                    left.push((one, false, is_far || is_hidden));
-                }
-            }
         }
         if let Some(all) = &mut self.held {
             all.insert(ty, held);
         }
         held
+    }
+
+    /// What the type `id` of `std` adds to `held`, and the parts of it to look at.
+    fn std_parts(&mut self, id: DefId, all: &[Ty], part: Part, held: &mut Holds) -> Vec<Part> {
+        let package = self.ctxt.pkg();
+        let name = package.def(id).name;
+        let name = name.as_str();
+        let module = package.def(id).parent.map(|of| package.def(of).name);
+        let is_json = module.is_some_and(|of| of.as_str() == "json");
+        if is_json && name == "JsonError" {
+            held.add(Holds::FAULT);
+        } else if is_json && !matches!(name, "Category" | "Writer") {
+            held.add(Holds::JSON);
+            if !part.is_far {
+                held.add(Holds::NEAR);
+            }
+            if part.is_it {
+                held.add(Holds::IS_JSON);
+            }
+        }
+        let is_map =
+            matches!(name, "Map" | "Set") && module.is_some_and(|of| of.as_str() == "collections");
+        if is_map && !part.is_far {
+            held.add(Holds::MAP);
+            if part.is_it {
+                held.add(Holds::IS_MAP);
+            }
+        }
+        const WALKS: [&str; 15] = [
+            "Difference",
+            "ExtractIf",
+            "Intersection",
+            "IntoKeys",
+            "IntoValues",
+            "Iter",
+            "IterMut",
+            "Keys",
+            "MapIntoIter",
+            "SetExtractIf",
+            "SetIntoIter",
+            "SymmetricDifference",
+            "Union",
+            "Values",
+            "ValuesMut",
+        ];
+        if WALKS.contains(&name) && module.is_some_and(|of| of.as_str() == "collections") {
+            held.add(Holds::WALKS);
+        }
+        if is_map && (all.first()).is_some_and(|key| self.holds(*key).has(Holds::JSON)) {
+            held.add(Holds::KEYED);
+        }
+        // Lists, whose items are reached by their place or key only.
+        const LISTS: [&str; 7] = [
+            "BTreeMap",
+            "BTreeSet",
+            "BinaryHeap",
+            "LinkedList",
+            "Set",
+            "Vec",
+            "VecDeque",
+        ];
+        // Written as what is in them.
+        const PLAIN: [&str; 21] = [
+            "Arc",
+            "Box",
+            "Cell",
+            "Cow",
+            "Mutex",
+            "MutexGuard",
+            "Object",
+            "Option",
+            "OsStr",
+            "OsString",
+            "Path",
+            "PathBuf",
+            "Rc",
+            "Ref",
+            "RefCell",
+            "RefMut",
+            "RwLock",
+            "RwLockReadGuard",
+            "RwLockWriteGuard",
+            "String",
+            "Value",
+        ];
+        let is_list = is_map || LISTS.contains(&name);
+        let is_sorted = || {
+            let mut key = all.first().copied();
+            while let Some(TyKind::Ref(_, _, inner)) = key.map(|key| self.ctxt.tcx().kind(key)) {
+                key = Some(inner);
+            }
+            match key.map(|key| self.ctxt.tcx().kind(key)) {
+                Some(TyKind::Str) => true,
+                Some(TyKind::Adt(id, _)) => {
+                    self.is_std(id) && package.def(id).name.as_str() == "String"
+                }
+                _ => false,
+            }
+        };
+        let is_plain = match name {
+            "BTreeMap" => is_sorted(),
+            "Map" => is_json,
+            _ => is_list || is_json || PLAIN.contains(&name),
+        };
+        if !is_plain {
+            held.add(Holds::OBJECT);
+        }
+        if all.is_empty() && !is_json && !matches!(name, "String" | "PathBuf" | "OsString" | "Path")
+        {
+            held.add(Holds::VOID);
+        }
+        if name == "PhantomData" {
+            held.add(Holds::VOID);
+        }
+        let is_int = part.is_int && !is_list && !matches!(name, "Saturating" | "Wrapping");
+        let parts = all.iter().map(|ty| Part {
+            ty: *ty,
+            is_it: part.is_it && !is_list,
+            is_int,
+            is_far: part.is_far,
+        });
+        parts.collect()
     }
 
     fn shape(&mut self, ty: Ty) -> Shape {

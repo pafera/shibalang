@@ -14,7 +14,7 @@ fn manifest(rest: &str) -> String {
 /// The functions of `main` that the note `text` names, of a program with `code` that has no error.
 fn told(code: &str, text: &str) -> BTreeSet<String> {
     let deps = "serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n";
-    let head = "#![allow(dead_code)]\nuse std::collections::{BTreeMap, HashMap};\n\
+    let head = "#![allow(dead_code)]\nuse std::collections::{BTreeMap, HashMap, HashSet};\n\
                 use serde::{Deserialize, Serialize};\nuse serde_json::{json, Map, Value};\n";
     let dir = tree(&[
         ("rs/Cargo.toml", &manifest(deps)),
@@ -60,6 +60,7 @@ fn json_numbers_matter_where_values_are_compared() {
          fn yes_list(a: &[Value], b: &Value) -> bool { a.contains(b) }\n\
          fn yes_any<T: PartialEq>(a: T, b: T) -> bool { a == b }\n\
          fn yes_objects(a: &Map<String, Value>, b: &Map<String, Value>) -> bool { a == b }\n\
+         fn yes_eq(a: &Value, b: &Value) -> bool { a.eq(b) }\n\
          fn no_text(a: &Value) -> bool { a[\"kind\"] == \"x\" }\n\
          fn no_literal(a: Value) { assert_eq!(a, json!({\"kind\": [\"x\", null, true]})); }\n\
          fn no_made(n: u8) -> Value { json!({\"n\": n}) }\n\
@@ -73,11 +74,12 @@ fn json_numbers_matter_where_values_are_compared() {
 #[test]
 fn a_float_matters_where_it_becomes_json() {
     check(
-        "#[derive(Serialize)]\nstruct Size { of: f64 }\n#[derive(Serialize)]\nstruct Count { of: u8 }\n\
+        "use serde_json::to_value as tv;\n#[derive(Serialize)]\nstruct Size { of: f64 }\n#[derive(Serialize)]\nstruct Count { of: u8 }\n\
          fn yes_put(a: f64) -> Value { json!({\"a\": a}) }\n\
          fn yes_struct(a: &Size) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn yes_from(a: f64) -> Value { Value::from(a / 2.0) }\n\
          fn yes_given(a: Vec<f64>) -> Vec<Value> { a.into_iter().map(Value::from).collect() }\n\
+         fn yes_named(a: f64) -> Value { tv(a).unwrap() }\n\
          fn no_whole(a: i64) -> Value { json!({\"a\": a, \"b\": a as f64, \"c\": 1.5}) }\n\
          fn no_struct(a: &Count) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn no_text(a: &Size) -> String { serde_json::to_string(a).unwrap() }\n\
@@ -89,7 +91,7 @@ fn a_float_matters_where_it_becomes_json() {
 #[test]
 fn the_order_of_keys_matters_where_an_object_is_made() {
     check(
-        "#[derive(Serialize)]\nstruct Own { b: u8, a: u8 }\n#[derive(Deserialize)]\nstruct Has { v: Value }\n\
+        "use serde_json::to_value as tv;\n#[derive(Serialize)]\nstruct Own { b: u8, a: u8 }\n#[derive(Deserialize)]\nstruct Has { v: Value }\n\
          fn yes_keys() -> Value { json!({\"b\": 1, \"a\": 2}) }\n\
          fn yes_inner() -> Value { json!({\"a\": {\"y\": 1, \"x\": 2}}) }\n\
          fn yes_read(a: &str) -> Value { serde_json::from_str(a).unwrap() }\n\
@@ -97,6 +99,20 @@ fn the_order_of_keys_matters_where_an_object_is_made() {
          fn yes_struct(a: &Own) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn yes_insert(a: &mut Map<String, Value>) { a.insert(\"k\".to_string(), Value::Null); }\n\
          fn yes_index(a: &mut Value) { a[\"k\"] = Value::Null; }\n\
+         fn yes_pairs(a: Vec<(String, Value)>) -> Map<String, Value> { a.into_iter().collect() }\n\
+         fn yes_result(a: Vec<Result<(String, Value), u8>>) -> Result<Map<String, Value>, u8> { a.into_iter().collect() }\n\
+         fn yes_from_iter(a: Vec<(String, Value)>) -> Map<String, Value> { Map::from_iter(a) }\n\
+         fn yes_array(a: Value) -> Map<String, Value> { [(\"b\".to_string(), a)].into_iter().collect() }\n\
+         fn yes_zip(a: Vec<String>, b: Vec<Value>) -> Map<String, Value> { a.into_iter().zip(b).collect() }\n\
+         fn yes_extend(a: &mut Map<String, Value>, b: Vec<(String, Value)>) { a.extend(b); }\n\
+         fn yes_ports(a: &BTreeMap<u16, String>) -> Value { json!({\"ports\": a}) }\n\
+         fn yes_numbers(a: &BTreeMap<u32, u8>) -> Value { serde_json::to_value(a).unwrap() }\n\
+         fn yes_maps(a: &[BTreeMap<i32, u8>]) -> Value { serde_json::to_value(a).unwrap() }\n\
+         fn yes_named(a: &Own) -> Value { tv(a).unwrap() }\n\
+         fn yes_whole(a: Vec<BTreeMap<u8, u8>>) -> Vec<Value> { a.into_iter().map(|a| json!(a)).collect() }\n\
+         fn no_names(a: &BTreeMap<String, u8>) -> Value { json!({\"names\": a}) }\n\
+         fn no_list(a: Vec<Value>) -> Vec<Value> { a.into_iter().filter(|a| a.is_null()).collect() }\n\
+         fn no_texts(a: &[String]) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn no_sorted() -> Value { json!({\"a\": 1, \"b\": {\"x\": 1, \"y\": 2}}) }\n\
          fn no_one(a: u8) -> Value { json!({\"b\": a}) }\n\
          fn no_scalar(a: &str) -> Value { Value::from(a) }\n\
@@ -134,6 +150,13 @@ fn a_sum_matters_where_it_is_of_integers() {
          fn yes_less(a: &[u8]) -> usize { a.len() - 1 }\n\
          fn yes_all(a: &[u8]) -> u8 { a.iter().sum() }\n\
          fn yes_any<T: std::ops::Add<Output = T>>(a: T, b: T) -> T { a + b }\n\
+         fn yes_result(a: &[Result<u32, u8>]) -> Result<u32, u8> { a.iter().copied().sum() }\n\
+         fn yes_option(a: &[Option<u8>]) -> Option<u8> { a.iter().copied().sum::<Option<u8>>() }\n\
+         fn yes_product(a: &[Option<u32>]) -> Option<u32> { a.iter().copied().product() }\n\
+         fn yes_range(n: usize) -> usize { (0..n).len() + 1 }\n\
+         fn yes_void(a: &[()], b: &[()]) -> usize { a.len() + b.len() }\n\
+         fn yes_fold(a: &[u8]) -> u8 { a.iter().copied().fold(0, std::ops::Add::add) }\n\
+         fn no_wrapping(a: std::num::Wrapping<u8>) -> std::num::Wrapping<u8> { a + a }\n\
          fn no_float(a: f64, b: f64) -> f64 { a * b }\n\
          fn no_floats(a: &[f64]) -> f64 { a.iter().sum() }\n\
          fn no_time(a: Duration, b: Duration) -> Duration { a + b }\n\
@@ -153,6 +176,18 @@ fn the_order_of_a_map_matters_where_it_is_gone_through() {
          fn yes_shown(a: &Has) -> String { format!(\"{a:?}\") }\n\
          fn yes_any<T: IntoIterator>(a: T) { for one in a { drop(one); } }\n\
          fn yes_chain<T: IntoIterator>(a: T) -> usize { a.into_iter().count() }\n\
+         static SOME: std::sync::LazyLock<HashMap<u8, u8>> = std::sync::LazyLock::new(HashMap::new);\n\
+         struct New(HashMap<u8, u8>);\n\
+         impl std::ops::Deref for New { type Target = HashMap<u8, u8>; fn deref(&self) -> &HashMap<u8, u8> { &self.0 } }\n\
+         fn yes_cell(a: &std::cell::RefCell<HashMap<u8, u8>>) -> Vec<u8> { a.borrow().keys().copied().collect() }\n\
+         fn yes_guard(a: &std::sync::RwLock<HashMap<u8, u8>>) -> Vec<u8> { a.read().unwrap().values().copied().collect() }\n\
+         fn yes_lazy() -> Vec<u8> { SOME.keys().copied().collect() }\n\
+         fn yes_deref(a: &New) -> usize { a.iter().count() }\n\
+         fn yes_flat(a: &[u8]) -> Vec<(u8, u8)> { a.iter().flat_map(|a| HashMap::from([(*a, 1)])).collect() }\n\
+         fn yes_chain_on(a: Vec<(u8, u8)>, b: HashMap<u8, u8>) -> usize { a.into_iter().chain(b).count() }\n\
+         fn yes_written(a: &HashMap<u8, u8>) -> String { let mut to = String::new(); use std::fmt::Write; write!(to, \"{a:?}\").unwrap(); to }\n\
+         fn yes_both(a: &HashSet<u8>, b: &HashSet<u8>) -> HashSet<u8> { a & b }\n\
+         fn no_among(a: &[HashMap<u8, u8>]) -> usize { let mut n = 0; for one in a { n = one.len(); } n }\n\
          fn no_own(a: HashMap<u8, u8>) { yes_any(a) }\n\
          fn no_lock(a: &std::sync::Mutex<HashMap<u8, u8>>) -> usize { a.lock().unwrap().len() }\n\
          #[derive(PartialEq, Eq)]\nstruct Key { under: HashMap<Box<Key>, u8> }\n\
@@ -230,4 +265,117 @@ fn the_notes_of_a_file_are_printed() {
     assert_eq!(code, 2, "{all}");
     let (_, data, _) = shibac(&out, &["import", "--notes", "src", "--json"]);
     assert_eq!(data["data"]["notes"][0]["line"], 4, "{data:#}");
+}
+
+/// What a package calls, and what the check does not read.
+#[test]
+fn a_handler_is_told_of() {
+    let code = "use axum::{routing::post, Json, Router};\nuse serde_json::{json, Value};\n\
+                type Body<T> = Json<T>;\n\
+                async fn named(b: Body<Value>) -> String {\n    b.0.to_string()\n}\n\
+                #[cfg(target_os = \"none\")]\n\
+                async fn away(Json(b): Json<Value>) -> String {\n    b.to_string()\n}\n\
+                #[cfg(target_os = \"none\")]\n\
+                static AWAY: std::sync::LazyLock<Value> =\n    \
+                std::sync::LazyLock::new(|| json!({\"b\": 1, \"a\": 2}));\n\
+                fn made() -> Router {\n    \
+                Router::new()\n        \
+                .route(\"/a\", post(|Json(b): Json<Value>| async move { b.to_string() }))\n        \
+                .route(\"/b\", post(named))\n}\n\
+                fn hook() -> Box<dyn Fn(Value) -> String> {\n    Box::new(|kept: Value| kept.to_string())\n}\n\
+                async fn locked(a: &tokio::sync::RwLock<std::collections::HashMap<u8, u8>>) -> Vec<u8> {\n    \
+                a.read().await.keys().copied().collect()\n}\n\
+                fn main() {}\n";
+    let deps =
+        "axum = \"0.7\"\nserde_json = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n";
+    let dir = tree(&[("rs/Cargo.toml", &manifest(deps)), ("rs/src/main.rs", code)]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let lines: Vec<&str> = files["src/main.shiba"].lines().collect();
+    let line = |text: &str| {
+        let at = lines.iter().position(|line| line.contains(text));
+        at.unwrap_or_else(|| panic!("{text}: {lines:#?}")) as u64 + 1
+    };
+    let rust = |text: &str| {
+        let at = code.lines().position(|line| line.contains(text));
+        at.expect("it is there") as u64 + 1
+    };
+    let found = data["findings"].as_array().expect("findings");
+    let is_told = |text: &str, at: u64, from: u64| {
+        (found.iter()).any(|one| {
+            one["text"].as_str().is_some_and(|one| one.contains(text))
+                && (one["shiba"]["line"] == at || one["line"] == from)
+        })
+    };
+    for (text, wanted, from) in [
+        ("insertion order; serde_json", "fn named", "fn named"),
+        ("insertion order; serde_json", "fn(item: Json", "?"),
+        ("insertion order; serde_json", "fn away", "fn away"),
+        (
+            "insertion order; serde_json",
+            "static AWAY",
+            "LazyLock::new",
+        ),
+        ("insertion order; serde_json", "fn(kept: Value", "?"),
+        ("texts of JSON errors", "fn named", "fn named"),
+        ("texts of JSON errors", "fn(item: Json", "?"),
+        ("iterate in the order", "a.read()", "?"),
+    ] {
+        let from = if from == "?" { 0 } else { rust(from) };
+        assert!(is_told(text, line(wanted), from), "{wanted}: {data:#}");
+    }
+}
+
+/// A record that something else wrote reaches neither the terminal nor what is beside the project.
+#[test]
+fn a_record_is_not_trusted() {
+    let dir = tree(&[
+        ("rs/Cargo.toml", &manifest("serde_json = \"1\"\n")),
+        (
+            "rs/src/main.rs",
+            "fn main() {\n    println!(\"{}\", serde_json::json!({\"b\": 1, \"a\": 2}));\n}\n",
+        ),
+    ]);
+    import(&dir);
+    let out = dir.path().join("out");
+    let record = out.join("PORT-notes.json");
+    let show = |text: &str| {
+        fs::write(&record, text).expect("PORT-notes.json");
+        shibac(&out, &["import", "--notes", "."])
+    };
+    let one = |file: &str, notes: &str| {
+        format!(
+            r#"{{"format":1,"texts":["a note"],"files":{{"{file}":{{"hash":"","notes":[{notes}]}}}}}}"#
+        )
+    };
+    let (code, _, text) = show(&one(
+        "src/main.shiba",
+        r#"[7,0,""],[0,0,"src/a.rs:3"],[0,0,"src/a.rs:4"]"#,
+    ));
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("  7; Rust src/a.rs:3, 4: a note"), "{text}");
+    let (_, _, text) = show(&one(
+        "src/main.shiba",
+        r#"[0,0,"a:1"],[0,0,"a:\u001b[31m"]"#,
+    ));
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+    for file in ["../rs/src/main.rs", "/etc/hosts", "src/../../x"] {
+        let (code, _, text) = show(&one(file, r#"[1,0,""]"#));
+        assert_eq!((code, text.contains("outside")), (2, true), "{text}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/hosts", out.join("far")).expect("link");
+        let made = std::process::Command::new("mkfifo")
+            .arg(out.join("pipe"))
+            .status();
+        assert!(made.expect("mkfifo").success());
+        for file in ["far", "pipe"] {
+            let (_, _, text) = show(&one(file, r#"[1,0,""]"#));
+            assert!(text.contains("no plain file"), "{text}");
+        }
+    }
+    fs::remove_file(&record).expect("PORT-notes.json");
+    let (code, _, text) = shibac(&out, &["import", "--notes", "."]);
+    assert_eq!((code, text.contains("there is none")), (2, true), "{text}");
 }

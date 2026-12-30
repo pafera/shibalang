@@ -21,8 +21,6 @@ pub const FILE: &str = "PORT-notes.json";
 /// What every import writes.
 const PORT: &str = "PORT.md";
 
-const NONE: &str = r#"{"format":1,"texts":[],"files":{}}"#;
-
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     format: u32,
@@ -47,8 +45,8 @@ fn hash(text: &[u8]) -> String {
     })
 }
 
-/// The record of the import in `dest`, as text, if it noted anything.
-pub fn write(dest: &Path, imported: &Imported, checked: &[Checked]) -> Option<String> {
+/// The record of the import in `dest`, as text.
+pub fn write(dest: &Path, imported: &Imported, checked: &[Checked]) -> String {
     let places = Places::new(dest, imported);
     let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
     let mut files: BTreeMap<String, Noted> = BTreeMap::new();
@@ -71,9 +69,6 @@ pub fn write(dest: &Path, imported: &Imported, checked: &[Checked]) -> Option<St
     for (file, line) in checked.iter().flat_map(|checked| &checked.defaulted) {
         add(file, *line, port::LITERAL, String::new());
     }
-    if files.is_empty() {
-        return None;
-    }
     for (file, noted) in &mut files {
         noted.hash = hash(&fs::read(dest.join(file)).unwrap_or_default());
     }
@@ -86,7 +81,7 @@ pub fn write(dest: &Path, imported: &Imported, checked: &[Checked]) -> Option<St
         texts,
         files,
     };
-    Some(serde_json::to_string(&record).expect("it is plain data"))
+    serde_json::to_string(&record).expect("it is plain data")
 }
 
 /// `shibac import --notes`: what the import noted of the file or folder `path`.
@@ -103,16 +98,23 @@ pub fn show(path: &Path) -> Report {
             "`{shown}` is in no project that `shibac import` wrote: no folder above it has a `{PORT}`"
         ));
     };
-    let read = match fs::read_to_string(root.join(FILE)) {
-        // There was nothing to write.
-        Err(why) if why.kind() == ErrorKind::NotFound => Ok(NONE.to_string()),
-        read => read.map_err(|why| why.to_string()),
+    let whole_text = match read(root, FILE) {
+        Ok(text) => String::from_utf8(text).map_err(|why| why.to_string()),
+        Err(why) if why.kind() == ErrorKind::NotFound => Err("there is none".to_string()),
+        Err(why) => Err(why.to_string()),
     };
-    let record = read.and_then(|text| {
+    let record = whole_text.and_then(|text| {
         let record: Record = serde_json::from_str(&text).map_err(|why| why.to_string())?;
         let is_whole = |noted: &Noted| noted.notes.iter().all(|one| one.1 < record.texts.len());
         if record.format != 1 || !record.files.values().all(is_whole) {
             return Err("another version of shiba wrote it".to_string());
+        }
+        let is_below = |file: &String| {
+            let mut parts = Path::new(file).components();
+            parts.all(|part| matches!(part, Component::Normal(_)))
+        };
+        if !record.files.keys().all(is_below) {
+            return Err("it names a file outside the project".to_string());
         }
         Ok(record)
     });
@@ -127,10 +129,11 @@ pub fn show(path: &Path) -> Report {
         if !Path::new(file).starts_with(below) {
             continue;
         }
-        let state = match fs::read(root.join(file)) {
+        let state = match read(root, file) {
             Ok(now) if hash(&now) == noted.hash => "same",
             Ok(_) => "changed",
-            Err(_) => "gone",
+            Err(why) if why.kind() == ErrorKind::NotFound => "gone",
+            Err(_) => "unread",
         };
         let _ = write!(text, "{}", printable(file));
         let _ = match state {
@@ -139,11 +142,16 @@ pub fn show(path: &Path) -> Report {
                 text,
                 ", which has changed since the import: the lines are those it had then:"
             ),
-            _ => writeln!(text, ", which is not there any more:"),
+            "gone" => writeln!(text, ", which is not there any more:"),
+            _ => writeln!(
+                text,
+                ", which is not read: it is no plain file of the project:"
+            ),
         };
         // One line for each text, in the order of the first place.
         let mut order: Vec<usize> = Vec::new();
-        let mut places: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        // Its own lines, then those in Rust.
+        let mut places: BTreeMap<usize, [Vec<String>; 2]> = BTreeMap::new();
         let mut last: BTreeMap<usize, &str> = BTreeMap::new();
         for (line, number, rust) in &noted.notes {
             if !order.contains(number) {
@@ -154,13 +162,14 @@ pub fn show(path: &Path) -> Report {
                 // The Rust file once, then its lines.
                 (0, rust) => match rust.rsplit_once(':') {
                     Some((from, line)) if last.insert(*number, from) == Some(from) => {
-                        line.to_string()
+                        printable(line)
                     }
                     _ => format!("Rust {}", printable(rust)),
                 },
                 (line, _) => line.to_string(),
             };
-            places.entry(*number).or_default().push(place);
+            let is_rust = *line == 0 && !rust.is_empty();
+            places.entry(*number).or_default()[usize::from(is_rust)].push(place);
             data.push(json!({
                 "file": file,
                 "state": state,
@@ -170,7 +179,13 @@ pub fn show(path: &Path) -> Report {
             }));
         }
         for number in order {
-            let places = places[&number].join(", ");
+            let [own, rust] = &places[&number];
+            let and = if own.is_empty() || rust.is_empty() {
+                ""
+            } else {
+                "; "
+            };
+            let places = format!("{}{and}{}", own.join(", "), rust.join(", "));
             let _ = writeln!(text, "  {places}: {}", printable(&record.texts[number]));
         }
     }
@@ -184,6 +199,17 @@ pub fn show(path: &Path) -> Report {
     report.text = Some(text);
     report.data = json!({"root": root.display().to_string(), "notes": data});
     report
+}
+
+/// The plain file `file` of the project in `root`, which no link leads out of.
+fn read(root: &Path, file: &str) -> std::io::Result<Vec<u8>> {
+    let path = root.join(file);
+    let is_plain = fs::metadata(&path)?.is_file();
+    let whole = physical(&path).ok();
+    if !is_plain || !whole.is_some_and(|whole| whole.starts_with(root)) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    fs::read(path)
 }
 
 /// The whole path of `path`, whose file may be gone.

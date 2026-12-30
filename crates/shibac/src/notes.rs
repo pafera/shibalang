@@ -1,13 +1,15 @@
 //! Where a difference that much of a project may have can matter: the check of the new files
-//! knows the types there. A place is left out only for a reason below; what is not known stays.
+//! knows the types there. A place is left out only if they, or what is written of the called
+//! function, prove that it cannot matter; what is not known stays.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use shiba_ast::visit::{walk, Visitor};
 use shiba_ast::{
-    Arm, AssignOp, BinOp, Expr, ExprKind, FnDecl, ImplDecl, Item, ItemKind, Lit, Mutability, Param,
-    PatKind, Pattern, Sugar, Type, TypeKind, UnOp,
+    Arm, AssignOp, BinOp, Block, Expr, ExprKind, FnDecl, ImplDecl, Item, ItemKind, Lit, Mutability,
+    Param, PatKind, Pattern, Sugar, Type, TypeKind, UnOp,
 };
 use shiba_diag::ErrorSink;
 use shiba_driver::Holds;
@@ -23,20 +25,98 @@ pub type Known = HashMap<PathBuf, Facts>;
 type Place = (u32, u32);
 
 /// Whose a function is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Origin {
     Own,
     Std,
+    #[default]
     Other,
+}
+
+/// What the definition says that a name stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Named {
+    origin: Origin,
+    /// There, not where it is used.
+    name: String,
+    /// Of `std::json`, and of `std::collections`.
+    in_json: bool,
+    in_lists: bool,
+    says: Says,
+    /// What a `type` stands for.
+    alias: Option<String>,
+}
+
+/// The words in a function's line, and in that of the `impl` or the trait around it. A generic
+/// function can do no more to a value than these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Says(u16);
+
+impl Says {
+    const EQUAL: Says = Says(1);
+    const HASH: Says = Says(2);
+    /// It makes a value of another.
+    const CONVERTS: Says = Says(4);
+    /// It puts items together.
+    const COLLECTS: Says = Says(8);
+    /// It goes through what it is given.
+    const GOES: Says = Says(16);
+    /// It writes all that is in it.
+    const SHOWS: Says = Says(32);
+    const READS: Says = Says(64);
+    /// It is lent something to change.
+    const CHANGES: Says = Says(128);
+    /// It is of a list, a map or a text.
+    const LISTED: Says = Says(256);
+    const TEXT: Says = Says(512);
+    const PARSES: Says = Says(1024);
+    /// It calls what it is given; `Box::new` and `push` only keep it.
+    const CALLS: Says = Says(2048);
+
+    fn with(self, more: Says) -> Says {
+        Says(self.0 | more.0)
+    }
+
+    fn has(self, any: Says) -> bool {
+        self.0 & any.0 != 0
+    }
+
+    fn of(text: &str) -> Says {
+        let words = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
+        let all = words.fold(0, |all, word| {
+            all | match word {
+                "PartialEq" => Says::EQUAL.0,
+                "Hash" => Says::HASH.0,
+                "From" | "Into" | "IntoValue" | "TryFrom" | "TryInto" => Says::CONVERTS.0,
+                "Serialize" => Says::CONVERTS.0 | Says::SHOWS.0,
+                "Extend" | "FromIterator" => Says::COLLECTS.0,
+                "IntoIterator" => Says::GOES.0,
+                "Debug" => Says::SHOWS.0,
+                "Deserialize" | "DeserializeOwned" => Says::READS.0,
+                "FromStr" => Says::PARSES.0,
+                "Fn" | "FnMut" | "FnOnce" | "Pattern" => Says::CALLS.0,
+                "BTreeMap" | "BTreeSet" | "Map" | "Set" | "Vec" | "VecDeque" => Says::LISTED.0,
+                "String" | "str" => Says::TEXT.0,
+                _ => 0,
+            }
+        });
+        let is_slice = text.contains(" [T] ") || text.contains("&[T]");
+        let changes = text.contains("&mut ") || text.contains("&'a mut ");
+        Says(
+            all | if is_slice { Says::LISTED.0 } else { 0 }
+                | if changes { Says::CHANGES.0 } else { 0 },
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
     /// What the types hold, by where an expression or a variable starts and ends.
     types: HashMap<Place, Holds>,
-    /// Whose what a name stands for is, by where its last part starts.
-    owned: HashMap<u32, Origin>,
-    /// Where the functions are named that are given on or called elsewhere.
+    /// What a name stands for, by where its last part starts.
+    named: HashMap<u32, Arc<Named>>,
+    /// Where the functions are named that are given on, but to `std`, which calls them with what
+    /// the project gave it.
     given: BTreeSet<u32>,
 }
 
@@ -65,6 +145,8 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
         let known = types.entry((span.lo, span.hi)).or_default();
         *known = known.with(*holds);
     }
+    let mut known: HashMap<Span, Arc<Named>> = HashMap::new();
+    let mut given = Vec::new();
     for (span, def) in &report.names {
         let Some(path) = place(*span) else {
             continue;
@@ -73,22 +155,113 @@ pub fn facts(dest: &Path, std: Option<&Path>, report: &Report, into: &mut Known)
         let from = whole.split("::<").next().unwrap_or(whole);
         let from = from.rfind("::").map_or(0, |at| at + 2) as u32;
         let own = place(*def);
-        let is_std = || std.is_some_and(|std| report.sources.path(def.file).starts_with(std));
-        let origin = match &own {
-            Some(_) => Origin::Own,
-            None if is_std() => Origin::Std,
-            None => Origin::Other,
-        };
-        let facts = into.entry(path).or_default();
-        let known = facts.owned.entry(span.lo + from).or_insert(origin);
-        if *known != origin {
-            *known = Origin::Other;
+        let named = known.entry(*def).or_insert_with(|| {
+            let is_std = || std.is_some_and(|std| report.sources.path(def.file).starts_with(std));
+            let origin = match &own {
+                Some(_) => Origin::Own,
+                None if is_std() => Origin::Std,
+                None => Origin::Other,
+            };
+            Arc::new(defined(report, *def, origin))
+        });
+        // Of a value in a `json!`, where it is not written.
+        if named.name == "to_json" && !whole.ends_with("to_json") {
+            continue;
+        }
+        let facts = into.entry(path.clone()).or_default();
+        let last = facts.named.entry(span.lo + from);
+        let last = last.or_insert_with(|| named.clone());
+        if last != named {
+            // Another one with other features.
+            *last = Arc::default();
         }
         let rest = report.sources.text(span.file)[span.hi as usize..].trim_start();
         let is_call = rest.starts_with('(') || rest.starts_with("::<");
         if let (Some(own), false) = (own, is_call || span == def) {
-            into.entry(own).or_default().given.insert(def.lo);
+            given.push((path, *span, own, def.lo));
         }
+    }
+    for (path, span, own, at) in given {
+        let to = taker(report.sources.text(span.file), span.lo as usize);
+        let to = to.and_then(|to| into.get(&path)?.named.get(&(to as u32)));
+        if to.is_none_or(|to| to.origin != Origin::Std || !to.says.has(Says::CALLS)) {
+            into.entry(own).or_default().given.insert(at);
+        }
+    }
+}
+
+/// Where the name starts of the function that is given what is at `at`, if that is sure.
+fn taker(text: &str, at: usize) -> Option<usize> {
+    let mut depth = 0;
+    let before = text.get(..at)?;
+    for (from, ch) in before.char_indices().rev().take(400) {
+        match ch {
+            '"' | '\'' | '/' | '{' | '}' | ';' => return None,
+            ')' | ']' => depth += 1,
+            '(' if depth == 0 => {
+                let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+                let start = before[..from].trim_end_matches(is_word).len();
+                return (start < from).then_some(start);
+            }
+            '[' if depth == 0 => return None,
+            '(' | '[' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What is written where `def` names something.
+fn defined(report: &Report, def: Span, origin: Origin) -> Named {
+    let text = report.sources.text(def.file);
+    let (lo, hi) = (def.lo as usize, def.hi as usize);
+    let start = text[..lo].rfind('\n').map_or(0, |at| at + 1);
+    let line = &text[start..];
+    // To the body, or to the end of a line that has none.
+    let head = |text: &str| {
+        let mut depth = 0;
+        let end = text.char_indices().find(|(at, ch)| {
+            match ch {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '{' => return true,
+                '\n' => return depth == 0 && !text[..*at].ends_with([',', '<']),
+                _ => {}
+            }
+            false
+        });
+        text[..end.map_or(text.len(), |(at, _)| at)].to_string()
+    };
+    let mut says = head(line);
+    if line.starts_with(' ') {
+        let opens = |line: &str| {
+            let line = line.strip_prefix("pub(package) ").unwrap_or(line);
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.starts_with("impl") || line.starts_with("trait ")
+        };
+        let mut end = start;
+        while end > 0 {
+            let from = text[..end - 1].rfind('\n').map_or(0, |at| at + 1);
+            if opens(&text[from..end]) {
+                says.push(' ');
+                says.push_str(&head(&text[from..]));
+                break;
+            }
+            end = from;
+        }
+    }
+    let path = report.sources.path(def.file);
+    let is_in =
+        |name: &str| origin == Origin::Std && path.file_stem().is_some_and(|one| one == name);
+    let first = line.trim_start().trim_start_matches("pub ");
+    let alias = first.starts_with("type ") && origin != Origin::Std;
+    Named {
+        origin,
+        name: text[lo..hi].to_string(),
+        in_json: is_in("json"),
+        in_lists: is_in("collections"),
+        says: Says::of(&says),
+        alias: alias.then(|| line.lines().next().unwrap_or_default().to_string()),
     }
 }
 
@@ -114,6 +287,7 @@ pub fn narrow(dest: &Path, imported: &mut Imported, checked: &[Checked]) {
     let mut made: BTreeSet<(Concern, &PathBuf, usize)> = BTreeSet::new();
     let mut new = Vec::new();
     let texts: BTreeMap<&str, Concern> = shiba_rsimport::concerns();
+    let ready = extractors(dest, imported);
     for package in &imported.packages {
         let rust: BTreeSet<&Path> = (package.sources.iter())
             .map(|source| source.rust.as_path())
@@ -136,7 +310,7 @@ pub fn narrow(dest: &Path, imported: &mut Imported, checked: &[Checked]) {
             }
             let places = found.entry(&source.out).or_insert_with(|| {
                 let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
-                look(&text, &all[&source.out])
+                look(&text, &all[&source.out], &ready)
             });
             for (concern, line) in &places.found {
                 let Some(text) = asked.get(concern) else {
@@ -157,9 +331,9 @@ pub fn narrow(dest: &Path, imported: &mut Imported, checked: &[Checked]) {
         if !concern.is_some_and(|concern| gone.contains(&(*concern, one.file.as_path()))) {
             return true;
         }
-        // What stands outside functions says nothing by itself.
-        let Some((out, line)) = place.filter(|_| one.within.is_some()) else {
-            return false;
+        // Where it is in the new files is not known.
+        let Some((out, line)) = place else {
+            return true;
         };
         (found.get(&out)).is_none_or(|Seen { unread, .. }| {
             line.map_or(!unread.is_empty(), |line| unread.contains(&line))
@@ -167,6 +341,38 @@ pub fn narrow(dest: &Path, imported: &mut Imported, checked: &[Checked]) {
     });
     kept.extend(new);
     imported.findings = kept;
+}
+
+/// The types of the project that say themselves how they are read from a request.
+fn extractors(dest: &Path, imported: &Imported) -> BTreeSet<String> {
+    let mut read = BTreeSet::new();
+    let mut made: BTreeMap<String, usize> = BTreeMap::new();
+    let sources = imported.packages.iter().flat_map(|one| &one.sources);
+    let files: BTreeSet<&PathBuf> = sources.map(|source| &source.out).collect();
+    for file in files {
+        let text = std::fs::read_to_string(dest.join(file)).unwrap_or_default();
+        for line in text.lines().map(str::trim_start) {
+            let name = |text: &str| {
+                let word = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+                text.split(word).next().unwrap_or_default().to_string()
+            };
+            if line.starts_with("impl") {
+                if let Some((of, ty)) = line.split_once(" for ") {
+                    if of.contains("FromRequest") || of.contains("CommandArg") {
+                        read.insert(name(ty));
+                    }
+                }
+            }
+            for word in ["struct ", "enum ", "type "] {
+                if let Some((_, rest)) = line.split_once(word) {
+                    *made.entry(name(rest)).or_default() += 1;
+                }
+            }
+        }
+    }
+    // Two of one name could be told apart by their places only.
+    read.retain(|name| made.get(name) == Some(&1));
+    read
 }
 
 /// What the check says of a file.
@@ -177,7 +383,7 @@ struct Seen {
     unread: BTreeSet<usize>,
 }
 
-fn look(text: &str, facts: &[&Facts]) -> Seen {
+fn look(text: &str, facts: &[&Facts], ready: &BTreeSet<String>) -> Seen {
     let mut sources = SourceMap::new();
     let id = sources.add_file("import.shiba", text.to_string());
     let mut sink = ErrorSink::new();
@@ -185,15 +391,17 @@ fn look(text: &str, facts: &[&Facts]) -> Seen {
     let file = shiba_parser::parse_file(id, text, &tokens, &mut sink);
     let mut look = Look {
         facts,
+        ready,
         names: HashMap::new(),
         quiet: BTreeSet::new(),
         places: BTreeSet::new(),
         settled: BTreeSet::new(),
+        seen: BTreeSet::new(),
         unread: BTreeSet::new(),
         whole: None,
         found: BTreeSet::new(),
         is_const: false,
-        is_trait: false,
+        called_by: Origin::Own,
     };
     // A name in the text of a `format`.
     let mut names = Names(HashMap::new());
@@ -257,6 +465,8 @@ fn place(span: Span) -> Place {
 
 struct Look<'a> {
     facts: &'a [&'a Facts],
+    /// Types that say themselves how they are read from a request.
+    ready: &'a BTreeSet<String>,
     names: HashMap<String, Holds>,
     /// Values whose error nobody reads.
     quiet: BTreeSet<Place>,
@@ -264,6 +474,8 @@ struct Look<'a> {
     places: BTreeSet<Place>,
     /// Functions given to a call that settles what they are called with.
     settled: BTreeSet<Place>,
+    /// Closures given to `std`, which calls them with what the project gave it.
+    seen: BTreeSet<Place>,
     /// The places of which nothing is known.
     unread: BTreeSet<Place>,
     /// The outermost JSON value around.
@@ -271,50 +483,72 @@ struct Look<'a> {
     found: BTreeSet<(Concern, u32)>,
     /// The compiler works it out in both languages.
     is_const: bool,
-    /// In the `impl` of a trait.
-    is_trait: bool,
+    /// Who calls the functions of the `impl` around: whose trait it is of.
+    called_by: Origin,
 }
 
-/// Functions of `std` that ask whether values are equal, but for those of maps.
-const EQUAL: [&str; 13] = [
-    "contains",
-    "dedup",
-    "dedup_by_key",
-    "ends_with",
+/// Functions of packages that keep, send or write a JSON value and compare it with no other.
+const QUIET: [&str; 13] = [
+    "Json",
+    "bind",
+    "emit",
+    "emit_to",
+    "expect",
+    "json",
+    "push_bind",
+    "send",
+    "send_text",
+    "set",
+    "text",
+    "try_send",
+    "unwrap",
+];
+
+/// Functions of `std::json` that make no object and put no key into one, but in the closure or
+/// the value they are given.
+const LOOKS: [&str; 37] = [
+    "and_modify",
+    "as_array",
+    "as_array_mut",
+    "as_number",
+    "as_object",
+    "as_object_mut",
+    "at",
+    "clear",
+    "clone",
+    "default",
+    "element",
     "eq",
-    "hash",
-    "hash_one",
-    "ne",
-    "next_if_eq",
-    "position",
-    "starts_with",
-    "strip_prefix",
-    "strip_suffix",
-];
-
-/// The same of a map: they compare its keys.
-const KEYED: [&str; 8] = [
-    "contains_key",
-    "entry",
+    "from_f32",
+    "from_f64",
+    "from_i64",
+    "from_u64",
     "get",
+    "get_array",
     "get_mut",
-    "insert",
+    "get_object",
+    "into_iter",
+    "iter",
+    "iter_mut",
+    "keys",
+    "member",
+    "member_opt",
+    "new",
+    "next",
+    "or_insert",
+    "or_insert_with",
+    "pointer",
+    "pointer_mut",
     "remove",
-    "remove_entry",
-    "replace",
+    "retain",
+    "take",
+    "values",
+    "values_mut",
 ];
 
-/// What makes a JSON value of another.
-const CONVERT: [&str; 9] = [
-    "collect",
-    "extend",
-    "from",
-    "from_iter",
-    "into",
-    "to_json",
-    "to_value",
-    "try_from",
-    "try_into",
+/// What makes a JSON value of another, where the check does not say what a name stands for.
+const CONVERT: [&str; 6] = [
+    "from", "into", "to_json", "to_value", "try_from", "try_into",
 ];
 
 /// What makes an empty value.
@@ -347,8 +581,36 @@ const PASSES: [&str; 23] = [
     "write",
 ];
 
-/// Methods and functions that make a route.
-const ROUTES: &[&str] = &["nest", "post", "put", "route", "with_state"];
+/// The sums of `std` that panic if they do not fit, and those of the operators.
+const SUMS: [&str; 6] = [
+    "abs",
+    "next_multiple_of",
+    "next_power_of_two",
+    "pow",
+    "product",
+    "sum",
+];
+const OPERATORS: [&str; 7] = [
+    "add",
+    "add_assign",
+    "mul",
+    "mul_assign",
+    "neg",
+    "sub",
+    "sub_assign",
+];
+
+/// Methods and functions that make a route, or keep what the project gives for its functions.
+const ROUTES: &[&str] = &[
+    "manage",
+    "nest",
+    "post",
+    "put",
+    "route",
+    "state",
+    "try_state",
+    "with_state",
+];
 const VERBS: &[&str] = &["any", "delete", "get", "patch", "post", "put"];
 
 /// What goes through a map in its order.
@@ -371,18 +633,8 @@ const ITERATES: [&str; 16] = [
     "values_mut",
 ];
 
-/// What puts a key into a JSON object.
-const KEYS: [&str; 6] = [
-    "append",
-    "entry",
-    "extend",
-    "insert",
-    "merge",
-    "shift_insert",
-];
-
 /// What does nothing that the order of a map shows in, or gives the map on.
-const UNORDERED: [&str; 85] = [
+const UNORDERED: [&str; 79] = [
     "and_modify",
     "as_deref",
     "as_deref_mut",
@@ -409,18 +661,12 @@ const UNORDERED: [&str; 85] = [
     "fetch_one",
     "fetch_optional",
     "first",
-    "from",
-    "from_reader",
-    "from_slice",
-    "from_str",
-    "from_value",
     "get",
     "get_key_value",
     "get_mut",
     "get_or_init",
     "get_or_insert_with",
     "insert",
-    "into",
     "is_disjoint",
     "is_empty",
     "is_err",
@@ -471,14 +717,13 @@ const UNORDERED: [&str; 85] = [
 ];
 
 /// The same with a closure, whose code is looked at by itself.
-const CLOSURES: [&str; 14] = [
+const CLOSURES: [&str; 13] = [
     "all",
     "and_then",
     "any",
     "filter",
     "filter_map",
     "find",
-    "flat_map",
     "for_each",
     "is_some_and",
     "map",
@@ -504,11 +749,21 @@ const READS: [&str; 6] = [
 /// A call, or a method's.
 struct Call<'a> {
     name: &'a str,
-    /// The names before it, for a function.
-    before: Vec<&'a str>,
     /// What it is called with, `self` first.
     given: Vec<&'a Expr>,
-    own: Option<Origin>,
+    /// What it calls, where that is known.
+    to: Option<Arc<Named>>,
+}
+
+impl Call<'_> {
+    fn is_of(&self, origin: Origin) -> bool {
+        self.to.as_ref().is_some_and(|to| to.origin == origin)
+    }
+
+    /// Whether what it calls says one of `any`, or is not known.
+    fn may(&self, any: Says) -> bool {
+        self.to.as_ref().is_none_or(|to| to.says.has(any))
+    }
 }
 
 impl Look<'_> {
@@ -554,35 +809,53 @@ impl Look<'_> {
         self.found.insert((concern, at.lo));
     }
 
-    fn own(&self, at: u32) -> Option<Origin> {
-        let all = self.facts.iter().filter_map(|one| one.owned.get(&at));
-        let one = |one, other| if one == other { one } else { Origin::Other };
-        all.copied().reduce(one)
+    fn named(&self, at: u32) -> Option<Arc<Named>> {
+        let all = self.facts.iter().filter_map(|one| one.named.get(&at));
+        let one = |one: Arc<Named>, other| if one == other { one } else { Arc::default() };
+        all.cloned().reduce(one).filter(|one| !one.name.is_empty())
     }
 
     fn call<'e>(&self, expr: &'e Expr) -> Option<Call<'e>> {
+        // `use a::b as c`
+        let real = |to: &Option<Arc<Named>>, name: &'static str| {
+            let to = to.as_ref().filter(|to| to.name != name);
+            to.map_or(name, |to| shiba_ast::Symbol::intern(&to.name).as_str())
+        };
         match &expr.kind {
-            ExprKind::MethodCall(on, name, _, given) => Some(Call {
-                name: name.name.as_str(),
-                before: Vec::new(),
-                given: std::iter::once(&**on).chain(given).collect(),
-                own: self.own(name.span.lo),
-            }),
+            ExprKind::MethodCall(on, name, _, given) => {
+                let mut to = self.named(name.span.lo);
+                // In a `json!` it is not written.
+                if name.name.as_str() == "to_json"
+                    && to.as_ref().is_none_or(|to| to.name != "to_json")
+                {
+                    to = Some(Arc::new(Named {
+                        origin: Origin::Std,
+                        name: "to_json".to_string(),
+                        in_json: true,
+                        says: Says::CONVERTS.with(Says::SHOWS),
+                        ..Named::default()
+                    }));
+                }
+                Some(Call {
+                    name: real(&to, name.name.as_str()),
+                    given: std::iter::once(&**on).chain(given).collect(),
+                    to,
+                })
+            }
             ExprKind::Call(called, given) => {
                 let ExprKind::Path(path, _) = &called.kind else {
                     return Some(Call {
                         name: "",
-                        before: Vec::new(),
                         given: given.iter().collect(),
-                        own: None,
+                        to: None,
                     });
                 };
-                let (last, before) = path.segments.split_last()?;
+                let last = path.segments.last()?;
+                let to = self.named(last.span.lo);
                 Some(Call {
-                    name: last.name.as_str(),
-                    before: before.iter().map(|one| one.name.as_str()).collect(),
+                    name: real(&to, last.name.as_str()),
                     given: given.iter().collect(),
-                    own: self.own(last.span.lo),
+                    to,
                 })
             }
             _ => None,
@@ -627,7 +900,8 @@ impl Look<'_> {
             ExprKind::MethodCall(_, name, _, _) if name.name.as_str() == "to_json" => false,
             ExprKind::Ref(_, inner) => self.is_open(inner),
             ExprKind::Unary(UnOp::Neg, inner) => self.is_open(inner),
-            ExprKind::Cast(inner, _) => self.has(inner, Holds::FLOAT),
+            // `u128::MAX as f32` is none.
+            ExprKind::Cast(inner, to) if is_f64(to) => self.has(inner, Holds::FLOAT),
             ExprKind::Array(all) | ExprKind::Tuple(all) => all.iter().any(|one| self.is_open(one)),
             _ => self.has(expr, Holds::FLOAT.with(Holds::HIDDEN)),
         }
@@ -637,11 +911,16 @@ impl Look<'_> {
     fn most(&self, expr: &Expr) -> Option<(u128, bool)> {
         match &expr.kind {
             ExprKind::Lit(Lit::Int { value, .. }) => Some((*value, false)),
-            ExprKind::MethodCall(_, name, _, given)
+            // `(0..n).len()` may be any, and so may that of a list of what takes no room.
+            ExprKind::MethodCall(on, name, _, given)
                 if given.is_empty()
                     && name.name.as_str() == "len"
-                    && self.own(name.span.lo) == Some(Origin::Std)
-                    && self.surely(expr, Holds::IS_INT) =>
+                    && self.surely(expr, Holds::IS_INT)
+                    && self.named(name.span.lo).is_some_and(|to| {
+                        to.origin == Origin::Std
+                            && (to.says.has(Says::TEXT)
+                                || to.says.has(Says::LISTED) && !self.has(on, Holds::VOID))
+                    }) =>
             {
                 Some((i64::MAX as u128, true))
             }
@@ -669,30 +948,21 @@ impl Look<'_> {
         }
     }
 
-    /// Whether what `function` is given may come from outside the project: the parameters that
-    /// it takes by value and that hold JSON are told of.
-    fn params(&mut self, function: &FnDecl) {
-        let lo = function.name.span.lo;
-        if !self.is_trait && !self.facts.iter().any(|one| one.given.contains(&lo)) {
-            return;
-        }
+    /// The parameters of a function that a package may call with a value it read: those that hold
+    /// JSON are told of.
+    fn params(&mut self, params: &[Param], body: &Block) {
         let mut names = Names(HashMap::new());
-        if let Some(body) = &function.body {
-            names.walk_block(body);
-        }
-        for param in &function.params {
+        names.walk_block(body);
+        for param in params {
             let Param::Named(param) = param else {
                 continue;
             };
-            if names_json(&param.ty) {
+            if self.names_json(&param.ty) {
                 self.say(Concern::Faults, param.span);
             }
             let used = names.0.get(param.name.name.as_str()).into_iter().flatten();
             let holds = |at: &Place| self.known(*at).is_none_or(|all| all.has(Holds::JSON));
-            if !matches!(param.ty.kind, TypeKind::Ref(..))
-                && !self.is_made(&param.ty)
-                && used.into_iter().any(holds)
-            {
+            if !self.is_made(&param.ty) && used.into_iter().any(holds) {
                 self.say(Concern::Order, param.span);
             }
         }
@@ -701,203 +971,330 @@ impl Look<'_> {
     /// Whether the project itself made what a parameter of `ty` is given: what it put into a
     /// server or a window, or a type that says how it is read from a request.
     fn is_made(&self, ty: &Type) -> bool {
-        let TypeKind::Path(path, given) = &ty.kind else {
+        let TypeKind::Path(path, _) = &ty.kind else {
             return false;
         };
-        let last = path.segments.last();
-        let is_own = last.is_some_and(|last| self.own(last.span.lo) == Some(Origin::Own));
-        matches!(
-            names(path).last(),
-            Some(&("AppHandle" | "Extension" | "State"))
-        ) || is_own && given.is_empty() && !self.is_trait
+        let named = path
+            .segments
+            .last()
+            .and_then(|last| self.named(last.span.lo));
+        named.is_some_and(|named| match named.origin {
+            Origin::Own => named.alias.is_none() && self.ready.contains(&named.name),
+            Origin::Other => {
+                named.alias.is_none() && ["AppHandle", "Extension", "State"].contains(&&*named.name)
+            }
+            Origin::Std => false,
+        })
+    }
+
+    /// Whether `ty` may be an extractor for JSON.
+    fn names_json(&self, ty: &Type) -> bool {
+        struct Paths(Vec<(&'static str, u32)>);
+        impl<'ast> Visitor<'ast> for Paths {
+            fn walk_path(&mut self, path: &'ast shiba_ast::Path) {
+                let last = path.segments.last();
+                self.0
+                    .extend(last.map(|last| (last.name.as_str(), last.span.lo)));
+            }
+        }
+        let mut paths = Paths(Vec::new());
+        paths.walk_type(ty);
+        paths.0.iter().any(|(name, at)| match self.named(*at) {
+            Some(named) => match &named.alias {
+                Some(alias) => {
+                    alias.contains("Json")
+                        || !alias.contains("Path<") && {
+                            let (_, of) = alias.split_once('=').unwrap_or_default();
+                            // Another alias may be behind it.
+                            of.trim().starts_with(|ch: char| ch.is_uppercase())
+                                && !["Arc<", "Box<", "HashMap<", "Option<", "State<", "Vec<"]
+                                    .iter()
+                                    .any(|known| of.trim().starts_with(known))
+                        }
+                }
+                None => named.name.contains("Json"),
+            },
+            None => name.contains("Json"),
+        })
+    }
+
+    /// Whether `call` may ask if two JSON values are equal.
+    fn compares(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let given = &call.given[..];
+        let counts = |one: &&Expr| self.has(one, Holds::JSON) && !self.has_no_number(one);
+        let args = &given[usize::from(is_method)..];
+        let Some(to) = &call.to else {
+            return args.iter().any(counts) && !call.name.starts_with(char::is_uppercase);
+        };
+        match to.origin {
+            Origin::Own => false,
+            Origin::Other => {
+                let quiet = [&QUIET[..], &PASSES[..], ROUTES, VERBS];
+                !quiet.iter().any(|all| all.contains(&call.name)) && args.iter().any(counts)
+            }
+            Origin::Std => {
+                let is_equal = matches!(call.name, "eq" | "ne");
+                // A key of a map.
+                let puts = Says::HASH.with(Says::COLLECTS);
+                let makes = puts.with(Says::CONVERTS).with(Says::READS);
+                if to.says.has(makes) && self.has(expr, Holds::KEYED)
+                    || to.says.has(puts) && self.any(given, Holds::KEYED)
+                {
+                    return true;
+                }
+                if to.in_lists && to.says.has(Says::HASH) && !is_equal
+                    || !to.says.has(Says::EQUAL.with(Says::HASH))
+                {
+                    return false;
+                }
+                let may = Holds::JSON.with(Holds::HIDDEN);
+                let rest = given.get(1..).unwrap_or_default();
+                given.first().is_none_or(|one| self.has(one, may))
+                    && (rest.is_empty() || !rest.iter().all(|one| self.has_no_number(one)))
+            }
+        }
+    }
+
+    /// Whether `call` puts items into a JSON object, or into what may be one.
+    fn collects(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        self.has(expr, Holds::IS_JSON)
+            || is_method
+                && call.name.starts_with("extend")
+                && self.has(call.given[0], Holds::IS_JSON)
+    }
+
+    /// Whether `call` may make a JSON object, or put a key into one.
+    fn makes(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let (name, given) = (call.name, &call.given[..]);
+        let gives = self.has(expr, Holds::NEAR);
+        let is_empty = EMPTY.contains(&name) && (given.is_empty() || name == "with_capacity");
+        if is_empty || name.starts_with(char::is_uppercase) {
+            return false;
+        }
+        let Some(to) = &call.to else {
+            return gives;
+        };
+        let changes = |one: &&Expr| {
+            matches!(one.kind, ExprKind::Ref(Mutability::Mut, _)) && self.has(one, Holds::NEAR)
+        };
+        match to.origin {
+            Origin::Own => false,
+            Origin::Std if to.in_json && LOOKS.contains(&name) => false,
+            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call, is_method),
+            Origin::Std if to.says.has(Says::READS.with(Says::PARSES)) => gives,
+            Origin::Std if to.says.has(Says::CONVERTS) => gives && self.any(given, Holds::OBJECT),
+            Origin::Std if to.in_json => {
+                gives || to.says.has(Says::CHANGES) && self.any(given, Holds::JSON)
+            }
+            // It gives what it is given, or what a closure here makes.
+            Origin::Std => {
+                gives
+                    && !self.any(given, Holds::NEAR)
+                    && !given
+                        .iter()
+                        .any(|one| matches!(one.kind, ExprKind::Closure(..)))
+            }
+            Origin::Other => {
+                let is_passed = name == "query_as"
+                    || PASSES.contains(&name)
+                        && given.iter().any(|one| {
+                            matches!(one.kind, ExprKind::Closure(..)) || self.has(one, Holds::NEAR)
+                        });
+                let is_route = if is_method { ROUTES } else { VERBS }.contains(&name);
+                gives && !is_passed && !is_route
+                    || given.iter().any(changes)
+                    || is_method && to.says.has(Says::CHANGES) && self.has(given[0], Holds::IS_JSON)
+            }
+        }
+    }
+
+    /// Whether a float that is given to `call` may become JSON.
+    fn writes(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let name = call.name;
+        let is_open = call.given.iter().any(|one| self.is_open(one));
+        if !is_open || call.is_of(Origin::Own) {
+            return false;
+        }
+        if name.starts_with("serialize") {
+            return true;
+        }
+        if !self.has(expr, Holds::JSON) || name.starts_with(char::is_uppercase) {
+            return false;
+        }
+        let Some(to) = &call.to else {
+            return true;
+        };
+        match to.origin {
+            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call, is_method),
+            Origin::Std if to.in_json => !LOOKS.contains(&name) || name.starts_with("from_f"),
+            Origin::Std => to.says.has(Says::CONVERTS),
+            _ => {
+                // A row is read from a text, which has no NaN; and what a package's own type hides
+                // was given to it.
+                let is_row = name.starts_with("fetch");
+                let known = [&PASSES[..], ROUTES, VERBS];
+                let (on, args) = call.given.split_at(usize::from(is_method));
+                !is_row
+                    && !known.iter().any(|all| all.contains(&name))
+                    && (self.any(on, Holds::FLOAT) || args.iter().any(|one| self.is_open(one)))
+            }
+        }
+    }
+
+    /// Whether `call` may go through a `HashMap` that it is given.
+    fn goes(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let (name, given) = (call.name, &call.given[..]);
+        if call.is_of(Origin::Own) {
+            return false;
+        }
+        let (on, args) = given.split_at(usize::from(is_method));
+        // What a text shows that is written in place.
+        for text in args {
+            let ExprKind::Lit(Lit::Str(text) | Lit::RawStr(text)) = &text.kind else {
+                continue;
+            };
+            let named = text.split('{').skip(1).any(|hole| {
+                let (name, rest) = hole.split_once(':').unwrap_or((hole, ""));
+                let is_debug = (rest.split('}').next()).is_some_and(|spec| spec.ends_with('?'));
+                is_debug
+                    && name.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
+                    && (self.names.get(name)).is_none_or(|all| all.has(Holds::MAP))
+            });
+            let shown = Holds::MAP.with(Holds::DYN);
+            if named || text.contains("?}") && self.any(args, shown) {
+                return true;
+            }
+        }
+        if !is_method && ["format", "print", "println", "eprint", "eprintln"].contains(&name) {
+            return !matches!(
+                given.first().map(|one| &one.kind),
+                Some(ExprKind::Lit(Lit::Str(_) | Lit::RawStr(_))) | None
+            );
+        }
+        let is_closure = |one: &Expr| matches!(one.kind, ExprKind::Closure(..));
+        let is_quiet = UNORDERED.contains(&name)
+            || CLOSURES.contains(&name) && args.iter().all(|one| is_closure(one));
+        let is_maker = name.starts_with(char::is_uppercase);
+        let Some(to) = &call.to else {
+            return !is_maker && (self.any(given, Holds::MAP) || self.has(expr, Holds::WALKS));
+        };
+        if to.origin == Origin::Other {
+            let is_route = if is_method { ROUTES } else { VERBS }.contains(&name);
+            return !is_route
+                && (self.any(args, Holds::MAP)
+                    || !is_quiet && !PASSES.contains(&name) && self.any(on, Holds::MAP));
+        }
+        if is_maker {
+            return false;
+        }
+        // `text.into()`: a text or a number holds nothing of a map, whatever it is made of.
+        let mixed = (Holds::OWN.with(Holds::HIDDEN).with(Holds::UNSURE))
+            .with(Holds::MAP)
+            .with(Holds::OBJECT)
+            .with(Holds::JSON);
+        if matches!(name, "into" | "try_into") && !self.has(expr, mixed) {
+            return false;
+        }
+        let starts = self.surely(expr, Holds::WALKS) && !self.any(given, Holds::WALKS);
+        starts
+            || !is_quiet && self.any(on, Holds::IS_MAP)
+            || to.says.has(Says::GOES) && self.any(args, Holds::IS_MAP)
+            || !is_quiet && to.says.has(Says::SHOWS) && self.any(given, Holds::MAP.with(Holds::DYN))
+    }
+
+    /// Whether the text of a JSON error may come from `call`.
+    fn fails(&self, expr: &Expr, call: &Call<'_>) -> bool {
+        let is_maker = call.name.starts_with(char::is_uppercase);
+        if is_maker || self.quiet.contains(&place(expr.span)) {
+            return false;
+        }
+        let is_new = self.has(expr, Holds::FAULT) && !self.any(&call.given, Holds::FAULT);
+        // An error of a package may have the text of one.
+        let may = Holds::OWN.with(Holds::HIDDEN).with(Holds::UNSURE);
+        // `request.json(&value)` writes.
+        let is_reader = call.name == "from_bytes" || call.name == "json" && call.given.len() == 1;
+        let is_read = match &call.to {
+            Some(to) if to.origin == Origin::Other => to.says.has(Says::READS) || is_reader,
+            Some(_) => false,
+            None => is_reader,
+        };
+        is_new || is_read && self.has(expr, may)
     }
 
     fn called(&mut self, expr: &Expr, call: &Call<'_>) {
-        if is_json(expr) && sorted(expr, call).is_none()
-            || self.is_unread(&[&[expr], &call.given[..]].concat())
-        {
+        if self.is_unread(&[&[expr], &call.given[..]].concat()) {
+            return;
+        }
+        if let Some(sorted) = sorted(expr, call) {
+            if !sorted {
+                self.say(Concern::Order, self.whole.unwrap_or(expr.span));
+            }
+            return;
+        }
+        if is_json(expr) {
             return;
         }
         let at = match &expr.kind {
             ExprKind::MethodCall(_, name, _, _) => name.span,
             _ => expr.span,
         };
-        let is_own = call.own == Some(Origin::Own);
         let is_method = matches!(expr.kind, ExprKind::MethodCall(..));
         let (name, given) = (call.name, &call.given[..]);
-        // A route has the type of the server's state and holds functions.
-        let is_route = call.own == Some(Origin::Other)
-            && if is_method { ROUTES } else { VERBS }.contains(&name);
-        // `Some(a)`, `Json(a)`: it only holds what it is given.
-        let is_maker = name.starts_with(char::is_uppercase);
-
-        // Sums by name.
-        let sums = [
-            "abs",
-            "next_multiple_of",
-            "next_power_of_two",
-            "pow",
-            "product",
-            "sum",
-        ];
-        let ops = [
-            "add",
-            "add_assign",
-            "mul",
-            "mul_assign",
-            "neg",
-            "sub",
-            "sub_assign",
-        ];
-        let is_float = call
-            .before
-            .last()
-            .is_some_and(|ty| *ty == "f32" || *ty == "f64");
-        if !is_own && !self.is_const && !is_float {
-            let first = given.first();
-            if sums.contains(&name) && self.has(expr, Holds::IS_INT)
-                || ops.contains(&name) && first.is_some_and(|one| self.has(one, Holds::IS_INT))
-            {
-                self.say(Concern::Overflow, at);
-            }
+        if call.is_of(Origin::Std) && call.may(Says::CALLS) {
+            let closures = given
+                .iter()
+                .filter(|one| matches!(one.kind, ExprKind::Closure(..)));
+            self.seen.extend(closures.map(|one| place(one.span)));
         }
-        if is_own {
+        if call.is_of(Origin::Own) {
             return;
         }
-
-        // Equal values.
-        if EQUAL.contains(&name) {
-            let hidden = Holds::JSON.with(Holds::HIDDEN);
-            let may = given.first().is_none_or(|one| self.has(one, hidden));
-            let rest = given.get(1..).unwrap_or_default();
-            if may && (rest.is_empty() || !rest.iter().all(|one| self.has_no_number(one))) {
-                self.say(Concern::Equal, at);
-            }
-        }
-        let is_equal = matches!(name, "assert_eq" | "assert_ne");
-        if let (true, [left, right, ..]) = (is_equal && !is_method, given) {
-            self.compared(left, right, at);
-        }
-        let is_check = !is_equal && name != "assert" && name.contains("assert")
-            || name.contains("Json") && call.before.last() == Some(&"Matcher");
-        let is_keyed = given.first().is_some_and(|one| {
-            self.surely(one, Holds::KEYED) || self.has(one, Holds::KEYED) && KEYED.contains(&name)
-        });
-        if is_keyed
-            || is_check
-                && (given[usize::from(is_method)..].iter())
-                    .any(|one| self.has(one, Holds::JSON) && !self.has_no_number(one))
+        let first = given.first();
+        if !self.is_const
+            && (SUMS.contains(&name) && self.has(expr, Holds::IS_INT)
+                || OPERATORS.contains(&name)
+                    && first.is_some_and(|one| self.has(one, Holds::IS_INT)))
         {
+            self.say(Concern::Overflow, at);
+        }
+
+        let is_equal = matches!(name, "assert_eq" | "assert_ne") && !is_method;
+        if let (true, [left, right, ..]) = (is_equal, given) {
+            self.compared(left, right, at);
+        } else if self.compares(expr, call, is_method) {
             self.say(Concern::Equal, at);
         }
 
-        // Floats that become JSON.
-        let result = Holds::JSON;
-        let makes =
-            CONVERT.contains(&name) && self.has(expr, result) || name.starts_with("serialize");
-        let on = given.first().filter(|_| is_method);
-        let settles = |any: Holds| {
-            on.is_some_and(|on| !self.has(on, any.with(Holds::HIDDEN).with(Holds::UNSURE)))
-        };
-        let is_path = |one: &&&Expr| matches!(one.kind, ExprKind::Path(..));
-        if settles(
-            Holds::FLOAT
-                .with(Holds::OWN)
-                .with(Holds::MAP)
-                .with(Holds::JSON),
-        ) {
-            let functions = given.iter().skip(1).filter(is_path);
-            self.settled.extend(functions.map(|one| place(one.span)));
-        }
-        if makes && sorted(expr, call).is_none() && given.iter().any(|one| self.is_open(one)) {
-            self.say(Concern::Float, at);
-        }
-
-        // Objects that are made here.
-        let mixed = Holds::OWN
-            .with(Holds::MAP)
+        // `ids.map(Value::from)`
+        let any = (Holds::FLOAT.with(Holds::OBJECT).with(Holds::JSON))
             .with(Holds::HIDDEN)
             .with(Holds::UNSURE);
-        if let Some(sorted) = sorted(expr, call) {
-            if !sorted {
-                self.say(Concern::Order, self.whole.unwrap_or(expr.span));
+        // An iterator is no plain list itself.
+        let is_plain = |on: &&Expr| {
+            is_method && call.is_of(Origin::Std) && {
+                let all = self.known(place(on.span));
+                all.is_some_and(|all| !all.has(any))
             }
-        } else if CONVERT.contains(&name) {
-            if self.has(expr, result) && self.any(given, mixed) {
-                self.say(Concern::Order, at);
-            }
-        } else if !is_maker && !is_route && !EMPTY.contains(&name) && self.has(expr, Holds::NEAR) {
-            // What a package gives may be read, though its type is that of what it is given.
-            let is_passed = given.iter().any(|one| self.surely(one, Holds::NEAR));
-            let passes = if call.own == Some(Origin::Std) {
-                is_passed
-            } else {
-                PASSES.contains(&name)
-            };
-            if !passes {
-                self.say(Concern::Order, at);
-            }
-        }
-        if let (true, Some(on)) = (is_method, given.first()) {
-            let is_it = self.has(on, Holds::IS_JSON)
-                || self.has(on, Holds::OWN) && self.has(on, Holds::JSON);
-            let is_key = KEYS.contains(&name)
-                || matches!(on.kind, ExprKind::Index(..))
-                    && (name.ends_with("_mut") || name == "take");
-            if is_it && is_key {
-                self.say(Concern::Order, at);
-            }
+        };
+        if first.is_some_and(is_plain) {
+            let functions = given.iter().skip(1);
+            let functions = functions.filter(|one| matches!(one.kind, ExprKind::Path(..)));
+            self.settled.extend(functions.map(|one| place(one.span)));
         }
 
-        // Maps whose order shows.
-        let is_format =
-            !is_method && ["format", "print", "println", "eprint", "eprintln"].contains(&name);
-        if is_format {
-            if let Some(ExprKind::Lit(Lit::Str(text) | Lit::RawStr(text))) =
-                given.first().map(|one| &one.kind)
-            {
-                let is_debug = text.contains("?}");
-                let named = text.split('{').skip(1).any(|hole| {
-                    let (name, rest) = hole.split_once(':').unwrap_or((hole, ""));
-                    let is_debug = rest
-                        .split('}')
-                        .next()
-                        .is_some_and(|spec| spec.ends_with('?'));
-                    is_debug
-                        && name.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
-                        && (self.names.get(name)).is_none_or(|all| all.has(Holds::MAP))
-                });
-                if named || is_debug && given[1..].iter().any(|one| self.has(one, Holds::MAP)) {
-                    self.say(Concern::Hashed, at);
-                }
-            } else {
-                self.say(Concern::Hashed, at);
-            }
-        } else if is_method && ITERATES.contains(&name) {
-            let is_map = self.has(given[0], Holds::IS_MAP);
-            if is_map || self.any(&given[1..], Holds::MAP) {
-                self.say(Concern::Hashed, at);
-            }
-        } else if !is_maker
-            && !is_route
-            && call.own != Some(Origin::Own)
-            && !UNORDERED.contains(&name)
-        {
-            let is_closure = |one: &&Expr| matches!(one.kind, ExprKind::Closure(..));
-            let is_passed = is_method
-                && (call.own == Some(Origin::Other) && PASSES.contains(&name)
-                    || CLOSURES.contains(&name) && given[1..].iter().all(is_closure));
-            if self.any(&given[usize::from(is_passed)..], Holds::MAP) {
-                self.say(Concern::Hashed, at);
-            }
+        if self.writes(expr, call, is_method) {
+            self.say(Concern::Float, at);
         }
-
-        // Errors that someone may read.
-        let is_new = self.has(expr, Holds::FAULT) && !self.any(given, Holds::FAULT);
-        let hides = Holds::OWN.with(Holds::HIDDEN).with(Holds::UNSURE);
-        let reads =
-            (name == "json" && given.len() == 1 || name == "from_bytes") && self.has(expr, hides);
-        if (is_new || reads) && !is_maker && !self.quiet.contains(&place(expr.span)) {
+        if self.makes(expr, call, is_method) {
+            self.say(Concern::Order, at);
+        }
+        if let (true, Some(on)) = (is_method && call.may(Says::CHANGES), first) {
+            self.key(on);
+        }
+        if self.goes(expr, call, is_method) {
+            self.say(Concern::Hashed, at);
+        }
+        if self.fails(expr, call) {
             self.say(Concern::Faults, at);
         }
     }
@@ -948,11 +1345,11 @@ fn sorted(expr: &Expr, call: &Call<'_>) -> Option<bool> {
     let ExprKind::Path(path, _) = &called.kind else {
         return None;
     };
-    if names(path) != ["std", "json", "Object", "from"] {
+    if !ends(&names(path), &["json", "Object", "from"]) {
         return None;
     }
     let ExprKind::Array(pairs) = &call.given.first()?.kind else {
-        return None;
+        return Some(false);
     };
     let keys: Option<Vec<&str>> = (pairs.iter())
         .map(|pair| match &pair.kind {
@@ -966,17 +1363,8 @@ fn sorted(expr: &Expr, call: &Call<'_>) -> Option<bool> {
     Some(keys.is_some_and(|keys| keys.is_sorted()))
 }
 
-/// Whether `ty` names an extractor for JSON.
-fn names_json(ty: &Type) -> bool {
-    struct Named(bool);
-    impl<'ast> Visitor<'ast> for Named {
-        fn walk_path(&mut self, path: &'ast shiba_ast::Path) {
-            self.0 |= names(path).last() == Some(&"Json");
-        }
-    }
-    let mut named = Named(false);
-    named.walk_type(ty);
-    named.0
+fn is_f64(ty: &Type) -> bool {
+    matches!(&ty.kind, TypeKind::Path(path, _) if names(path) == ["f64"])
 }
 
 /// Of an `assert_eq` with a message, what it compares, and the message.
@@ -1029,24 +1417,56 @@ impl<'ast> Visitor<'ast> for Look<'_> {
     }
 
     fn walk_impl(&mut self, decl: &'ast ImplDecl) {
-        let before = std::mem::replace(&mut self.is_trait, decl.trait_.is_some());
+        let of = decl.trait_.as_ref().and_then(|of| of.path.segments.last());
+        let of = of.map(|last| self.named(last.span.lo));
+        let called_by = match of {
+            None => Origin::Own,
+            // `row.into()` of a package.
+            Some(Some(of)) if of.origin == Origin::Std && of.name.contains("From") => Origin::Other,
+            Some(of) => of.map_or(Origin::Other, |of| of.origin),
+        };
+        let before = std::mem::replace(&mut self.called_by, called_by);
         for member in &decl.members {
             self.walk_item(member);
         }
-        self.is_trait = before;
+        self.called_by = before;
     }
 
     fn walk_fn(&mut self, decl: &'ast FnDecl) {
-        self.params(decl);
-        if let Some(body) = &decl.body {
-            self.walk_block(body);
+        let Some(body) = &decl.body else {
+            return;
+        };
+        if !decl.params.is_empty() && !self.is_read(body) {
+            self.unread.insert((decl.name.span.lo, body.span.hi));
         }
+        let lo = decl.name.span.lo;
+        let is_given = self.facts.iter().any(|one| one.given.contains(&lo));
+        if is_given || self.called_by == Origin::Other {
+            self.params(&decl.params, body);
+        }
+        let before = std::mem::replace(&mut self.called_by, Origin::Own);
+        self.walk_block(body);
+        self.called_by = before;
     }
 
     // `[u8; N + 1]`
     fn walk_type(&mut self, _: &'ast Type) {}
 
     fn walk_expr(&mut self, expr: &'ast Expr) {
+        // `&some - &others`
+        if let ExprKind::Binary(
+            BinOp::Sub | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+            left,
+            right,
+        ) = &expr.kind
+        {
+            if !self.is_unread(&[left, right])
+                && self.has(left, Holds::IS_MAP)
+                && self.has(right, Holds::IS_MAP)
+            {
+                self.say(Concern::Hashed, expr.span);
+            }
+        }
         match &expr.kind {
             ExprKind::Binary(BinOp::Eq | BinOp::Ne, left, right) => {
                 self.compared(left, right, expr.span);
@@ -1100,51 +1520,28 @@ impl<'ast> Visitor<'ast> for Look<'_> {
             ExprKind::Path(path, _) => {
                 // `PartialEq::eq`, `Value::from`, given on.
                 let all = names(path);
-                let is_own = path
-                    .segments
-                    .last()
-                    .is_some_and(|last| self.own(last.span.lo) == Some(Origin::Own));
-                if let ([.., of, name], false) = (&all[..], is_own) {
-                    if ["eq", "ne", "hash"].contains(name) {
-                        self.say(Concern::Equal, expr.span);
-                    }
-                    let is_settled = self.settled.contains(&place(expr.span));
-                    if !is_settled
-                        && CONVERT.contains(name)
-                        && ["Value", "Into", "From", "json"].contains(of)
-                    {
-                        self.say(Concern::Float, expr.span);
-                        self.say(Concern::Order, expr.span);
-                    }
-                    let sums = ["abs", "add", "mul", "neg", "pow", "sub"];
-                    if sums.contains(name) && *of != "f64" && *of != "f32" {
-                        self.say(Concern::Overflow, expr.span);
-                    }
-                    if READS.contains(name) && *of == "json" {
-                        self.say(Concern::Order, expr.span);
-                        self.say(Concern::Faults, expr.span);
-                    }
-                }
+                self.given_on(path, &all, expr);
             }
             _ => {}
         }
         if let Some(call) = self.call(expr) {
             // `cfg(windows)`
-            if call.name == "cfg" && call.before.is_empty() && call.own != Some(Origin::Own) {
+            if call.name == "cfg" && !call.is_of(Origin::Own) {
                 return;
             }
-            if DROPS.contains(&call.name) {
+            let is_std = call.is_of(Origin::Std);
+            if is_std && DROPS.contains(&call.name) {
                 call.given.first().iter().for_each(|on| self.hush(on));
             }
-            if let ("map_err" | "unwrap_or_else" | "or_else", [on, by]) =
-                (call.name, &call.given[..])
+            if let (true, "map_err" | "unwrap_or_else" | "or_else", [on, by]) =
+                (is_std, call.name, &call.given[..])
             {
                 if matches!(&by.kind, ExprKind::Closure(_, params, ..) if params.iter().all(is_wild))
                 {
                     self.hush(on);
                 }
             }
-            if [
+            let takes_place = [
                 "copy_within",
                 "drain",
                 "get",
@@ -1153,8 +1550,8 @@ impl<'ast> Visitor<'ast> for Look<'_> {
                 "replace_range",
                 "splice",
             ]
-            .contains(&call.name)
-            {
+            .contains(&call.name);
+            if is_std && takes_place {
                 self.places
                     .extend(call.given.iter().map(|one| place(one.span)));
             }
@@ -1178,7 +1575,10 @@ impl<'ast> Visitor<'ast> for Look<'_> {
             }
         }
         // A closure runs later.
-        if matches!(expr.kind, ExprKind::Closure(..)) {
+        if let ExprKind::Closure(_, params, _, body) = &expr.kind {
+            if !self.seen.contains(&place(expr.span)) {
+                self.params(params, body);
+            }
             let before = std::mem::replace(&mut self.is_const, false);
             walk::expr(self, expr);
             self.is_const = before;
@@ -1197,11 +1597,76 @@ fn is_wild(param: &Param) -> bool {
 }
 
 impl Look<'_> {
+    /// Whether the check knows anything of `body`, or there is nothing to know.
+    fn is_read(&self, body: &Block) -> bool {
+        struct Any<'a>(&'a Look<'a>, bool, bool);
+        impl<'ast> Visitor<'ast> for Any<'_> {
+            fn walk_expr(&mut self, expr: &'ast Expr) {
+                if self.1 {
+                    return;
+                }
+                if !matches!(expr.kind, ExprKind::Lit(_)) {
+                    self.2 = true;
+                    self.1 = self.0.known(place(expr.span)).is_some();
+                }
+                walk::expr(self, expr);
+            }
+        }
+        let mut any = Any(self, false, false);
+        any.walk_block(body);
+        any.1 || !any.2
+    }
+
+    /// A function is given on as a value, so what it is called with does not show here.
+    fn given_on(&mut self, path: &shiba_ast::Path, all: &[&str], expr: &Expr) {
+        let Some(last) = path.segments.last() else {
+            return;
+        };
+        let to = self.named(last.span.lo);
+        let is_function = self.known(place(expr.span)).is_none_or(|all| {
+            all.has(Holds::HIDDEN) && !all.has(Holds::DYN) || all.has(Holds::UNSURE)
+        });
+        let name = to.as_ref().map_or(last.name.as_str(), |to| &to.name);
+        if !is_function || name.starts_with(char::is_uppercase) {
+            return;
+        }
+        let of = all.len().checked_sub(2).map_or("", |at| all[at]);
+        let (in_json, says) = match &to {
+            Some(to) if to.origin == Origin::Own => return,
+            Some(to) => (to.in_json, to.says),
+            // A variable, or what the check does not name.
+            None if of.is_empty() => return,
+            None => (of == "json", Says::default()),
+        };
+        let mut found = Vec::new();
+        if says.has(Says::EQUAL.with(Says::HASH)) || ["eq", "hash", "ne"].contains(&name) {
+            found.push(Concern::Equal);
+        }
+        let is_plain = ["String", "f32", "f64", "i64", "str", "u64"].contains(&of);
+        let converts = says.has(Says::CONVERTS) || CONVERT.contains(&name);
+        if converts && !is_plain && !self.settled.contains(&place(expr.span)) {
+            found.extend([Concern::Float, Concern::Order]);
+        }
+        let is_float = of == "f64" || of == "f32";
+        if (SUMS.contains(&name) || OPERATORS.contains(&name)) && !is_float {
+            found.push(Concern::Overflow);
+        }
+        if in_json && says.has(Says::READS) || READS.contains(&name) && of == "json" {
+            found.extend([Concern::Order, Concern::Faults]);
+        }
+        let is_list = ["BTreeMap", "BTreeSet", "Option", "Vec", "VecDeque", "str"].contains(&of);
+        if says.has(Says::SHOWS) || ITERATES.contains(&name) && !is_list {
+            found.push(Concern::Hashed);
+        }
+        for concern in found {
+            self.say(concern, expr.span);
+        }
+    }
+
     /// `to` is written to: a key of a JSON object that is not there is put in.
     fn key(&mut self, to: &Expr) {
         if let ExprKind::Index(on, at) = &to.kind {
-            let is_it = self.has(on, Holds::IS_JSON)
-                || self.has(on, Holds::OWN) && self.has(on, Holds::JSON);
+            let is_it = self.has(on, Holds::IS_JSON);
             let is_number = matches!(at.kind, ExprKind::Lit(Lit::Int { .. }));
             if is_it && !is_number && !self.surely(at, Holds::IS_INT) {
                 self.say(Concern::Order, to.span);

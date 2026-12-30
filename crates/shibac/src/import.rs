@@ -436,11 +436,8 @@ fn write_port(
     let port = root.join("PORT.md");
     fs::write(&port, text.port).map_err(|why| failure(&port, why))?;
     let notes = root.join(record::FILE);
-    if let Some(text) = record::write(root, imported, checked.unwrap_or(&[])) {
-        fs::write(&notes, text).map_err(|why| failure(&notes, why))?;
-    } else {
-        let _ = fs::remove_file(notes);
-    }
+    let record = record::write(root, imported, checked.unwrap_or(&[]));
+    fs::write(&notes, record).map_err(|why| failure(&notes, why))?;
     let rest = root.join(port::REST);
     let Some(text) = text.rest else {
         let _ = fs::remove_file(rest);
