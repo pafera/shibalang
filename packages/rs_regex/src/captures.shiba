@@ -57,6 +57,14 @@ impl<'h> Captures<'h> {
     pub fn new(
         text: &'h str,
         groups: Vec<Option<(usize, usize)>>,
+        names: Vec<(String, usize)>,
+    ) -> Captures<'h> {
+        Captures::sharing(text, groups, Arc::new(names))
+    }
+    /// The same with names that many matches share.
+    pub fn sharing(
+        text: &'h str,
+        groups: Vec<Option<(usize, usize)>>,
         names: Arc<Vec<(String, usize)>>,
     ) -> Captures<'h> {
         Captures {
@@ -160,7 +168,7 @@ pub(package) fn found<'h>(
     for index in 0..count {
         groups.push(searcher.group(index))
     }
-    Captures::new(text, groups, names.clone())
+    Captures::sharing(text, groups, names.clone())
 }
 
 /// Where the next search starts, and where the last match ended.
@@ -372,12 +380,31 @@ impl<F, T> Replacer for F where F: FnMut(&Captures) -> T, T: AsRef<str> {
     }
 }
 
-/// `text` with the first `limit` of `all` replaced, or every one for 0:
-/// `whole` says where a match is, and `write` writes what takes its place.
-pub fn replaced<'h, T, I, W, F>(text: &'h str, all: I, limit: usize, whole: W, mut write: F) -> Cow<
+/// `text` with the first `limit` of `all` replaced, or every one for 0.
+pub fn replaced<'h, I, R>(text: &'h str, all: I, limit: usize, with: R) -> Cow<
     'h,
     str,
-> where I: Iterator<Item = T>, W: Fn(&T, &'h str) -> Match<'h>, F: FnMut(&T, &mut String) {
+> where I: Iterator<Item = Captures<'h>>, R: Replacer {
+    let mut with = with
+    replaced_by(
+        text,
+        all,
+        limit,
+        fn(groups, text) { groups.get(0).unwrap_or(Match::new(text, 0, 0)) },
+        fn(groups, out) { with.replace_append(groups, out) },
+    )
+}
+
+/// `text` with the first `limit` of `all` replaced, or every one for 0:
+/// `whole` says where a match is, and `write` writes what takes its place.
+pub fn replaced_by<'h, T, I, W, F>(
+    text: &'h str,
+    all: I,
+    limit: usize,
+    whole: W,
+    mut write: F,
+) -> Cow<'h, str> where I: Iterator<Item = T>, W: Fn(&T, &'h str) -> Match<'h>,
+    F: FnMut(&T, &mut String) {
     let mut out = String::new()
     let mut from = 0
     let mut any = false

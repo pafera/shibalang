@@ -178,7 +178,8 @@ fn anchored(insts: &[Inst]) -> bool {
 /// Part each class in `ids` into the chars that are in `set` and the others,
 /// and number the parts in the order they are met.
 fn split(ids: &mut [u8; 128], set: [u64; 2]) {
-    let mut parts: [u8; 256] = [255; 256]
+    // The class of 0 and one for each char, in two parts.
+    let mut parts: [u8; 258] = [255; 258]
     let mut next = 0
     for byte in 0..128 {
         let inside = (set[byte / 64] >> (byte % 64) as u32) & 1
@@ -547,6 +548,8 @@ impl States {
         // Whether what comes later still matters.
         let mut open = true
         let mut todo = mem::take(&mut self.todo)
+        // Each instruction leads on once at most, so more steps are a fault.
+        let mut left = self.ends[state] - self.start(state) + 2 * program.insts.len()
         for at in self.start(state)..self.ends[state] {
             let item = self.items[at]
             let kind = program.insts[item as usize].kind
@@ -557,6 +560,8 @@ impl States {
             }
             todo.push(item)
             while let Some(pc) = todo.pop() {
+                assert(left > 0, "a search has gone round in a circle")
+                left -= 1
                 // An assertion may lead to what comes later in the list.
                 if looks && !self.now.add(pc) {
                     continue
@@ -791,8 +796,10 @@ pub(package) struct Finder {
     quiet_until: usize
     /// When the states were last forgotten for lack of room.
     cleared: usize
-    /// How much text the Pike VM gets before states are tried again.
+    /// How much text the Pike VM gets before states are tried again, and how
+    /// much it gets the next time.
     tired: usize
+    pause: usize
 }
 
 impl Finder {
@@ -807,8 +814,9 @@ impl Finder {
             walked: 0,
             origin: 0,
             quiet_until: 0,
-            cleared: NONE,
+            cleared: 0,
             tired: 0,
+            pause: PAUSE,
         }
     }
     /// Whether there is a match.
@@ -868,6 +876,19 @@ impl Finder {
             return Answer::Unknown
         }
         Answer::Match(from, end)
+    }
+    /// How many table entries the larger direction has room for.
+    #[cfg(test)]
+    pub(package) fn entries(&self) -> usize {
+        let count = fn(states: &States) -> usize {
+            states.table.capacity() + states.long.capacity()
+        }
+        count(&self.ahead).max(count(&self.behind))
+    }
+    /// Leave the next texts to the Pike VM, each time for longer.
+    fn give_up(&mut self) {
+        self.tired = self.pause
+        self.pause = (self.pause * 2).min(PAUSE * 64)
     }
     /// Whether states are not worth to try now.
     fn rests(&mut self, length: usize) -> bool {
@@ -1106,7 +1127,7 @@ impl Finder {
             states.clear()
             state = states.first(program, back, past)
             if state == UNKNOWN {
-                self.tired = PAUSE
+                self.give_up()
                 return NONE
             }
         }
@@ -1148,8 +1169,8 @@ impl Finder {
         let last = self.cleared
         self.cleared = walked
         let states = self.states(back)
-        if last != NONE && walked.saturating_sub(last) < states.ends.len() * 8 {
-            self.tired = PAUSE
+        if walked.saturating_sub(last) < states.ends.len() * 8 {
+            self.give_up()
             return UNKNOWN
         }
         states.made.clear()
@@ -1158,12 +1179,12 @@ impl Finder {
         states.clear()
         let row = states.intern(program, flags)
         if row == UNKNOWN {
-            self.tired = PAUSE
+            self.give_up()
             return UNKNOWN
         }
         let entry = states.step(program, back, 0, value, look)
         if (entry & UNKNOWN) != 0 {
-            self.tired = PAUSE
+            self.give_up()
         }
         entry
     }
@@ -1223,16 +1244,22 @@ impl Finder {
             return entry
         }
         let Some(wide) = program.wide.get_or_init(fn() { Wide::new(program) }) else {
-            self.tired = PAUSE
+            self.give_up()
             return UNKNOWN
         }
         let class = wide.class(value)
         self.memo[(value & 255) as usize] = (value << 10) | class
         let state = row >> program.plan().symbols.shift
         let width = wide.samples.len()
+        let shift = program.plan().symbols.shift
         let states = self.states(back)
-        if states.long.len() < states.ends.len() * width {
-            states.long.resize(states.ends.len() * width, UNKNOWN)
+        let size = states.ends.len() * width
+        if states.long.len() < size {
+            if (states.ends.len() << shift) + size > MAX_TABLE {
+                // They were made before the classes were known.
+                return self.again(program, back, state, value, program.look(value), at)
+            }
+            states.long.resize(size, UNKNOWN)
         }
         let place = state * width + class as usize
         let mut entry = states.long[place]

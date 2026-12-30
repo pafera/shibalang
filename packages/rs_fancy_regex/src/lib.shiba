@@ -196,7 +196,7 @@ impl Regex {
     > where R: Replacer {
         let mut with = with
         if let Some(plain) = with.no_expansion() {
-            return rs_regex::captures::replaced(
+            return rs_regex::captures::replaced_by(
                 text,
                 self.find_iter(text).map(fn(found) { found.unwrap() }),
                 limit,
@@ -208,8 +208,7 @@ impl Regex {
             text,
             self.captures_iter(text).map(fn(groups) { groups.unwrap() }),
             limit,
-            fn(groups, text) { groups.get(0).unwrap_or(Match::new(text, 0, 0)) },
-            fn(groups, out) { with.replace_append(groups, out) },
+            with,
         )
     }
 }
@@ -220,7 +219,7 @@ fn found<'h>(program: &Program, memory: &Memory, text: &'h str) -> Captures<'h> 
     for group in 0..program.groups {
         groups.push(memory.group(group))
     }
-    Captures::new(text, groups, program.names.clone())
+    Captures::sharing(text, groups, program.names.clone())
 }
 
 /// The matches of a program in turn.

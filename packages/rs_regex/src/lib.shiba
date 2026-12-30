@@ -195,7 +195,7 @@ impl Regex {
     > where R: Replacer {
         let mut with = with
         if let Some(plain) = with.no_expansion() {
-            return captures::replaced(
+            return captures::replaced_by(
                 text,
                 self.find_iter(text),
                 limit,
@@ -203,13 +203,7 @@ impl Regex {
                 fn(_, out) { out.push_str(&plain) },
             )
         }
-        captures::replaced(
-            text,
-            self.captures_iter(text),
-            limit,
-            fn(groups, text) { groups.get(0).unwrap_or(Match::new(text, 0, 0)) },
-            fn(groups, out) { with.replace_append(groups, out) },
-        )
+        captures::replaced(text, self.captures_iter(text), limit, with)
     }
     /// The parts between matches.
     pub fn split<'h>(&self, text: &'h str) -> Split<'h> {
