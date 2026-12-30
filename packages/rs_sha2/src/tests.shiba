@@ -1,6 +1,9 @@
 use pkg::Digest
+use pkg::Sha224
 use pkg::Sha256
+use pkg::Sha384
 use pkg::Sha512
+use pkg::Sha512256
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(fn(b) { format("{b:02x}") }).collect()
@@ -36,4 +39,48 @@ fn a_hasher_in_a_struct() {
     let mut long = Sha512::default()
     long.write_all(b"hello").unwrap()
     assert_eq(long.finalize(), Sha512::digest("hello"))
+}
+
+/// Python's `hashlib` made the lines.
+#[test]
+fn the_shorter_hashes() {
+    assert_eq(hex(&Sha224::digest(b"")), "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f")
+    assert_eq(
+        hex(&Sha224::digest(b"abc")),
+        "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7",
+    )
+    assert_eq(
+        hex(&Sha224::digest(&[b'a'; 200])),
+        "2559984fd15e055f0d84c346483508242f02653ab7956401e551511c",
+    )
+    assert_eq(
+        hex(&Sha384::digest(b"")),
+        "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+    )
+    assert_eq(
+        hex(&Sha384::digest(b"abc")),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+    )
+    assert_eq(
+        hex(&Sha384::digest(&[b'a'; 200])),
+        "0691b6e978614b67d60557b2a2cddd53406508522efa21c624dbbfa8ab6e726d5c586b489c7c09f24109a64c10211d48",
+    )
+    assert_eq(
+        hex(&Sha512256::digest(b"")),
+        "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a",
+    )
+    assert_eq(
+        hex(&Sha512256::digest(b"abc")),
+        "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23",
+    )
+    assert_eq(
+        hex(&Sha512256::digest(&[b'a'; 200])),
+        "19b1e37317d7fd3d7651f397005e31f154ef4912d1345743d2d5889aaca28996",
+    )
+    let mut hasher = Sha384::new()
+    for _ in 0..100 {
+        hasher.update(b"aa")
+    }
+    assert_eq(hasher.finalize_reset(), Sha384::digest([b'a'; 200]))
+    assert_eq(hasher.finalize(), Sha384::digest(b""))
 }

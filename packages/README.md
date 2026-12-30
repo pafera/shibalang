@@ -133,7 +133,7 @@ built shiba from source, use a path: `regex = { path = "<shibalang>/packages/reg
 | [`rs_scopeguard`](rs_scopeguard/README.md) | code at the end of a scope, as `scopeguard` 1 |
 | [`rs_serde`](rs_serde/README.md) | hand-written `serde` impls over `std::json`, as `serde` 1 |
 | [`rs_sha1`](rs_sha1/README.md) | SHA-1, as `sha1` |
-| [`rs_sha2`](rs_sha2/README.md) | SHA-256 and SHA-512, as `sha2` |
+| [`rs_sha2`](rs_sha2/README.md) | SHA-2 of 224, 256, 384 and 512 bits, as `sha2` |
 | [`rs_specta`](rs_specta/README.md) | types described at run time, as `specta` 2.0.0-rc.22 |
 | [`rs_specta_typescript`](rs_specta_typescript/README.md) | TypeScript for those types, as `specta-typescript` 0.0.9 |
 | [`rs_sqlparser`](rs_sqlparser/README.md) | SQL to a syntax tree, as `sqlparser` 0.63 |

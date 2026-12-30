@@ -4,13 +4,13 @@
 name = "digest"
 version = "0.1.1"
 source = "path+../digest"
-checksum = "sha256:d721884691e035e40c715613e81e281ad0e6378ae54ea2e1df22f73b1e83e097"
+checksum = "sha256:fbb9735c21cdfb867f89c052ea88acdb33e2174ca035c0b895d2ce4cbf169c7b"
 
 [[package]]
 name = "rs_hmac"
 version = "0.1.0"
 source = "path+../rs_hmac"
-checksum = "sha256:bf55355e1d725cde6fa10ef4cfe5d34544651e08042d2dcbcf37acf1d62ae9f8"
+checksum = "sha256:1beac0fb133bf411f9294090fc86f6ced82b9c289db2f0f79c38c654bb3ba5a4"
 dependencies = ["digest", "rs_sha1", "rs_sha2"]
 
 [[package]]
@@ -24,5 +24,5 @@ dependencies = ["digest", "rs_sha2"]
 name = "rs_sha2"
 version = "0.1.0"
 source = "path+../rs_sha2"
-checksum = "sha256:4e420bc0406221496fb8c5c3cd10040e1ccc294e071c447efc71100492570783"
+checksum = "sha256:12a2ce52e67dca5d012ee90fba0ee3ad95214656f5bf4c04e953fdb2c06b3143"
 dependencies = ["digest"]
