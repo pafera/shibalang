@@ -121,6 +121,12 @@ pub enum DefKind {
 }
 
 impl DefKind {
+    /// Whether it is a generic parameter.
+    #[must_use]
+    pub fn is_param(self) -> bool {
+        matches!(self, DefKind::TypeParam | DefKind::ConstParam)
+    }
+
     /// Whether the definition is visible by name in the type namespace.
     #[must_use]
     pub fn in_type_ns(self) -> bool {

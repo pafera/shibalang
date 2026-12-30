@@ -403,15 +403,20 @@ impl Resolver<'_> {
             }
             return None;
         };
+        // Not a parameter of the impl, `N` of `impl<const N: usize>`.
+        let item = |id: DefId| {
+            self.child(id, name)
+                .filter(|&item| !self.package.def(item).kind.is_param())
+        };
         // An inherent item first: `i64::from` is `impl i64`'s, not the
         // `From<i8>` impl that happens to be declared before it.
         let found = (impls.iter())
             .filter(|&&id| self.inherent(id))
-            .find_map(|&id| self.child(id, name));
+            .find_map(|&id| item(id));
         if found.is_some() {
             return found;
         }
-        let found = impls.iter().find_map(|&id| self.child(id, name));
+        let found = impls.iter().find_map(|&id| item(id));
         if self.bodies {
             self.weak.borrow_mut().push((head, name, found.is_some()));
         }
