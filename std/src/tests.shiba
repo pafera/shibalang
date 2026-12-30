@@ -3422,6 +3422,16 @@ fn normalize_matches_unicode_normalization_test_part1() {
 }
 
 #[test]
+fn normalize_orders_a_long_run_of_marks() {
+    let count = 100_000
+    let start = Instant::now()
+    let found = normalize::nfd(&format("a{}b", "\u{301}\u{323}".repeat(count)))
+    let wanted = format("a{}{}b", "\u{323}".repeat(count), "\u{301}".repeat(count))
+    assert(found == wanted)
+    assert(start.elapsed() < Duration::from_secs(20))
+}
+
+#[test]
 fn normalize_marks_hangul_and_trait() {
     assert_eq(normalize::nfc("a\u{301}\u{323}"), "\u{1ea1}\u{301}")
     assert_eq(normalize::nfc("a\u{300}\u{301}"), "\u{e0}\u{301}")
