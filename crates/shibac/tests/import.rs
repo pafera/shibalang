@@ -931,6 +931,70 @@ fn import_depends_on_a_shiba_package_that_is_there() {
     assert!(all.starts_with("1 3\n"), "{all}");
 }
 
+/// `--use` names the shiba package that stands for a crate, wherever the crate is from.
+#[test]
+fn import_uses_a_named_shiba_package_for_a_crate() {
+    let shiba = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");
+    let tokio = format!("[dependencies]\nrs_tokio = {{ path = {tokio:?} }}\n");
+    let dir = tree(&[
+        (
+            "rs/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n\
+             far-off = { path = \"../gone/far\" }\nshort = { package = \"long-name\", version = \"1\" }\n\
+             left = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }\n",
+        ),
+        (
+            "rs/src/main.rs",
+            "use far_off::deep;\n\n#[tokio::main]\nasync fn main() {\n    \
+             println!(\"{} {}\", deep::name().await, short::name());\n    \
+             println!(\"{}\", far_off::deep::later().await.unwrap());\n}\n",
+        ),
+        ("x/far/shiba.toml", &(shiba("faraway") + &tokio)),
+        ("x/far/src/lib.shiba", "pub mod deep {\n    pub fn name() -> i64 {\n        3\n    }\n    \
+             pub fn later() -> rs_tokio::task::JoinHandle<i64> {\n        \
+             rs_tokio::spawn(move || 5)\n    }\n}\n"),
+        ("y/shiba.toml", &shiba("long")),
+        ("y/src/lib.shiba", "pub fn name() -> i64 {\n    4\n}\n"),
+        ("empty/a.txt", "a\n"),
+    ]);
+    let run = |uses: &[&str]| {
+        let mut args = vec!["import", "rs", "new", "--json"];
+        args.extend(uses.iter().flat_map(|one| ["--use", *one]));
+        shibac(dir.path(), &args)
+    };
+    for (uses, why) in [
+        (&["far-off"][..], "write it as `--use CRATE=DIR`"),
+        (&["far-off=nowhere"], "`--use nowhere`: "),
+        (&["far-off=empty"], "the directory has no `shiba.toml`"),
+        (&["far-off=x/far", "far-off=y"], "names `far-off` twice"),
+        (&["far_off=x/far"], "depends on a crate `far_off`"),
+        (&["short=y"], "depends on a crate `short`"),
+    ] {
+        let (code, _, all) = run(uses);
+        assert_eq!(code, 2, "{uses:?}: {all}");
+        assert!(all.contains(why), "{uses:?}: {all}");
+        assert!(!dir.path().join("new").exists());
+    }
+    let (code, json, all) = run(&["far-off=x/far", "long-name=y"]);
+    assert_eq!(code, 0, "{all}");
+    assert_eq!(json["data"]["errors"], 0, "{all}");
+    let new = dir.path().join("new");
+    let text = fs::read_to_string(new.join("shiba.toml")).expect("read");
+    for line in [
+        "far_off = { path = \"../x/far\", package = \"faraway\" }",
+        "short = { path = \"../y\", package = \"long\" }",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    let (code, _, all) = shibac(&new, &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What gives a task is still waited for, and what is done is not.
+    let main = fs::read_to_string(new.join("src/main.shiba")).expect("read");
+    assert_eq!(main.matches("wait_task").count(), 1, "{main}");
+    assert!(all.starts_with("3 4\n5\n"), "{all}");
+}
+
 /// A member gives way to a package that the used one needs.
 #[test]
 fn import_copies_no_build_script() {

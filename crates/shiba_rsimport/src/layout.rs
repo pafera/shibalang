@@ -544,6 +544,14 @@ fn convert<'env>(
     );
     foreign_names(&mut all, plans, &project.packages, files.findings);
     described(source, &mut all, plans, &project.packages);
+    for (crates, plan) in all.iter_mut().zip(plans) {
+        let deps = project.packages[plan.cargo].deps.iter();
+        let there = deps.filter_map(|dep| dep.shiba.as_ref());
+        let done: BTreeMap<_, _> = there
+            .map(|one| (one.library.clone(), one.done.clone()))
+            .collect();
+        crates.done = done.into();
+    }
     let modules = plans.iter().map(|plan| plan.modules.len()).sum();
     progress::step(crate::CONVERTING, "files", modules, modules);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {

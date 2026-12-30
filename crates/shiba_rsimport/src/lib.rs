@@ -112,6 +112,9 @@ pub struct Options {
     pub bundled: Vec<PathBuf>,
     /// Directories outside the project that may be read, physical.
     pub with: Vec<PathBuf>,
+    /// Shiba packages to use for crates: the crate's name, and a physical directory that
+    /// `with` covers.
+    pub stand_ins: BTreeMap<String, PathBuf>,
     /// Where the new project goes, physical.
     pub dest: PathBuf,
     /// Where Cargo keeps its files. Only the source of `windows-sys` is read there.
@@ -286,9 +289,22 @@ pub enum Error {
 pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     progress::step(READING, "", 0, 0);
     let mut findings = Vec::new();
-    let _open = paths::Open::new(source, outside(source, &options.with));
+    let _open = paths::Open::new(
+        source,
+        outside(source, &options.with),
+        options.stand_ins.clone(),
+    );
     let mut project =
         cargo::read(source, &options.members, &mut findings).map_err(Error::Project)?;
+    let named: BTreeSet<&str> = (project.packages.iter())
+        .flat_map(|package| &package.deps)
+        .map(|dep| dep.package.as_str())
+        .collect();
+    if let Some(name) = (options.stand_ins.keys()).find(|name| !named.contains(name.as_str())) {
+        return Err(Error::Project(format!(
+            "`--use {name}=..`: no package that is imported depends on a crate `{name}`"
+        )));
+    }
     let left = std::mem::take(&mut project.left);
     let mut deps = project.packages.iter().flat_map(|package| &package.deps);
     let linked = deps.any(|dep| dep.shiba.is_some());

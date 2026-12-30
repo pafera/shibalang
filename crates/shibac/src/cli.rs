@@ -283,6 +283,10 @@ pub enum Command {
         /// declarations of the crate `windows-sys` in cargo's cache.
         #[arg(long = "with", value_name = "DIR")]
         with: Vec<PathBuf>,
+        /// Use the shiba package in a directory for a crate of that name in `Cargo.toml`,
+        /// wherever Cargo takes it from. It needs no `--with`.
+        #[arg(long = "use", value_name = "CRATE=DIR")]
+        stand_ins: Vec<String>,
         /// Asked for what is the default now.
         #[arg(long, hide = true, conflicts_with = "no_fix")]
         fix: bool,
@@ -707,6 +711,7 @@ pub fn run(cli: Cli) -> u8 {
             dest,
             members,
             with,
+            stand_ins,
             fix: _,
             no_fix,
             no_check,
@@ -720,6 +725,7 @@ pub fn run(cli: Cli) -> u8 {
                 dest,
                 members,
                 with,
+                stand_ins,
                 !*no_fix,
                 !*no_check,
                 *run_macros,

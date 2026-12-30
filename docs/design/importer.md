@@ -38,7 +38,7 @@ The importer does not run procedural macros, port front ends (TypeScript, HTML),
 ## 3. The command
 
 ```
-shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--no-fix | --no-check] [--run-macros] [--run-tests] [--json]
+shibac import <SRC> <DST> [--member <name>]... [--with <dir>]... [--use <crate>=<dir>]... [--no-fix | --no-check] [--run-macros] [--run-tests] [--json]
 ```
 
 - `SRC` holds a `Cargo.toml`. The importer only reads it. Without `--run-macros` or `--run-tests` it never runs `cargo`, `build.rs` or a procedural macro, and never uses the network.
@@ -59,6 +59,8 @@ The importer copies the files a crate root reaches and the assets named by a lit
 A directory of `--with` becomes one directory in `DST`, which keeps its layout and its name. If `SRC` has something of that name, it gets a number: `libs-2`. These rules hold for each such directory by itself: a link from it into `SRC` or another one is not followed. A crate in it inherits from its own workspace, as in Cargo, so `--with` must name the workspace's directory; if it does not, the error says which one that is. If a crate and a member of the project have the same name, the crate's shiba package gets a suffix, and its dependents keep the name they use. One directory inside another, or inside `SRC`, adds nothing.
 
 A path dependency whose directory has a `shiba.toml` is a shiba package already, even if it has a `Cargo.toml` too. It is neither converted nor copied: the new package depends on it where it is, by a relative path if both are below one directory other than the file system's root. One inside `SRC` needs no `--with`. `PORT.md` lists the features that the Cargo manifest asks for and the package lacks, and says so if it has no `src/lib.shiba`. The check after the import does not run the `build.shiba` of such a package or of what it depends on, except of bundled packages; `PORT.md` names those left out. A crate of the project with the name of a package that such a package needs is called `<name>_lib` in the new code, unless the code has something else of that name; the check then reports the clash.
+
+`--use CRATE=DIR` does the same for any crate: the shiba package in `DIR` stands for the crate of that name, whether Cargo takes it from a path, a registry or git, and also instead of a bundled package. `CRATE` is the package's name in Cargo, not the name the code gives it. It is an error if `DIR` has no `shiba.toml` or if no imported package depends on the crate. The names in `DIR` must be those the Rust code uses; the check reports the others.
 
 ## 4. Code layout
 

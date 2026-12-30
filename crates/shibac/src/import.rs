@@ -29,6 +29,7 @@ pub fn import(
     dest: &Path,
     members: &[String],
     with: &[PathBuf],
+    stand_ins: &[String],
     fix: bool,
     check: bool,
     macros: bool,
@@ -38,14 +39,29 @@ pub fn import(
         Ok(places) => places,
         Err(why) => return Report::usage(why),
     };
-    let with = match with
+    let mut with: Vec<PathBuf> = match with
         .iter()
-        .map(|dir| readable(dir, &source, &dest))
+        .map(|dir| readable("--with", dir, &source, &dest))
         .collect()
     {
         Ok(with) => with,
         Err(why) => return Report::usage(why),
     };
+    let stand_ins = match stand_ins
+        .iter()
+        .map(|text| stand_in(text, &source, &dest))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(found) => found,
+        Err(why) => return Report::usage(why),
+    };
+    with.extend(stand_ins.iter().map(|(_, dir)| dir.clone()));
+    let mut named = BTreeMap::new();
+    for (name, dir) in stand_ins {
+        if named.insert(name.clone(), dir).is_some() {
+            return Report::usage(format!("`--use` names `{name}` twice"));
+        }
+    }
     let started = Instant::now();
     if crate::cli::shows_progress(globals) {
         let steps = steps(macros, check, check && fix, tests);
@@ -59,6 +75,7 @@ pub fn import(
             .filter_map(|dir| physical(dir).or_else(|_| std::path::absolute(dir)).ok())
             .collect(),
         with,
+        stand_ins: named,
         dest: dest.clone(),
         cargo_home: import_tests::cargo_home(),
         macros: macros.then_some(crate::import_macros::run),
@@ -192,12 +209,27 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((source, dest))
 }
 
-/// A directory of `--with`, physical.
-fn readable(dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
+/// The crate and the physical directory in a `CRATE=DIR` of `--use`.
+fn stand_in(text: &str, source: &Path, dest: &Path) -> Result<(String, PathBuf), String> {
+    let (name, dir) = (text.split_once('='))
+        .filter(|(name, dir)| !name.is_empty() && !dir.is_empty())
+        .ok_or_else(|| format!("`--use {text}`: write it as `--use CRATE=DIR`"))?;
+    let real = readable("--use", Path::new(dir), source, dest)?;
+    if !real.join(shiba_pkg::MANIFEST).is_file() {
+        return Err(format!(
+            "`--use {text}`: the directory has no `{}`",
+            shiba_pkg::MANIFEST
+        ));
+    }
+    Ok((name.to_string(), real))
+}
+
+/// A directory that `option` names, physical.
+fn readable(option: &str, dir: &Path, source: &Path, dest: &Path) -> Result<PathBuf, String> {
     let shown = dir.display();
-    let real = physical(dir).map_err(|why| format!("`--with {shown}`: {why}"))?;
+    let real = physical(dir).map_err(|why| format!("`{option} {shown}`: {why}"))?;
     if !real.is_dir() {
-        return Err(format!("`--with {shown}` is not a directory"));
+        return Err(format!("`{option} {shown}` is not a directory"));
     }
     // One that holds both is only where they are.
     if real.starts_with(dest) || dest.starts_with(&real) && !source.starts_with(&real) {

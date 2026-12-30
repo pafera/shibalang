@@ -2140,6 +2140,7 @@ pub const NAME: windows_sys::core::PCWSTR = windows_sys::core::w!("a");
             shibac: "0.2.4".to_string(),
             bundled: Vec::new(),
             with: Vec::new(),
+            stand_ins: std::collections::BTreeMap::new(),
             dest: root.join("out"),
             cargo_home: Some(root.join("home")),
             macros: None,
