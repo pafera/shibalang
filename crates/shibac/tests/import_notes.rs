@@ -12,12 +12,12 @@ fn manifest(rest: &str) -> String {
 }
 
 /// The functions of `main` that the note `text` names, of a program with `code` that has no error.
-fn told(code: &str, text: &str) -> BTreeSet<String> {
+fn told(more: &str, code: &str, text: &str) -> BTreeSet<String> {
     let deps = "serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n";
     let head = "#![allow(dead_code)]\nuse std::collections::{BTreeMap, HashMap, HashSet};\n\
                 use serde::{Deserialize, Serialize};\nuse serde_json::{json, Map, Value};\n";
     let dir = tree(&[
-        ("rs/Cargo.toml", &manifest(deps)),
+        ("rs/Cargo.toml", &manifest(&format!("{deps}{more}"))),
         ("rs/src/main.rs", &format!("{head}{code}\nfn main() {{}}\n")),
     ]);
     let (data, files) = import(&dir);
@@ -39,13 +39,17 @@ fn told(code: &str, text: &str) -> BTreeSet<String> {
 
 /// Each function that starts with `yes` is told of, and no other one.
 fn check(code: &str, text: &str) {
+    check_with("", code, text);
+}
+
+fn check_with(more: &str, code: &str, text: &str) {
     let wanted: BTreeSet<String> = (code.split("fn ").skip(1))
         .filter_map(|rest| rest.split(['(', '<']).next())
         .filter(|name| name.starts_with("yes"))
         .map(str::to_string)
         .collect();
     assert!(!wanted.is_empty());
-    assert_eq!(told(code, text), wanted, "{text}");
+    assert_eq!(told(more, code, text), wanted, "{text}");
 }
 
 #[test]
@@ -109,6 +113,14 @@ fn the_order_of_keys_matters_where_an_object_is_made() {
          fn yes_numbers(a: &BTreeMap<u32, u8>) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn yes_maps(a: &[BTreeMap<i32, u8>]) -> Value { serde_json::to_value(a).unwrap() }\n\
          fn yes_named(a: &Own) -> Value { tv(a).unwrap() }\n\
+         fn yes_entry(a: &[&str]) -> Map<String, Value> { let mut m = Map::new(); for w in a { m.entry(*w).or_insert(json!(0)); } m }\n\
+         fn yes_entry_with(a: &mut Map<String, Value>, k: u8) { a.entry(k.to_string()).or_insert_with(|| json!([])); }\n\
+         fn yes_entry_locked(a: &std::sync::Mutex<Map<String, Value>>) { a.lock().unwrap().entry(\"a\").or_insert(Value::Null); }\n\
+         fn yes_entry_of(a: &mut Value) { a.as_object_mut().unwrap().entry(\"aa\").or_insert(Value::Null); }\n\
+         fn yes_append(a: &mut Map<String, Value>, b: &mut Map<String, Value>) { for (k, v) in std::mem::take(b) { a.insert(k, v); } }\n\
+         fn yes_each(a: Vec<Vec<(String, Value)>>) -> Vec<Map<String, Value>> { a.into_iter().map(FromIterator::from_iter).collect() }\n\
+         fn yes_extend_by(a: &mut Map<String, Value>, b: Vec<(String, Value)>) { Extend::extend(a, b); }\n\
+         fn no_vecs(a: Vec<Vec<Value>>) -> Vec<Vec<Value>> { a.into_iter().map(Vec::from_iter).collect() }\n\
          fn yes_whole(a: Vec<BTreeMap<u8, u8>>) -> Vec<Value> { a.into_iter().map(|a| json!(a)).collect() }\n\
          fn no_names(a: &BTreeMap<String, u8>) -> Value { json!({\"names\": a}) }\n\
          fn no_list(a: Vec<Value>) -> Vec<Value> { a.into_iter().filter(|a| a.is_null()).collect() }\n\
@@ -324,6 +336,18 @@ fn a_handler_is_told_of() {
         let from = if from == "?" { 0 } else { rust(from) };
         assert!(is_told(text, line(wanted), from), "{wanted}: {data:#}");
     }
+}
+
+/// TOML has a NaN, and JSON has none.
+#[test]
+fn a_text_that_can_hold_a_nan_is_told_of() {
+    let code = "fn yes_toml(a: &str) -> Value { toml::from_str(a).unwrap() }\n\
+                fn yes_each(a: &[&str]) -> Vec<Value> { a.iter().copied().map(toml::from_str::<Value>).map(Result::unwrap).collect() }\n\
+                fn yes_table(a: toml::Value) -> Value { a.try_into().unwrap() }\n\
+                fn no_json(a: &str) -> Value { serde_json::from_str(a).unwrap() }\n\
+                fn no_plain(a: &str) -> std::collections::BTreeMap<String, u8> { toml::from_str(a).unwrap() }\n";
+    let deps = "toml = \"0.8\"\n";
+    check_with(deps, code, "NaN or infinity");
 }
 
 /// A record that something else wrote reaches neither the terminal nor what is beside the project.

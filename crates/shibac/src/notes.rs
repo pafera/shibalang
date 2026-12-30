@@ -72,6 +72,8 @@ impl Says {
     const PARSES: Says = Says(1024);
     /// It calls what it is given; `Box::new` and `push` only keep it.
     const CALLS: Says = Says(2048);
+    /// It names a type that may be the one for JSON.
+    const VALUES: Says = Says(4096);
 
     fn with(self, more: Says) -> Says {
         Says(self.0 | more.0)
@@ -94,6 +96,7 @@ impl Says {
                 "Debug" => Says::SHOWS.0,
                 "Deserialize" | "DeserializeOwned" => Says::READS.0,
                 "FromStr" => Says::PARSES.0,
+                "JsonValue" | "Object" | "Value" => Says::VALUES.0,
                 "Fn" | "FnMut" | "FnOnce" | "Pattern" => Says::CALLS.0,
                 "BTreeMap" | "BTreeSet" | "Map" | "Set" | "Vec" | "VecDeque" => Says::LISTED.0,
                 "String" | "str" => Says::TEXT.0,
@@ -964,6 +967,9 @@ impl Look<'_> {
             let holds = |at: &Place| self.known(*at).is_none_or(|all| all.has(Holds::JSON));
             if !self.is_made(&param.ty) && used.into_iter().any(holds) {
                 self.say(Concern::Order, param.span);
+                if !self.is_json_reader(&param.ty) {
+                    self.say(Concern::Float, param.span);
+                }
             }
         }
     }
@@ -984,6 +990,22 @@ impl Look<'_> {
                 named.alias.is_none() && ["AppHandle", "Extension", "State"].contains(&&*named.name)
             }
             Origin::Std => false,
+        })
+    }
+
+    /// Whether `ty` is an extractor whose text has no NaN: a query has texts only.
+    fn is_json_reader(&self, ty: &Type) -> bool {
+        let TypeKind::Path(path, _) = &ty.kind else {
+            return false;
+        };
+        let named = path
+            .segments
+            .last()
+            .and_then(|last| self.named(last.span.lo));
+        named.is_some_and(|named| {
+            named.origin == Origin::Other
+                && named.alias.is_none()
+                && ["Form", "Json", "Path", "Query"].contains(&&*named.name)
         })
     }
 
@@ -1056,11 +1078,10 @@ impl Look<'_> {
     }
 
     /// Whether `call` puts items into a JSON object, or into what may be one.
-    fn collects(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+    fn collects(&self, expr: &Expr, call: &Call<'_>) -> bool {
         self.has(expr, Holds::IS_JSON)
-            || is_method
-                && call.name.starts_with("extend")
-                && self.has(call.given[0], Holds::IS_JSON)
+            || call.name.starts_with("extend")
+                && (call.given.first()).is_some_and(|one| self.has(one, Holds::IS_JSON))
     }
 
     /// Whether `call` may make a JSON object, or put a key into one.
@@ -1080,12 +1101,16 @@ impl Look<'_> {
         match to.origin {
             Origin::Own => false,
             Origin::Std if to.in_json && LOOKS.contains(&name) => false,
-            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call, is_method),
+            // Before what is asked of a key, as in `entry<K: Into<String>>`.
+            Origin::Std
+                if to.in_json && to.says.has(Says::CHANGES) && self.any(given, Holds::JSON) =>
+            {
+                true
+            }
+            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call),
             Origin::Std if to.says.has(Says::READS.with(Says::PARSES)) => gives,
             Origin::Std if to.says.has(Says::CONVERTS) => gives && self.any(given, Holds::OBJECT),
-            Origin::Std if to.in_json => {
-                gives || to.says.has(Says::CHANGES) && self.any(given, Holds::JSON)
-            }
+            Origin::Std if to.in_json => gives,
             // It gives what it is given, or what a closure here makes.
             Origin::Std => {
                 gives
@@ -1108,11 +1133,40 @@ impl Look<'_> {
         }
     }
 
+    /// Whether `call` may read a JSON value of a text that can hold a NaN, as TOML and YAML can.
+    fn reads(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
+        let name = call.name;
+        let Some(to) = &call.to else {
+            return false;
+        };
+        if to.origin == Origin::Own || to.in_json || !self.has(expr, Holds::JSON) {
+            return false;
+        }
+        if to.says.has(Says::READS) {
+            return !is_json_text(name);
+        }
+        let known = [
+            &PASSES[..],
+            &EMPTY[..],
+            if is_method { ROUTES } else { VERBS },
+        ];
+        to.origin == Origin::Other
+            && !is_json_text(name)
+            && !name.starts_with(char::is_uppercase)
+            && !known.iter().any(|all| all.contains(&name))
+            && !self.any(&call.given, Holds::NEAR)
+    }
+
     /// Whether a float that is given to `call` may become JSON.
     fn writes(&self, expr: &Expr, call: &Call<'_>, is_method: bool) -> bool {
         let name = call.name;
-        let is_open = call.given.iter().any(|one| self.is_open(one));
-        if !is_open || call.is_of(Origin::Own) {
+        if call.is_of(Origin::Own) {
+            return false;
+        }
+        if self.reads(expr, call, is_method) {
+            return true;
+        }
+        if !call.given.iter().any(|one| self.is_open(one)) {
             return false;
         }
         if name.starts_with("serialize") {
@@ -1125,16 +1179,14 @@ impl Look<'_> {
             return true;
         };
         match to.origin {
-            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call, is_method),
+            Origin::Std if to.says.has(Says::COLLECTS) => self.collects(expr, call),
             Origin::Std if to.in_json => !LOOKS.contains(&name) || name.starts_with("from_f"),
             Origin::Std => to.says.has(Says::CONVERTS),
             _ => {
-                // A row is read from a text, which has no NaN; and what a package's own type hides
-                // was given to it.
-                let is_row = name.starts_with("fetch");
+                // What a package's own type hides was given to it.
                 let known = [&PASSES[..], ROUTES, VERBS];
                 let (on, args) = call.given.split_at(usize::from(is_method));
-                !is_row
+                !is_json_text(name)
                     && !known.iter().any(|all| all.contains(&name))
                     && (self.any(on, Holds::FLOAT) || args.iter().any(|one| self.is_open(one)))
             }
@@ -1267,6 +1319,7 @@ impl Look<'_> {
 
         // `ids.map(Value::from)`
         let any = (Holds::FLOAT.with(Holds::OBJECT).with(Holds::JSON))
+            .with(Holds::MAP)
             .with(Holds::HIDDEN)
             .with(Holds::UNSURE);
         // An iterator is no plain list itself.
@@ -1361,6 +1414,12 @@ fn sorted(expr: &Expr, call: &Call<'_>) -> Option<bool> {
         })
         .collect();
     Some(keys.is_some_and(|keys| keys.is_sorted()))
+}
+
+/// Whether the function `name` of a package reads JSON, which has no NaN: of a request, a
+/// column of a table, or a command of a window.
+fn is_json_text(name: &str) -> bool {
+    matches!(name, "arg" | "json") || name.starts_with("fetch")
 }
 
 fn is_f64(ty: &Type) -> bool {
@@ -1644,8 +1703,20 @@ impl Look<'_> {
         }
         let is_plain = ["String", "f32", "f64", "i64", "str", "u64"].contains(&of);
         let converts = says.has(Says::CONVERTS) || CONVERT.contains(&name);
-        if converts && !is_plain && !self.settled.contains(&place(expr.span)) {
+        let is_settled = self.settled.contains(&place(expr.span));
+        if converts && !is_plain && !is_settled {
             found.extend([Concern::Float, Concern::Order]);
+        }
+        let lists = [
+            "BTreeMap", "BTreeSet", "HashMap", "HashSet", "String", "Vec", "VecDeque",
+        ];
+        let is_named = ["collect", "extend", "from_iter", "unzip"].contains(&name);
+        let collects = says.has(Says::COLLECTS) || to.is_none() && is_named;
+        if collects && !is_settled {
+            found.push(Concern::Hashed);
+            if !lists.contains(&of) {
+                found.extend([Concern::Float, Concern::Order]);
+            }
         }
         let is_float = of == "f64" || of == "f32";
         if (SUMS.contains(&name) || OPERATORS.contains(&name)) && !is_float {
@@ -1653,6 +1724,16 @@ impl Look<'_> {
         }
         if in_json && says.has(Says::READS) || READS.contains(&name) && of == "json" {
             found.extend([Concern::Order, Concern::Faults]);
+        }
+        if in_json && says.has(Says::CHANGES) && !LOOKS.contains(&name) {
+            found.push(Concern::Order);
+        }
+        let is_far = to.as_ref().is_some_and(|to| to.origin == Origin::Other);
+        if is_far && says.has(Says::READS.with(Says::VALUES)) {
+            found.extend([Concern::Order, Concern::Float]);
+            if says.has(Says::READS) {
+                found.push(Concern::Faults);
+            }
         }
         let is_list = ["BTreeMap", "BTreeSet", "Option", "Vec", "VecDeque", "str"].contains(&of);
         if says.has(Says::SHOWS) || ITERATES.contains(&name) && !is_list {

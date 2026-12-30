@@ -271,8 +271,8 @@ Some differences could be true of most of a project, so `notes.rs` names only wh
 | Difference | What proves that a place cannot matter |
 |---|---|
 | `1` and `1.0` are equal as JSON values | Neither side has a JSON value in it, or one side has no number: a text, `true`, `null` or a `json!` of these. A function of `std` has neither `PartialEq` nor `Hash` in its line. A package is given no JSON value with a number, or only keeps, sends or writes it |
-| NaN and infinity in JSON | What is given has no float, or the float is a literal or was an integer. No JSON value comes out. The value was read from a text |
-| the order of the keys of an object | The keys of a `json!` are in order, or there is one. A value is made of numbers, texts, lists and maps by a text only. Items are collected into a list. A function of `std` neither converts, collects nor reads, so it gives what it was given |
+| NaN and infinity in JSON | What is given has no float, or the float is a literal or was an integer. No JSON value comes out. The value was read from a JSON text, or from a query, which has texts only: TOML and YAML have a NaN |
+| the order of the keys of an object | The keys of a `json!` are in order, or there is one. A value is made of numbers, texts, lists and maps by a text only. Items are collected into a list. A function of `std` neither converts, collects nor reads, so it gives what it was given; one that changes a JSON value only looks, or takes a key away |
 | the texts of JSON errors | The result has no such error, or it goes nowhere, as with `.ok()`, `if let Ok(..)` and `Err(_)` |
 | integer overflow | An operand is no integer, nor an `Option` or a `Result` of one. It is a sum of at most two lengths of texts, or of lists whose items take room, which fits a `usize` |
 | the order of a `HashMap` | Nothing reaches the map as if it were it, through a pointer, a guard, `Deref` or an `Option`. Or the method neither goes through it nor shows it. A package is given none |
