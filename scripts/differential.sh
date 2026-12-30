@@ -61,10 +61,7 @@ one() { # one <file>: print "ok|FAIL <file> why"
     got=0
     # shellcheck disable=SC2086
     (cd "$d/pkg" && timed "$shibac" $flag --diag human >"$d/got" 2>"$d/shibac.err" </dev/null) || got=$?
-    # A panic is 101 under rustc and an abort (134) under shiba, by design.
-    want_rc=$rc
-    [ "$rc" = 101 ] && [ "$got" = 134 ] && want_rc=134
-    if [ "$got" != "$want_rc" ]; then
+    if [ "$got" != "$rc" ]; then
       echo "FAIL $f [$flag] exit $got, rustc $rc: $(grep -m1 "^error" "$d/shibac.err" || head -n1 "$d/shibac.err")"
       return
     fi

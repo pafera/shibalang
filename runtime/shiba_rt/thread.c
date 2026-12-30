@@ -120,6 +120,20 @@ static int release(void *lock, int kind) {
   return cleanup_running && !cancelling;
 }
 
+/// Forget all of this thread's guards of `lock`, which is freed: they were leaked.
+static void forget(void *lock) {
+  size_t kept = 0;
+  for (size_t i = 0; i < held_len; i++) {
+    if (held[i].lock != lock) {
+      held[kept++] = held[i];
+    } else {
+      cleanup_held -= i < cleanup_held;
+      held_floor -= i < held_floor;
+    }
+  }
+  held_len = kept;
+}
+
 /// Whether this thread holds `lock` in one of `kinds` (a bit per kind), so a
 /// second lock would wait on the guard this thread itself must drop.
 static int holds(void *lock, unsigned kinds) {
@@ -195,6 +209,7 @@ void shiba_rt_mutex_free(void *raw) {
   if (m == NULL) {
     return;
   }
+  forget(m);
   pthread_mutex_destroy(&m->mutex);
   free(m);
 }
@@ -421,6 +436,7 @@ void shiba_rt_rwlock_free(void *raw) {
   if (l == NULL) {
     return;
   }
+  forget(l);
   native_destroy(&l->lock);
   pthread_mutex_destroy(&l->gate);
   free(l);
@@ -833,15 +849,10 @@ void shiba_rt_thread_record(const char *code, size_t code_len,
 #endif
 }
 
-/// Called by `shiba_rt_panic_coded` after the cleanup. In a spawned thread,
-/// release the thread's locks and jump back to its start; on the main thread,
-/// return so the process aborts.
-void shiba_rt_thread_unwind(void) {
 #ifndef __wasi__
-  // On the main thread `unwind` is set only inside a `shiba_rt_catch`.
-  if (unwind == NULL) {
-    return;
-  }
+/// Release what this thread still holds after a panic, for threads and exit
+/// handlers that wait for it.
+void shiba_rt_locks_release(void) {
   while (held_len > held_floor) {
     shiba_held entry = held[--held_len];
     switch (entry.kind) {
@@ -870,6 +881,19 @@ void shiba_rt_thread_unwind(void) {
       break;
     }
   }
+}
+#endif
+
+/// Called by `shiba_rt_panic_coded` after the cleanup. In a spawned thread,
+/// release the thread's locks and jump back to its start; on the main thread,
+/// return so the process ends.
+void shiba_rt_thread_unwind(void) {
+#ifndef __wasi__
+  // On the main thread `unwind` is set only inside a `shiba_rt_catch`.
+  if (unwind == NULL) {
+    return;
+  }
+  shiba_rt_locks_release();
   longjmp(*unwind, 1);
 #endif
 }
@@ -955,6 +979,7 @@ extern const uint64_t __stop_shiba_unw[] __attribute__((weak));
 #endif
 
 _Noreturn void shiba_rt_panic_cannot_unwind(void);
+_Noreturn void shiba_rt_panic_ends(void); // rt.c
 
 #ifndef __wasi__
 /// Every record, sorted by `start`, built on the first panic.
@@ -1185,7 +1210,7 @@ static __attribute__((noinline)) void walk_frames(void) {
 
 /// The program's panic unit defines it as 1 under `panic = "unwind"`: a
 /// panic with no catch point (on the main thread) then drops its frames'
-/// values before aborting. Under `abort` it does not, as Rust's does.
+/// values before the program ends. Under `abort` it does not, as Rust's does.
 __attribute__((weak)) const uint64_t shiba_rt_panic_unwinds = 0;
 /// The panic unit defines it as 1 when LLVM emitted native code: frames then
 /// drop through landing pads, under a forced unwind.
@@ -1382,7 +1407,7 @@ static DWORD function_start(DWORD64 base, PRUNTIME_FUNCTION entry) {
 
 /// Run the next landing pad above `context`'s frame; at the catch point's frame, release the
 /// locks and `longjmp` there. With no catch point (the main thread under `panic = "unwind"`)
-/// the last frame aborts. Cranelift's frames have no OS unwind tables: from the first of them
+/// the last frame ends the program. Cranelift's frames have no OS unwind tables: from the first of them
 /// `walk_frames` does the rest, and this returns. `shiba_rt_dwarf_frames` alone would not tell:
 /// a C program linked with a static library leaves out the object that sets it.
 static void unwind_from(CONTEXT *context) {
@@ -1391,7 +1416,7 @@ static void unwind_from(CONTEXT *context) {
     PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(context->Rip, &base, NULL);
     if (entry == NULL) {
       if (context->Rip == 0 && unwind == NULL) {
-        abort();
+        shiba_rt_panic_ends();
       }
       if (context->Rip != 0 && !dwarf_frames()) {
         walk_frames();
@@ -1435,7 +1460,7 @@ _Noreturn void _Unwind_Resume(void *exception) {
   unwind_from(&context);
   // Cranelift frames were above, and are done.
   if (unwind == NULL) {
-    abort();
+    shiba_rt_panic_ends();
   }
   cleanup_running = 0;
   shiba_rt_thread_unwind();
@@ -1461,7 +1486,8 @@ static void exception_free(_Unwind_Reason_Code reason,
 
 /// Called before each frame's landing pads run: at the catch point's frame,
 /// end the unwind there (release the locks, `longjmp`); past the last frame
-/// with no catch point (the main thread under `panic = "unwind"`), abort.
+/// with no catch point (the main thread under `panic = "unwind"`), end the
+/// program.
 static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
                                        _Unwind_Exception_Class kind,
                                        struct _Unwind_Exception *exception,
@@ -1482,7 +1508,7 @@ static _Unwind_Reason_Code unwind_stop(int version, _Unwind_Action actions,
       // (foreign code) lies between.
       shiba_rt_panic_cannot_unwind();
     }
-    abort();
+    shiba_rt_panic_ends();
   }
   return _URC_NO_REASON;
 }
@@ -1497,7 +1523,7 @@ static void forced_unwind(void) {
   exception->exception_class = SHIBA_EXCEPTION_CLASS;
   exception->exception_cleanup = exception_free;
   _Unwind_ForcedUnwind(exception, unwind_stop, NULL);
-  // Not reached when the unwind ran: it ends at the catch point or aborts.
+  // Not reached when the unwind ran: it ends at the catch point or the program.
   free(exception);
   shiba_rt_panic_cannot_unwind();
 }

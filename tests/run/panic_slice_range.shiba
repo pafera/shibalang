@@ -1,5 +1,5 @@
 //! stdout:
-//! exit: 134
+//! exit: 101
 //! stderr: range 1..9 out of range for length 3
 fn main() {
     let values = [1, 2, 3]

@@ -1,5 +1,5 @@
 //! stdout:
-//! exit: 134
+//! exit: 101
 fn main() {
     let top: i32 = 7
     let mut bottom: i32 = 1

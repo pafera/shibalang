@@ -135,8 +135,6 @@ fn has(text: &str, words: &[&str]) -> bool {
         .any(|word| words.contains(&word))
 }
 
-pub const EXIT: &str = "A panic ends the program with exit code 134, not 101";
-
 /// One shiba package being laid out.
 struct Plan {
     /// Index into the project's packages.
@@ -520,11 +518,6 @@ fn convert<'env>(
     let configured = files.configured();
     files.checked =
         !configured && manifest::is_set(&project.profiles, "release", "overflow-checks");
-    files.unwinds = configured
-        || !["dev", "release"].iter().all(|name| {
-            let table = project.profiles.get(*name);
-            table.and_then(|table| table.get("panic")?.as_str()) == Some("abort")
-        });
     files.pastes = project.editions.1;
     let (items, roots) = items(source, &project.packages, plans);
     files.readers(&project.packages, plans);
@@ -612,14 +605,6 @@ fn convert<'env>(
         };
         let before = files.findings.len();
         files.modules((plan, package), &names, pool, &mut summary);
-        // Its `main` may be another file's, brought in by a `use`.
-        let is_program = !plan.library || !plan.bins.is_empty();
-        if is_program
-            && files.unwinds
-            && !files.findings[before..].iter().any(|one| one.text == EXIT)
-        {
-            files.finding_of(package, EXIT);
-        }
         // Names do not tell all that a drop may do, so this is never left out by them.
         if names.crates.drops
             && project.editions.0
@@ -1966,8 +1951,6 @@ struct Files<'a> {
     pastes: bool,
     /// The project says whether an overflow panics in a release build.
     checked: bool,
-    /// Whether a panic of a program unwinds in some build.
-    unwinds: bool,
     /// The Cargo packages with a rewritten `thiserror` derive.
     derived: BTreeSet<String>,
     /// Each converted file's places, with the package's index.
@@ -2039,7 +2022,6 @@ struct Look<'a> {
     source: PathBuf,
     pastes: bool,
     checked: bool,
-    unwinds: bool,
     plan: &'a Plan,
     package: &'a CargoPackage,
     crates: Arc<Crate>,
@@ -2129,13 +2111,6 @@ impl Look<'_> {
         let mut sums = Vec::new();
         if let Ok(file) = tree::parse(&text, syn::parse_file) {
             sums = sums::find(&file, crates, self.checked);
-            if placed.module.path.is_empty() && self.unwinds {
-                let main = file.items.iter().find_map(|item| match item {
-                    syn::Item::Fn(item) if item.sig.ident == "main" => Some(&item.sig.ident),
-                    _ => None,
-                });
-                sums.extend(main.map(|name| (name.span().start().line, EXIT.to_string())));
-            }
         }
         for (line, what) in differ.into_iter().chain(sums) {
             findings.push(Finding::new(Kind::Check, rust, line, what));
@@ -2272,7 +2247,6 @@ impl<'a> Files<'a> {
             words: Vec::new(),
             pastes: false,
             checked: false,
-            unwinds: true,
             derived: BTreeSet::new(),
             converted,
             moved,
@@ -2939,7 +2913,6 @@ impl<'a> Files<'a> {
             source: self.source.to_path_buf(),
             pastes: self.pastes,
             checked: self.checked,
-            unwinds: self.unwinds,
             plan,
             package,
             crates: Arc::clone(&known.crates),

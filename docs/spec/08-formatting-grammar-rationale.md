@@ -179,4 +179,4 @@ fn main() -> Result<(), Error> {
 | No macros | The grammar is closed, so every token has a fixed meaning. The `name!` spellings of std functions are accepted (§2.1). A local that cannot be called and is named like one (`let format = "zip"`) does not shadow the call |
 | Case is enforced in identifiers | A name's case shows whether it is a type, a value or a constant |
 | `std::json` is in std | Programs often exchange JSON |
-| A panicking thread unwinds under either profile: it drops its values, releases its locks and disconnects its channels. The main thread aborts, and drops first only with `panic = "unwind"` | A server survives a panicking worker, and unwinding costs nothing until a panic |
+| A panicking thread unwinds under either profile: it drops its values, releases its locks and disconnects its channels. On the main thread it ends the program, and drops first only with `panic = "unwind"` | A server survives a panicking worker, and unwinding costs nothing until a panic |

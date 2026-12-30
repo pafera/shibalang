@@ -1,0 +1,33 @@
+//! stdout:
+//! work
+//! last
+//! exit: 101
+//! panic: unwind
+//! wasm: skip a panic drops nothing on wasm32-wasip1
+// A destructor that panics at the end of its scope is a panic like any other: `main`'s other
+// values are dropped, and the program exits with 101. A second one while the first is on its
+// way aborts (panic_in_drop_while_unwinding).
+struct Last
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        println("last")
+    }
+}
+
+struct Bad
+
+impl Drop for Bad {
+    fn drop(&mut self) {
+        panic("in drop")
+    }
+}
+
+fn main() {
+    let _last = Last
+    {
+        let _bad = Bad
+        println("work")
+    }
+    println("not reached")
+}

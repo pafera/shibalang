@@ -1,6 +1,6 @@
 //! stdout:
 //! b
-//! exit: 134
+//! exit: 101
 fn main() {
     let mut s = String::from("ab")
     println("{}", s.remove(1))

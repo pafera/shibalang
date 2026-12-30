@@ -87,6 +87,8 @@ extern void _S_shiba_main(void);
 extern void shiba_rt_set_args(int argc, char **argv);
 extern void shiba_rt_hash_init(void);
 extern void shiba_rt_overflow_main(void);
+extern void shiba_rt_program_starts(void);
+extern void shiba_rt_program_ends(void);
 
 /// Store the arguments, seed the hasher, run the program, flush and exit.
 int main(int argc, char **argv) {
@@ -122,7 +124,7 @@ int main(int argc, char **argv) {
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
   _setmode(_fileno(stderr), _O_BINARY);
-  // A panic ends in `abort()` (exit code 3): no message and no crash dialog.
+  // `abort()` ends with exit code 3: no message and no crash dialog.
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   watch_abort();
 #endif
@@ -137,7 +139,8 @@ int main(int argc, char **argv) {
   // A stack overflow reports itself and aborts.
   shiba_rt_overflow_main();
 #endif
+  shiba_rt_program_starts();
   _S_shiba_main();
-  fflush(NULL);
+  shiba_rt_program_ends();
   return 0;
 }

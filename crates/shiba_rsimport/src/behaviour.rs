@@ -568,6 +568,8 @@ impl<'ast> Visit<'ast> for Asyncs {
 pub const HASHED: &str =
     "`HashMap` and `HashSet` iterate in the order of insertion, not a random one";
 const CATCH: &str = "`catch_unwind` catches only with `panic = \"unwind\"` in the profile";
+const SPLICED: &str =
+    "if this is `Vec::splice`, the items are replaced here, not when what it returns is dropped";
 const LATER: &str = "`.await` on a value, not a call: the work ran where the value was made, and \
                      nothing waits here";
 pub const EARLY: &str =
@@ -1011,6 +1013,12 @@ impl<'ast> Visit<'ast> for Finder<'_> {
             self.uses(&call.receiver);
         }
         let of = (self.here).type_of(&call.receiver, &|name| self.locals.get(name).cloned());
+        if name == "splice"
+            && call.args.len() == 2
+            && !matches!(self.here.method(&of, &name), Called::Own(_))
+        {
+            self.say(&call.method, SPLICED);
+        }
         match self.here.method(&of, &name) {
             // `tx.send(..)` may be another type's, and a guard has the methods of its value.
             Called::Unknown | Called::Outside(_)
@@ -1244,7 +1252,7 @@ impl<'ast> Visit<'ast> for Finder<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find, EARLY, LATER, MAYBE, VALUE};
+    use super::{find, EARLY, LATER, MAYBE, SPLICED, VALUE};
     use crate::names::Crate;
     use crate::scopes::{Calls, Here};
 
@@ -1323,6 +1331,20 @@ mod tests {
         ] {
             assert!(!found(body, 2021), "{body}");
         }
+    }
+
+    #[test]
+    fn a_splice_is_told_unless_it_is_the_projects() {
+        let text = "struct S;\nimpl S {\n    fn splice(&self, a: u8, b: u8) {}\n}\n\
+                    fn f(v: &mut Vec<u8>, s: S) {\n    v.splice(..1, [2]);\n    \
+                    s.splice(1, 2);\n    v.splice();\n}\n";
+        let file = syn::parse_file(text).expect("Rust");
+        let mut calls = Calls::default();
+        calls.add(&file.items, &(0, Vec::new()));
+        let mut crates = Crate::default();
+        crates.add(&file, text.parse().expect("tokens"));
+        let found = find(text, &crates, Here::new(&calls, (0, Vec::new())), 2021).0;
+        assert_eq!(found, [(6, SPLICED.to_string())]);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! u32 4294967295 none 858993459 none
 //! u64 18446744073709551615 none 6148914691236517205 none
 //! hinted 15
-//! exit: 134
+//! exit: 101
 // Release checks overflow with a comparison the branch fuses with: narrow
 // signed results that do not sign-extend back, a 64-bit product whose high
 // word is not the low word's sign, and an unsigned product by a constant

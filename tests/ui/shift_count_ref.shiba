@@ -1,0 +1,14 @@
+// A shift reads its operands through a `&`, also one that is known only later.
+fn main() {
+    let k = 3u32
+    let mut a = 1u64
+    a <<= &k
+//~ W0006 5:11
+//~ fix: *(
+    let mut by = fn(n) { a <<= n }
+//~ W0006 8:32
+    by(&k)
+    let up = fn(n) { 1u64 << n }
+//~ W0006 11:30
+    println("{} {a}", up(&k))
+}

@@ -1,7 +1,7 @@
 //! release
 //! stdout:
 //! 18446744073709551615
-//! exit: 134
+//! exit: 101
 // `i < n` rules out `i + 1` overflowing, `i <= n` does not.
 use std::env
 

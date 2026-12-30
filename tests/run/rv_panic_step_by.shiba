@@ -1,6 +1,6 @@
 //! stdout:
 //! 1
-//! exit: 134
+//! exit: 101
 fn main() {
     let v: Vec<i32> = Vec::new()
     println("{}", 1)

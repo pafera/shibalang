@@ -1,6 +1,6 @@
 //! stdout:
 //! 1
-//! exit: 134
+//! exit: 101
 fn main() {
     let v: Vec<u8> = vec![200u8, 100u8]
     println("{}", 1)

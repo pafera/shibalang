@@ -13,7 +13,7 @@
 //! drop 8
 //! drop 6
 //! drop 7
-//! exit: 134
+//! exit: 101
 //! wasm: skip threads (std::thread is a P0007 stub on wasm32-wasip1)
 use std::thread
 
@@ -64,8 +64,7 @@ fn main() {
     println("thread panicked {}", joined.is_err())
     println("thread drops {}", drops() - before)
 
-    // The main thread runs its drops too, then aborts (SPEC §5.7): the exit
-    // code is 134 either way.
+    // The main thread runs its drops too, then the program ends (SPEC §5.7).
     let mut more: Vec<Tracked> = Vec::new()
     more.push(Tracked { id: 6 })
     more.push(Tracked { id: 7 })

@@ -1,0 +1,23 @@
+//! stdout:
+//! 0
+//! 1000 999
+// A leaked guard does not hold what is later made at the address of its freed lock.
+use std::sync::Mutex
+use std::sync::RwLock
+
+fn main() {
+    let mut sum = 0
+    for i in 0..1000 {
+        let lock = Box::new(Mutex::new(i))
+        std::mem::forget(lock.lock())
+        drop(lock)
+        let other = Box::new(RwLock::new(i))
+        std::mem::forget(other.write())
+        drop(other)
+        sum = i
+        if i == 0 {
+            println("{i}")
+        }
+    }
+    println("{} {sum}", sum + 1)
+}
