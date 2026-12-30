@@ -1638,12 +1638,15 @@ impl<'a> Places<'a> {
                     };
                     match at {
                         _ if line == 0 && finding.at.is_none() => format!("`{out}`"),
-                        Some(at) if brief(finding) => format!("`{out}:{at}`"),
+                        Some(at) if line == 0 || brief(finding) => format!("`{out}:{at}`"),
                         Some(at) => format!("`{out}:{at}` (Rust {from})"),
                         None => format!("`{out}` (Rust {from})"),
                     }
                 }
-                None if line == 0 => format!("`{rust}` (Rust)"),
+                None if line == 0 => match &finding.at {
+                    Some((out, at)) => format!("`{}:{at}`", place_of(out)),
+                    None => format!("`{rust}` (Rust)"),
+                },
                 None => format!("`{rust}:{line}` (Rust)"),
             };
             let at = *index.entry(&finding.text).or_insert_with(|| {

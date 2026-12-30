@@ -434,17 +434,15 @@ pub fn edits(dest: &Path, checked: &[Checked], made: bool, gone: &mut Gone) -> V
     edits
 }
 
+const IDLE: &str = "a function is given that gives a future, and nothing runs that: call what it \
+                    gives there, as in `|one| make(one)()`, or wait for it";
+
+const LEFT: &str = "a function of a shiba package gives what may hold running work, and that is \
+                    not waited for at once: Rust may wait for it later, or not at all";
+
 /// The findings: the waits that are `gone`, those refused, and that some were not settled.
 pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Gone) {
     let mut all = gone.clone();
-    for (file, lines) in by_file(checked.iter().flat_map(|checked| &checked.idle)) {
-        let text = format!(
-            "a function is given that gives a future, and nothing runs that, on line(s) {lines} of \
-             `{}`: call what it gives there, as in `|one| make(one)()`, or wait for it",
-            shown(&crate::port::slashed(file))
-        );
-        all.insert((file.clone(), text));
-    }
     if !imported.there.is_empty() {
         tell_there(dest, imported, checked, &mut all);
     }
@@ -465,34 +463,29 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
         all.insert((PathBuf::from("Cargo.toml"), text.to_string()));
     }
     let sources = (imported.packages.iter()).flat_map(|package| &package.sources);
-    let findings: Vec<Finding> = (all.into_iter())
-        .map(|(file, text)| Finding {
+    let mut found: Vec<(PathBuf, Option<u32>, String)> = Vec::new();
+    for one in checked {
+        let idle = one.idle.iter().map(|place| (place, IDLE));
+        for ((file, line), text) in idle.chain(one.left.iter().map(|place| (place, LEFT))) {
+            found.push((file.clone(), Some(*line), text.to_string()));
+        }
+    }
+    found.extend(all.into_iter().map(|(file, text)| (file, None, text)));
+    found.sort();
+    found.dedup();
+    let findings: Vec<Finding> = (found.into_iter())
+        .map(|(file, line, text)| Finding {
             kind: Kind::Check,
+            at: line.map(|line| (file.clone(), line as usize)),
             file: (sources.clone().find(|source| source.out == file))
                 .map_or(file, |source| source.rust.clone()),
             line: 0,
             text,
             within: None,
             is_apart: false,
-            at: None,
         })
         .collect();
     imported.findings.extend(findings);
-}
-
-/// The lines of each file, as text.
-fn by_file<'a>(left: impl Iterator<Item = &'a (PathBuf, u32)>) -> BTreeMap<&'a PathBuf, String> {
-    let mut files: BTreeMap<&PathBuf, BTreeSet<u32>> = BTreeMap::new();
-    for (file, line) in left {
-        files.entry(file).or_default().insert(*line);
-    }
-    let shown = |lines: BTreeSet<u32>| {
-        let lines: Vec<String> = lines.iter().map(u32::to_string).collect();
-        lines.join(", ")
-    };
-    (files.into_iter())
-        .map(|(file, lines)| (file, shown(lines)))
-        .collect()
 }
 
 fn tell_there(
@@ -532,16 +525,6 @@ fn tell_there(
             };
             all.insert((file.clone(), text));
         }
-    }
-    for (file, lines) in by_file(checked.iter().flat_map(|checked| &checked.left)) {
-        let text = format!(
-            "a function of a shiba package gives what may hold running work, and that is not \
-             waited for at once, on {} line(s) of `{}`: {lines}. Rust may wait for it later, or \
-             not at all",
-            lines.split(',').count(),
-            shown(&crate::port::slashed(file))
-        );
-        all.insert((file.clone(), text));
     }
     if is_partial(dest, imported, checked) {
         let text =

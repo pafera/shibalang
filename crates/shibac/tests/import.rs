@@ -1466,6 +1466,66 @@ fn import_keeps_the_wait_of_each_form() {
     keeps_waits(&cargo, head, &forms);
 }
 
+const LEFT: &str = "what may hold running work, and that is not waited for at once";
+
+/// The lines of `src/main.shiba` with the finding `text`.
+fn told_at(data: &Value, text: &str) -> Vec<String> {
+    let all = data["findings"].as_array().expect("findings");
+    let mut lines: Vec<u64> = (all.iter())
+        .filter(|one| one["text"].as_str().is_some_and(|it| it.contains(text)))
+        .filter(|one| {
+            one["shiba"]["file"]
+                .as_str()
+                .is_some_and(|it| it.ends_with("src/main.shiba"))
+        })
+        .filter_map(|one| one["shiba"]["line"].as_u64())
+        .collect();
+    lines.sort_unstable();
+    lines.iter().map(u64::to_string).collect()
+}
+
+/// What is told of waits is printed by file too, with a check and without, and none of it is
+/// left out as harmless, however little a type may matter.
+#[test]
+fn import_notes_keep_what_is_told_of_waits() {
+    let main =
+        "async fn a() {\n    let _ = far::one().await;\n    let _ = far::go();\n}\nfn main() {}\n";
+    let far = format!("{FAR_WORK}\npub fn one() -> i64 {{\n    1\n}}\n");
+    let dropped = "the `.await` after it was dropped";
+    let refused = "an error where its value cannot be waited for";
+    for (more, wanted) in [
+        (&["--done", "far"][..], &[dropped, LEFT][..]),
+        (&[], &[refused, LEFT]),
+    ] {
+        let dir = with_far_files(TOKIO, &[("rs/src/main.rs", main)], &far);
+        let mut args = vec!["import", "rs", "new", "--json", "--use", "far=far"];
+        args.extend(more);
+        let (_, _, all) = shibac(dir.path(), &args);
+        let (code, _, notes) = shibac(dir.path(), &["import", "--notes", "new/src/main.shiba"]);
+        assert_eq!(code, 0, "{notes}");
+        let record = fs::read_to_string(dir.path().join("new/PORT-notes.json")).expect("read");
+        for text in wanted {
+            assert!(notes.contains(text), "{text}: {notes} {all}");
+            assert!(record.contains(text), "{text}: {record}");
+        }
+        let new = fs::read_to_string(dir.path().join("new/src/main.shiba")).expect("read");
+        let line = new.lines().position(|line| line.contains("far::go()"));
+        let line = line.expect("the call") + 1;
+        assert!(
+            notes.contains(&format!("\n  {line}: a function of a shiba")),
+            "{notes}"
+        );
+        // In no file of the project, so only in the report.
+        let bare = with_far_files(TOKIO, &[("rs/src/main.rs", main)], &far);
+        args.push("--no-check");
+        shibac(bare.path(), &args);
+        let port = fs::read_to_string(bare.path().join("new/PORT.md")).expect("read");
+        assert!(port.contains("the check did not reach all code"), "{port}");
+        let (code, _, notes) = shibac(bare.path(), &["import", "--notes", "new"]);
+        assert_eq!(code, 0, "{notes}");
+    }
+}
+
 /// Also where the function is a pointer, a constant's, or gives its work inside a type.
 #[test]
 fn import_tells_of_work_inside_types_and_tables() {
@@ -1503,8 +1563,7 @@ fn import_tells_of_work_inside_types_and_tables() {
         .map(|(at, _)| (at + 1).to_string())
         .collect();
     assert_eq!(wanted.len(), 12, "{lines:?}");
-    let told = format!("on 12 line(s) of `src/main.shiba`: {}.", wanted.join(", "));
-    has(&findings(&data), &told);
+    assert_eq!(told_at(&data, LEFT), wanted, "{all}");
     assert!(!all.contains("did not reach all code"), "{all}");
 }
 
@@ -1628,11 +1687,7 @@ fn import_tells_where_the_future_of_a_given_function_does_not_run() {
         .map(|(at, _)| (at + 1).to_string())
         .collect();
     assert_eq!(wanted.len(), 11, "{lines:?}");
-    let told = format!("nothing runs that, on line(s) {} of", wanted.join(", "));
-    assert!(
-        findings(&data).iter().any(|found| found.contains(&told)),
-        "{told} {all}"
-    );
+    assert_eq!(told_at(&data, "nothing runs that"), wanted, "{all}");
     let wrong = include_str!("import_fixtures/given/wrong.rs");
     let (_, lines, data, all) = given(wrong, false);
     assert_eq!(
@@ -1662,7 +1717,7 @@ fn import_tells_of_work_in_a_response() {
     let args = ["import", "rs", "new", "--json", "--use", "far=far"];
     let (_, json, all) = shibac(dir.path(), &args);
     assert_eq!(json["data"]["errors"], 0, "{all}");
-    has(&findings(&json["data"]), "waited for at once, on 1 line(s)");
+    assert_eq!(told_at(&json["data"], LEFT).len(), 1, "{all}");
 }
 
 /// A wait that only the build without the tests refuses stays.
@@ -1705,11 +1760,7 @@ fn import_tells_of_work_that_is_not_waited_for() {
         .map(|(at, _)| (at + 1).to_string())
         .collect();
     assert_eq!(wanted.len(), 6, "{lines:?}");
-    let told = format!(
-        "is not waited for at once, on 6 line(s) of `src/main.shiba`: {}.",
-        wanted.join(", ")
-    );
-    has(&findings(&data), &told);
+    assert_eq!(told_at(&data, LEFT), wanted, "{all}");
 }
 
 /// Nor after what gives back what it was given.
