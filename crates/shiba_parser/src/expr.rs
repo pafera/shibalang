@@ -3594,8 +3594,8 @@ fn inline_holes(text: &str, source: bool) -> Option<(String, Vec<Option<String>>
             if !named && !name.is_empty() {
                 return None;
             }
-            // `{x:.*}`: the precision is the next argument, before `x`.
-            if named && spec.contains(".*") {
+            // `{:.*}`, `{x:.*}`: the precision is the next argument, before the value.
+            if spec.contains(".*") {
                 names.push(None);
             }
             names.push(named.then(|| name.to_string()));
