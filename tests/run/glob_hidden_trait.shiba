@@ -1,0 +1,218 @@
+//! stdout:
+//! own own 3
+//! 2 2
+//! glob 1
+//! own
+//! named
+//! q
+//! glob
+//! named
+//! glob
+//! block
+//! 2 2
+//! 5
+//! exit: 0
+// A declaration or a named `use` hides the trait of a glob for method calls too.
+// Rust prints the same.
+use std::fs::File
+use std::io
+use std::ops::Deref
+
+mod g {
+    pub trait T {
+        fn f(&self) -> &str {
+            "glob"
+        }
+        fn make() -> i64
+        const N: i64 = 1
+    }
+
+    impl T for i32 {
+        fn make() -> i64 {
+            1
+        }
+    }
+}
+
+mod n {
+    pub trait T {
+        fn f(&self) -> &str {
+            "named"
+        }
+    }
+
+    impl T for i32 {}
+}
+
+mod own {
+    use pkg::g::*
+
+    pub trait T {
+        fn f(&self) -> &str {
+            "own"
+        }
+        fn make() -> i64
+        const N: i64 = 2
+    }
+
+    impl T for i32 {
+        fn make() -> i64 {
+            2
+        }
+    }
+
+    pub fn go() {
+        let near = fn(x: i32) { x.f().len() }
+        println("{} {} {}", 1i32.f(), i32::f(&1), near(1))
+        println("{} {}", i32::make(), i32::N)
+        println("{} {}", pkg::g::T::f(&1i32), <i32 as pkg::g::T>::N)
+    }
+
+    pub mod inner {
+        use pkg::own::*
+
+        pub fn go() {
+            println("{}", 1i32.f())
+        }
+    }
+}
+
+mod named {
+    use pkg::g::*
+    use pkg::n::T
+
+    pub fn go() {
+        println("{}", 1i32.f())
+    }
+}
+
+// Its own `T` is private, so a glob of it gives no `T`.
+mod through {
+    pub use pkg::g::*
+
+    trait T {}
+
+    impl T for u8 {}
+}
+
+mod chain {
+    use pkg::through::*
+
+    trait Q {
+        fn f(&self) -> &str {
+            "q"
+        }
+    }
+
+    impl Q for i32 {}
+
+    pub fn go() {
+        println("{}", 1i32.f())
+    }
+}
+
+mod renamed {
+    use pkg::g::T as _
+
+    pub fn go() {
+        println("{}", 1i32.f())
+    }
+}
+
+mod blocks {
+    pub fn go() {
+        {
+            use pkg::g::*
+            use pkg::n::T
+            println("{}", 1i32.f())
+        }
+        {
+            use pkg::g::*
+            println("{}", 1i32.f())
+        }
+        {
+            use pkg::g::*
+            trait T {
+                fn f(&self) -> &str {
+                    "block"
+                }
+            }
+            impl T for i32 {}
+            println("{}", 1i32.f())
+        }
+    }
+}
+
+// The hidden method is by value, or on the outer type: earlier in the lookup.
+mod steps {
+    use pkg::steps::hidden::*
+
+    pub struct W(i32)
+
+    impl super::Deref for W {
+        type Target = i32
+        fn deref(&self) -> &i32 {
+            &self.0
+        }
+    }
+
+    pub mod hidden {
+        pub trait T {
+            fn f(self) -> i64
+        }
+
+        impl T for i32 {
+            fn f(self) -> i64 {
+                1
+            }
+        }
+
+        impl T for &pkg::steps::W {
+            fn f(self) -> i64 {
+                1
+            }
+        }
+    }
+
+    trait T {
+        fn f(&self) -> i64 {
+            2
+        }
+    }
+
+    impl T for i32 {}
+
+    pub fn go() {
+        println("{} {}", 1i32.f(), W(1).f())
+    }
+}
+
+mod std_glob {
+    use std::io::*
+
+    trait Read {
+        fn read_to_end(&self, more: i64) -> i64
+    }
+
+    impl Read for super::File {
+        fn read_to_end(&self, more: i64) -> i64 {
+            more + 1
+        }
+    }
+
+    pub fn go(file: &super::File) -> i64 {
+        file.read_to_end(4)
+    }
+}
+
+fn main() -> io::Result<()> {
+    own::go()
+    own::inner::go()
+    named::go()
+    chain::go()
+    renamed::go()
+    blocks::go()
+    steps::go()
+    println("{}", std_glob::go(&File::open(std::env::current_exe()?)?))
+    Ok(())
+}

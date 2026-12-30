@@ -397,7 +397,7 @@ type Written = Vec<(Option<usize>, Ty)>;
 
 struct Checker<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
-    /// The `#[not_prelude]` traits in scope at the innermost method call.
+    /// The traits a file or block has in scope at the innermost method call.
     scope: &'pkg [DefId],
     infcx: InferCtxt<'a, 'pkg>,
     sink: &'a mut ErrorSink,

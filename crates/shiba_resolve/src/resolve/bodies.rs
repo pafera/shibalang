@@ -210,15 +210,21 @@ impl<'r, 'a> Lowering<'r, 'a> {
         self.enter_block(block);
         // A block's `use` names its items in the whole block, ahead of
         // an outer local; a `let` of this block still shadows it.
+        let mut globs = Vec::new();
+        let mut named = Vec::new();
         for stmt in &block.stmts {
             if let ast::StmtKind::Item(ast::Item {
                 kind: ast::ItemKind::Use(decl),
                 ..
             }) = &stmt.kind
             {
+                let from = self.r.block_uses.len();
                 self.block_use(decl);
+                let bound = from..self.r.block_uses.len();
+                if decl.glob { &mut globs } else { &mut named }.extend(bound);
             }
         }
+        self.hide_glob_traits(&globs, &named);
         // Block-local fn/const/static items are in scope for the whole block,
         // as in Rust: allocate them (and bind their names) before lowering
         // any statement, so a call ahead of the item's statement resolves
@@ -256,6 +262,26 @@ impl<'r, 'a> Lowering<'r, 'a> {
             stmts,
             tail,
             continues: block.lead == ast::TailLead::Continues,
+        }
+    }
+
+    /// Take the traits out of the `block_uses` at `globs` whose name a type,
+    /// trait or module at `named` has.
+    fn hide_glob_traits(&mut self, globs: &[usize], named: &[usize]) {
+        if globs.is_empty() || named.is_empty() {
+            return;
+        }
+        let kind = |id: DefId| self.r.package.def(id).kind;
+        let uses = &self.r.block_uses;
+        let hidden: Vec<usize> = (globs.iter().copied())
+            .filter(|&at| kind(uses[at].1) == DefKind::Trait)
+            .filter(|&at| {
+                (named.iter().map(|&by| uses[by]))
+                    .any(|(name, id, _)| name == uses[at].0 && kind(id).in_type_ns())
+            })
+            .collect();
+        for at in hidden.into_iter().rev() {
+            self.r.block_uses.remove(at);
         }
     }
 
@@ -569,7 +595,7 @@ impl<'r, 'a> Lowering<'r, 'a> {
             }
             ast::ExprKind::MethodCall(receiver, name, turbofish, args) => {
                 let mut scoped = self.r.not_prelude_in_scope(self.ctx.module, name.name);
-                for id in (self.r).traits_imported(self.ctx.module, self.ctx.self_ty, name.name) {
+                for id in (self.r).traits_near(self.ctx.module, self.ctx.self_ty, name.name) {
                     if !scoped.contains(&id) {
                         scoped.push(id);
                     }

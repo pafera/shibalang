@@ -1,0 +1,129 @@
+// Two traits in scope with one method name are ambiguous, whatever the
+// arguments or the result say (shibac E0714; rustc E0034).
+mod g {
+    pub trait T {
+        fn f(&self) -> i64 {
+            1
+        }
+    }
+
+    impl T for i32 {}
+}
+
+mod renamed {
+    use pkg::g::T as G
+
+    trait T {
+        fn f(&self) -> i64 {
+            2
+        }
+    }
+
+    impl T for i32 {}
+
+    fn call() -> i64 {
+        G::f(&1i32) + T::f(&1i32) + 1i32.f() //~ E0714 25:42
+    }
+}
+
+mod by_glob {
+    use pkg::g::*
+    use pkg::g::T as _
+
+    trait U {
+        fn f(&self) -> String {
+            String::new()
+        }
+    }
+
+    impl U for i32 {}
+
+    fn call() {
+        let n: i64 = 1i32.f() //~ E0714 42:27
+        println("{n}")
+    }
+}
+
+// The `T` of a block does not hide the one of the module around.
+mod outer {
+    use pkg::g::*
+
+    fn call() -> i64 {
+        trait T {
+            fn f(&self) -> i64 {
+                3
+            }
+        }
+        impl T for i32 {}
+        1i32.f() //~ E0714 58:14
+    }
+}
+
+trait A {
+    fn put(&self, n: i32) -> i32
+}
+
+trait B {
+    fn put(&self, n: &str) -> i32
+}
+
+fn bounds<X>(x: X) -> i32 where X: A + B {
+    x.put("a") //~ E0714 71:7
+}
+
+trait Text {
+    fn to_string(&self) -> i32 {
+        4
+    }
+}
+
+impl Text for i32 {}
+
+fn prelude() -> i32 {
+    1i32.to_string() //~ E0714 83:10
+}
+
+struct S { n: i32 }
+
+impl S {
+    fn put(&self, n: i32) -> i32 {
+        n
+    }
+}
+
+impl A for S {
+    fn put(&self, n: i32) -> i32 {
+        n
+    }
+}
+
+impl B for S {
+    fn put(&self, n: &str) -> i32 {
+        self.n
+    }
+}
+
+trait First {
+    fn go(self) -> i32
+}
+
+trait Second {
+    fn go(&self) -> i32
+}
+
+impl First for i32 {
+    fn go(self) -> i32 {
+        1
+    }
+}
+
+impl Second for i32 {
+    fn go(&self) -> i32 {
+        2
+    }
+}
+
+// Fine: the inherent method, and the one by value, come first.
+fn main() {
+    println("{} {}", S { n: 1 }.put(2), 1i32.go())
+}

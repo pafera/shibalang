@@ -321,8 +321,9 @@ impl Checker<'_, '_> {
         if applies.len() < 2 {
             return Pick::Keep;
         }
-        let names: Vec<String> = (applies.iter())
-            .map(|&(trait_, _)| format!("`{}`", pkg.def(trait_).name))
+        let of: Vec<DefId> = applies.iter().map(|&(trait_, _)| trait_).collect();
+        let names: Vec<String> = (self.trait_paths(&of).iter())
+            .map(|name| format!("`{name}`"))
             .collect();
         let message = format!(
             "`{name}` is ambiguous: {} each give this type one; write `<Type as Trait>::{name}` to pick one",
@@ -330,6 +331,39 @@ impl Checker<'_, '_> {
         );
         self.emit(codes::E0724, span, message);
         Pick::Ambiguous
+    }
+
+    /// The names of `traits`, with their modules if two have one name.
+    pub(super) fn trait_paths(&self, traits: &[DefId]) -> Vec<String> {
+        let pkg = self.ctxt.pkg();
+        let name = |id: DefId| pkg.def(id).name;
+        let twice = |id| {
+            traits
+                .iter()
+                .filter(|&&other| name(other) == name(id))
+                .count()
+                > 1
+        };
+        let path = |id: DefId| {
+            let mut path = vec![name(id).to_string()];
+            let up = pkg.def(id).parent;
+            let mut at = up.filter(|&up| twice(id) && !pkg.def(up).is_block());
+            while let Some(up) = at {
+                at = pkg.def(up).parent;
+                let dep = pkg.deps.contains(&up) || name(up).as_str() == "std";
+                if at.is_none() {
+                    path.push("pkg".to_string());
+                } else if !pkg.def(up).is_block() {
+                    path.push(name(up).to_string());
+                }
+                if dep {
+                    break;
+                }
+            }
+            path.reverse();
+            path.join("::")
+        };
+        traits.iter().map(|&id| path(id)).collect()
     }
 
     /// The inherent impls of `through` that declare a `kind` item

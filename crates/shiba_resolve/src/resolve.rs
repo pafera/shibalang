@@ -951,6 +951,7 @@ impl Shared<'_> {
             block_consts: Vec::new(),
             body_seeds: Vec::new(),
             not_prelude: Arc::clone(self.not_prelude),
+            module_traits: RefCell::default(),
             collected: self.collected,
             owners: Vec::new(),
             sig_items: Vec::new(),
@@ -1113,6 +1114,8 @@ struct Resolver<'a> {
     body_seeds: Vec<(Symbol, DefId)>,
     /// The `#[not_prelude]` traits, found once for all files.
     not_prelude: Arc<OnceLock<Vec<DefId>>>,
+    /// [`Resolver::traits_of`] each module asked for.
+    module_traits: RefCell<FxHashMap<DefId, FxHashMap<Symbol, Vec<DefId>>>>,
     /// How many definitions there were before any body was lowered.
     collected: u32,
     /// The collected definitions the file being lowered gave a body,
@@ -1436,6 +1439,7 @@ impl<'a> Resolver<'a> {
             block_consts: Vec::new(),
             body_seeds: Vec::new(),
             not_prelude: Arc::default(),
+            module_traits: RefCell::default(),
             owners: Vec::new(),
             sig_items: Vec::new(),
             use_at: None,

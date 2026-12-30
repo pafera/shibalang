@@ -546,6 +546,13 @@ impl Resolver<'_> {
                         if name.as_str().is_empty() || !self.visible_to(*module, def, false) {
                             return;
                         }
+                        let is_trait = self.package.def(def).kind == DefKind::Trait;
+                        if is_trait
+                            && at != target
+                            && !self.exposes(target, at, (name, def), &public_globs, explicit)
+                        {
+                            return;
+                        }
                         let first = (found.iter())
                             .position(|(have, have_def)| *have == name && clash(*have_def));
                         let Some(first) = first else {
@@ -603,6 +610,12 @@ impl Resolver<'_> {
             let mut conflicts: Vec<Symbol> = Vec::new();
             let mut taken: Vec<(Symbol, DefId)> = Vec::new();
             for (name, def) in found {
+                // An item of the module hides a trait, whose methods would count.
+                if self.package.def(def).kind == DefKind::Trait
+                    && self.declares(*module, name, true)
+                {
+                    continue;
+                }
                 // Ambiguity is per namespace — a module `helper` and
                 // a function `helper` from two globs do not collide, but two
                 // functions of one name still do.
@@ -686,6 +699,34 @@ impl Resolver<'_> {
                 self.sink.emit(diag);
             }
         }
+    }
+
+    /// Whether a glob of `target` reaches the trait `of` in `home` by globs of
+    /// modules that have nothing else of its name.
+    fn exposes(
+        &self,
+        target: DefId,
+        home: DefId,
+        (name, of): (Symbol, DefId),
+        globs: &FxHashMap<DefId, Vec<DefId>>,
+        explicit: &FxHashMap<DefId, Vec<Symbol>>,
+    ) -> bool {
+        let hides = |at: DefId| {
+            self.declares(at, name, true)
+                || explicit.get(&at).is_some_and(|names| names.contains(&name))
+                    && self.imported(at, name, true).is_some_and(|id| id != of)
+        };
+        let mut seen = FxHashSet::default();
+        let mut queue = vec![target];
+        while let Some(at) = queue.pop() {
+            if at == home {
+                return true;
+            }
+            if seen.insert(at) && !hides(at) {
+                queue.extend(globs.get(&at).into_iter().flatten());
+            }
+        }
+        false
     }
 
     /// Rust's `use super::*`: a module inside the target also sees what the

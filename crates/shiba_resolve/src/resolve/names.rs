@@ -320,10 +320,10 @@ impl Resolver<'_> {
             .is_some_and(|at| self.package.def(self.package_of(at)).name.as_str() == "std")
     }
 
-    /// The traits with a method `name` that `module` imports by a `use` of
-    /// its own, or a block's, and the one `impl_` is an impl of: they win over
-    /// the ones in scope everywhere.
-    pub(super) fn traits_imported(
+    /// The traits with a method `name` that `module` or a block around declares
+    /// or imports, and the one `impl_` is an impl of: they win over the ones in
+    /// scope everywhere.
+    pub(super) fn traits_near(
         &self,
         module: DefId,
         impl_: Option<DefId>,
@@ -345,14 +345,35 @@ impl Resolver<'_> {
         }
         let mut at = Some(module);
         while let Some(module) = at {
-            if let Some(names) = self.imports.get(&module) {
-                out.extend(names.type_ns.values().copied().filter(|&id| has(id)));
-            }
+            let mut known = self.module_traits.borrow_mut();
+            let of = known
+                .entry(module)
+                .or_insert_with(|| self.traits_of(module));
+            out.extend(of.get(&name).into_iter().flatten());
             at = self.around_block(module);
         }
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The traits `module` declares or imports, by the names of their items.
+    fn traits_of(&self, module: DefId) -> FxHashMap<Symbol, Vec<DefId>> {
+        let imported = self.imports.get(&module).into_iter();
+        let imported = imported.flat_map(|names| names.type_ns.values());
+        let mut found: FxHashMap<Symbol, Vec<DefId>> = FxHashMap::default();
+        for &id in self.package.children(module).iter().chain(imported) {
+            if self.package.def(id).kind != DefKind::Trait {
+                continue;
+            }
+            for &item in self.package.children(id) {
+                found
+                    .entry(self.package.def(item).name)
+                    .or_default()
+                    .push(id);
+            }
+        }
+        found
     }
 
     /// The `#[not_prelude]` traits with a method `name` that are in

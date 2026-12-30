@@ -348,6 +348,95 @@ fn removing_a_trait_use_rechecks_the_method_call() {
     assert_eq!(outcome, clean(with));
 }
 
+/// The call's text stays the same while the traits in scope change: by an own one, by one
+/// in the module of the glob or in the module between, and by its name.
+#[test]
+fn a_change_of_the_traits_in_scope_rechecks_the_method_call() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let of = |name: &str, gives: &str| {
+        format!(
+            "pub trait {name} {{\n    fn f(&self) -> i64\n}}\n\nimpl {name} for i32 {{\n    fn f(&self) -> i64 {{\n        {gives}\n    }}\n}}\n"
+        )
+    };
+    let (one, two, three) = (of("T", "1"), of("T", "2"), of("T", "3"));
+    let through = "pub use pkg::m::*\n";
+    let main = |own: &str| {
+        format!("use pkg::mid::*\n\n{own}\nfn main() {{\n    println(\"{{}}\", 7i32.f())\n}}\n")
+    };
+    let steps = [
+        (one.clone(), String::new(), main(""), "1\n"),
+        (one.clone(), String::new(), main(&two), "2\n"),
+        (one.clone(), String::new(), main(""), "1\n"),
+        (one.clone(), three.clone(), main(""), "3\n"),
+        (one.clone(), String::new(), main(""), "1\n"),
+        (one.clone(), String::new(), main(&two), "2\n"),
+        // The glob's trait has another name now, so both are in scope.
+        (of("U", "1"), String::new(), main(&two), ""),
+        (one.clone(), String::new(), main(&two), "2\n"),
+        (
+            format!("{one}\n{}", of("U", "4")),
+            String::new(),
+            main(""),
+            "",
+        ),
+        (one, String::new(), main(""), "1\n"),
+    ];
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut kept = daemon.then(Resident::new);
+        for (step, (m, mid, main, prints)) in steps.iter().enumerate() {
+            let mid = format!("{through}\n{mid}");
+            let files = [("m", m.as_str()), ("mid", &mid), ("main", main)];
+            let outcome = if daemon {
+                build_kept(dir.path(), &files, &mut kept).0
+            } else {
+                build_with(dir.path(), &files, true).0
+            };
+            if prints.is_empty() {
+                assert!(
+                    outcome.diagnostics.contains("E0714"),
+                    "step {step}: {outcome:?}"
+                );
+            } else {
+                assert_eq!(printed(&outcome), *prints, "step {step}: {outcome:?}");
+            }
+            assert_eq!(outcome, clean_with(&files, true), "step {step}");
+        }
+    }
+}
+
+/// Two modules have a trait of one name, and only a `use` in a third says which is meant.
+#[test]
+fn a_use_of_another_trait_of_the_same_name_rechecks_the_method_call() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let of = |gives: &str| {
+        format!(
+            "pub trait T {{\n    fn f(&self) -> i64\n}}\n\nimpl T for i32 {{\n    fn f(&self) -> i64 {{\n        {gives}\n    }}\n}}\n"
+        )
+    };
+    let (a, b) = (of("1"), of("2"));
+    let main = "use pkg::mid::*\n\nfn main() {\n    println(\"{}\", 7i32.f())\n}\n";
+    for (daemon, glob) in [(false, "T"), (true, "T"), (false, "*"), (true, "*")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut kept = daemon.then(Resident::new);
+        for (from, prints) in [("a", "1\n"), ("b", "2\n"), ("a", "1\n")] {
+            let mid = format!("pub use pkg::{from}::{glob}\n");
+            let files = [("a", a.as_str()), ("b", &b), ("mid", &mid), ("main", main)];
+            let outcome = if daemon {
+                build_kept(dir.path(), &files, &mut kept).0
+            } else {
+                build_with(dir.path(), &files, true).0
+            };
+            assert_eq!(printed(&outcome), prints, "{from}: {outcome:?}");
+            assert_eq!(outcome, clean_with(&files, true), "{from}");
+        }
+    }
+}
+
 #[test]
 fn a_warning_reappears_on_every_rebuild() {
     if crate::pool::filtered() {

@@ -1646,6 +1646,7 @@ impl Checker<'_, '_> {
             def,
             substs: Substs::new(args),
             trait_: Some(trait_),
+            bound: false,
         })
     }
 

@@ -2603,3 +2603,32 @@ fn run(s: Shape) -> i32 {
         );
     }
 }
+
+/// The error names both traits, by their modules if they have one name, and the call.
+#[test]
+fn an_ambiguous_method_call_names_its_traits() {
+    let own = "trait T {\n    fn f(&self) -> i64\n}\n\nimpl T for i32 {\n    fn f(&self) -> i64 {\n        1\n    }\n}\n";
+    let call = "fn main() {\n    let n = 1i32\n    n.f()\n}\n";
+    let nested = own.replace("trait T", "pub trait T");
+    let two = own.replace("T ", "U ").replace("&self", "&mut self");
+    let sources = [
+        (
+            format!("mod m {{\n{nested}}}\n\nuse pkg::m::T as G\n\n{own}\n{call}"),
+            "`f` is a method of both `pkg::m::T` and `pkg::T` for `i32`; name the trait, as in `pkg::m::T::f(&n)`",
+        ),
+        (
+            format!("{}\n{two}\n{call}", own.replace("&self", "&mut self")),
+            "`f` is a method of both `T` and `U` for `i32`; name the trait, as in `T::f(&mut n)`",
+        ),
+    ];
+    for (source, wanted) in sources {
+        let sink = check(&source, "main");
+        let said = |one: &shiba_diag::Diagnostic| one.message == wanted;
+        assert!(has_code(&sink, "E0714"), "{:#?}", sink.diagnostics());
+        assert!(
+            sink.diagnostics().iter().any(said),
+            "{:#?}",
+            sink.diagnostics()
+        );
+    }
+}

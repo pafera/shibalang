@@ -1013,8 +1013,7 @@ impl Checker<'_, '_> {
         Some(output)
     }
 
-    /// [`Self::method_call_in_scope`] with the call's `#[not_prelude]`
-    /// traits in scope.
+    /// [`Self::method_call_in_scope`] with the call's traits in scope.
     pub(super) fn method_call(
         &mut self,
         expr: &HirExpr,
@@ -1094,6 +1093,18 @@ impl Checker<'_, '_> {
         let mut candidates =
             self.solver()
                 .method_candidates(receiver_ty, name.name, &self.param_env);
+        // A trait that is not in scope takes no call from one that is.
+        if !self.scope.is_empty()
+            && !candidates.is_empty()
+            && (candidates.iter()).all(|one| !one.bound && one.trait_.is_some())
+            && !candidates.iter().any(|one| self.in_scope(one))
+        {
+            let solver = self.solver().near_only();
+            let near = solver.method_candidates(receiver_ty, name.name, &self.param_env);
+            if near.iter().any(|one| self.in_scope(one)) {
+                candidates = near;
+            }
+        }
         // A range of open integers keeps them open while a method applies
         // (`(0..10).step_by(3).collect::<Vec<i32>>()`).
         if candidates.is_empty() && self.is_range(resolved) {
@@ -1208,16 +1219,20 @@ impl Checker<'_, '_> {
                 return ty;
             }
         }
-        // A trait the file imports by name wins over one that is always in
-        // scope: `x.fmt(f)` under `use fmt::Display`. The other is not in
-        // scope at all in Rust.
+        // A trait the file names wins over one that is only in scope because
+        // all are; two that Rust has in scope are ambiguous (rustc's E0034).
         if candidates.len() > 1 {
-            let named = |candidate: &probe::Candidate| {
-                (candidate.trait_).is_some_and(|trait_| self.scope.contains(&trait_))
-            };
-            let mut found = (0..candidates.len()).filter(|&at| named(&candidates[at]));
-            if let (Some(only), None) = (found.next(), found.next()) {
-                candidates = vec![candidates.swap_remove(only)];
+            if candidates.iter().any(|one| self.named_in_scope(one)) {
+                candidates.retain(|one| one.trait_.is_none() || self.in_scope(one));
+            }
+            if (candidates.iter()).all(|one| one.bound || self.in_scope(one)) {
+                if let Some(message) = self.two_traits(&candidates, name, receiver, resolved) {
+                    self.emit(codes::E0714, name.span, message);
+                    for arg in args {
+                        self.check_expr(arg, None);
+                    }
+                    return self.error_ty();
+                }
             }
         }
         let mut prechecked: Option<Vec<Ty>> = None;
@@ -1449,6 +1464,66 @@ impl Checker<'_, '_> {
             }
         }
         output
+    }
+
+    /// Whether the trait of `one` is declared or imported at the call.
+    fn named_in_scope(&self, one: &probe::Candidate) -> bool {
+        one.trait_.is_some_and(|of| self.scope.contains(&of))
+    }
+
+    /// Whether the trait of `one` is in scope at the call in Rust too.
+    fn in_scope(&self, one: &probe::Candidate) -> bool {
+        let name = self.ctxt.pkg().def(one.def).name;
+        // Methods of an iterator that Rust's lacks.
+        let only_here = || {
+            matches!(
+                name.as_str(),
+                "drain_all" | "hint" | "into_items" | "next_item"
+            )
+        };
+        self.named_in_scope(one)
+            || (one.trait_).is_some_and(|of| crate::solve::in_rust_prelude(self.ctxt, of))
+                && !only_here()
+    }
+
+    /// What to say of `candidates` if they are of more than one trait.
+    fn two_traits(
+        &self,
+        candidates: &[probe::Candidate],
+        name: &shiba_ast::Ident,
+        receiver: &HirExpr,
+        ty: Ty,
+    ) -> Option<String> {
+        let first = candidates.first()?;
+        let of = first.trait_?;
+        let other = candidates.iter().filter_map(|one| one.trait_);
+        let other = other.into_iter().find(|&trait_| trait_ != of)?;
+        let taken = self
+            .ctxt
+            .fn_sig(first.def)
+            .and_then(|sig| sig.inputs.first().copied());
+        let is_ref = |ty: Ty| matches!(self.tcx().kind_ref(ty), TyKind::Ref(..));
+        let by = match taken.map(|ty| self.tcx().kind(ty)) {
+            Some(TyKind::Ref(_, mutability, _)) if !is_ref(ty) => match mutability {
+                Mutability::Mut => "&mut ",
+                Mutability::Not => "&",
+            },
+            _ => "",
+        };
+        let locals = (self.ctxt.pkg().bodies.get(&self.owner)).map(|body| &body.locals);
+        let on = match (&receiver.kind, locals) {
+            (ExprKind::Res(Res::Local(id), _), Some(locals)) => {
+                locals.get(id.0 as usize).and_then(|local| local.name)
+            }
+            _ => None,
+        };
+        let on = on.map_or_else(|| "x".to_string(), |name| name.to_string());
+        let shown = self.trait_paths(&[of, other]);
+        let (name, ty) = (name.name, self.show(ty));
+        Some(format!(
+            "`{name}` is a method of both `{0}` and `{1}` for `{ty}`; name the trait, as in `{0}::{name}({by}{on})`",
+            shown[0], shown[1]
+        ))
     }
 
     /// `o.map_or(&[], f)` where a `&[T]` is wanted: the array literal is that slice, not

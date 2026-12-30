@@ -2479,8 +2479,8 @@ struct Made {
     hidden: Hidden,
 }
 
-/// The `#[not_prelude]` traits a body's method calls see. A `use` of
-/// one binds the trait's name, not the method's, so the body's words miss it.
+/// The traits in scope a body's method calls see. A `use` of one binds
+/// the trait's name, not the method's, so the body's words miss it.
 fn scoped_key(package: &Package, owner: DefId) -> u64 {
     let Some(body) = package.bodies.get(&owner) else {
         return 0;
@@ -2489,7 +2489,14 @@ fn scoped_key(package: &Package, owner: DefId) -> u64 {
     for (id, traits) in &body.scoped {
         hasher.write_u32(id.0);
         for &trait_ in traits {
-            hasher.write(package.def(trait_).name.as_str().as_bytes());
+            // With its modules: a trait of one name may hide another.
+            let mut at = Some(trait_);
+            while let Some(id) = at {
+                let data = package.def(id);
+                hasher.write(data.name.as_str().as_bytes());
+                hasher.write_u8(0);
+                at = data.parent;
+            }
         }
     }
     hasher.finish()

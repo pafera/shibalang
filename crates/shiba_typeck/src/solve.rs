@@ -129,10 +129,12 @@ pub struct Solver<'a, 'pkg> {
     owner: Option<DefId>,
     /// Method lookup passes over the inherent methods `owner` may not name.
     visible_only: Cell<bool>,
-    /// The `#[not_prelude]` traits in scope at the call being looked up.
+    /// The traits a file or block has in scope at the call being looked up.
     scope: &'pkg [DefId],
     /// Every `#[not_prelude]` trait counts as in scope (for a hint).
     any_scope: bool,
+    /// Only the traits in scope as in Rust give methods.
+    near_only: bool,
     depth: Cell<u32>,
     /// Auto-trait obligations being proved, assumed to hold when met again
     /// (a recursive type is `Send` when its fields are).
@@ -205,6 +207,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             visible_only: Cell::new(false),
             scope: &[],
             any_scope: false,
+            near_only: false,
             depth: Cell::new(0),
             auto_stack: RefCell::new(Vec::new()),
             auto_held: RefCell::default(),
@@ -248,7 +251,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         self
     }
 
-    /// The `#[not_prelude]` traits in scope at the call.
+    /// The traits a file or block has in scope at the call.
     #[must_use]
     pub fn with_scope(mut self, scope: &'pkg [DefId]) -> Solver<'a, 'pkg> {
         self.scope = scope;
@@ -259,6 +262,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     #[must_use]
     pub fn with_any_scope(mut self) -> Solver<'a, 'pkg> {
         self.any_scope = true;
+        self
+    }
+
+    /// As if the traits not in scope had no methods.
+    #[must_use]
+    pub fn near_only(mut self) -> Solver<'a, 'pkg> {
+        self.near_only = true;
         self
     }
 
@@ -2663,6 +2673,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs: self.substs_of(id, &bindings),
                 trait_: None,
+                bound: false,
             });
         }
         out
@@ -2705,6 +2716,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     def,
                     substs: self.bound_substs(&reference),
                     trait_: Some(reference.trait_),
+                    bound: true,
                 });
             }
             let substs = self.bound_substs(&reference);
@@ -2804,6 +2816,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let want = erased(probe);
             for bound in param_env.iter().filter(|b| erased(b.self_ty) == want) {
                 let found = self.bound_methods(bound, name).into_iter();
+                let found = found.map(|one| probe::Candidate {
+                    bound: false,
+                    ..one
+                });
                 out.extend(found.filter(|found| wanted(found.def)));
             }
             if !out.is_empty() {
@@ -2859,6 +2875,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs,
                 trait_: Some(reference.trait_),
+                bound: false,
             });
         }
         out.extend(self.default_methods(probe, name, param_env, takes));
@@ -2889,6 +2906,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             def: self.trait_method(clone, name)?,
             substs: self.trait_substs(&reference),
             trait_: Some(clone),
+            bound: false,
         })
     }
 
@@ -3017,6 +3035,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs: self.trait_substs(&reference),
                 trait_: Some(reference.trait_),
+                bound: false,
             });
         }
         out
@@ -3026,6 +3045,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// found it in scope at the call ([`shiba_hir::Body::scoped`]). Every
     /// other trait is in scope everywhere.
     fn trait_in_scope(&self, trait_: DefId) -> bool {
+        if self.near_only {
+            return self.scope.contains(&trait_) || in_rust_prelude(self.ctxt, trait_);
+        }
         self.any_scope || self.scope.contains(&trait_) || !is_not_prelude(self.ctxt, trait_)
     }
 
@@ -5304,6 +5326,43 @@ fn mentions(ctxt: &GlobalCtxt<'_>, bindings: &FxHashMap<u32, Ty>, key: u32, ty: 
         stack.extend(ty.walk(tcx));
     }
     false
+}
+
+/// Whether `trait_` is std's and Rust's prelude has it, or its methods
+/// there: the `Iter*Ext` hold ones of `Iterator`.
+pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
+    matches!(
+        ctxt.pkg().def(trait_).name.as_str(),
+        "AsMut"
+            | "AsRef"
+            | "Clone"
+            | "Default"
+            | "DoubleEndedIterator"
+            | "Drop"
+            | "ExactSizeIterator"
+            | "Extend"
+            | "Fn"
+            | "FnMut"
+            | "FnOnce"
+            | "From"
+            | "FromIterator"
+            | "Into"
+            | "IntoIterator"
+            | "Iterator"
+            | "IterBackExt"
+            | "IterCloneExt"
+            | "IterExactBackExt"
+            | "IterExt"
+            | "IterPairExt"
+            | "IterRefExt"
+            | "Ord"
+            | "PartialEq"
+            | "PartialOrd"
+            | "ToOwned"
+            | "ToString"
+            | "TryFrom"
+            | "TryInto"
+    ) && in_std(ctxt, trait_)
 }
 
 /// Whether `trait_` is `#[not_prelude]`: its methods need it in scope.

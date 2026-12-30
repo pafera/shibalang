@@ -195,6 +195,12 @@ fn read(path: &str) -> Result<String, Error> {
 
 A method call or named-field access looks through references, `Box` and user `Deref` impls in any chain (autoderef, §3.6), and stops at the first type that has it, with auto-ref at each step. `arc.lock()` is `Mutex::lock(Deref::deref(&arc))`. There is one exception: `Box`'s own `get`, which Rust's `Box` lacks, gives way to a `get` of the boxed value that takes the call's arguments (`b.get(k)` on `Box<dyn Store>`).
 
+A method of a trait needs no `use`. But when several traits have one of that name:
+
+- An inherent method wins over a trait's at the same step, and so does one from a bound or a `dyn`.
+- A trait that the module or a block around declares or imports wins over one that is not named there. The latter stays callable as `<T as path::Trait>::f(x)`.
+- Two at one step that Rust has in scope too are `E0714` (rustc's `E0034`), whatever the arguments are: two traits declared or imported there, one of them and one of Rust's prelude, or two bounds. Write `Trait::f(&x)`.
+
 - A `&mut self` method or a written field goes through `DerefMut::deref_mut` at every user step. A step with only `Deref` is `E0809`.
 - `*x` on a `Deref` type is `*Deref::deref(&x)`, or `*DerefMut::deref_mut(&mut x)` where the place is written or `&mut`-borrowed.
 - A reference coerces through derefs where a `&U` or `&mut U` is expected: `&String`, `&Box<String>` and `&Rc<String>` are passed as `&str`, and `&Vec<i32>` as `&[i32]`. The walk is builtin derefs (a reference, `Box`) and user `Deref` impls, up to eight steps. A `&mut T` needs `DerefMut` at every user step. A `&mut T` may be used where `&U` is expected, but never a `&T` where `&mut U` is.

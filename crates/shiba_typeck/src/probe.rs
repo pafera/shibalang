@@ -16,6 +16,8 @@ pub struct Candidate {
     pub def: DefId,
     pub substs: Substs,
     pub trait_: Option<DefId>,
+    /// Whether a bound or `dyn` gives it, so its trait need not be in scope.
+    pub bound: bool,
 }
 
 /// Every impl block of the package, in declaration order.
