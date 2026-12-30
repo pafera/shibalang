@@ -21,3 +21,11 @@ impl Make for i64 {
 }
 
 fn main() {}
+
+struct Plain
+
+impl Plain {
+    const COUNT: usize
+//~ E0729 28:5
+    const OTHER: usize = 2
+}
