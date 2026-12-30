@@ -12,6 +12,7 @@ mod patterns;
 mod places;
 mod static_values;
 
+use rustc_hash::FxHashSet;
 use shiba_ast::{AssignOp, BinOp, ByRef, Label, Lit, Mutability, Symbol, UnOp};
 use shiba_diag::{codes, similar_name, Confidence, Diagnostic, ErrorSink, Fix};
 use shiba_hir::visit::{walk, Visitor};
@@ -217,6 +218,39 @@ pub fn closure_info_checked(
     ctxt.closure_info(def)
 }
 
+/// The functions whose `-> impl Trait` a body with these `results` holds or may call for: what
+/// they return decides whether it is `Send`.
+fn opaque_fns(ctxt: &GlobalCtxt<'_>, results: &TypeckResults) -> FxHashSet<DefId> {
+    let tcx = ctxt.tcx();
+    let mut found: FxHashSet<DefId> = (results.method_resolutions.values())
+        .map(|method| method.def)
+        .filter(|&def| ctxt.returns_opaque(def))
+        .collect();
+    let types = (results.expr_ty.values())
+        .chain(results.pat_ty.values())
+        .chain(&results.local_ty);
+    let mut seen = FxHashSet::default();
+    let mut stack = Vec::new();
+    for &ty in types {
+        match tcx.kind_ref(ty) {
+            TyKind::FnDef(def, _) if ctxt.returns_opaque(*def) => {
+                found.insert(*def);
+            }
+            _ if tcx.flags(ty).intersects(TyFlags::PROJECTION) => stack.push(ty),
+            _ => {}
+        }
+    }
+    while let Some(ty) = stack.pop() {
+        if seen.insert(ty) {
+            if let TyKind::Opaque(def, ..) = tcx.kind_ref(ty) {
+                found.insert(*def);
+            }
+            stack.extend(ty.walk(tcx));
+        }
+    }
+    found
+}
+
 /// Check one body and return what was learned about it.
 pub fn typeck_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> (TypeckResults, ErrorSink) {
     let mut sink = ErrorSink::new();
@@ -230,7 +264,7 @@ pub fn typeck_body(ctxt: &GlobalCtxt<'_>, def: DefId) -> (TypeckResults, ErrorSi
         checker.finish_results()
     };
     ctxt.record_closures(&results);
-    ctxt.note_searched(def, &results.searched);
+    ctxt.note_searched(def, &results.searched, &opaque_fns(ctxt, &results));
     record_hidden(ctxt, def, &results, &mut sink);
     if sink.error_count() == 0 {
         check_const_value(ctxt, def, &mut sink);
