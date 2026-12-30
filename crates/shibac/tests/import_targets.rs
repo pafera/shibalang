@@ -741,3 +741,76 @@ fn a_build_script_is_told_of_where_it_stays_out() {
     );
     lacks(&port, &["was not copied"]);
 }
+
+/// Every printed command has the folder's own path as its argument, or there is none.
+#[cfg(unix)]
+#[test]
+fn a_command_names_the_folder_and_does_nothing_else() {
+    let safe = [
+        "plain",
+        "a b",
+        "$(touch made)",
+        "x;touch made",
+        "it's",
+        "-rf",
+        "a\\b",
+        "a&b|c*",
+    ];
+    let unsafe_ = ["a`;touch made;`", "two\ntouch made", "\u{202e}turned"];
+    for name in safe.into_iter().chain(unsafe_) {
+        let path = format!("../{name}/far")
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n");
+        let main = format!(
+            "include!({:?});\nfn main() {{\n    println!(\"{{}}\", far::one());\n}}\n",
+            format!("../../{name}/inc/a.in")
+        );
+        let dir = tree(&[
+            (
+                "rs/Cargo.toml",
+                &(manifest("app", "")
+                    + &format!("[dependencies]\nfar = {{ path = \"{path}\" }}\n")),
+            ),
+            ("rs/src/main.rs", &main),
+            (&format!("{name}/far/Cargo.toml"), &manifest("far", "")),
+            (
+                &format!("{name}/far/src/lib.rs"),
+                "pub fn one() -> i32 {\n    1\n}\n",
+            ),
+            (&format!("{name}/inc/a.in"), "fn a() {}\n"),
+        ]);
+        let (screen, port) = screen(&dir, &["--no-check"]);
+        let real = dir.path().canonicalize().expect("real").join(name);
+        let mut wanted = [real.join("far"), real.join("inc")]
+            .map(|path| path.to_str().expect("UTF-8").to_string());
+        wanted.sort();
+        let commands: std::collections::BTreeSet<&str> = [&screen, &port]
+            .into_iter()
+            .flat_map(|text| text.split('`').skip(1).step_by(2))
+            .filter(|code| code.starts_with("--with "))
+            .collect();
+        if unsafe_.contains(&name) {
+            assert!(commands.is_empty(), "{commands:?}");
+            holds(&screen, &["needs another name first"]);
+            holds(&port, &["needs another name first"]);
+            continue;
+        }
+        assert!(!commands.is_empty(), "{port}");
+        let mut found = std::collections::BTreeSet::new();
+        for command in commands {
+            let run = std::process::Command::new("sh")
+                .args(["-c", &format!("printf '%s\\n' {command}")])
+                .current_dir(dir.path())
+                .output()
+                .expect("sh");
+            let text = String::from_utf8(run.stdout).expect("UTF-8");
+            let mut words = text.lines();
+            while let Some(word) = words.next() {
+                assert_eq!(word, "--with", "{command}");
+                found.insert(words.next().expect("a directory").to_string());
+            }
+        }
+        assert!(found.iter().eq(&wanted), "{found:?} {wanted:?}");
+        assert!(!dir.path().join("made").exists(), "{port}");
+    }
+}

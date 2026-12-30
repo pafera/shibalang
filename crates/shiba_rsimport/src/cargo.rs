@@ -270,8 +270,8 @@ pub fn read(
     let used = packages.iter().map(|package| package.dir.as_path());
     for real in paths::unused(used.chain(links.iter().map(PathBuf::as_path))) {
         let text = format!(
-            "`--with {}`: no path dependency leads there",
-            shown(&paths::argument(&real))
+            "`{}` of `--with`: no path dependency leads there",
+            shown(&real.to_string_lossy())
         );
         findings.push(note(Path::new(""), text));
     }
@@ -308,9 +308,10 @@ fn above(source: &Path, dir: &Path) -> Result<Option<(PathBuf, Table)>, String> 
                 let at = source.join(dir).join(named);
                 let at = shiba_pkg::physical(&at).unwrap_or(at);
                 format!(
-                    "`{}` is of the workspace at `{named}`: name that too, with `--with {}`",
-                    paths::slashed(&dir.join(CARGO)),
-                    paths::argument(&at)
+                    "`{}` is of the workspace at `{}`: {}",
+                    shown(&paths::slashed(&dir.join(CARGO))),
+                    shown(named),
+                    paths::advice(&at, |at| format!("name that too, with `--with {at}`"))
                 )
             })?;
         return Ok(shared(manifest(source, &at)?).map(|table| (at, table)));
@@ -368,15 +369,15 @@ fn refused(source: &Path, base: &Path, text: &str) -> (String, Option<PathBuf>) 
     }
     if shiba {
         let why = format!(
-            "outside the project, and a shiba package already: `--with {}` uses it",
-            shown(&paths::argument(&real))
+            "outside the project, and a shiba package already: {}",
+            paths::advice(&real, |dir| format!("`--with {dir}` uses it"))
         );
         return (why, Some(real));
     }
     let dir = wanted(&real);
     let why = format!(
-        "outside the project; not imported: `--with {}` does that",
-        shown(&paths::argument(&dir))
+        "outside the project; not imported: {}",
+        paths::advice(&dir, |dir| format!("`--with {dir}` does that"))
     );
     (why, Some(dir))
 }
@@ -1054,8 +1055,8 @@ fn up(source: &Path, dir: &Path, place: &str) -> String {
             return format!("`{place}` inherits from a workspace, and there is none above it");
         }
         return format!(
-            "`{place}` inherits from a workspace above it: name that with `--with {}`",
-            paths::argument(&wanted)
+            "`{place}` inherits from a workspace above it: {}",
+            paths::advice(&wanted, |dir| format!("name that with `--with {dir}`"))
         );
     }
     format!(

@@ -578,10 +578,8 @@ fn summary(
 
     let mut next = Vec::new();
     next.extend(port::macros(imported, checked));
-    if let Some(flags) = port::flags(imported).map(|flags| printable(&flags)) {
-        next.push(format!(
-            "crates outside the project were left out: import again with `{flags}` to use them too"
-        ));
+    if let Some(again) = port::again(imported) {
+        next.push(format!("crates outside the project were left out: {again}"));
     }
     if !undecided.is_empty() {
         next.push(format!(

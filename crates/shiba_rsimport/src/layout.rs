@@ -18,6 +18,7 @@ use crate::manifest::{self, DepOut, ManifestOut};
 use crate::maud;
 use crate::names::Crate;
 use crate::oracle::{self, Unformatted};
+use crate::paths::Argument;
 use crate::pool::Pool;
 use crate::scopes::Here;
 use crate::tree::{self, Module, Root};
@@ -1142,6 +1143,12 @@ impl Passed {
 }
 
 /// A shiba package name: lower case, `_` for anything else.
+/// The name of a program is a file name too, and shiba allows only these characters.
+fn program_name(name: &str) -> String {
+    let allowed = |ch: char| ch == '-' || ch == '_' || ch.is_ascii_alphanumeric();
+    name.replace(|ch| !allowed(ch), "_")
+}
+
 fn package_name(name: &str) -> String {
     let mut out: String = name
         .to_lowercase()
@@ -1320,10 +1327,12 @@ impl Layout<'_> {
                 Kind::Manifest,
                 &package.dir.join("Cargo.toml"),
                 0,
-                format!(
-                    "`default-run`: `shibac run --bin {}` starts that program",
-                    shown(&bin.name)
-                ),
+                match Argument::new(&program_name(&bin.name)) {
+                    Some(name) => {
+                        format!("`default-run`: `shibac run --bin {name}` starts that program")
+                    }
+                    None => format!("`default-run` is the program `{}`", shown(&bin.name)),
+                },
             ));
         }
         if package.lib.is_none() && parts.packages() == 0 {
@@ -1368,16 +1377,7 @@ impl Layout<'_> {
         let mut modules = Vec::new();
         for bin in main.into_iter().chain(beside) {
             let own = main.is_some_and(|main| main.path == bin.path) && bin.name == name;
-            // The name is a file name too, and shiba allows only these.
-            let plain: String = bin
-                .name
-                .chars()
-                .map(|ch| match ch {
-                    '-' | '_' => ch,
-                    _ if ch.is_ascii_alphanumeric() => ch,
-                    _ => '_',
-                })
-                .collect();
+            let plain = program_name(&bin.name);
             if plain != bin.name {
                 self.findings.push(Finding::new(
                     Kind::Manifest,
@@ -3446,10 +3446,11 @@ impl<'a> Files<'a> {
         let real = shiba_pkg::physical(&self.source.join(&file)).ok()?;
         let known = paths::known(&file).is_some_and(|file| paths::inside(self.source, &file));
         (!known).then(|| {
-            let dir = paths::argument(real.parent().unwrap_or(&real));
             format!(
-                "; it is outside the project: `--with {}` lets it be read",
-                shown(&dir)
+                "; it is outside the project: {}",
+                paths::advice(real.parent().unwrap_or(&real), |dir| {
+                    format!("`--with {dir}` lets it be read")
+                })
             )
         })
     }
