@@ -267,7 +267,7 @@ mod tests {
             let text = format!("a{ch}b");
             assert_eq!(crate::visible(&text), format!("a{}b", ch.escape_default()));
         }
-        let seen = "aé e\u{301} 漢\u{3000}字 ह\u{93f} 😀 ❤ \u{a0}'\\\"";
+        let seen = "aé e\u{301} 漢\u{3000}字 ह\u{93f} 😀 ❤ ❤\u{fe0f} \u{a0}'\\\"";
         assert_eq!(crate::visible(seen), seen);
     }
 
@@ -324,6 +324,8 @@ mod tests {
             assert_eq!(quoted(text, true), None, "{text}");
         }
         assert_eq!(quoted(r"C:\a b", true).as_deref(), Some(r#""C:\a b""#));
+        assert_eq!(quoted("a❤\u{fe0f}", false).as_deref(), Some("'a❤\u{fe0f}'"));
+        assert_eq!(quoted("❤\u{fe0f}\u{fe0f}", false), None);
         assert_eq!(quoted("a;b", true).as_deref(), Some("\"a;b\""));
         assert_eq!(quoted("a,b", true).as_deref(), Some("\"a,b\""));
         assert_eq!(quoted("$(a);b", false).as_deref(), Some("'$(a);b'"));

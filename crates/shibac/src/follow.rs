@@ -207,64 +207,26 @@ pub fn check(
     Ok(state)
 }
 
-/// By the file of each bench of `package` that is there, the files that it reaches and no other
-/// code but benches does.
+/// By the file of each bench of `package` that is there, its shiba files that only benches have as
+/// a module.
 fn bench_files(
-    dest: &Path,
     benches: &BTreeSet<PathBuf>,
     package: &Package,
 ) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
     let sources = &package.sources;
-    let of_bench: BTreeSet<&PathBuf> = (sources.iter())
-        .filter(|source| benches.contains(&source.root))
+    let others: BTreeSet<&PathBuf> = (sources.iter())
+        .filter(|source| !source.roots.is_subset(benches))
         .map(|source| &source.out)
         .collect();
-    let stem = |file: &Path| {
-        // `common/mod.shiba` is `common`.
-        let place = file.with_extension("");
-        let place = if place.ends_with("mod") {
-            place.parent()
-        } else {
-            Some(&*place)
-        };
-        let name = place.and_then(Path::file_name).unwrap_or_default();
-        name.to_string_lossy().into_owned()
+    let of = |bench: &PathBuf| {
+        (sources.iter())
+            .filter(|source| source.roots.contains(bench) && !others.contains(&source.out))
+            .map(|source| source.out.clone())
+            .collect()
     };
-    // The files are only test code, so few others name one: by a path or by its module's name.
-    let names = |text: &str, file: &Path| {
-        let stem = stem(file);
-        let mut words = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'));
-        words.any(|word| word == stem)
-    };
-    let mut edges: BTreeMap<&PathBuf, BTreeSet<&PathBuf>> = BTreeMap::new();
-    for source in sources {
-        let text = std::fs::read_to_string(dest.join(&source.out)).unwrap_or_default();
-        let inside = source.out.with_extension("");
-        let near = of_bench.iter().filter(|file| {
-            **file != &source.out
-                && (source.uses.contains(**file) || file.starts_with(&inside) || names(&text, file))
-        });
-        edges.entry(&source.out).or_default().extend(near);
-    }
-    let reached = |from: Vec<&PathBuf>| {
-        let mut all: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut open = from;
-        while let Some(file) = open.pop() {
-            if all.insert(file.clone()) {
-                open.extend(edges.get(file).into_iter().flatten());
-            }
-        }
-        all
-    };
-    let others = sources.iter().map(|source| &source.out);
-    let others = reached(others.filter(|out| !of_bench.contains(out)).collect());
     (sources.iter())
         .filter(|source| benches.contains(&source.rust) && source.rust == source.root)
-        .map(|source| {
-            let mut own = reached(vec![&source.out]);
-            own.retain(|file| !others.contains(file));
-            (source.rust.clone(), own)
-        })
+        .map(|source| (source.rust.clone(), of(&source.rust)))
         .collect()
 }
 
@@ -283,7 +245,7 @@ fn leave_benches(
             continue;
         }
         let (mut bad, mut good) = (BTreeSet::new(), BTreeSet::new());
-        for (bench, files) in bench_files(dest, &imported.benches, package) {
+        for (bench, files) in bench_files(&imported.benches, package) {
             let mut errors = checked.errors.iter();
             if let Some(error) = errors.find(|error| files.contains(&error.file)) {
                 let why = format!("in shiba, {}", visible(&error.message));
@@ -327,6 +289,16 @@ fn leave_benches(
             };
         }
     }
+    // What each copy gave is one finding now.
+    let mut seen: Vec<Finding> = Vec::new();
+    imported.findings.retain(|found| {
+        let is_one = rust.contains(&found.file) && times.get(&found.file) == Some(&1);
+        let again = is_one && seen.contains(found);
+        if is_one && !again {
+            seen.push(found.clone());
+        }
+        !again
+    });
     rust.retain(|file| !times.contains_key(file));
     imported.findings.retain(|found| !found.text.is_empty());
     imported.files.retain(|file| !gone.contains(&file.path));

@@ -2307,11 +2307,13 @@ impl Look<'_> {
         let own = plan.dir.join(&placed.module.out);
         let (names, mut uses) = items.links(&text, &place, crates);
         uses.remove(&own);
+        let root = &plan.modules[placed.walk].module.rust;
         let source = Source {
             rust: rust.clone(),
             out: own,
             inlined: placed.module.inline.is_some(),
-            root: plan.modules[placed.walk].module.rust.clone(),
+            root: root.clone(),
+            roots: BTreeSet::from([root.clone()]),
             path: placed
                 .test
                 .iter()
@@ -2896,6 +2898,12 @@ impl<'a> Files<'a> {
             let new = shared.instead.get(out.strip_prefix(&plan.dir).ok()?)?;
             Some(plan.dir.join(new))
         };
+        let mut roots: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+        for source in &summary.sources {
+            if let Some(new) = place(&source.out) {
+                roots.entry(new).or_default().insert(source.root.clone());
+            }
+        }
         for at in &shared.gone {
             let module = &plan.modules[*at].module;
             let lines =
@@ -2912,6 +2920,9 @@ impl<'a> Files<'a> {
         }
         for source in &mut summary.sources {
             if let Some(new) = place(&source.out) {
+                source
+                    .roots
+                    .extend(roots.get(&new).into_iter().flatten().cloned());
                 source.out = new;
             }
             let uses = std::mem::take(&mut source.uses);

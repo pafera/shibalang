@@ -629,13 +629,70 @@ fn a_bench_that_is_taken_back_leaves_what_others_use() {
         &said,
         "src/ov.rs:2 `line!()` is the number that it was in Rust",
     );
-    assert!(
-        !said.iter().any(|one| one.contains("is a module of")),
-        "{said:?}"
-    );
+    let ov = said.iter().filter(|one| one.starts_with("src/ov.rs"));
+    assert_eq!(ov.count(), 1, "{said:?}");
     let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
     assert_eq!(code, 0, "{all}");
     holds(&all, &["1 passed"]);
+}
+
+/// The library may have the name of a bench's module as a word.
+#[test]
+fn a_module_of_a_bench_goes_with_it() {
+    let bench = |body: &str| {
+        format!(
+            "use criterion::{{criterion_group, criterion_main, Criterion}};\nmod data;\n\n\
+             fn work(c: &mut Criterion) {{\n    c.bench_function(\"a\", |b| b.iter(|| {body}));\n}}\n\n\
+             criterion_group!(benches, work);\ncriterion_main!(benches);\n"
+        )
+    };
+    let bad = "no_such_package::twice(1)";
+    let one = |body: &str| format!("pub fn one() -> u64 {{\n    {body}\n}}\n");
+    for (bench, data, shared) in [
+        (bench(bad), one("1"), false),
+        (bench("data::one()"), one(bad), false),
+        // In each bench, and in the module of both.
+        (bench(bad), one("1"), true),
+        (bench("data::one()"), one(bad), true),
+    ] {
+        let mut files = vec![
+            (
+                "rs/Cargo.toml",
+                manifest(
+                    "app",
+                    "[dev-dependencies]\ncriterion = \"0.5\"\nno_such_package = \"1\"\n",
+                ),
+            ),
+            (
+                "rs/src/lib.rs",
+                "/// Reads data.\npub fn name() -> &'static str {\n    \"data data_tests\"\n}\n\n\
+                 #[test]\nfn named() {\n    assert!(name().starts_with(\"data\"));\n}\n"
+                    .to_string(),
+            ),
+            ("rs/benches/b1.rs", bench.clone()),
+            ("rs/benches/data/mod.rs", data),
+        ];
+        if shared {
+            files.push(("rs/benches/b2.rs", bench));
+        }
+        let files: Vec<(&str, &str)> = files.iter().map(|(at, text)| (*at, &**text)).collect();
+        let dir = tree(&files);
+        let (data, files) = import(&dir);
+        assert_eq!(data["errors"], 0, "{data:#}");
+        let names: Vec<&String> = files.keys().collect();
+        assert!(
+            !names.iter().any(|name| name.contains("_tests")),
+            "{names:?}"
+        );
+        let said = every_finding(&data);
+        has(&said, "benches/b1.rs:0 a bench: in shiba, ");
+        if shared {
+            has(&said, "benches/b2.rs:0 a bench: in shiba, ");
+        }
+        let (code, _, all) = shibac(&dir.path().join("out"), &["test"]);
+        assert_eq!(code, 0, "{all}");
+        holds(&all, &["1 passed"]);
+    }
 }
 
 #[test]
