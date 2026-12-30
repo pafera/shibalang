@@ -329,6 +329,8 @@ fn bytes_that_a_script_writes_are_kept() {
     let script = "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    \
                   std::fs::write(out.clone() + \"/raw.bin\", [0u8, 255, 7]).unwrap();\n    \
                   std::fs::write(out.clone() + \"/own.bin\", [&[255u8][..], out.as_bytes()].concat()).unwrap();\n    \
+                  let way = out.replace('\\\\', \"/\");\n    \
+                  std::fs::write(out.clone() + \"/way.bin\", [&[255u8][..], way.as_bytes()].concat()).unwrap();\n    \
                   std::fs::write(out + \"/text.txt\", \"four\").unwrap();\n}\n";
     let own = manifest("");
     let dir = tree(&[
@@ -342,7 +344,8 @@ fn bytes_that_a_script_writes_are_kept() {
         ),
         (
             "rs/src/bin/two.rs",
-            "fn main() {\n    println!(\"{}\", include_bytes!(concat!(env!(\"OUT_DIR\"), \"/own.bin\")).len());\n}\n",
+            "fn main() {\n    println!(\"{}\", include_bytes!(concat!(env!(\"OUT_DIR\"), \"/own.bin\")).len());\n    \
+             println!(\"{}\", include_bytes!(concat!(env!(\"OUT_DIR\"), \"/way.bin\")).len());\n}\n",
         ),
     ]);
     let (data, _) = import(&dir);
@@ -363,6 +366,7 @@ fn bytes_that_a_script_writes_are_kept() {
     let found = findings(&json["data"]);
     has(&found, "src/main.rs:1 this is what `build.rs` wrote");
     has(&found, "writes in `own.bin` the path of a directory");
+    has(&found, "writes in `way.bin` the path of a directory");
     let bytes = std::fs::read(dir.path().join("with/generated/raw.bin")).expect("raw.bin");
     assert_eq!(bytes, [0, 255, 7]);
     let args = [&["run", "--bin", "app"], crate::build_script_flag()].concat();

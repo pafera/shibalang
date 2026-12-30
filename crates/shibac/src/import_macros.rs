@@ -306,7 +306,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
     // No path in one can be told from other bytes and replaced.
     for (name, bytes) in &bytes {
         let mut dirs = gone.iter().chain(&roots);
-        if dirs.any(|dir| holds(bytes, dir.to_string_lossy().as_bytes())) {
+        if dirs.any(|dir| spelled(dir).iter().any(|dir| holds(bytes, dir.as_bytes()))) {
             built.gone.insert(name.clone());
         }
     }
@@ -318,15 +318,20 @@ fn holds(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|here| here == part)
 }
 
-/// `path` as it is, and as in a string of Rust, which is longer or the same.
-fn spelled(path: &Path) -> [String; 3] {
+/// `path` as it is, and as in a string of Rust, which is longer or the same; on Windows also
+/// with the slashes that many scripts write there.
+fn spelled(path: &Path) -> Vec<String> {
     let path = path.to_string_lossy();
     let debug = format!("{path:?}");
-    [
+    let mut all = vec![
         path.escape_default().to_string(),
         debug[1..debug.len() - 1].to_string(),
         path.to_string(),
-    ]
+    ];
+    if cfg!(windows) {
+        all.push(path.replace('\\', "/"));
+    }
+    all
 }
 
 /// What cargo tells a build script.
