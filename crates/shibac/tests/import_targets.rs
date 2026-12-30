@@ -379,12 +379,15 @@ criterion_main!(benches);
         &files["PORT.md"],
         &["In `Cargo.toml` and not named in the code"],
     );
-    let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
-    assert_eq!(code, 0, "{all}");
-    holds(
-        &all,
-        &["::single ", "::grouped_the_first ", "::raw ", "4 passed"],
-    );
+    // `bench` builds with LLVM.
+    if cfg!(feature = "llvm") {
+        let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
+        assert_eq!(code, 0, "{all}");
+        holds(
+            &all,
+            &["::single ", "::grouped_the_first ", "::raw ", "4 passed"],
+        );
+    }
 }
 
 #[test]
@@ -631,9 +634,12 @@ fn a_bench_that_is_taken_back_leaves_what_others_use() {
     );
     let ov = said.iter().filter(|one| one.starts_with("src/ov.rs"));
     assert_eq!(ov.count(), 1, "{said:?}");
-    let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
-    assert_eq!(code, 0, "{all}");
-    holds(&all, &["1 passed"]);
+    // `bench` builds with LLVM.
+    if cfg!(feature = "llvm") {
+        let (code, _, all) = shibac(&dir.path().join("out"), &["bench"]);
+        assert_eq!(code, 0, "{all}");
+        holds(&all, &["1 passed"]);
+    }
 }
 
 /// The library may have the name of a bench's module as a word.
