@@ -425,7 +425,8 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     if let Some(name) = (options.stand_ins.keys()).find(|name| !named.contains(name.as_str())) {
         return Err(Error::Project(format!(
             "`--use {name}=..`: no package that is imported depends on a crate `{name}`, \
-             other than for its build script"
+             other than for its build script",
+            name = shown(name)
         )));
     }
     let left = std::mem::take(&mut project.left);
@@ -452,13 +453,15 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     if let Some(name) = options.done.iter().find(is_bundled) {
         return Err(Error::Project(format!(
             "`--done {name}`: the shiba package for `{name}` is a bundled one, and the import \
-             knows what of it is done: leave this out"
+             knows what of it is done: leave this out",
+            name = shown(name)
         )));
     }
     let is_there = |name: &&String| there.iter().any(|one| one.name == **name);
     if let Some(name) = options.done.iter().find(|name| !is_there(name)) {
         return Err(Error::Project(format!(
-            "`--done {name}`: no package that is imported uses a shiba package for a crate `{name}`"
+            "`--done {name}`: no package that is imported uses a shiba package for a crate `{name}`",
+            name = shown(name)
         )));
     }
     features::turn_off(&mut project.packages, &options.bundled, &mut findings);

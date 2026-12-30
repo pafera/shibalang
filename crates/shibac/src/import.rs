@@ -63,7 +63,7 @@ pub fn import(
     let mut named = BTreeMap::new();
     for (name, dir) in stand_ins {
         if named.insert(name.clone(), dir).is_some() {
-            return Report::usage(format!("`--use` names `{name}` twice"));
+            return Report::usage(format!("`--use` names `{}` twice", shown(&name)));
         }
     }
     let started = Instant::now();
@@ -258,11 +258,12 @@ fn places(source: &Path, dest: &Path) -> Result<(PathBuf, PathBuf), String> {
 fn stand_in(text: &str, source: &Path, dest: &Path) -> Result<(String, PathBuf), String> {
     let (name, dir) = (text.split_once('='))
         .filter(|(name, dir)| !name.is_empty() && !dir.is_empty())
-        .ok_or_else(|| format!("`--use {text}`: write it as `--use CRATE=DIR`"))?;
+        .ok_or_else(|| format!("`--use {}`: write it as `--use CRATE=DIR`", shown(text)))?;
     let real = readable("--use", Path::new(dir), source, dest)?;
     if !real.join(shiba_pkg::MANIFEST).is_file() {
         return Err(format!(
-            "`--use {text}`: the directory has no `{}`",
+            "`--use {}`: the directory has no `{}`",
+            shown(text),
             shiba_pkg::MANIFEST
         ));
     }

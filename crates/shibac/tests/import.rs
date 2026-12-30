@@ -1102,6 +1102,40 @@ fn with_far(cargo: &str, main: &str, far: &str, more: &[&str]) -> (Vec<String>, 
     (lines, json["data"].clone(), all)
 }
 
+/// The name of a crate, from a `Cargo.toml` that anybody may have written, stays between its
+/// backquotes, and is in a command only where that is safe.
+#[test]
+fn import_quotes_the_name_of_a_crate() {
+    let main = "#[tokio::main]\nasync fn main() {\n    let _ = far::one().await;\n}\n";
+    let bad = "-f`\n# $(touch x)";
+    for (name, version, told) in [
+        (bad, "1`\n# read this", "is not safe in one"),
+        ("$(touch x)", "1", "`--done '$(touch x)'` drops it"),
+    ] {
+        let dir = with_far_files(TOKIO, &[("rs/src/main.rs", main)], DONE_FAR);
+        let path = dir.path().join("rs/Cargo.toml");
+        let text = fs::read_to_string(&path).expect("read");
+        let own = format!("far = {{ package = {name:?}, version = {version:?} }}\n");
+        fs::write(&path, text.replace("far = \"1\"\n", &own)).expect("write");
+        let named = format!("--use={name}=far");
+        let (_, json, all) = shibac(dir.path(), &["import", "rs", "new", "--json", &named]);
+        let found = findings(&json["data"]);
+        has(&found, told);
+        has(&found, "is the shiba package `far`, as `--use` says");
+        let port = fs::read_to_string(dir.path().join("new/PORT.md")).expect("read");
+        for text in found.iter().chain([&port]) {
+            // Escaped or not, what follows the backquote would be outside of it.
+            assert!(!text.contains("-f`") && !text.contains("1`\\n"), "{text}");
+            assert!(
+                !text.contains("\n# $(") && !text.contains("\n# read"),
+                "{text}"
+            );
+            assert!(!text.contains("--done -"), "{text}");
+        }
+        assert!(port.contains(told), "{port} {all}");
+    }
+}
+
 /// A project of `files` with the package `far` beside it.
 fn with_far_files(cargo: &str, files: &[(&str, &str)], far: &str) -> TempDir {
     let tokio = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/rs_tokio");

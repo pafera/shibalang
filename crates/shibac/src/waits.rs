@@ -9,7 +9,9 @@ use shiba_ast::Symbol;
 use shiba_diag::{codes, ErrorSink};
 use shiba_lexer::{tokenize, Punct, Token};
 use shiba_pkg::Package;
-use shiba_rsimport::{is_run, is_wait, words, Finding, Imported, Kind, Source, There};
+use shiba_rsimport::{
+    is_run, is_wait, shown, words, Argument, Finding, Imported, Kind, Source, There,
+};
 use shiba_span::{FileId, Span};
 
 use crate::follow::Edit;
@@ -413,7 +415,7 @@ pub fn edits(dest: &Path, checked: &[Checked], made: bool, gone: &mut Gone) -> V
                 let what = if made {
                     "a function of a shiba package gives no task".to_string()
                 } else {
-                    format!("`{name}` gives `{gives}`")
+                    format!("`{}` gives `{}`", shown(&name), shown(&gives))
                 };
                 Some((
                     file.clone(),
@@ -437,7 +439,7 @@ pub fn tell(dest: &Path, imported: &mut Imported, checked: &[Checked], gone: &Go
         let text = format!(
             "a function is given that gives a future, and nothing runs that, on line(s) {lines} of \
              `{}`: call what it gives there, as in `|one| make(one)()`, or wait for it",
-            file.display()
+            shown(&file.to_string_lossy())
         );
         all.insert((file.clone(), text));
     }
@@ -504,11 +506,23 @@ fn tell_there(
         }) {
             let error = "is an error where its value cannot be waited for";
             let text = match of {
-                Some(of) => format!(
-                    "the `.await` after a call of the shiba package for `{of}` {error}: `--done {of}` \
-                     drops it, if all functions of the package are done when they return, but not of \
-                     a task, a closure or a type parameter"
-                ),
+                Some(of) => {
+                    let drops = "drops it, if all functions of the package are done when they \
+                                 return, but not of a task, a closure or a type parameter";
+                    let how = Argument::new(of).map_or_else(
+                        || {
+                            format!(
+                                "`--done` with that name {drops}; no command is shown here, as \
+                                 the name is not safe in one"
+                            )
+                        },
+                        |of| format!("`--done {of}` {drops}"),
+                    );
+                    format!(
+                        "the `.await` after a call of the shiba package for `{}` {error}: {how}",
+                        shown(of)
+                    )
+                }
                 None => format!(
                     "the `.await` after a call of a package that a shiba package needs {error}"
                 ),
@@ -522,7 +536,7 @@ fn tell_there(
              waited for at once, on {} line(s) of `{}`: {lines}. Rust may wait for it later, or \
              not at all",
             lines.split(',').count(),
-            file.display()
+            shown(&file.to_string_lossy())
         );
         all.insert((file.clone(), text));
     }

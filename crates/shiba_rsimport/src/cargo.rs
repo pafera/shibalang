@@ -1032,7 +1032,10 @@ impl Reader<'_> {
             let text = real.to_string_lossy();
             let mut found = shiba(self.source, Path::new(""), &text, key)
                 .unwrap_or_else(|| Err(format!("it holds no `{MANIFEST}` that may be read")))
-                .map_err(|why| format!("`--use {}={text}`: {why}", package.unwrap_or(key)))?;
+                .map_err(|why| {
+                    let name = shown(package.unwrap_or(key));
+                    format!("`--use {name}={}`: {}", shown(&text), shown(&why))
+                })?;
             let known = crate::deps::table().get(key);
             if package.is_some() {
                 found.library = key.replace('-', "_");
@@ -1044,10 +1047,11 @@ impl Reader<'_> {
             }
             let version = (of("version").and_then(Value::as_str))
                 .or(value.as_str())
-                .map_or_else(String::new, |version| format!(" {version}"));
+                .map_or_else(String::new, |version| format!(" `{}`", shown(version)));
             let text = format!(
-                "`{key}`{version} is the shiba package `{}`, as `--use` says",
-                found.name
+                "`{}`{version} is the shiba package `{}`, as `--use` says",
+                shown(key),
+                shown(&found.name)
             );
             findings.push(note(dir, text));
             ready = Some(found);
