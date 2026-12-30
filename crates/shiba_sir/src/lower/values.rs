@@ -2,9 +2,9 @@
 
 use super::{
     assign_binop, binop, const_kind, is_comparison, AggKind, AssignOp, AstBinOp, AstUnOp, BinOp,
-    CastKind, Const, ConstKind, ConstValue, DefKind, ExprKind, GenericArg, HirExpr, HirId, IntTy,
-    Lit, Lowerer, Mutability, Operand, Place, Region, Res, Rvalue, Substs, Symbol, Terminator, Ty,
-    TyKind, UnOp,
+    CastKind, Const, ConstKind, ConstValue, DefId, DefKind, ExprKind, GenericArg, HirExpr, HirId,
+    IntTy, Lit, Lowerer, Mutability, Operand, Place, Proj, Region, Res, Rvalue, Substs, Symbol,
+    Terminator, Ty, TyKind, UnOp,
 };
 
 impl Lowerer<'_, '_> {
@@ -65,7 +65,7 @@ impl Lowerer<'_, '_> {
         dest: Place,
     ) {
         if let Some(resolution) = self.method_resolution(expr) {
-            let receiver = self.receiver(lhs, &resolution);
+            let mut receiver = self.receiver(lhs, &resolution);
             // A comparison borrows its right side too (`eq(&self, &Rhs)`).
             let right = if is_comparison(op) {
                 let place = self.base_place(rhs);
@@ -77,6 +77,7 @@ impl Lowerer<'_, '_> {
                 self.assign(temp, Rvalue::Ref(Mutability::Not, place));
                 Operand::Move(Place::new(temp))
             } else {
+                receiver = self.settle(receiver, [rhs]);
                 self.expr(rhs)
             };
             self.call_method(&resolution, vec![receiver, right], dest);
@@ -91,6 +92,7 @@ impl Lowerer<'_, '_> {
             return;
         };
         let left = self.operand_through(lhs);
+        let left = self.settle(left, [rhs]);
         let ty = self.ty_of(expr);
         let right = self.operand_through(rhs);
         let right = self.count(bin, right, rhs, ty);
@@ -112,9 +114,84 @@ impl Lowerer<'_, '_> {
         Operand::Move(Place::new(temp))
     }
 
-    /// Whether evaluating `expr` neither writes nor calls anything, as far as its form tells.
+    /// `operand`, with its value taken now if evaluating `later` could change the place it reads:
+    /// as in Rust, `i + { i = 5; 1 }` adds to what `i` was.
+    pub(super) fn settle<'e>(
+        &mut self,
+        operand: Operand,
+        later: impl IntoIterator<Item = &'e HirExpr>,
+    ) -> Operand {
+        let (Operand::Copy(place) | Operand::Move(place)) = &operand else {
+            return operand;
+        };
+        if !self.can_change(place) || later.into_iter().all(|expr| self.is_calm(expr)) {
+            return operand;
+        }
+        let ty = place.ty(&self.body, self.ctxt);
+        let temp = self.temp(ty);
+        self.assign(temp, Rvalue::Use(operand));
+        Operand::Move(Place::new(temp))
+    }
+
+    /// Whether anything may write to `place` or move out of it: it is no temporary.
+    fn can_change(&self, place: &Place) -> bool {
+        self.body.locals[place.local.index()].name.is_some()
+            || place.proj.iter().any(|proj| matches!(proj, Proj::Deref))
+    }
+
+    /// Whether a method of std that is given a `&` of a `ty` can neither write through it nor run
+    /// code of the user: it is made of plain values and collections of them.
+    fn is_inert(&self, ty: Ty) -> bool {
+        match self.tcx().kind(ty) {
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Str
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_) => true,
+            TyKind::Ref(_, Mutability::Not, inner)
+            | TyKind::Array(inner, _)
+            | TyKind::Slice(inner) => self.is_inert(inner),
+            TyKind::Tuple(items) => items.iter().all(|&item| self.is_inert(item)),
+            TyKind::Adt(id, ref substs) => {
+                shiba_typeck::in_std(self.ctxt, id)
+                    && shiba_typeck::frozen(self.ctxt, ty)
+                    && (substs.0.iter())
+                        .all(|arg| matches!(arg, GenericArg::Ty(ty) if self.is_inert(*ty)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expr`, which calls `def` with `operands`, only reads: `def` is std's, takes inert
+    /// values by `&`, or numbers, and gives an inert one, which `parse::<User>()` does not.
+    fn only_reads(&self, expr: &HirExpr, def: DefId, operands: &[&HirExpr]) -> bool {
+        let by_value = |ty: Ty| {
+            !matches!(
+                self.tcx().kind_ref(ty),
+                TyKind::Ref(_, Mutability::Not, _)
+                    | TyKind::Int(_)
+                    | TyKind::Uint(_)
+                    | TyKind::Float(_)
+                    | TyKind::Bool
+                    | TyKind::Char
+            )
+        };
+        shiba_typeck::in_std(self.ctxt, def)
+            && self.is_inert(self.ty_of(expr))
+            && (self.ctxt.fn_sig(def)).is_some_and(|sig| !sig.inputs.iter().any(|&ty| by_value(ty)))
+            && (operands.iter())
+                .all(|operand| self.is_inert(self.ty_of(operand)) && self.is_calm(operand))
+    }
+
+    /// Whether evaluating `expr` only reads, as far as its form tells.
     pub(super) fn is_calm(&self, expr: &HirExpr) -> bool {
         match &expr.kind {
+            ExprKind::MethodCall(receiver, _, _, args) => {
+                let operands: Vec<&HirExpr> = std::iter::once(&**receiver).chain(args).collect();
+                (self.method_resolution(expr))
+                    .is_some_and(|resolution| self.only_reads(expr, resolution.def, &operands))
+            }
             ExprKind::Lit(_) | ExprKind::Res(..) => true,
             ExprKind::Field(inner, _)
             | ExprKind::TupleField(inner, _)
@@ -127,7 +204,10 @@ impl Lowerer<'_, '_> {
                 self.method_resolution(expr).is_none() && self.is_calm(inner)
             }
             ExprKind::Binary(_, left, right) | ExprKind::Index(left, right) => {
-                self.method_resolution(expr).is_none() && self.is_calm(left) && self.is_calm(right)
+                match self.method_resolution(expr) {
+                    Some(resolution) => self.only_reads(expr, resolution.def, &[left, right]),
+                    None => self.is_calm(left) && self.is_calm(right),
+                }
             }
             _ => false,
         }
@@ -319,7 +399,7 @@ impl Lowerer<'_, '_> {
         // to, unless an operator method takes the place first.
         let resolution = self.method_resolution(expr);
         if matches!(op, AssignOp::Assign) {
-            let value = self.rhs_value(rhs);
+            let value = self.rhs_value(rhs, lhs);
             let place = self.mut_place(lhs);
             // `x = x` moves the old value out first, and has none to drop.
             let value = match value {
@@ -346,7 +426,7 @@ impl Lowerer<'_, '_> {
                 let temp = self.temp(unit);
                 self.call_method(resolution, args, Place::new(temp));
             } else if let Some(resolution) = resolution {
-                let right = self.rhs_value(rhs);
+                let right = self.rhs_value(rhs, lhs);
                 let place = self.mut_place(lhs);
                 let args = vec![self.read(place.clone()), right];
                 self.call_method(&resolution, args, place);
@@ -389,7 +469,7 @@ impl Lowerer<'_, '_> {
                     self.assign(dest, Rvalue::Use(value));
                     return;
                 }
-                let right = self.rhs_value(rhs);
+                let right = self.rhs_value(rhs, lhs);
                 let place = self.mut_place(lhs);
                 let left = self.read(place.clone());
                 let right = self.count(bin, right, rhs, ty);
@@ -404,8 +484,9 @@ impl Lowerer<'_, '_> {
     /// it is a projected place. Rust evaluates the value before the place it
     /// is assigned to; `v[0] = v[1]` reads `v[1]` before `&mut v[0]` borrows
     /// `v`, and reading it afterwards is E0802.
-    pub(super) fn rhs_value(&mut self, rhs: &HirExpr) -> Operand {
+    pub(super) fn rhs_value(&mut self, rhs: &HirExpr, lhs: &HirExpr) -> Operand {
         let operand = self.expr(rhs);
+        let operand = self.settle(operand, [lhs]);
         let projected = match &operand {
             Operand::Copy(place) | Operand::Move(place) if !place.proj.is_empty() => {
                 Some(place.ty(&self.body, self.ctxt))
@@ -467,8 +548,11 @@ impl Lowerer<'_, '_> {
         };
         // The values in the order written, then the base, as Rust does.
         let mut given: Vec<Option<Operand>> = vec![None; names.len()];
-        for (field, value) in fields {
-            let value = self.pinned(value);
+        for (at, (field, value)) in fields.iter().enumerate() {
+            let value = self.expr(value);
+            let later = fields[at + 1..].iter().map(|(_, value)| value);
+            let value = self.settle(value, later.chain(base));
+            let value = self.pin(value);
             if let Some(index) = names.iter().position(|name| *name == field.name) {
                 given[index].get_or_insert(value);
             }
@@ -501,7 +585,8 @@ impl Lowerer<'_, '_> {
         };
         let mut operands = Vec::new();
         if let Some(start) = start {
-            operands.push(self.expr(start));
+            let start = self.expr(start);
+            operands.push(self.settle(start, end));
         }
         if let Some(end) = end {
             operands.push(self.expr(end));

@@ -10,9 +10,11 @@ fn main() {
     let b = [[7, 8]]
     let mut s: &[[i64; 2]] = &a
     match s[999] {
+//~ W0008 12:11
+//~ fix: if let [x, y] =
         [x, y] if {
             s = &b
-//~ E0804 14:13
+//~ E0804 16:13
             true
         } => println("{x} {y}")
         _ => {}
@@ -20,7 +22,7 @@ fn main() {
     match s[0] {
         ref row if {
             s = &b
-//~ E0804 22:13
+//~ E0804 24:13
             true
         } => println("{row:?}")
         _ => {}
@@ -28,9 +30,11 @@ fn main() {
     let (c, d) = (vec![Row { name: "c", n: 1 }], vec![Row { name: "d", n: 2 }])
     let mut rows: &[Row] = &c
     match rows[0] {
+//~ W0008 32:11
+//~ fix: if let Row { name, n } =
         Row { name, n } if {
             rows = &d
-//~ E0804 32:13
+//~ E0804 36:13
             true
         } => println("{name} {n}")
         _ => {}
