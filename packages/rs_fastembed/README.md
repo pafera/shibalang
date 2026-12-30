@@ -47,9 +47,13 @@ downloaded and nothing written. A missing file comes from `HF_ENDPOINT`, by defa
 - Fields of `TextInitOptions` can be set in a literal.
 - The character classes of the tokenizer are those of Unicode 15.0. The crate's come from
   another version, so a few rare characters may be cut in another way.
-- A download that breaks off starts anew. The file that is there under its final name is always
-  whole, and for a large one its SHA-256 is checked.
-- `special_tokens_map.json` cannot change a token that `tokenizer.json` has.
+- A download that breaks off starts anew. A file gets its final name only when it has the size
+  that the server told, and a large one the SHA-256 too. Processes that want one model at the
+  same time wait for each other.
+- `special_tokens_map.json` cannot change a token that `tokenizer.json` has. In the crate it can
+  if that token is not marked as special.
+- No access token is sent: the crate sends the one that `huggingface-cli login` stores.
+- `TextEmbedding` has no public field `tokenizer`.
 
 Left out: image, sparse and reranking models, models of your own
 (`try_new_from_user_defined`), `transform`, execution providers, `ModelTrait` and `similarity`.

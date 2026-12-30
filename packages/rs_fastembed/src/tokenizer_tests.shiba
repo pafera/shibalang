@@ -219,6 +219,34 @@ fn a_token_that_is_only_a_name_is_looked_for_after_the_normalizer() {
 }
 
 #[test]
+fn new_tokens_are_numbered_as_in_the_crate() {
+    // By the name of their entry, whatever the order in the file.
+    let json = tokenizer_json(fn(_) {})
+    let t = made(&json, r#"{"unk_token": "<u>", "bos_token": "<b>"}"#, SETTINGS, 512).unwrap()
+    assert_eq(t.encode("<u><b>"), vec![2, 35, 34, 3])
+    // Two that are equal after the normalizer: the first counts.
+    let t = made(&json, r#"{"a": "Extra1", "b": "extra1"}"#, SETTINGS, 512).unwrap()
+    assert_eq(t.encode("extra1"), vec![2, 34, 3])
+    // A number in the file that is not in the vocab says nothing.
+    let json = tokenizer_json(
+        fn(v) {
+            let last = json!({
+                "id": 4294967295u32,
+                "content": "<new>",
+                "single_word": false,
+                "lstrip": false,
+                "rstrip": false,
+                "normalized": false,
+                "special": true,
+            })
+            v["added_tokens"].as_array_mut().unwrap().push(last)
+        },
+    )
+    let t = made(&json, r#"{"a": "<more>"}"#, SETTINGS, 512).unwrap()
+    assert_eq(t.encode("<new><more>"), vec![2, 34, 35, 3])
+}
+
+#[test]
 fn a_token_takes_the_spaces_and_borders_it_asks_for() {
     let with = fn(flags: Value) {
         let special = json!({"more": flags})
@@ -244,6 +272,18 @@ fn a_token_takes_the_spaces_and_borders_it_asks_for() {
         }),
     )
     assert_eq(t.encode("a  <x> \n a <x>"), vec![2, 13, 34, 13, 34, 3])
+    // `²` is a number but no part of a word.
+    let t = with(
+        json!({
+            "content": "<x>",
+            "single_word": true,
+            "lstrip": false,
+            "rstrip": false,
+            "normalized": false,
+        }),
+    )
+    assert_eq(t.encode("<x>\u{b2}"), vec![2, 34, 1, 3])
+    assert_eq(t.encode("<x>\u{301}x").contains(&34), false)
     // Of two that start at one place the longer one counts.
     let special = r#"{"a": {"content": "<", "single_word": false, "lstrip": false, "rstrip": false,
         "normalized": false}, "b": {"content": "<<x", "single_word": false, "lstrip": false,
@@ -327,5 +367,7 @@ fn a_long_text_takes_no_longer_than_its_length() {
     // Many starts of a token that is none, and one word after another past the limit.
     assert_eq(t.encode(&"[SE".repeat(200_000)).len(), 512)
     assert_eq(t.encode(&"hello ".repeat(200_000)).len(), 512)
+    // Marks that have to be put in order.
+    assert_eq(pieces(&t, &format("a{}", "\u{301}\u{323}".repeat(200_000))), "a")
     assert(start.elapsed() < std::time::Duration::from_secs(20))
 }
