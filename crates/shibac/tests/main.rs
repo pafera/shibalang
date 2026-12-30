@@ -74,6 +74,7 @@ mod rv_likely_fixes;
 mod target_dir;
 mod target_lock;
 mod test_changed;
+mod test_reaches;
 mod treekey;
 
 /// `text` with the canonical package directory `dir` named `$DIR`, so two

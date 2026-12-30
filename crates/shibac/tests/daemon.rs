@@ -577,6 +577,44 @@ fn a_served_test_changed_matches_an_in_process_one() {
     assert!(fixed.text().contains("1 passed"), "{}", fixed.text());
 }
 
+/// `test --reaches` answers alike with the daemon, after an edit and with nothing changed.
+#[test]
+fn a_served_test_reaches_matches_an_in_process_one() {
+    let fixture = Fixture::new(TESTED);
+    fixture.start();
+    let says = |args: &[&str], code: i32, words: &str| {
+        let run = fixture.same(args);
+        assert_eq!(run.code, code, "{}", run.text());
+        assert!(run.text().contains(words), "{args:?}: {}", run.text());
+    };
+    let one = "1 of 2 tests reach `app::util::double`";
+    says(&["test", "--reaches", "double"], 0, one);
+    says(&["test", "--reaches", "double"], 0, one);
+    says(
+        &["test", "--reaches", "duoble"],
+        2,
+        "\n  app::util::double\n",
+    );
+    fixture.write(
+        "util.shiba",
+        "pub fn double(x: i32) -> i32 {\n    return twice(x)\n}\n\nfn twice(x: i32) -> i32 {\n    return x + x\n}\n",
+    );
+    says(
+        &["test", "--reaches", "twice"],
+        0,
+        "1 of 2 tests reach `app::util::twice`",
+    );
+    // `alone` never ran, and `doubles` ran with this code.
+    says(&["test", "--changed"], 0, "test app::alone ... ok");
+    says(
+        &["test", "--changed", "--reaches", "twice"],
+        0,
+        "1 skipped (not reaching it); 1 skipped (unchanged)",
+    );
+    // A run without the flag is not affected by the one before.
+    says(&["test"], 0, "2 passed");
+}
+
 /// A served `test` run with no edit reuses what the last one found,
 /// and one after an edit finds the tests that edit added.
 #[test]

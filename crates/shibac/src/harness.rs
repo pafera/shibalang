@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Map, Value};
 use shiba_ast::{File, Item, ItemKind, TypeKind, Vis};
 use shiba_diag::ErrorSink;
+use shiba_driver::reaching::{Reach, Reaching, Wanted};
 use shiba_driver::{Emit, PackageFile, PackageSource};
 use shiba_hir::TEST_MAIN;
 use shiba_lexer::tokenize;
@@ -47,6 +48,9 @@ struct Test {
     index: usize,
     /// Whether it may start a program.
     starts: bool,
+    /// Whether it reaches the function of `--reaches`, and whether its code starts a program.
+    reach: Reach,
+    spawns: bool,
 }
 
 /// The file the generated entry point is appended to.
@@ -94,7 +98,9 @@ fn store_state(dir: &Path, tests: &BTreeMap<String, (String, bool)>) {
 /// then is not run (SPEC §13).
 /// How `shibac test` selects tests and what it prints.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Options {
+pub struct Options<'a> {
+    /// Run only the tests that reach this function.
+    pub reaches: Option<&'a str>,
     /// The filter names a whole test, not part of one.
     pub exact: bool,
     /// Print every test's stdout, not only a failing one's.
@@ -130,7 +136,7 @@ pub fn run(
     filter: &[String],
     mode: Mode,
     changed: bool,
-    options: Options,
+    options: Options<'_>,
 ) -> Report {
     // The runner execs a native binary and reads its signals.
     if ctx.target.architecture == target_lexicon::Architecture::Wasm32 {
@@ -154,20 +160,37 @@ pub fn run(
     let build_started = std::time::Instant::now();
     let mut link_time = std::time::Duration::ZERO;
     let building = crate::target_lock::hold(&ctx.out_dir);
-    for (at, target) in targets.into_iter().enumerate() {
-        let bin = target.as_ref().map(|bin| bin.name.clone());
-        *ctx.bin.borrow_mut() = target;
-        let built = build(ctx, filter, mode, at == 0, bin.as_deref(), options);
-        *ctx.bin.borrow_mut() = None;
-        match built {
-            Ok(Some((more, reach, linked))) => {
-                link_time += linked;
-                keys.extend((0..more.len()).map(|index| reach.get(index).cloned().flatten()));
-                tests.extend(more);
+    // What each program has of the function of `--reaches`, and which of `tests` are its.
+    let mut found: Vec<(Reaching, std::ops::Range<usize>)> = Vec::new();
+    let mut pending: Vec<(bool, bool, Option<shiba_pkg::BinTarget>)> = (targets.into_iter())
+        .enumerate()
+        .map(|(at, target)| (at == 0, false, target))
+        .collect();
+    while !pending.is_empty() {
+        let mut unbuilt = Vec::new();
+        for (first, always, target) in pending {
+            let bin = target.as_ref().map(|bin| bin.name.clone());
+            ctx.bin.borrow_mut().clone_from(&target);
+            let built = build(ctx, filter, mode, (first, always), bin.as_deref(), options);
+            *ctx.bin.borrow_mut() = None;
+            match built {
+                Ok(Some(built)) => {
+                    link_time += built.link;
+                    let reach = &built.keys;
+                    let count = built.tests.len();
+                    keys.extend((0..count).map(|index| reach.get(index).cloned().flatten()));
+                    found.extend((built.reaching).map(|it| (it, tests.len()..tests.len() + count)));
+                    tests.extend(built.tests);
+                }
+                Ok(None) => unbuilt.push((first, true, target)),
+                Err(report) => return report,
             }
-            Ok(None) => {}
-            Err(report) => return report,
         }
+        // A program without a selected test may still have the function.
+        let missing = options.reaches.is_some()
+            && (!tests.is_empty() || filter.is_empty())
+            && found.iter().all(|(it, _)| it.functions.is_empty());
+        pending = if missing { unbuilt } else { Vec::new() };
     }
     shiba_driver::mark("test programs");
     let phases = Phases {
@@ -183,6 +206,19 @@ pub fn run(
         let names = filter.join("`, `");
         return Report::usage(format!("no test matches the {noun} `{names}`"));
     }
+    let reached = match options.reaches {
+        Some(name) => match one_function(name, &found) {
+            Ok((function, others)) => {
+                // The function is not in these programs.
+                for test in others.into_iter().flatten() {
+                    tests[test].reach = Reach::No;
+                }
+                Some(function)
+            }
+            Err(report) => return report,
+        },
+        None => None,
+    };
     let out_dir = ctx.out_dir.join("tests");
     let mut programs = crate::target_lock::Programs::new(&out_dir);
     if let Some(programs) = &mut programs {
@@ -211,18 +247,31 @@ pub fn run(
     let mut state = load_state(&out_dir);
     shiba_driver::mark("test state read");
     let before = state.clone();
-    let skip: Vec<bool> = tests
+    let skip: Vec<Skip> = tests
         .iter()
         .enumerate()
         .map(|(index, test)| {
-            changed
-                && !test.ignored
-                && key_of(index).is_some_and(|key| state.get(&test.name) == Some(&(key, true)))
+            let unchanged = || {
+                changed
+                    && !test.ignored
+                    && key_of(index).is_some_and(|key| state.get(&test.name) == Some(&(key, true)))
+            };
+            if reached.is_some() && test.reach == Reach::No {
+                Skip::Unreached
+            } else if unchanged() {
+                Skip::Unchanged
+            } else {
+                Skip::No
+            }
         })
         .collect();
     shiba_driver::mark("test state");
     let started = std::time::Instant::now();
     let (mut report, passed) = run_binary(ctx, &tests, mode, &skip, options);
+    if let Some(function) = &reached {
+        let all = filter.is_empty() && options.ignored != Ignored::Only;
+        note_reaches(&mut report, function, &tests, &skip, all);
+    }
     phases.note(&mut report, started.elapsed());
     shiba_driver::mark("test run");
     for (index, test) in tests.iter().enumerate() {
@@ -246,8 +295,133 @@ pub fn run(
     report
 }
 
-/// The tests a run selects, the reach key of each, and the link's wall time.
-type Built = (Vec<Test>, Vec<Option<String>>, std::time::Duration);
+/// Why a test that the filters select does not run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    No,
+    /// It does not reach the function of `--reaches`.
+    Unreached,
+    /// `--changed` found nothing new in what it reaches.
+    Unchanged,
+}
+
+/// The one function `name` means in the programs `found` is of, and the tests of those that
+/// do not have it.
+#[allow(clippy::result_large_err)]
+fn one_function(
+    name: &str,
+    found: &[(Reaching, std::ops::Range<usize>)],
+) -> Result<(String, Vec<std::ops::Range<usize>>), Report> {
+    let having = || (found.iter()).filter(|(it, _)| !it.functions.is_empty());
+    let best = having().map(|(it, _)| it.rank).min();
+    let functions: std::collections::BTreeSet<&String> = having()
+        .filter(|(it, _)| Some(it.rank) == best)
+        .flat_map(|(it, _)| &it.functions)
+        .collect();
+    let list = |paths: &mut dyn Iterator<Item = &String>| -> String {
+        paths.map(|path| format!("\n  {path}")).collect()
+    };
+    let mut functions = functions.into_iter();
+    let (function, more) = (functions.next().cloned(), functions.len());
+    if let (Some(function), 1..) = (&function, more) {
+        let all = list(&mut std::iter::once(function).chain(functions));
+        return Err(Report::usage(format!(
+            "`{name}` names {} functions; write the full path of one:{all}",
+            more + 1
+        )));
+    }
+    if let Some(function) = function {
+        let others = (found.iter())
+            .filter(|(it, _)| Some(it.rank) != best || !it.functions.contains(&function))
+            .map(|(_, tests)| tests.clone())
+            .collect();
+        return Ok((function, others));
+    }
+    let methods: std::collections::BTreeSet<&String> =
+        found.iter().flat_map(|(it, _)| &it.implemented).collect();
+    if !methods.is_empty() {
+        return Err(Report::usage(format!(
+            "`{name}` is a trait method without a body; name an implementation:{}",
+            list(&mut methods.into_iter())
+        )));
+    }
+    let near: std::collections::BTreeSet<&(usize, String)> =
+        found.iter().flat_map(|(it, _)| &it.near).collect();
+    let mut text = format!(
+        "no function `{name}` in the package, its dependencies or the modules of `std` that it uses"
+    );
+    if !near.is_empty() {
+        text.push_str("; similar names:");
+        text.push_str(&list(&mut near.into_iter().take(5).map(|(_, path)| path)));
+    }
+    Err(Report::usage(text))
+}
+
+/// Say which function the run is about, and what is not known of its tests.
+fn note_reaches(report: &mut Report, function: &str, tests: &[Test], skip: &[Skip], all: bool) {
+    let names = |keep: &dyn Fn(&Test, Skip) -> bool| -> Vec<&str> {
+        (tests.iter().zip(skip))
+            .filter(|(test, skip)| keep(test, **skip))
+            .map(|(test, _)| test.name.as_str())
+            .collect()
+    };
+    let reaching = names(&|test, _| test.reach == Reach::Yes).len();
+    let unknown =
+        names(&|test, skip| test.reach == Reach::Unknown && !test.ignored && skip == Skip::No);
+    // A program they start may call the function.
+    let spawning = names(&|test, skip| test.spawns && !test.ignored && skip == Skip::Unreached);
+    if let Value::Object(data) = &mut report.data {
+        data.insert(
+            "reaches".into(),
+            serde_json::json!({
+                "function": function,
+                "tests": reaching,
+                "unknown": unknown,
+                "skipped_starting_programs": spawning,
+            }),
+        );
+    } else if let Some(text) = &mut report.text {
+        let list = |names: &[&str]| {
+            let mut text = names[..names.len().min(SLOW_SHOWN)].join(", ");
+            if names.len() > SLOW_SHOWN {
+                text.push_str(&format!(" and {} more", names.len() - SLOW_SHOWN));
+            }
+            text
+        };
+        let which = if all { "" } else { "selected " };
+        let mut head = match reaching {
+            0 if unknown.is_empty() => format!("no {which}test reaches `{function}`\n"),
+            0 => format!("no {which}test is known to reach `{function}`\n"),
+            _ => format!(
+                "{reaching} of {} {which}tests reach `{function}`\n",
+                tests.len()
+            ),
+        };
+        if !unknown.is_empty() {
+            head.push_str(&format!(
+                "run too, as what they reach is not known: {}\n",
+                list(&unknown)
+            ));
+        }
+        if !spawning.is_empty() {
+            head.push_str(&format!(
+                "skipped, but the programs they start may call it: {}\n",
+                list(&spawning)
+            ));
+        }
+        text.insert_str(0, &head);
+    }
+}
+
+/// What one program gives a run.
+struct Built {
+    tests: Vec<Test>,
+    /// The reach key of each.
+    keys: Vec<Option<String>>,
+    /// The link's wall time.
+    link: std::time::Duration,
+    reaching: Option<Reaching>,
+}
 
 /// Where a run's build time went, for the closing phase line.
 struct Phases {
@@ -419,6 +593,8 @@ fn discover(
                 binary: PathBuf::new(),
                 index: 0,
                 starts: false,
+                reach: Reach::Yes,
+                spawns: false,
             });
         }
         let display = file
@@ -464,15 +640,15 @@ fn discover(
 /// Collect the tests of the program `ctx.bin` selects and build its test
 /// binary, with what each test reached. `first` is the package's first
 /// program, which holds its modules' tests; a later one adds its root's.
-/// Nothing is built for a later program, or under a filter, with no test.
+/// Nothing is built for a later program, or under a filter, with no test, unless `always`.
 #[allow(clippy::result_large_err)]
 fn build(
     ctx: &Context,
     filter: &[String],
     mode: Mode,
-    first: bool,
+    (first, always): (bool, bool),
     bin: Option<&str>,
-    options: Options,
+    options: Options<'_>,
 ) -> Result<Option<Built>, Report> {
     let exact = options.exact;
     let package = ctx.root_package().manifest.package.name.clone();
@@ -563,7 +739,7 @@ fn build(
         }
     }
     shiba_driver::mark("test discovery");
-    if !selected.contains(&true) && (!filter.is_empty() || !first) {
+    if !always && !selected.contains(&true) && (!filter.is_empty() || !first) {
         return Ok(None);
     }
     let root = if self_named {
@@ -612,6 +788,18 @@ fn build(
     shiba_driver::mark("test session");
     if mode == Mode::Test {
         session.want_reach(tests.iter().map(|test| test.call.clone()).collect());
+        if let Some(name) = options.reaches {
+            let name = match name.strip_prefix("pkg::") {
+                Some(rest) => format!("{package}::{rest}"),
+                None => name.to_string(),
+            };
+            session.want_reaching(Wanted {
+                name,
+                root: label.clone(),
+                package: package.clone(),
+                std: self_named,
+            });
+        }
     }
     shiba_diag::progress::history(&out_dir);
     let compiled = session.compile_package(&source);
@@ -638,6 +826,7 @@ fn build(
     let reach = session.reach().unwrap_or_default();
     let starters = session.starters().unwrap_or_default().to_vec();
     let link_time = session.link_time();
+    let reaching = session.take_reaching();
     // A daemon keeps the test build's front end for the next one.
     if let Some(mut resident) = session.take_resident() {
         // Before the build directory is given back: it deletes objects.
@@ -657,11 +846,20 @@ fn build(
             test.index = index;
             test.starts = cfg!(target_os = "macos")
                 && (starters.get(index).copied().flatten()).unwrap_or_else(|| *any);
+            if let Some(it) = &reaching {
+                test.reach = it.roots.get(index).copied().unwrap_or(Reach::Unknown);
+                test.spawns = starters.get(index).copied().flatten() == Some(true);
+            }
             picked.push(test);
             keys.push(reach.get(index).cloned().flatten());
         }
     }
-    Ok(Some((picked, keys, link_time)))
+    Ok(Some(Built {
+        tests: picked,
+        keys,
+        link: link_time,
+        reaching,
+    }))
 }
 
 /// Whether `binary` imports what starts a program: the linker drops what nothing reaches.
@@ -1431,10 +1629,10 @@ fn run_binary(
     ctx: &Context,
     tests: &[Test],
     mode: Mode,
-    skip: &[bool],
-    options: Options,
+    skip: &[Skip],
+    options: Options<'_>,
 ) -> (Report, Vec<Option<bool>>) {
-    let skipped = |index: usize| skip.get(index).copied().unwrap_or(false);
+    let skipped = |index: usize| skip.get(index).is_some_and(|skip| *skip != Skip::No);
     let next = AtomicUsize::new(0);
     let order = run_order(tests);
     let outcomes: Vec<OutcomeSlot> = tests.iter().map(|_| Mutex::new(None)).collect();
@@ -1499,7 +1697,9 @@ fn run_binary(
     let mut lead = String::new();
     let mut results = vec![None; tests.len()];
     let selecting = !skip.is_empty();
-    let unselected = (0..tests.len()).filter(|&index| skipped(index)).count();
+    let count = |why: Skip| skip.iter().filter(|&&skip| skip == why).count();
+    let (unreached, unchanged) = (count(Skip::Unreached), count(Skip::Unchanged));
+    let unselected = unreached + unchanged;
     for (index, (test, outcome)) in tests.iter().zip(outcomes).enumerate() {
         let outcome = outcome.into_inner().unwrap_or_else(PoisonError::into_inner);
         if skipped(index) {
@@ -1562,7 +1762,7 @@ fn run_binary(
         }
         report.trace = records.lines;
     } else {
-        records.summary(&failures, passed, ignored, unselected);
+        records.summary(&failures, passed, ignored, (unreached, unchanged));
         report.raw = true;
         report.text = Some(records.lines);
     }
@@ -1666,7 +1866,7 @@ impl Records {
         failures: &[(String, String)],
         passed: usize,
         ignored: usize,
-        unselected: usize,
+        (unreached, unchanged): (usize, usize),
     ) {
         if !failures.is_empty() {
             self.lines.push_str("\nfailures:\n");
@@ -1681,9 +1881,13 @@ impl Records {
         ));
         // The note belongs to the result line, which is the one it counts:
         // appending it to whatever line is last would hang it on `slowest:`.
-        if unselected > 0 {
+        if unreached > 0 {
             self.lines
-                .push_str(&format!("; {unselected} skipped (unchanged)"));
+                .push_str(&format!("; {unreached} skipped (not reaching it)"));
+        }
+        if unchanged > 0 {
+            self.lines
+                .push_str(&format!("; {unchanged} skipped (unchanged)"));
         }
         self.lines.push('\n');
         // What a suite's time went to, slowest first.
@@ -1971,6 +2175,8 @@ fn collect_doc_tests(
                 binary: PathBuf::new(),
                 index: 0,
                 starts: false,
+                reach: Reach::Yes,
+                spawns: false,
             });
         }
     }
@@ -2143,6 +2349,8 @@ mod tests {
                 binary: PathBuf::new(),
                 index,
                 starts: false,
+                reach: Reach::Yes,
+                spawns: false,
             })
             .collect()
     }

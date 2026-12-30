@@ -1014,7 +1014,7 @@ fn item_keys(
 }
 
 /// The node of each function with no type argument, by its `::` path.
-fn plain_nodes(graph: &Graph) -> FxHashMap<&str, usize> {
+pub(crate) fn plain_nodes(graph: &Graph) -> FxHashMap<&str, usize> {
     let mut named: FxHashMap<&str, usize> = FxHashMap::default();
     for (index, node) in graph.nodes.iter().enumerate() {
         if let (true, Some(def)) = (node.plain, node.def) {
@@ -1028,9 +1028,8 @@ fn plain_nodes(graph: &Graph) -> FxHashMap<&str, usize> {
     named
 }
 
-/// Per root, whether it reaches code that starts a program; `None` for one the graph does
-/// not name.
-pub(crate) fn starters(graph: &Graph, roots: &[String]) -> Vec<Option<bool>> {
+/// Per node, whether it is one of `found` or uses one, through any others.
+pub(crate) fn users(graph: &Graph, found: impl Iterator<Item = usize>) -> Vec<bool> {
     let count = graph.nodes.len();
     let mut users: Vec<Vec<usize>> = vec![Vec::new(); count];
     for (at, node) in graph.nodes.iter().enumerate() {
@@ -1040,15 +1039,26 @@ pub(crate) fn starters(graph: &Graph, roots: &[String]) -> Vec<Option<bool>> {
             }
         }
     }
-    let mut starts: Vec<bool> = graph.nodes.iter().map(|node| node.starts).collect();
-    let mut next: Vec<usize> = (0..count).filter(|&at| starts[at]).collect();
+    let mut reached = vec![false; count];
+    let mut next: Vec<usize> = found.collect();
+    for &at in &next {
+        reached[at] = true;
+    }
     while let Some(at) = next.pop() {
         for &user in &users[at] {
-            if !std::mem::replace(&mut starts[user], true) {
+            if !std::mem::replace(&mut reached[user], true) {
                 next.push(user);
             }
         }
     }
+    reached
+}
+
+/// Per root, whether it reaches code that starts a program; `None` for one the graph does
+/// not name.
+pub(crate) fn starters(graph: &Graph, roots: &[String]) -> Vec<Option<bool>> {
+    let starting = (0..graph.nodes.len()).filter(|&at| graph.nodes[at].starts);
+    let starts = users(graph, starting);
     let named = plain_nodes(graph);
     (roots.iter())
         .map(|root| named.get(root.as_str()).map(|&at| starts[at]))

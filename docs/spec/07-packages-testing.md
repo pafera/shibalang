@@ -255,6 +255,16 @@ A line or a comment added outside a body selects nothing. Every run, with or wit
 - when a library is linked, `LIBRARY_PATH` is not set, and on Windows no `<name>.lib` lies in the working directory and `LIB` names no directory of the package;
 - no script, file named, manifest, or C source or header changed while the program was built, and no folder with one in it.
 
+`shibac test --reaches <function>` runs only the tests that reach the function, through the same calls, closures, drop glue and vtables. It works together with the filters and the other options; with `--changed`, a test runs if both select it.
+
+- The name is the full path (`app::shapes::Circle::area`) or its end (`Circle::area`, `area`). A name that fits several functions is an error that lists their full paths, and a name that fits none is an error with similar names. The package's own functions come before those of dependencies and of the `std` modules that the program uses. `<Circle as Shape>::area` names the method of one impl; a trait method without a body is named by an impl.
+- A generic function counts at any arguments, and a closure counts as the function it is written in. A test also reaches a `const fn` if it reaches code that names a constant, a type or a pattern computed with it.
+- A test that may call the function if some `dyn` value or function pointer holds it counts as reaching it, so more tests may run than call it.
+- A test runs too, and the output names it, when what it reaches is not known: it calls C code while an `#[export]` function reaches the function, or the build keeps no record (`SHIBA_INCREMENTAL=0`). A test that is left out but starts a program is named as well, since that program may call the function.
+- When no test reaches the function the output says so, and the exit code is 0.
+
+`--json` adds `reaches` to the result object: `function`, the number of `tests` that reach it, the `unknown` tests that ran too, and `skipped_starting_programs`.
+
 `shibac bench [filter]` builds in release and prints one record per benchmark:
 
 ```json

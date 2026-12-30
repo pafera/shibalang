@@ -385,6 +385,11 @@ pub enum Command {
         /// the environment, the clock) cannot be proven unaffected.
         #[arg(long)]
         changed: bool,
+        /// Run only the tests that reach this function: its path
+        /// (`module::Type::method`) or the end of it. A test whose reach is
+        /// not known runs too, and the output says so.
+        #[arg(long, value_name = "FUNCTION")]
+        reaches: Option<String>,
         /// Run only the tests named exactly by a filter.
         #[arg(long)]
         exact: bool,
@@ -811,6 +816,7 @@ pub fn run(cli: Cli) -> u8 {
         Command::Test {
             filter,
             changed,
+            reaches,
             exact,
             show_output,
             ignored,
@@ -819,6 +825,7 @@ pub fn run(cli: Cli) -> u8 {
             "test",
             load(&globals, |ctx| {
                 let options = harness::Options {
+                    reaches: reaches.as_deref(),
                     exact: *exact,
                     show_output: *show_output,
                     ignored: harness::Ignored::of(*ignored, *include_ignored),

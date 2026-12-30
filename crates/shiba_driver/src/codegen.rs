@@ -518,7 +518,7 @@ impl Session {
         let paths = self.emit_units(package, &split, &table, cache)?;
         self.verify_code_reads(ctxt, package, &options.package, &descs, graph.as_ref())?;
         self.next_graph = graph;
-        self.note_reach(package);
+        self.note_reach(ctxt, package);
         Ok(paths)
     }
 

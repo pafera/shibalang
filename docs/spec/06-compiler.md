@@ -62,8 +62,8 @@ shibac run [--release] [--bin <name>] [-- args]
                                     a `.shiba` path runs that one file as a script
 shibac check [<file.shiba>] [--no-tests]
                                     typecheck + borrowcheck, no codegen (fastest loop); `#[test]`/`#[cfg(test)]` code is checked too unless `--no-tests` (`--tests` is a no-op alias)
-shibac test [filter] [--changed] [--json]
-                                    --changed: only the tests an edit can reach (§13)
+shibac test [filter] [--changed] [--reaches <function>] [--json]
+                                    --changed: only the tests an edit can reach; --reaches: those that reach a function (§13)
 shibac bench [filter]
 shibac fmt [--check|--stdout] [paths] canonical formatting; writes in place, nothing on stdout; --check lists stale files, the first hunk as a unified diff (≤40 lines) and the hunk count
 shibac fix [--test <command>] [--likely <idiom>]

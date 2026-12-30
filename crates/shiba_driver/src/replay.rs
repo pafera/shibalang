@@ -117,7 +117,11 @@ impl Session {
     /// this holds with warnings and with C dependencies, where the tree stamp
     /// records nothing.
     pub(super) fn replay_path(&mut self, pkg: &PackageSource) -> Option<Artifacts> {
-        if !self.replays(pkg) || !self.sources.files().is_empty() || !self.sink.is_empty() {
+        if !self.replays(pkg)
+            || self.wanted.is_some()
+            || !self.sources.files().is_empty()
+            || !self.sink.is_empty()
+        {
             return None;
         }
         let emit = format!("{:?}", self.options.emit);

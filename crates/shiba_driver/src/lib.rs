@@ -21,6 +21,7 @@ mod native;
 mod parses;
 mod partial;
 mod python;
+pub mod reaching;
 mod replay;
 mod resident;
 mod shared;
@@ -1146,6 +1147,9 @@ pub struct Session {
     reach_roots: Vec<String>,
     /// Per root, the key of what it reaches, when the build kept a graph.
     reach: Option<Vec<Option<incremental::Key>>>,
+    /// The function [`Session::reaching`] is asked about, and what the build said of it.
+    wanted: Option<reaching::Wanted>,
+    reaching: Option<reaching::Reaching>,
     /// Per root, whether it reaches code that starts a program.
     starters: Option<Vec<Option<bool>>>,
     /// The bodies mono asked for and this build checked for it.
@@ -1763,6 +1767,8 @@ impl Session {
             next_graph: None,
             reach_roots: Vec::new(),
             reach: None,
+            wanted: None,
+            reaching: None,
             starters: None,
             provided: FxHashSet::default(),
             early: 0,
@@ -2332,6 +2338,17 @@ impl Session {
         self.starters.as_deref()
     }
 
+    /// Ask the next build which roots of [`Session::want_reach`] reach the function `wanted`.
+    /// It then compiles, though nothing changed: a replay does not know the program's functions.
+    pub fn want_reaching(&mut self, wanted: reaching::Wanted) {
+        self.wanted = Some(wanted);
+    }
+
+    /// What the build said of [`Session::want_reaching`].
+    pub fn take_reaching(&mut self) -> Option<reaching::Reaching> {
+        self.reaching.take()
+    }
+
     /// Whether a build script names no file, or one that is not there: it
     /// could have read anything.
     pub(crate) fn unnamed_script(&self) -> bool {
@@ -2341,8 +2358,11 @@ impl Session {
     }
 
     /// Answer [`Session::want_reach`] from the graph this build keeps.
-    fn note_reach(&mut self, package: &Package) {
+    fn note_reach(&mut self, ctxt: &GlobalCtxt<'_>, package: &Package) {
         self.reach = None;
+        self.reaching = (self.wanted.as_ref()).map(|wanted| {
+            reaching::find(ctxt, self.next_graph.as_ref(), &self.reach_roots, wanted)
+        });
         self.starters = (self.next_graph.as_ref())
             .filter(|_| !self.reach_roots.is_empty())
             .map(|graph| partial::starters(graph, &self.reach_roots));
@@ -3588,7 +3608,7 @@ impl Session {
             }
             let paths = self.emit_units(&package, &split, &units.table, &cache)?;
             self.next_graph = Some(units.graph);
-            self.note_reach(&package);
+            self.note_reach(&ctxt, &package);
             paths
         } else if split {
             self.split_codegen(&ctxt, &package, &instances, &options, &cache)?
@@ -3669,7 +3689,7 @@ impl Session {
                 None => self.whole_graph(&ctxt, &package, &instances, &options),
             };
             // The whole path answers `want_reach` as the partial one does.
-            self.note_reach(&package);
+            self.note_reach(&ctxt, &package);
             artifacts.object = objects.first().cloned();
             for extra in objects.iter().skip(1) {
                 artifacts.extra.push(extra.clone());

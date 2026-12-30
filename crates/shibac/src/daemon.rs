@@ -1888,12 +1888,14 @@ impl Server {
             Command::Test {
                 filter,
                 changed,
+                reaches,
                 exact,
                 show_output,
                 ignored,
                 include_ignored,
             } => {
                 let options = crate::harness::Options {
+                    reaches: reaches.as_deref(),
                     exact: *exact,
                     show_output: *show_output,
                     ignored: crate::harness::Ignored::of(*ignored, *include_ignored),
