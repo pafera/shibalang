@@ -1,0 +1,132 @@
+//! windows: skip needs a pty (Unix only)
+//! stdout:
+//! unread abort: signal 6
+//! unread panic: signal 6
+//! background abort: signal 6
+//! background panic: signal 6
+//! background exit: code 4
+//! wasm: skip pty (spawn_pty is Unsupported on wasm32-wasip1)
+// A program that dies puts a raw terminal back, but does not wait until somebody reads what it
+// wrote there. In the background it leaves the terminal alone, which would stop it.
+use std::io::tty::RawGuard
+use std::process
+use std::process::{Child, Command, Stdio}
+use std::time::Duration
+
+const SIGTTOU: i32 = 22
+
+const SIG_DFL: usize = 0
+
+const SIG_IGN: usize = 1
+
+extern "c" {
+    fn signal(number: i32, handler: usize) -> usize
+    fn setpgid(pid: i32, group: i32) -> i32
+    fn getpgrp() -> i32
+    fn tcgetpgrp(fd: i32) -> i32
+    fn tcsetpgrp(fd: i32, group: i32) -> i32
+}
+
+fn die(how: &str) {
+    match how {
+        "abort" => process::abort()
+        "exit" => process::exit(4)
+        _ => panic("die")
+    }
+}
+
+fn pause() {
+    std::thread::sleep(Duration::from_millis(10))
+}
+
+fn end_of(child: &mut Child) -> String {
+    for _ in 0..1000 {
+        if let Some(status) = child.try_wait().unwrap() {
+            return match status.code() {
+                Some(code) => format("code {code}")
+                None => format("signal {}", status.signal().unwrap())
+            }
+        }
+        pause()
+    }
+    child.kill().unwrap()
+    "hangs".to_string()
+}
+
+fn unread(how: &str) {
+    let _raw = RawGuard::enable(0).unwrap()
+    // The message itself would wait for a reader.
+    std::panic::set_hook(Box::new(fn(_) {}))
+    let _writer = std::thread::spawn(
+        fn() {
+            loop {
+                println("{}", "z".repeat(4000))
+            }
+        },
+    )
+    std::thread::sleep(Duration::from_millis(300))
+    die(how)
+}
+
+/// Runs in a group of its own, first in front and then behind `leader`.
+fn background(how: &str) {
+    unsafe {
+        signal(SIGTTOU, SIG_DFL)
+        setpgid(0, 0)
+        while tcgetpgrp(0) != getpgrp() {
+            pause()
+        }
+    }
+    let _raw = RawGuard::enable(0).unwrap()
+    println("raw")
+    unsafe {
+        while tcgetpgrp(0) == getpgrp() {
+            pause()
+        }
+    }
+    die(how)
+}
+
+fn leader(how: &str) {
+    let mut child = Command::new(std::env::current_exe().unwrap()).arg("background").arg(
+        how,
+    ).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()
+    let pid = i32::try_from(child.id()).unwrap()
+    unsafe {
+        signal(SIGTTOU, SIG_IGN)
+        // Until the child has made its group.
+        while tcsetpgrp(0, pid) != 0 {
+            pause()
+        }
+    }
+    let mut line = [0u8; 4]
+    child.stdout.as_mut().unwrap().read_exact(&mut line).unwrap()
+    unsafe {
+        tcsetpgrp(0, getpgrp())
+    }
+    println("{}", end_of(&mut child))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect()
+    if args.len() == 3 {
+        match args[1].as_str() {
+            "unread" => unread(&args[2])
+            "leader" => leader(&args[2])
+            _ => background(&args[2])
+        }
+        return
+    }
+    let me = std::env::current_exe().unwrap()
+    for how in ["abort", "panic"] {
+        let mut pty = Command::new(&me).arg("unread").arg(how).spawn_pty(24, 80).unwrap()
+        println("unread {how}: {}", end_of(&mut pty.child))
+    }
+    for how in ["abort", "panic", "exit"] {
+        let mut pty = Command::new(&me).arg("leader").arg(how).spawn_pty(24, 80).unwrap()
+        let mut out: Vec<u8> = Vec::new()
+        let _ = pty.master.read_to_end(&mut out)
+        println("background {how}: {}", String::from_utf8_lossy(&out).trim())
+        pty.child.wait().unwrap()
+    }
+}
