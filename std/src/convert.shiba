@@ -24,8 +24,9 @@ pub trait Into<T> {
     fn into(self) -> T
 }
 
-/// A cheap view of `self` as a `&T`: a `String` or a `&str` as `str`. A
+/// A cheap view of `self` as a `&T`: a `String` or a `&str` as `str` or `[u8]`. A
 /// function that only reads text takes `S: AsRef<str>` to accept both.
+/// Where nothing says which view of a text, it is the `str`.
 pub trait AsRef<T> where T: ?Sized {
     /// The view.
     fn as_ref(&self) -> &T
@@ -40,6 +41,18 @@ impl AsRef<str> for String {
 impl AsRef<str> for str {
     fn as_ref(&self) -> &str {
         self
+    }
+}
+
+impl AsRef<[u8]> for String {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl AsRef<[u8]> for str {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
     }
 }
 

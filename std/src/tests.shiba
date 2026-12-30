@@ -8884,6 +8884,35 @@ fn arrays_and_slices_convert_to_slices() {
 }
 
 #[test]
+fn a_text_converts_to_its_bytes() {
+    fn total<T>(of: T) -> usize where T: AsRef<[u8]> {
+        of.as_ref().iter().map(fn(byte) { *byte as usize }).sum()
+    }
+    let text = "\u{e9}a".to_string()
+    assert_eq(total(&text), 0xc3 + 0xa9 + 97)
+    assert_eq(total("a"), 97)
+    let bytes: &[u8] = text.as_ref()
+    let same: &str = text.as_ref()
+    assert_eq((bytes.len(), same.chars().count()), (3, 2))
+    // The `str`, where nothing asks for bytes.
+    let kind = match text.as_ref() {
+        "\u{e9}a" => 1
+        _ => 2
+    }
+    let texts = vec![text.clone(), "b".to_string()]
+    let views: Vec<&str> = texts.iter().map(fn(one) { one.as_ref() }).collect()
+    let maybe = texts.first().map(fn(one) { one.as_ref() }).unwrap_or("")
+    let other = if kind == 1 {
+        "z"
+    } else {
+        text.as_ref()
+    }
+    assert_eq((kind, views[1], maybe, other), (1, "b", "\u{e9}a", "z"))
+    assert_eq("ab".as_ref().len(), 2)
+    assert_eq(total(text), 0xc3 + 0xa9 + 97)
+}
+
+#[test]
 fn a_vec_converts_to_a_slice_and_tells_its_type() {
     fn total<S, T>(texts: T) -> usize where S: AsRef<str>, T: AsRef<[S]> {
         texts.as_ref().iter().map(fn(text) { text.as_ref().len() }).sum()
