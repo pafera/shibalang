@@ -5,7 +5,7 @@
 //! The socket is the server's fd 0. A request is the test's index, and ` new` for a child
 //! that runs the binary again instead of going on as a copy of the server, with the
 //! write ends of its stdout and stderr pipes (`SCM_RIGHTS`); the reply is the
-//! child's raw wait status and a newline. The server sends one newline when it
+//! child's raw wait status, or `again` if there could be none, and a newline. The server sends one newline when it
 //! is ready.
 
 use std::io::{self, PipeReader, Read};
@@ -23,7 +23,8 @@ use crate::harness::{Kept, KILL_GRACE};
 pub struct Server {
     process: Child,
     socket: Option<UnixStream>,
-    ready: bool,
+    /// Whether it speaks the protocol.
+    pub ready: bool,
     /// Whether a test was asked for whose end is not known.
     pub asked: bool,
 }
@@ -91,6 +92,7 @@ impl Server {
         let end = limit.map(|l| Instant::now() + l);
         let done = drain(&mut pipes, &mut kept, Some((socket, &mut reply)), end)?;
         let status = if done {
+            self.asked = reply != b"again\n";
             let status: i32 = std::str::from_utf8(&reply)
                 .ok()
                 .and_then(|text| text.trim().parse().ok())
@@ -280,6 +282,20 @@ fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test that the server could not fork for did not run: it may be started again.
+    #[test]
+    fn a_failed_fork_is_not_a_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = dir.path().join("fake");
+        let script = "#!/bin/sh\necho >&0\ndd bs=32 count=1 >/dev/null 2>&1\necho again >&0\n";
+        std::fs::write(&fake, script).expect("write");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut server = Server::start(&fake, None).expect("start");
+        assert!(server.output(0, false, None).is_err());
+        assert!(server.ready && !server.asked);
+    }
 
     /// A binary that ignores the flag (one built by an older compiler) is a protocol
     /// error, not a result.

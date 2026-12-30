@@ -5667,18 +5667,18 @@ fn a_timed_out_test_leaves_no_program() {
     }
 }
 
-/// A test whose server ends is reported, not started a second time beside its first copy.
+/// A test whose server ends is reported, not started a second time beside its first copy, and
+/// the next one gets a new server: without one, its parent would be `shibac`.
 #[cfg(unix)]
 #[test]
 fn a_test_whose_server_ends_runs_once() {
-    let dir = package(
+    let mut source = String::from(
         r#"use std::io::Write
 extern "c" {
     fn getppid() -> i32
     fn kill(pid: i32, sig: i32) -> i32
 }
-#[test]
-fn ends_its_server() {
+fn end_server() {
     let mut file = std::fs::OpenOptions::new().append(true).create(true).open("runs").unwrap()
     file.write_all("run\n".as_bytes()).unwrap()
     unsafe { kill(getppid(), 9) }
@@ -5686,12 +5686,49 @@ fn ends_its_server() {
 }
 "#,
     );
+    for n in 0..64 {
+        source.push_str(&format!("#[test]\nfn t{n}() {{\n    end_server()\n}}\n"));
+    }
+    let dir = package(&source);
     let run = shibac_env(dir.path(), &["test"], &[]);
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     let said = format!("{}{}", run.stdout, run.stderr);
-    assert!(said.contains("the server of this test ended"), "{said}");
+    let reported = said.matches("the server of this test ended").count();
+    assert!(reported >= 64, "{reported}: {said}");
     let runs = fs::read_to_string(dir.path().join("runs")).expect("runs");
-    assert_eq!(runs, "run\n");
+    assert_eq!(runs.lines().count(), 64);
+}
+
+/// A test that stops itself has not ended, also when its server looks while it is stopped.
+#[cfg(unix)]
+#[test]
+fn a_test_that_stops_itself_goes_on() {
+    let source = r#"extern "c" {
+    fn getppid() -> i32
+    fn kill(pid: i32, sig: i32) -> i32
+}
+#[test]
+fn stops() {
+    let me = std::process::id()
+    let server = unsafe { getppid() }
+    let mut waker = std::process::Command::new("sh").arg("-c").arg(format("sleep 0.2; kill -CHLD {server}; sleep 0.2; kill -CONT {me}")).spawn().unwrap()
+    unsafe { kill(me as i32, STOP) }
+    let _ = waker.wait().unwrap()
+    std::thread::sleep(std::time::Duration::from_secs(3))
+    println("went on")
+}
+"#;
+    let dir = package(&source.replace("STOP", &libc::SIGSTOP.to_string()));
+    for fork in ["1", "0"] {
+        let env = [("SHIBA_TEST_FORK", fork)];
+        let run = shibac_env(dir.path(), &["test", "--show-output"], &env);
+        assert_eq!(run.code, 0, "fork {fork}: {}{}", run.stdout, run.stderr);
+        assert!(
+            run.stdout.contains("went on"),
+            "fork {fork}: {}",
+            run.stdout
+        );
+    }
 }
 
 #[cfg(unix)]

@@ -4267,13 +4267,25 @@ static void serve_child_exited(int sig) {
 
 static volatile pid_t serve_child;
 
+/// Whether the child `pid` ended (`info` says how), without reaping it; -1 on an error.
+/// macOS reports a stopped one here too. Async-signal-safe.
+static int serve_ended(pid_t pid, siginfo_t *info) {
+  memset(info, 0, sizeof *info);
+  if (waitid(P_PID, (id_t)pid, info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+    return errno == EINTR ? 0 : -1;
+  }
+  return info->si_pid == pid && (info->si_code == CLD_EXITED || info->si_code == CLD_KILLED ||
+                                 info->si_code == CLD_DUMPED);
+}
+
 /// Kill the test `pid`, a child not waited for yet, and its group, then reap it.
 /// Until then its number names no other group. Async-signal-safe.
 static void serve_end(pid_t pid) {
   kill(-pid, SIGKILL);
   kill(pid, SIGKILL);
   siginfo_t info;
-  while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+  while (serve_ended(pid, &info) == 0) {
+    poll(NULL, 0, 1);
   }
 #ifdef __APPLE__
   // A fork during the kill adds a process that it misses. Linux ends such a fork.
@@ -4440,19 +4452,23 @@ static void serve(char *argv0) {
     close(fds[0]);
     close(fds[1]);
     if (pid < 0) {
-      _exit(3);
+      sigprocmask(SIG_SETMASK, &mask, NULL);
+      // The test did not run: `shibac test` starts it.
+      if (write(0, "again\n", 6) != 6) {
+        _exit(3);
+      }
+      continue;
     }
     setpgid(pid, pid);
     serve_child = pid;
     sigprocmask(SIG_SETMASK, &mask, NULL);
     siginfo_t info;
     for (;;) {
-      memset(&info, 0, sizeof info);
-      int seen = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
-      if (seen == 0 && info.si_pid == pid) {
+      int ended = serve_ended(pid, &info);
+      if (ended > 0) {
         break;
       }
-      if (seen < 0 && errno != EINTR) {
+      if (ended < 0) {
         _exit(4);
       }
       // The parent sends nothing during a test, so a readable socket

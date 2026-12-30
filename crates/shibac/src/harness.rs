@@ -802,9 +802,13 @@ impl<'a> Runner<'a> {
                         return Ok((output, timed_out));
                     }
                     Err(why) => {
-                        // The first copy of the test may still run.
-                        let asked = server.asked;
+                        let (ready, asked) = (server.ready, server.asked);
                         self.servers[at].1 = None;
+                        if ready {
+                            self.servers[at].1 =
+                                crate::fork_server::Server::start(binary, self.child);
+                        }
+                        // The first copy of the test may still run.
                         if asked {
                             let why = format!("the server of this test ended: {why}");
                             return Err(std::io::Error::other(why));
@@ -898,15 +902,10 @@ mod groups {
     /// other group.
     pub fn end_group(child: &Child) {
         let pid = child.id() as libc::pid_t;
-        // SAFETY: signals the group `spawn` made and looks at this process's own child.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let how = libc::WEXITED | libc::WNOWAIT;
-            while libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, how) != 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {
-            }
+        // SAFETY: signals the group `spawn` made.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        while matches!(ended(child), Ok(false)) {
+            pause();
         }
         for _ in 0..KILLS {
             // SAFETY: as above.
@@ -917,25 +916,29 @@ mod groups {
         }
     }
 
-    /// Whether `child` ended. It is not waited for.
+    /// Whether `child` ended. It is not waited for. macOS reports a stopped one here too.
     pub fn ended(child: &Child) -> std::io::Result<bool> {
         let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         // SAFETY: a zeroed siginfo is valid, and its pid stays 0 while the child runs.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             if libc::waitid(libc::P_PID, child.id() as libc::id_t, &raw mut info, how) != 0 {
-                return Err(std::io::Error::last_os_error());
+                let why = std::io::Error::last_os_error();
+                return if why.kind() == std::io::ErrorKind::Interrupted {
+                    Ok(false)
+                } else {
+                    Err(why)
+                };
             }
-            Ok(info.si_pid() != 0)
+            let ends = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+            Ok(info.si_pid() != 0 && ends.contains(&info.si_code))
         }
     }
 
     /// A millisecond, async-signal-safe.
     fn pause() {
-        if KILLS > 1 {
-            // SAFETY: no descriptors.
-            unsafe { libc::poll(std::ptr::null_mut(), 0, 1) };
-        }
+        // SAFETY: no descriptors.
+        unsafe { libc::poll(std::ptr::null_mut(), 0, 1) };
     }
 
     /// Async-signal-safe.
@@ -2136,6 +2139,20 @@ mod tests {
                 starts: false,
             })
             .collect()
+    }
+
+    /// A process that stops itself has not ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_process_is_waited_for() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("(sleep 0.4; kill -CONT $$) & kill -STOP $$; sleep 3; echo done");
+        let limit = Some(std::time::Duration::from_mins(1));
+        let (output, timed_out) = spawn_output(command, limit, Ran::Test).expect("run");
+        assert!(output.status.success() && !timed_out, "{output:?}");
+        assert_eq!(output.stdout, b"done\n");
     }
 
     #[test]
