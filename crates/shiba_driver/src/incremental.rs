@@ -3531,15 +3531,18 @@ pub struct Keys {
 /// next build starts from what the manifest kept.
 #[derive(Default)]
 pub(crate) struct Searches {
-    /// By the check key without them: the traits, by [`trait_key`].
+    /// By the check key without them, by [`path_key`]: the traits, and the functions whose
+    /// `-> impl Trait` the body holds, as what those searched is behind it.
     of: BTreeMap<Key, BTreeSet<Key>>,
     /// The keys without them, of the bodies that have any.
     plain: FxHashMap<DefId, BodyKey>,
+    /// The traits of those bodies, their functions' included.
+    traits: FxHashMap<DefId, BTreeSet<Key>>,
 }
 
-/// A trait's name for the manifest.
-fn trait_key(package: &Package, trait_: DefId) -> Key {
-    content_key(site_path(package, trait_).as_bytes())
+/// A trait's or a function's name for the manifest.
+fn path_key(package: &Package, def: DefId) -> Key {
+    content_key(site_path(package, def).as_bytes())
 }
 
 /// The struct or enum impl `id` is for, behind references.
@@ -3574,18 +3577,53 @@ impl Keys {
         package: &Package,
         body: DefId,
     ) -> Vec<Held> {
-        let Some(traits) =
-            (self.searches.plain.get(&body)).and_then(|plain| self.searches.of.get(&plain.check))
-        else {
+        let Some(traits) = self.searches.traits.get(&body) else {
             return Vec::new();
         };
         (ctxt.implemented_traits())
-            .filter(|&(trait_, _)| traits.contains(&trait_key(package, trait_)))
+            .filter(|&(trait_, _)| traits.contains(&path_key(package, trait_)))
             .flat_map(|(trait_, _)| self.impls(ctxt, package, trait_))
             .flat_map(|(id, on)| [Some(id), on])
             .flatten()
             .map(Held::Item)
             .collect()
+    }
+
+    /// Whether what `def` is, a trait or a function that returns `impl Trait`, may depend on an impl
+    /// of the user's: std's functions do not, unless an impl has its own.
+    fn may_search(&self, package: &Package, def: DefId) -> bool {
+        let data = package.def(def);
+        data.kind == DefKind::Trait
+            || self.deps.user(data.span.file)
+            || (data.parent).is_some_and(|at| package.def(at).kind == DefKind::Trait)
+    }
+
+    /// The functions that return `impl Trait`, by [`path_key`], each with the bodies that may
+    /// decide what: its own, and for a trait's method those of the impls.
+    fn hiding(&self, ctxt: &GlobalCtxt<'_>, package: &Package) -> FxHashMap<Key, Vec<Key>> {
+        let mut found: FxHashMap<Key, Vec<Key>> = FxHashMap::default();
+        for def in ctxt.opaque_fns() {
+            let data = package.def(def);
+            let Some(body) = self.bodies.get(&owner(package, def)) else {
+                continue;
+            };
+            let trait_ = (data.parent)
+                .and_then(|at| ctxt.impl_trait_ref(at))
+                .map(|reference| reference.trait_);
+            let declared = trait_.and_then(|trait_| {
+                let mut methods = package.children(trait_).iter().copied();
+                methods.find(|&method| package.def(method).name == data.name)
+            });
+            for def in [Some(def), declared].into_iter().flatten() {
+                if self.may_search(package, def) {
+                    found
+                        .entry(path_key(package, def))
+                        .or_default()
+                        .push(body.check);
+                }
+            }
+        }
+        found
     }
 
     /// Put the impls of the traits in `of`, and of those the bodies checked so far searched, into
@@ -3598,7 +3636,10 @@ impl Keys {
         of: &[(Key, Vec<Key>)],
     ) {
         let mut found = ctxt.searched();
-        found.retain(|&body, _| self.deps.user(package.def(body).span.file));
+        found.retain(|&body, read| {
+            read.retain(|&def| self.may_search(package, def));
+            !read.is_empty() && self.deps.user(package.def(body).span.file)
+        });
         if of.is_empty() && found.is_empty() {
             return;
         }
@@ -3608,41 +3649,39 @@ impl Keys {
         let all = &mut self.searches.of;
         all.extend(
             of.iter()
-                .map(|(key, traits)| (*key, traits.iter().copied().collect())),
+                .map(|(key, read)| (*key, read.iter().copied().collect())),
         );
-        // What a function behind `-> impl Trait` searched decides what its callers hold.
-        let mut callers = Vec::new();
-        for (body, searched) in found {
-            let Some(key) = self.bodies.get(&owner(package, body)) else {
-                continue;
-            };
-            for def in searched {
-                if package.def(def).kind == DefKind::Trait {
-                    let traits = all.entry(key.check).or_default();
-                    traits.insert(trait_key(package, def));
-                } else if let Some(from) = self.bodies.get(&owner(package, def)) {
-                    callers.push((key.check, from.check));
+        for (body, read) in found {
+            if let Some(key) = self.bodies.get(&owner(package, body)) {
+                let read = read.iter().map(|&def| path_key(package, def));
+                all.entry(key.check).or_default().extend(read);
+            }
+        }
+        // What each body reaches through the functions of this build, which the manifest may not
+        // know: a new impl of a trait's method is behind an old call of it.
+        let hiding = self.hiding(ctxt, package);
+        let mut reached: FxHashMap<Key, BTreeSet<Key>> = FxHashMap::default();
+        for &key in self.searches.of.keys() {
+            let mut traits = BTreeSet::new();
+            let (mut seen, mut next) = (FxHashSet::from_iter([key]), vec![key]);
+            while let Some(at) = next.pop() {
+                for read in self.searches.of.get(&at).into_iter().flatten() {
+                    if let Some(bodies) = hiding.get(read) {
+                        next.extend(bodies.iter().filter(|&&body| seen.insert(body)));
+                    } else {
+                        traits.insert(*read);
+                    }
                 }
             }
-        }
-        let mut grew = true;
-        while std::mem::take(&mut grew) {
-            for (to, from) in &callers {
-                let Some(traits) = all.get(from).filter(|_| to != from).cloned() else {
-                    continue;
-                };
-                let held = all.entry(*to).or_default();
-                let before = held.len();
-                held.extend(traits);
-                grew |= held.len() > before;
+            if !traits.is_empty() {
+                reached.insert(key, traits);
             }
         }
-        let mut sets: BTreeMap<Key, Vec<Key>> = BTreeMap::new();
-        for traits in self.searches.of.values() {
-            sets.extend(traits.iter().map(|&key| (key, Vec::new())));
-        }
+        let mut sets: BTreeMap<Key, Vec<Key>> = (reached.values().flatten())
+            .map(|&key| (key, Vec::new()))
+            .collect();
         for (trait_, _) in ctxt.implemented_traits() {
-            let Some(set) = sets.get_mut(&trait_key(package, trait_)) else {
+            let Some(set) = sets.get_mut(&path_key(package, trait_)) else {
                 continue;
             };
             for (id, on) in self.impls(ctxt, package, trait_) {
@@ -3665,11 +3704,13 @@ impl Keys {
         let sets: BTreeMap<Key, Key> = (sets.into_iter())
             .map(|(key, set)| (key, sorted_key(set)))
             .collect();
+        self.searches.traits.clear();
         for (&def, key) in &mut self.bodies {
-            let Some(traits) = self.searches.of.get(&key.check) else {
+            let Some(traits) = reached.get(&key.check) else {
                 continue;
             };
             self.searches.plain.insert(def, *key);
+            self.searches.traits.insert(def, traits.clone());
             let read = set_key(&[], traits.iter().map(|key| &sets[key]));
             key.check = chain_key([key.check, read]);
             key.object = chain_key([key.object, read]);
@@ -3680,7 +3721,12 @@ impl Keys {
 
     /// What the next build's [`Keys::add_searches`] takes.
     pub(crate) fn searches(&self) -> Vec<(Key, Vec<Key>)> {
-        let held: BTreeSet<Key> = self.searches.plain.values().map(|key| key.check).collect();
+        if self.searches.of.is_empty() {
+            return Vec::new();
+        }
+        let held: FxHashSet<Key> = (self.bodies.iter())
+            .map(|(def, key)| self.searches.plain.get(def).unwrap_or(key).check)
+            .collect();
         (self.searches.of.iter())
             .filter(|(key, _)| held.contains(key))
             .map(|(key, traits)| (*key, traits.iter().copied().collect()))

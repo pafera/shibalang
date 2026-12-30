@@ -1664,6 +1664,11 @@ impl<'pkg> GlobalCtxt<'pkg> {
         self.opaques.contains_key(&def)
     }
 
+    /// Every function that returns an opaque type, in no order.
+    pub fn opaque_fns(&self) -> impl Iterator<Item = DefId> + '_ {
+        self.opaques.keys().copied()
+    }
+
     /// The bounds of the opaque type `index` of those `def` returns, at `substs`.
     pub fn opaque_bounds(&self, def: DefId, index: u32, substs: &Substs) -> OpaqueBounds {
         self.read(def);
