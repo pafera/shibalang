@@ -1,0 +1,215 @@
+//! stdout:
+//! 1 5
+//! [2, 4]
+//! 9 16
+//! he 3
+//! box 1
+//! 1 1 1
+//! 2 2 2
+//! 1
+//! bound
+//! 7
+//! 1
+//! far
+//! exit: 0
+// A trait that is not in scope takes no call from what Rust would call, at any
+// step. Rust prints the same, but it refuses the last line.
+mod far {
+    pub trait ByValue: Sized {
+        fn to_string(self) -> i64 {
+            0
+        }
+        fn map(self, n: i64) -> i64 {
+            n
+        }
+        fn area(self) -> i32 {
+            0
+        }
+        fn go(self) -> &'static str {
+            "far"
+        }
+        fn f(self) -> i32 {
+            0
+        }
+        fn only_far(self) -> &'static str {
+            "far"
+        }
+    }
+
+    impl<T> ByValue for T {}
+
+    pub trait Size {
+        fn len(&self) -> usize {
+            99
+        }
+    }
+
+    impl<T> Size for T where T: ?Sized {}
+}
+
+mod near {
+    pub trait F {
+        fn f(&self) -> i32
+    }
+
+    impl F for i32 {
+        fn f(&self) -> i32 {
+            1
+        }
+    }
+
+    impl F for i64 {
+        fn f(&self) -> i32 {
+            1
+        }
+    }
+
+    impl F for f64 {
+        fn f(&self) -> i32 {
+            1
+        }
+    }
+
+    pub trait Go {
+        fn go(&self) -> &'static str
+    }
+
+    impl Go for str {
+        fn go(&self) -> &'static str {
+            "near"
+        }
+    }
+}
+
+// The bounds of what is no parameter need their trait in scope too.
+mod hidden {
+    pub trait G {
+        fn g(&self) -> i32
+    }
+
+    impl G for i32 {
+        fn g(&self) -> i32 {
+            1
+        }
+    }
+
+    impl G for Vec<i32> {
+        fn g(&self) -> i32 {
+            1
+        }
+    }
+
+    pub fn make() -> impl G {
+        3i32
+    }
+
+    pub trait Holds {
+        type Item: G
+        fn item(&self) -> Self::Item
+    }
+
+    impl Holds for u8 {
+        type Item = i32
+        fn item(&self) -> i32 {
+            4
+        }
+    }
+}
+
+mod seen {
+    use pkg::hidden
+    use pkg::hidden::Holds
+
+    trait H {
+        fn g(&self) -> i32 {
+            2
+        }
+    }
+
+    impl<T> H for T {}
+
+    fn of_vec<T>(v: &Vec<T>) -> i32 where Vec<T>: hidden::G {
+        v.g()
+    }
+
+    fn of_item<T>(t: T) -> i32 where T: Holds {
+        t.item().g()
+    }
+
+    fn of_param<T>(t: T) -> i32 where T: hidden::G {
+        t.g()
+    }
+
+    pub fn go() {
+        println("{} {} {}", of_vec(&[1i32].to_vec()), of_item(1u8), hidden::make().g())
+        println("{}", of_param(1i32))
+    }
+}
+
+mod ranges {
+    pub trait R {
+        fn r(self) -> i32
+    }
+
+    impl R for std::ops::Range<i32> {
+        fn r(self) -> i32 {
+            7
+        }
+    }
+
+    impl R for std::ops::Range<i64> {
+        fn r(self) -> i32 {
+            7
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sq(i32)
+
+impl Sq {
+    fn area(&self) -> i32 {
+        self.0 * self.0
+    }
+}
+
+struct S
+
+impl S {
+    fn go(&self) -> &'static str {
+        "box"
+    }
+}
+
+trait Named {
+    const N: i32 = 1
+    fn show(&self) -> &'static str {
+        "bound"
+    }
+}
+
+impl Named for i32 {}
+
+fn shown<T>(x: &T) -> &'static str where T: Named {
+    x.show()
+}
+
+fn main() {
+    use near::F
+    use ranges::R
+    let five = 5i32
+    println("{} {}", 1i32.to_string(), five.to_string())
+    println("{:?}", [1i32, 2].iter().map(fn(x) { x * 2 }).collect::<Vec<i32>>())
+    println("{} {}", Sq(3).area(), (&Sq(4)).area())
+    let mut text = String::from("hello")
+    text.truncate(2)
+    println("{text} {}", [1i32, 2, 3].len())
+    println("{} {}", Box::new(S).go(), "a".len())
+    let x = 7
+    println("{} {} {}", 5.f(), x.f(), 2.5.f())
+    seen::go()
+    println("{}", shown(&1i32))
+    println("{}", (0..3).r())
+    println("{}", i32::N)
+    println("{}", 1i32.only_far())
+}

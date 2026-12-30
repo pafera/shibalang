@@ -983,6 +983,11 @@ impl Lowerer<'_, '_> {
         // An inherent method wins over a trait's, as in method calls.
         impls.sort_by_key(|&id| self.ctxt.impl_trait_ref(id).is_some());
         for impl_id in impls {
+            // Each name looked up so is of a trait of std.
+            let of = self.ctxt.impl_trait_ref(impl_id).map(|of| of.trait_);
+            if of.is_some_and(|of| !shiba_typeck::in_std(self.ctxt, of)) {
+                continue;
+            }
             // `impl<T> Iterator for Range<T>` and `impl Iterator for
             // Range<i32>` both exist: only the impl whose self type matches
             // this receiver can supply the method.

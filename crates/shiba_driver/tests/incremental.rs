@@ -5489,3 +5489,65 @@ fn an_edit_to_a_type_reaches_what_a_nested_fn_and_an_opaque_type_give() {
         assert_eq!(printed, [narrow, wide], "{uses}");
     }
 }
+
+/// A dependency that gains a trait checks the bodies again that call a method of that name, and
+/// one that no longer does too.
+#[test]
+fn a_trait_a_dependency_gains_rechecks_the_calls_of_its_methods() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let other = tempfile::tempdir().expect("tempdir");
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut main = "struct S\n\nimpl std::ops::Deref for S {\n    type Target = dep::In\n    fn deref(&self) -> &dep::In {\n        &dep::In\n    }\n}\n\n\
+                    fn calls() {\n    println(\"{}\", S.near())\n}\n\nfn main() {\n    calls()\n}\n"
+        .to_string();
+    for at in 0..20 {
+        main.push_str(&format!(
+            "\nfn still{at}() -> usize {{\n    \"a\".len() + {at}\n}}\n"
+        ));
+    }
+    let of = |name: &str, for_: &str| {
+        format!("pub trait {name} {{\n    fn near(&self) -> i64 {{\n        1\n    }}\n}}\n\nimpl {name} for {for_} {{}}\n\n")
+    };
+    for (root, name, text) in [(&dir, "main", main.as_str()), (&other, "lib", "")] {
+        fs::create_dir_all(root.path().join("src")).expect("create src");
+        fs::write(root.path().join(format!("src/{name}.shiba")), text).expect("write a file");
+    }
+    let still = "pub struct In\n\npub fn other() -> i64 {\n    1\n}\n";
+    for (step, (dep, code)) in [
+        (still.to_string(), "E0715"),
+        (of("A", "In") + still, ""),
+        (of("A", "In") + &of("B", "In") + still, "E0714"),
+        (of("A", "In") + still, ""),
+        (still.to_string(), "E0715"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(other.path().join("src/lib.shiba"), dep).expect("write dep");
+        let mut package = PackageSource::load("app", dir.path()).expect("load the package");
+        package.add_dependency("std", &std_path).expect("load std");
+        package
+            .add_dependency("dep", other.path())
+            .expect("load dep");
+        let mut session = Session::new(Options {
+            root: dir.path().to_path_buf(),
+            out_dir: dir.path().join("out"),
+            emit: Emit::Check,
+            incremental: true,
+            std_path: Some(std_path.clone()),
+            ..Options::default()
+        });
+        let _ = session.compile_package(&package);
+        let shown = session.render_diagnostics();
+        let stats = session.incremental_stats();
+        if code.is_empty() {
+            assert!(!shown.contains("error"), "step {step}: {shown}");
+        } else {
+            assert!(shown.contains(code), "step {step}: {shown}");
+        }
+        assert!(step == 0 || stats.skipped >= 20, "step {step}: {stats:?}");
+    }
+}

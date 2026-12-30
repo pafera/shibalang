@@ -404,9 +404,8 @@ struct FileBodies {
     weak: Vec<Weak>,
 }
 
-/// An impl lookup (head, name) no inherent impl answered; whether a
-/// trait impl's own item did.
-type Weak = (ImplHead, Symbol, bool);
+/// An impl lookup (head, name) no inherent impl answered.
+type Weak = (ImplHead, Symbol);
 
 /// What [`resolve_again`] lowered anew.
 #[derive(Debug, Clone, Default)]
@@ -952,6 +951,7 @@ impl Shared<'_> {
             body_seeds: Vec::new(),
             not_prelude: Arc::clone(self.not_prelude),
             module_traits: RefCell::default(),
+            home: DefId::new(self.package.pkg, 0),
             collected: self.collected,
             owners: Vec::new(),
             sig_items: Vec::new(),
@@ -1116,6 +1116,8 @@ struct Resolver<'a> {
     not_prelude: Arc<OnceLock<Vec<DefId>>>,
     /// [`Resolver::traits_of`] each module asked for.
     module_traits: RefCell<FxHashMap<DefId, FxHashMap<Symbol, Vec<DefId>>>>,
+    /// The top module of the package whose file is being lowered.
+    home: DefId,
     /// How many definitions there were before any body was lowered.
     collected: u32,
     /// The collected definitions the file being lowered gave a body,
@@ -1440,6 +1442,7 @@ impl<'a> Resolver<'a> {
             body_seeds: Vec::new(),
             not_prelude: Arc::default(),
             module_traits: RefCell::default(),
+            home: DefId::new(shiba_hir::PkgId(0), 0),
             owners: Vec::new(),
             sig_items: Vec::new(),
             use_at: None,
@@ -1473,6 +1476,7 @@ impl Resolver<'_> {
         self.failed = Cow::Owned(failed_items(files, &self.modules));
         self.test_items = test_items(files, &self.modules);
         self.resolve_imports();
+        self.note_sight();
         let bound = self.bound();
         self.file_impl_heads_early(files, &order);
         let sigs = self.lower_files(files, None, &order);
@@ -1544,6 +1548,7 @@ impl Resolver<'_> {
         self.failed = Cow::Owned(failed_items(files, &self.modules));
         self.test_items = test_items(files, &self.modules);
         self.resolve_imports();
+        self.note_sight();
         let bound = self.bound();
         self.file_impl_heads_early(files, &order);
         let sigs = self.lower_files(files, Some((old, before, edited)), &order);
@@ -1800,9 +1805,8 @@ impl Resolver<'_> {
         }
     }
 
-    /// Whether an impl outside std's ids would answer one of `weak`
-    /// before the std impl that did: an inherent one, or any when no trait
-    /// impl's own item did.
+    /// Whether an inherent impl outside std's ids would answer one of `weak`: std names no
+    /// trait of others.
     fn answered_outside_std(&self, weak: &[Weak]) -> bool {
         let Some(end) = self.roots.layout.as_ref().map(|layout| layout.end()) else {
             return true;
@@ -1813,12 +1817,9 @@ impl Resolver<'_> {
                 Some(hir::ItemKind::Impl(decl)) if decl.trait_ref.is_none()
             )
         };
-        weak.iter().any(|&(head, name, by_trait)| {
-            (self.impls.get(&head).into_iter().flatten()).any(|&id| {
-                id.index >= end
-                    && (!by_trait || inherent(id))
-                    && (self.child(id, name).is_some() || self.default_item(&[id], name).is_some())
-            })
+        weak.iter().any(|&(head, name)| {
+            (self.impls.get(&head).into_iter().flatten())
+                .any(|&id| id.index >= end && inherent(id) && self.child(id, name).is_some())
         })
     }
 

@@ -155,6 +155,9 @@ impl Resolver<'_> {
             let Some(found) = self.child(reference.trait_, name) else {
                 continue;
             };
+            if !self.can_name(reference.trait_) {
+                continue;
+            }
             match self.package.def(found).kind {
                 DefKind::AssocConst => return Some(found),
                 DefKind::AssocFn if !fns.contains(&found) => fns.push(found),
@@ -165,6 +168,11 @@ impl Resolver<'_> {
             [only] => Some(only),
             _ => None,
         }
+    }
+
+    /// Whether the package being lowered can name the trait `of`.
+    fn can_name(&self, of: DefId) -> bool {
+        self.package.base().can_name(self.home, of)
     }
 
     /// An item of an impl block whose self type is `id`.
@@ -399,7 +407,7 @@ impl Resolver<'_> {
     pub(super) fn impls_of(&self, head: ImplHead, name: Symbol) -> Option<DefId> {
         let Some(impls) = self.impls.get(&head) else {
             if self.bodies {
-                self.weak.borrow_mut().push((head, name, false));
+                self.weak.borrow_mut().push((head, name));
             }
             return None;
         };
@@ -416,9 +424,12 @@ impl Resolver<'_> {
         if found.is_some() {
             return found;
         }
-        let found = impls.iter().find_map(|&id| item(id));
+        let found = (impls.iter())
+            .filter_map(|&id| Some((id, item(id)?)))
+            .find(|&(id, _)| self.impl_trait(id).is_none_or(|of| self.can_name(of)))
+            .map(|(_, item)| item);
         if self.bodies {
-            self.weak.borrow_mut().push((head, name, found.is_some()));
+            self.weak.borrow_mut().push((head, name));
         }
         found.or_else(|| self.default_item(impls, name))
     }
@@ -1006,7 +1017,7 @@ impl Resolver<'_> {
             .filter(|&(_, item)| self.visible(module, item))
             .collect();
         if items.is_empty() && self.bodies {
-            self.weak.borrow_mut().push((head, name, true));
+            self.weak.borrow_mut().push((head, name));
         }
         let found = !items.is_empty();
         let mut maybe = Vec::new();
@@ -1098,7 +1109,7 @@ impl Resolver<'_> {
             let item = item.filter(|&item| self.package.def(item).kind == DefKind::AssocConst);
             let Some(item) = item else { continue };
             let fit = self.impl_fits(id, imp, head);
-            if fit != super::Fit::No {
+            if fit != super::Fit::No && self.can_name(of.trait_) {
                 items.push((item, fit, self.trait_in_scope(module, of.trait_)));
             }
         }

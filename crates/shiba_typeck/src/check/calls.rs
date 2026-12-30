@@ -1,5 +1,7 @@
 //! Function calls, method calls and format strings.
 
+use shiba_diag::{receiver_mark, source_mark};
+
 use super::{
     bit_method, codes, is_place, os_text_method, parse_template, probe, similar_name, std_fn,
     Checker, ClosureKind, Confidence, DefId, DefKind, Diagnostic, ExprKind, Fix, FloatTy, Folder,
@@ -7,6 +9,9 @@ use super::{
     Mutability, Piece, ReachFlags, Region, Res, SelectionError, Span, Spec, Substs, Symbol,
     TraitRef, Ty, TyCtxt, TyFlags, TyKind, UintTy, VarKind,
 };
+
+/// The longest receiver or argument that a message repeats.
+const MARK_LIMIT: u32 = 60;
 
 impl Checker<'_, '_> {
     // ---- calls ------------------------------------------------------------
@@ -1093,29 +1098,25 @@ impl Checker<'_, '_> {
         let mut candidates =
             self.solver()
                 .method_candidates(receiver_ty, name.name, &self.param_env);
-        // A trait that is not in scope takes no call from one that is.
-        if !self.scope.is_empty()
-            && !candidates.is_empty()
-            && (candidates.iter()).all(|one| !one.bound && one.trait_.is_some())
-            && !candidates.iter().any(|one| self.in_scope(one))
-        {
-            let solver = self.solver().near_only();
-            let near = solver.method_candidates(receiver_ty, name.name, &self.param_env);
-            if near.iter().any(|one| self.in_scope(one)) {
-                candidates = near;
-            }
-        }
         // A range of open integers keeps them open while a method applies
         // (`(0..10).step_by(3).collect::<Vec<i32>>()`).
-        if candidates.is_empty() && self.is_range(resolved) {
+        let first = candidates.first().and_then(|one| one.trait_);
+        let one_trait = first.is_some() && candidates.iter().all(|one| one.trait_ == first);
+        if (candidates.is_empty() || candidates.len() > 1 && one_trait) && self.is_range(resolved) {
             self.default_range_elem(receiver_ty);
             resolved = self.infcx.resolve(receiver_ty);
             candidates = self
                 .solver()
                 .method_candidates(receiver_ty, name.name, &self.param_env);
         }
-        if candidates.is_empty() {
-            if let Some((iter_ty, found)) = self.vec_into_iter(receiver, resolved, name) {
+        // Once one in scope applies, no other trait takes the call when the type is known.
+        let near = candidates.iter().any(|one| one.near);
+        if !near {
+            let found = self.vec_into_iter(receiver, resolved, name);
+            let better = |found: &[probe::Candidate]| {
+                candidates.is_empty() || found.iter().any(|one| one.near)
+            };
+            if let Some((iter_ty, found)) = found.filter(|(_, found)| better(found)) {
                 receiver_ty = iter_ty;
                 resolved = iter_ty;
                 candidates = found;
@@ -1126,7 +1127,8 @@ impl Checker<'_, '_> {
         // (`let x: u32 = 1.shl(5)`), else its default (`3.min(4)` is
         // `i64::min`).
         if candidates.len() != 1 {
-            if let Some(found) = self.open_literal_method(resolved, name.name, name.span) {
+            let of_literal = self.open_literal_method(resolved, name.name, name.span);
+            if let Some(found) = of_literal.filter(|found| found.near || !near) {
                 candidates = vec![found];
             } else if self.ambiguous_literal_method(resolved, name.name, expected) {
                 // rustc's E0689. The receiver is still `{integer}`/
@@ -1196,6 +1198,7 @@ impl Checker<'_, '_> {
                 candidates =
                     self.solver()
                         .method_candidates(receiver_ty, name.name, &self.param_env);
+                candidates.retain(|one| one.near || !near);
             }
         }
         // A subtrait's body sees `Self: Super` twice, once as a bound and once
@@ -1219,20 +1222,17 @@ impl Checker<'_, '_> {
                 return ty;
             }
         }
-        // A trait the file names wins over one that is only in scope because
-        // all are; two that Rust has in scope are ambiguous (rustc's E0034).
-        if candidates.len() > 1 {
-            if candidates.iter().any(|one| self.named_in_scope(one)) {
-                candidates.retain(|one| one.trait_.is_none() || self.in_scope(one));
-            }
-            if (candidates.iter()).all(|one| one.bound || self.in_scope(one)) {
-                if let Some(message) = self.two_traits(&candidates, name, receiver, resolved) {
-                    self.emit(codes::E0714, name.span, message);
-                    for arg in args {
-                        self.check_expr(arg, None);
-                    }
-                    return self.error_ty();
+        // Two traits that Rust has in scope are ambiguous (its E0034).
+        if candidates.len() > 1 && candidates.iter().all(|one| one.near) {
+            let turbofish = turbofish.is_some();
+            if let Some(message) =
+                self.two_traits(&candidates, name, receiver, receiver_ty, args, turbofish)
+            {
+                self.emit(codes::E0714, name.span, message);
+                for arg in args {
+                    self.check_expr(arg, None);
                 }
+                return self.error_ty();
             }
         }
         let mut prechecked: Option<Vec<Ty>> = None;
@@ -1466,64 +1466,80 @@ impl Checker<'_, '_> {
         output
     }
 
-    /// Whether the trait of `one` is declared or imported at the call.
-    fn named_in_scope(&self, one: &probe::Candidate) -> bool {
-        one.trait_.is_some_and(|of| self.scope.contains(&of))
-    }
-
-    /// Whether the trait of `one` is in scope at the call in Rust too.
-    fn in_scope(&self, one: &probe::Candidate) -> bool {
-        let name = self.ctxt.pkg().def(one.def).name;
-        // Methods of an iterator that Rust's lacks.
-        let only_here = || {
-            matches!(
-                name.as_str(),
-                "drain_all" | "hint" | "into_items" | "next_item"
-            )
-        };
-        self.named_in_scope(one)
-            || (one.trait_).is_some_and(|of| crate::solve::in_rust_prelude(self.ctxt, of))
-                && !only_here()
-    }
-
-    /// What to say of `candidates` if they are of more than one trait.
+    /// What to say of `candidates` if they are of more than one trait, with the call to write
+    /// if it is sure to be right. The text of the receiver and the arguments is a
+    /// [`source_mark`] each.
     fn two_traits(
         &self,
         candidates: &[probe::Candidate],
         name: &shiba_ast::Ident,
         receiver: &HirExpr,
         ty: Ty,
+        args: &[HirExpr],
+        turbofish: bool,
     ) -> Option<String> {
-        let first = candidates.first()?;
-        let of = first.trait_?;
-        let other = candidates.iter().filter_map(|one| one.trait_);
-        let other = other.into_iter().find(|&trait_| trait_ != of)?;
-        let taken = self
-            .ctxt
-            .fn_sig(first.def)
-            .and_then(|sig| sig.inputs.first().copied());
-        let is_ref = |ty: Ty| matches!(self.tcx().kind_ref(ty), TyKind::Ref(..));
-        let by = match taken.map(|ty| self.tcx().kind(ty)) {
-            Some(TyKind::Ref(_, mutability, _)) if !is_ref(ty) => match mutability {
-                Mutability::Mut => "&mut ",
-                Mutability::Not => "&",
-            },
-            _ => "",
-        };
-        let locals = (self.ctxt.pkg().bodies.get(&self.owner)).map(|body| &body.locals);
-        let on = match (&receiver.kind, locals) {
-            (ExprKind::Res(Res::Local(id), _), Some(locals)) => {
-                locals.get(id.0 as usize).and_then(|local| local.name)
-            }
-            _ => None,
-        };
-        let on = on.map_or_else(|| "x".to_string(), |name| name.to_string());
+        let of = candidates.first()?.trait_?;
+        let other = (candidates.iter().filter_map(|one| one.trait_)).find(|&id| id != of)?;
         let shown = self.trait_paths(&[of, other]);
-        let (name, ty) = (name.name, self.show(ty));
-        Some(format!(
-            "`{name}` is a method of both `{0}` and `{1}` for `{ty}`; name the trait, as in `{0}::{name}({by}{on})`",
-            shown[0], shown[1]
-        ))
+        let shown_ty = self.show(self.infcx.resolve(ty));
+        let mut message = format!(
+            "`{}` is a method of both `{}` and `{}` for `{shown_ty}`; name the trait",
+            name.name, shown[0], shown[1]
+        );
+        let callable = [(of, other), (other, of)];
+        let path = (callable.into_iter()).find_map(|(id, other)| self.callable(id, other));
+        let span = receiver.span;
+        let long = |span: Span| span.file != name.span.file || span.hi - span.lo > MARK_LIMIT;
+        if let (Some(path), false) = (
+            path,
+            turbofish || long(span) || args.iter().any(|arg| long(arg.span)),
+        ) {
+            let solver = self.solver();
+            solver.method_candidates(ty, name.name, &self.param_env);
+            let (derefs, by) = solver.found_at();
+            // Each step but the one from an array to its slice is a `*`.
+            let mut at = self.infcx.resolve(ty);
+            let mut stars = 0;
+            let mut whole = "";
+            for _ in 0..derefs {
+                if matches!(self.tcx().kind_ref(at), TyKind::Array(..)) {
+                    whole = "[..]";
+                    break;
+                }
+                stars += 1;
+                let next = probe::deref_once(self.ctxt, at)
+                    .or_else(|| Some(solver.overloaded_deref(at, &self.param_env)?.0));
+                at = self.infcx.resolve(next?);
+            }
+            let by = match by {
+                Some(Mutability::Not) => "&",
+                Some(Mutability::Mut) => "&mut ",
+                None => "",
+            };
+            // `x` is a `&T` as `&*x` is.
+            let plain = stars == 1
+                && by == "&"
+                && whole.is_empty()
+                && matches!(
+                    self.tcx().kind(self.infcx.resolve(ty)),
+                    TyKind::Ref(_, Mutability::Not, _)
+                );
+            let mut call = if plain || stars == 0 && by.is_empty() {
+                source_mark(span)
+            } else if whole.is_empty() {
+                format!("{by}{}{}", "*".repeat(stars), receiver_mark(span))
+            } else if stars == 0 {
+                format!("{by}{}{whole}", receiver_mark(span))
+            } else {
+                format!("{by}({}{}){whole}", "*".repeat(stars), receiver_mark(span))
+            };
+            for arg in args {
+                call.push_str(", ");
+                call.push_str(&source_mark(arg.span));
+            }
+            message.push_str(&format!(", as in `{path}::{}({call})`", name.name));
+        }
+        Some(message)
     }
 
     /// `o.map_or(&[], f)` where a `&[T]` is wanted: the array literal is that slice, not

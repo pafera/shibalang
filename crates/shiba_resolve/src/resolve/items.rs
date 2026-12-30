@@ -200,6 +200,7 @@ impl Resolver<'_> {
             return;
         };
         self.synth_id = SYNTHETIC.0;
+        self.home = self.package_of(module);
         let mut cursor = Cursor {
             ids: self.package.children(module).to_vec(),
             pos: 0,

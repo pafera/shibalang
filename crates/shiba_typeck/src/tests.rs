@@ -2614,7 +2614,7 @@ fn an_ambiguous_method_call_names_its_traits() {
     let sources = [
         (
             format!("mod m {{\n{nested}}}\n\nuse pkg::m::T as G\n\n{own}\n{call}"),
-            "`f` is a method of both `pkg::m::T` and `pkg::T` for `i32`; name the trait, as in `pkg::m::T::f(&n)`",
+            "`f` is a method of both `pkg::m::T` and `pkg::T` for `i32`; name the trait, as in `G::f(&n)`",
         ),
         (
             format!("{}\n{two}\n{call}", own.replace("&self", "&mut self")),
@@ -2623,7 +2623,9 @@ fn an_ambiguous_method_call_names_its_traits() {
     ];
     for (source, wanted) in sources {
         let sink = check(&source, "main");
-        let said = |one: &shiba_diag::Diagnostic| one.message == wanted;
+        let said = |one: &shiba_diag::Diagnostic| {
+            shiba_diag::fill_source_marks(&one.message, &source, 0) == wanted
+        };
         assert!(has_code(&sink, "E0714"), "{:#?}", sink.diagnostics());
         assert!(
             sink.diagnostics().iter().any(said),

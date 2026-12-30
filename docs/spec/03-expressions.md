@@ -195,11 +195,14 @@ fn read(path: &str) -> Result<String, Error> {
 
 A method call or named-field access looks through references, `Box` and user `Deref` impls in any chain (autoderef, §3.6), and stops at the first type that has it, with auto-ref at each step. `arc.lock()` is `Mutex::lock(Deref::deref(&arc))`. There is one exception: `Box`'s own `get`, which Rust's `Box` lacks, gives way to a `get` of the boxed value that takes the call's arguments (`b.get(k)` on `Box<dyn Store>`).
 
-A method of a trait needs no `use`. But when several traits have one of that name:
+A method of a trait needs no `use`. A call looks in two rounds, each over all steps:
 
-- An inherent method wins over a trait's at the same step, and so does one from a bound or a `dyn`.
-- A trait that the module or a block around declares or imports wins over one that is not named there. The latter stays callable as `<T as path::Trait>::f(x)`.
-- Two at one step that Rust has in scope too are `E0714` (rustc's `E0034`), whatever the arguments are: two traits declared or imported there, one of them and one of Rust's prelude, or two bounds. Write `Trait::f(&x)`.
+1. What Rust would find: inherent methods, those that the bounds of a type parameter or a `dyn` give, and those of the traits in scope. A trait is in scope if the module or a block around declares or imports it, or if it is in Rust's prelude. As in Rust, an inherent method, or one of a type parameter's bounds or a `dyn`, wins at the same step. Other bounds (`where Vec<T>: A`, `T::Item: A`, `impl A`) give their methods only with `A` in scope.
+2. Only if that finds nothing: the other traits that the package can name. These are its own, `std`'s, and the public ones of the dependencies in its manifest, with those that they re-export. A trait of a dependency's dependency is not among them. Some of `std`'s, as `Borrow`, always need a `use`.
+
+So a trait that is not in scope never takes a call from what Rust would call, and a dependency's trait never changes a call inside `std` or inside a package that does not depend on it. A generic body is looked up where it is written, not where it is used. `T::f()` and `T::N` through a type see the same traits.
+
+Two traits' methods at one step are `E0714` (rustc's `E0034`), whatever the arguments are. Write `Trait::f(&x)`; the message has the call, if it is sure to be right.
 
 - A `&mut self` method or a written field goes through `DerefMut::deref_mut` at every user step. A step with only `Deref` is `E0809`.
 - `*x` on a `Deref` type is `*Deref::deref(&x)`, or `*DerefMut::deref_mut(&mut x)` where the place is written or `&mut`-borrowed.

@@ -959,3 +959,138 @@ fn rust_habits_point_at_the_shiba_equivalent() {
         );
     }
 }
+
+/// A package at `root` that lists `deps`, each beside it, with `text` as its only file.
+fn small_package(root: &Path, name: &str, deps: &[&str], text: &str) {
+    let listed: String = (deps.iter())
+        .map(|dep| format!("{dep} = {{ path = \"../{dep}\" }}\n"))
+        .collect();
+    let dir = root.join(name);
+    let file = if name == "app" { "main" } else { "lib" };
+    std::fs::create_dir_all(dir.join("src")).expect("src");
+    std::fs::write(
+        dir.join("shiba.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{listed}"),
+    )
+    .expect("manifest");
+    std::fs::write(dir.join(format!("src/{file}.shiba")), text).expect("source");
+}
+
+/// The traits of a dependency change no call of `std`'s or of another package, and those of
+/// its own dependencies give methods only where it exports them.
+#[test]
+fn the_traits_of_a_dependency_take_no_calls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let trait_of = |name: &str, methods: &[&str], gives: &str| {
+        let methods: String = (methods.iter())
+            .map(|method| format!("    fn {method}(&self) -> i64 {{\n        {gives}\n    }}\n"))
+            .collect();
+        format!("pub trait {name} {{\n{methods}}}\n\nimpl<T> {name} for T where T: ?Sized {{}}\n\n")
+    };
+    let names = [
+        "len",
+        "is_empty",
+        "as_ptr",
+        "push",
+        "to_string",
+        "into_iter",
+        "next",
+        "as_slice",
+        "eq",
+        "clone",
+        "cmp",
+        "hash",
+        "f",
+    ];
+    let base = trait_of("Every", &names, "9") + "pub fn seen() -> i64 {\n    1i32.len()\n}\n";
+    let main =
+        "fn main() {\n    let mut text = String::from(\"hello\")\n    text.truncate(2)\n    \
+                let mut sum = 0\n    for x in [1, 2].to_vec() {\n        sum += x\n    }\n    \
+                println(\"{text} {} {} {sum} {}\", text.len(), 1i32.to_string(), CALL)\n}\n";
+    let run = |call: &str| {
+        small_package(root, "app", &["middle"], &main.replace("CALL", call));
+        shibac(&root.join("app"), &["run"])
+    };
+    small_package(root, "base", &[], &base);
+    let calls = "pub fn seen() -> i64 {\n    1i32.len() + base::seen()\n}\n";
+    small_package(root, "middle", &["base"], calls);
+    let (ok, text) = run("middle::seen()");
+    assert!(ok && text.contains("he 2 1 3 18\n"), "{text}");
+    // `base` is not a dependency of `app`.
+    let (ok, text) = run("1i32.f()");
+    assert!(!ok && text.contains("E0715"), "{text}");
+    // Now its trait has a name in one, and after that no more.
+    let exports = format!("pub use base::Every\n\n{calls}");
+    small_package(root, "middle", &["base"], &exports);
+    let (ok, text) = run("1i32.f()");
+    assert!(ok && text.contains("he 2 1 3 9\n"), "{text}");
+    small_package(root, "middle", &["base"], calls);
+    let (ok, text) = run("1i32.f()");
+    assert!(!ok && text.contains("E0715"), "{text}");
+    // Its own trait comes and goes.
+    small_package(
+        root,
+        "middle",
+        &["base"],
+        &(trait_of("Own", &["f"], "4") + calls),
+    );
+    let (ok, text) = run("1i32.f()");
+    assert!(ok && text.contains("he 2 1 3 4\n"), "{text}");
+}
+
+/// The call that an ambiguous one names compiles in its place.
+#[test]
+fn the_call_an_ambiguity_names_compiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let of = |name: &str| {
+        format!(
+            "    pub trait {name} {{\n        fn f(&self) -> i64 {{\n            1\n        }}\n        \
+             fn put(&mut self, n: i64, _s: &str) -> i64 {{\n            n\n        }}\n        \
+             fn take(self) -> i64 where Self: Sized {{\n            1\n        }}\n    }}\n\n    \
+             impl {name} for i32 {{}}\n\n    impl {name} for [i32] {{}}\n\n"
+        )
+    };
+    let traits = format!("mod m {{\n{}{}}}\n\n", of("A"), of("B"));
+    let both = "use m::A\nuse m::B";
+    for (uses, value, call, want) in [
+        (both, "1i32", "x.f()", "A::f(&x)"),
+        (both, "Box::new(1i32)", "x.f()", "A::f(&*x)"),
+        (both, "Rc::new(1i32)", "x.f()", "A::f(&*x)"),
+        (both, "&&1i32", "x.f()", "A::f(*x)"),
+        (both, "&1i32", "x.f()", "A::f(x)"),
+        (both, "&1i32", "x.take()", "A::take(*x)"),
+        (both, "[1i32]", "x.f()", "A::f(&x[..])"),
+        (both, "&[1i32]", "x.f()", "A::f(&(*x)[..])"),
+        (both, "vec_of(1i32)", "x.f()", "A::f(&*x)"),
+        (
+            both,
+            "1i32",
+            "x.put(1 + 2, \"a\")",
+            "A::put(&mut x, 1 + 2, \"a\")",
+        ),
+        ("use m::A as W\nuse m::B as _", "1i32", "x.f()", "W::f(&x)"),
+        (
+            "use m::A as _\nuse m::B as _",
+            "1i32",
+            "x.f()",
+            "pkg::m::A::f(&x)",
+        ),
+    ] {
+        let program = |call: &str| {
+            format!(
+                "use std::rc::Rc\n{uses}\n\n{traits}fn vec_of(n: i32) -> Vec<i32> {{\n    [n].to_vec()\n}}\n\n\
+                 fn main() {{\n    let mut x = {value}\n    println(\"{{}}\", {call})\n    \
+                 let _: Option<Rc<i32>> = None\n}}\n"
+            )
+        };
+        // As the JSON output has it.
+        let shown = format!("as in `{}`", want.replace('"', "\\\""));
+        small_package(dir.path(), "app", &[], &program(call));
+        let (ok, text) = shibac(&dir.path().join("app"), &["check"]);
+        assert!(!ok && text.contains(&shown), "{call}: {text}");
+        small_package(dir.path(), "app", &[], &program(want));
+        let (ok, text) = shibac(&dir.path().join("app"), &["check"]);
+        assert!(ok, "{want}: {text}");
+    }
+}

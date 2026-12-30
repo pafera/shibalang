@@ -1204,9 +1204,9 @@ fn resolving_from_std_lowers_what_could_resolve_otherwise() {
         files: &homes,
         layout: &layout,
     };
-    // `other` left out; with and without an impl answering `S::N` first.
+    // `other` left out; with and without a user's trait that has an `N` too.
     let own = "trait U {\n    const N: i32\n}\n\nimpl U for std::S {\n    const N: i32 = 2\n}\n\nfn main() {}\n";
-    for (root, lowered) in [("fn main() {}\n", 2), (own, 3)] {
+    for root in ["fn main() {}\n", own] {
         let mut chosen = SNAPSHOT_STD[..3].to_vec();
         chosen.push((&[], root));
         let files = sources_at(&chosen, 0);
@@ -1223,18 +1223,14 @@ fn resolving_from_std_lowers_what_could_resolve_otherwise() {
         // `extra` names a file left out.
         assert!(!clean_sink.is_empty());
         assert_eq!(hir_digest(&clean), hir_digest(&shared));
-        // `extra` and the root, and `std` when the user's impl answers first.
-        assert_eq!(relowered.ranges.len(), lowered, "{root}");
-        // Which it does in a clean resolve.
+        // `extra` and the root.
+        assert_eq!(relowered.ranges.len(), 2, "{root}");
+        // `std` sees only its own traits.
         let n = child(&clean, child(&clean, root_of(&clean), "std"), "n");
         let named = first_def(&clean.bodies[&n]).expect("`S::N`");
-        assert_eq!(named.index >= layout.end(), root == own);
+        assert!(named.index < layout.end());
         // `fine` names `std`; `extra` a file left out.
-        let fixed: &[&[&str]] = if root == own {
-            &[]
-        } else {
-            &[&["std"], &["std", "fine"]]
-        };
+        let fixed: &[&[&str]] = &[&["std"], &["std", "fine"]];
         assert_eq!(relowered.from_std, ranges_of(&layout, fixed), "{root}");
     }
 }

@@ -133,8 +133,12 @@ pub struct Solver<'a, 'pkg> {
     scope: &'pkg [DefId],
     /// Every `#[not_prelude]` trait counts as in scope (for a hint).
     any_scope: bool,
-    /// Only the traits in scope as in Rust give methods.
-    near_only: bool,
+    /// See [`Self::found_at`].
+    found_at: Cell<(usize, Option<Mutability>)>,
+    /// The top module of the owner's package.
+    home: Cell<Option<DefId>>,
+    /// The second round of a method lookup, of the traits that are not in scope.
+    far: Cell<bool>,
     depth: Cell<u32>,
     /// Auto-trait obligations being proved, assumed to hold when met again
     /// (a recursive type is `Send` when its fields are).
@@ -152,7 +156,8 @@ pub struct Solver<'a, 'pkg> {
     memo_age: Cell<u64>,
     /// The last answers of [`Self::impls_named`] and [`Self::defaults_named`].
     named: RefCell<Option<(Symbol, NamedMethods)>>,
-    defaults: RefCell<Option<(Symbol, NamedMethods)>>,
+    /// With the round they are for.
+    defaults: RefCell<Option<((Symbol, bool), NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
     /// The associated types that [`Self::normalize`] is replacing, each met in the last.
@@ -207,7 +212,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             visible_only: Cell::new(false),
             scope: &[],
             any_scope: false,
-            near_only: false,
+            found_at: Cell::new((0, None)),
+            home: Cell::new(None),
+            far: Cell::new(false),
             depth: Cell::new(0),
             auto_stack: RefCell::new(Vec::new()),
             auto_held: RefCell::default(),
@@ -262,13 +269,6 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     #[must_use]
     pub fn with_any_scope(mut self) -> Solver<'a, 'pkg> {
         self.any_scope = true;
-        self
-    }
-
-    /// As if the traits not in scope had no methods.
-    #[must_use]
-    pub fn near_only(mut self) -> Solver<'a, 'pkg> {
-        self.near_only = true;
         self
     }
 
@@ -2522,28 +2522,73 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
     }
 
+    /// In two rounds, each over all steps: what Rust would find (inherent methods and those
+    /// of the traits in scope), then the other traits that the package can name.
     fn candidates(&self, ty: Ty, name: Symbol, param_env: &[TraitRef]) -> Vec<probe::Candidate> {
-        let tcx = self.tcx();
         let mut steps = vec![self.infcx.resolve(ty)];
-        while let Some(&step) = steps.last() {
+        let mut found = Vec::new();
+        for far in [false, true] {
+            self.far.set(far);
+            found = self.methods_at(&mut steps, name, param_env);
+            if !found.is_empty() {
+                break;
+            }
+        }
+        self.far.set(false);
+        if !found.is_empty() {
+            return found;
+        }
+        // Not callable with a receiver; the caller says so.
+        steps
+            .iter()
+            .map(|&step| self.inherent_methods(step, name, Some(Takes::Nothing)))
+            .find(|found| !found.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// One round of [`Self::candidates`] over `steps`, the types the receiver derefs to,
+    /// which the first round adds to.
+    fn methods_at(
+        &self,
+        steps: &mut Vec<Ty>,
+        name: Symbol,
+        param_env: &[TraitRef],
+    ) -> Vec<probe::Candidate> {
+        let tcx = self.tcx();
+        let mut at = 0;
+        while let Some(&step) = steps.get(at) {
             self.ctxt.read_method(step, name);
+            let found_at = |by| self.found_at.set((at, by));
             if self.is_open(step) {
-                let found = self.inherent_methods(step, name, None);
-                if !found.is_empty() {
-                    return found;
+                found_at(None);
+                if !self.far.get() {
+                    let found = self.inherent_methods(step, name, None);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                    let found = self.own_bound_methods(step, name, param_env, None);
+                    if !found.is_empty() {
+                        return found;
+                    }
                 }
-                return self.trait_methods(step, name, param_env, None);
+                return self.impl_methods(step, name, param_env, None);
             }
             let by_ref = |m| tcx.intern(TyKind::Ref(Region::Erased, m, step));
-            for probe in [step, by_ref(Mutability::Not), by_ref(Mutability::Mut)] {
+            for (probe, by) in [
+                (step, None),
+                (by_ref(Mutability::Not), Some(Mutability::Not)),
+                (by_ref(Mutability::Mut), Some(Mutability::Mut)),
+            ] {
                 let found = self.methods_taking(probe, name, param_env);
                 if !found.is_empty() {
+                    found_at(by);
                     return found;
                 }
             }
+            at += 1;
             // SIR peels as far.
-            if steps.len() > probe::AUTODEREF_STEPS {
-                break;
+            if at < steps.len() || self.far.get() || steps.len() > probe::AUTODEREF_STEPS {
+                continue;
             }
             let next = match tcx.kind(step) {
                 // An array has the methods of the slice of its elements.
@@ -2553,15 +2598,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         .map(|(target, _)| target)
                 }),
             };
-            let Some(next) = next else { break };
-            steps.push(self.infcx.resolve(next));
+            steps.extend(next.map(|next| self.infcx.resolve(next)));
         }
-        // Not callable with a receiver; the caller says so.
-        steps
-            .iter()
-            .map(|&step| self.inherent_methods(step, name, Some(Takes::Nothing)))
-            .find(|found| !found.is_empty())
-            .unwrap_or_default()
+        Vec::new()
+    }
+
+    /// Where the last lookup found a method: after how many derefs, and the reference taken.
+    pub(crate) fn found_at(&self) -> (usize, Option<Mutability>) {
+        self.found_at.get()
     }
 
     /// Whether nothing is known of `ty`: an open literal is a number.
@@ -2593,6 +2637,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         selfs.retain(|&(self_ty, _)| !self.is_open(self_ty));
         let mut out = Vec::new();
         for &(self_ty, takes) in &selfs {
+            if self.far.get() {
+                break;
+            }
             // A reference type has no inherent impl.
             if !matches!(self.tcx().kind_ref(self_ty), TyKind::Ref(..)) {
                 out.extend(self.inherent_methods(self_ty, name, Some(takes)));
@@ -2610,7 +2657,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 Takes::Ref(Mutability::Mut) => name.as_str() == "clone_from",
                 _ => false,
             };
-            if is_clone && out.is_empty() {
+            if is_clone && out.is_empty() && !self.far.get() {
                 out.extend(self.builtin_clone(self_ty, name, param_env));
             }
         }
@@ -2673,7 +2720,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs: self.substs_of(id, &bindings),
                 trait_: None,
-                bound: false,
+                near: !self.far.get(),
             });
         }
         out
@@ -2716,7 +2763,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     def,
                     substs: self.bound_substs(&reference),
                     trait_: Some(reference.trait_),
-                    bound: true,
+                    near: true,
                 });
             }
             let substs = self.bound_substs(&reference);
@@ -2755,11 +2802,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         if !found.is_empty() {
             return found;
         }
-        self.impl_methods(probe, name, param_env, takes)
+        let found = self.impl_methods(probe, name, param_env, takes);
+        if !found.is_empty() {
+            return found;
+        }
+        self.far.set(true);
+        let found = self.impl_methods(probe, name, param_env, takes);
+        self.far.set(false);
+        found
     }
 
-    /// The methods a trait object, or a type parameter's or opaque type's
-    /// bounds, give `probe`: rustc ranks them with the inherent ones.
+    /// The methods a trait object, or a type parameter's bounds, give `probe`:
+    /// rustc ranks them with the inherent ones.
     fn own_bound_methods(
         &self,
         probe: Ty,
@@ -2786,10 +2840,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                     ));
                 }
             }
-            // `<T as Trait>::Item` has the bounds `type Item: B` gives it.
-            TyKind::Param(..) | TyKind::Opaque(..) | TyKind::Projection { .. } => {
-                let opaque = self.opaque_env(probe);
-                for bound in param_env.iter().chain(&opaque) {
+            TyKind::Param(..) => {
+                for bound in param_env {
                     if alike(self.tcx(), self.infcx.resolve(bound.self_ty), probe) {
                         out.extend(self.bound_methods(bound, name));
                     }
@@ -2810,22 +2862,33 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     ) -> Vec<probe::Candidate> {
         let wanted = |def| takes.is_none_or(|takes| takes == self.takes(def));
         let mut out = Vec::new();
-        // A where-clause on a type that is no parameter, `Wr<T>: Show`.
-        if matches!(self.tcx().kind_ref(probe), TyKind::Adt(..)) {
-            let erased = |ty: Ty| crate::impls::Erase.fold_ty(self.tcx(), self.infcx.resolve(ty));
-            let want = erased(probe);
-            for bound in param_env.iter().filter(|b| erased(b.self_ty) == want) {
+        // The bounds of a type that is no parameter: `where Wr<T>: Show`, those `type Item: B`
+        // gives `<T as Trait>::Item`, an `impl Show`'s own. Their traits must be in scope.
+        let bounds = match self.tcx().kind_ref(probe) {
+            TyKind::Param(..) | TyKind::Dyn(..) | TyKind::Infer(_) | TyKind::Error => &[][..],
+            _ => param_env,
+        };
+        let opaque = self.opaque_env(probe);
+        let erased = |ty: Ty| crate::impls::Erase.fold_ty(self.tcx(), self.infcx.resolve(ty));
+        let mut want = None;
+        for bound in bounds.iter().chain(&opaque) {
+            let of = self.infcx.resolve(bound.self_ty);
+            if !matches!(self.tcx().kind_ref(of), TyKind::Param(..))
+                && (alike(self.tcx(), of, probe)
+                    || erased(of) == *want.get_or_insert_with(|| erased(probe)))
+            {
                 let found = self.bound_methods(bound, name).into_iter();
-                let found = found.map(|one| probe::Candidate {
-                    bound: false,
-                    ..one
-                });
-                out.extend(found.filter(|found| wanted(found.def)));
-            }
-            if !out.is_empty() {
-                return out;
+                out.extend(found.filter(|found| {
+                    wanted(found.def) && found.trait_.is_some_and(|of| self.gives(of, name))
+                }));
             }
         }
+        for one in &mut out {
+            one.near = !self.far.get();
+        }
+        // They stand for the impls of their traits.
+        let bound: Vec<DefId> = out.iter().filter_map(|one| one.trait_).collect();
+        let mut last = None;
         for &(id, def, how) in self.impls_named(name).iter() {
             if takes.is_some_and(|takes| takes != how) {
                 continue;
@@ -2833,7 +2896,17 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
-            self.searches(reference.trait_, probe);
+            // The impls of one trait are often side by side.
+            let trait_ = reference.trait_;
+            let gives = match last {
+                Some((of, gives)) if of == trait_ => gives,
+                _ => !bound.contains(&trait_) && self.gives(trait_, name),
+            };
+            last = Some((trait_, gives));
+            if !gives {
+                continue;
+            }
+            self.searches(trait_, probe);
             if probe::heads_differ(self.tcx(), reference.self_ty, probe)
                 // `Box<{integer}>` is not a `Box<str>`.
                 || self.literal_clash(reference.self_ty, probe)
@@ -2848,7 +2921,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             if !probe::match_regions(self.ctxt, reference.self_ty, probe, &mut regions) {
                 continue;
             }
-            if !self.trait_in_scope(reference.trait_) || self.primitive_operator(id) {
+            if self.primitive_operator(id) {
                 continue;
             }
             self.infer_from_predicates(id, &mut bindings, param_env);
@@ -2875,10 +2948,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs,
                 trait_: Some(reference.trait_),
-                bound: false,
+                near: !self.far.get(),
             });
         }
-        out.extend(self.default_methods(probe, name, param_env, takes));
+        let defaults = self.default_methods(probe, name, param_env, takes);
+        out.extend(
+            (defaults.into_iter()).filter(|one| !one.trait_.is_some_and(|of| bound.contains(&of))),
+        );
         out
     }
 
@@ -2906,7 +2982,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             def: self.trait_method(clone, name)?,
             substs: self.trait_substs(&reference),
             trait_: Some(clone),
-            bound: false,
+            near: !self.far.get(),
         })
     }
 
@@ -2959,9 +3035,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// The impls that leave the default method `name` of a trait in scope as
     /// it is, with that method.
     fn defaults_named(&self, name: Symbol) -> NamedMethods {
+        let key = (name, self.far.get());
         if let Some((seen, found)) = &*self.defaults.borrow() {
             // Asked again where what is read is recorded.
-            if *seen == name && self.ctxt.pkg().reads().is_none() {
+            if *seen == key && self.ctxt.pkg().reads().is_none() {
                 return found.clone();
             }
         }
@@ -2970,7 +3047,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(def) = self.trait_method(trait_, name) else {
                 continue;
             };
-            if !self.trait_in_scope(trait_) {
+            if !self.gives(trait_, name) {
                 continue;
             }
             let takes = self.takes(def);
@@ -2979,7 +3056,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         found.sort_unstable_by_key(|&(id, _, _)| id);
         let found: NamedMethods = found.into();
-        *self.defaults.borrow_mut() = Some((name, found.clone()));
+        *self.defaults.borrow_mut() = Some((key, found.clone()));
         found
     }
 
@@ -3035,20 +3112,31 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 def,
                 substs: self.trait_substs(&reference),
                 trait_: Some(reference.trait_),
-                bound: false,
+                near: !self.far.get(),
             });
         }
         out
     }
 
-    /// A `#[not_prelude]` trait's impl methods apply only where resolve
-    /// found it in scope at the call ([`shiba_hir::Body::scoped`]). Every
-    /// other trait is in scope everywhere.
-    fn trait_in_scope(&self, trait_: DefId) -> bool {
-        if self.near_only {
-            return self.scope.contains(&trait_) || in_rust_prelude(self.ctxt, trait_);
+    /// Whether the trait `of` gives its method `name` in this round: one in scope in the first,
+    /// any other that the package can name in the second. A `#[not_prelude]` one must be in scope.
+    fn gives(&self, of: DefId, name: Symbol) -> bool {
+        let near = self.scope.contains(&of) || in_rust_prelude(self.ctxt, of, name);
+        if !self.far.get() {
+            return near;
         }
-        self.any_scope || self.scope.contains(&trait_) || !is_not_prelude(self.ctxt, trait_)
+        !near && (self.any_scope || !is_not_prelude(self.ctxt, of)) && self.can_name(of)
+    }
+
+    /// Whether the package of the body can name the trait `of`.
+    fn can_name(&self, of: DefId) -> bool {
+        let Some(owner) = self.owner else {
+            return true;
+        };
+        let pkg = self.ctxt.pkg();
+        let home = self.home.get().unwrap_or_else(|| pkg.package_of(owner));
+        self.home.set(Some(home));
+        pkg.can_name(home, of)
     }
 
     /// Whether impl `id` is a primitive's operator impl. It serves bounds and
@@ -5330,8 +5418,8 @@ fn mentions(ctxt: &GlobalCtxt<'_>, bindings: &FxHashMap<u32, Ty>, key: u32, ty: 
 
 /// Whether `trait_` is std's and Rust's prelude has it, or its methods
 /// there: the `Iter*Ext` hold ones of `Iterator`.
-pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
-    matches!(
+pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId, name: Symbol) -> bool {
+    let known = matches!(
         ctxt.pkg().def(trait_).name.as_str(),
         "AsMut"
             | "AsRef"
@@ -5362,7 +5450,15 @@ pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
             | "ToString"
             | "TryFrom"
             | "TryInto"
-    ) && in_std(ctxt, trait_)
+    );
+    // Methods of an iterator that Rust's lacks.
+    let only_here = || {
+        matches!(
+            name.as_str(),
+            "drain_all" | "hint" | "into_items" | "next_item"
+        )
+    };
+    known && !only_here() && in_std(ctxt, trait_)
 }
 
 /// Whether `trait_` is `#[not_prelude]`: its methods need it in scope.

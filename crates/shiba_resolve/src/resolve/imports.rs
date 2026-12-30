@@ -1224,6 +1224,77 @@ impl Resolver<'_> {
         root
     }
 
+    /// Note what each package may name of the others, and the traits each module imports.
+    pub(super) fn note_sight(&mut self) {
+        let mut exports: FxHashMap<DefId, (Vec<DefId>, Vec<DefId>)> = FxHashMap::default();
+        for (&module, names) in self.reexports.iter() {
+            for (&name, &def) in names {
+                let kind = self.package.def(def).kind;
+                if !matches!(kind, DefKind::Trait | DefKind::Mod)
+                    || self.packaged.contains(&(module, name))
+                {
+                    continue;
+                }
+                let (home, of) = (self.package_of(module), self.package_of(def));
+                let is_std = self.package.def(of).name.as_str() == "std";
+                if home == of || is_std {
+                    continue;
+                }
+                let (packages, traits) = exports.entry(home).or_default();
+                if kind == DefKind::Mod {
+                    packages.push(of);
+                } else {
+                    traits.push(def);
+                }
+            }
+        }
+        let mut sees: FxHashMap<DefId, hir::Sees> = FxHashMap::default();
+        for (owner, names) in &self.roots.uses {
+            let named = |&(name, _): &(Symbol, Symbol)| Some((name, self.dep_named(*owner, name)?));
+            let deps: Vec<(Symbol, DefId)> = names.iter().filter_map(named).collect();
+            let mut seen: Vec<DefId> = deps.iter().map(|&(_, dep)| dep).collect();
+            let (mut at, mut traits) = (0, Vec::new());
+            while let Some(&dep) = seen.get(at) {
+                at += 1;
+                if let Some((packages, more)) = exports.get(&dep) {
+                    traits.extend(more);
+                    for &package in packages {
+                        if !seen.contains(&package) {
+                            seen.push(package);
+                        }
+                    }
+                }
+            }
+            let mut through = seen.split_off(deps.len());
+            for list in [&mut through, &mut traits] {
+                list.sort_unstable();
+                list.dedup();
+            }
+            let all = hir::Sees {
+                deps,
+                through,
+                traits,
+            };
+            sees.insert(*owner, all);
+        }
+        let mut found: FxHashMap<DefId, Vec<(Symbol, DefId)>> = FxHashMap::default();
+        for (&module, names) in self.imports.iter() {
+            let mut traits: Vec<(Symbol, DefId)> = (names.type_ns.iter())
+                .map(|(&name, &id)| (name, id))
+                .filter(|&(_, id)| self.package.def(id).kind == DefKind::Trait)
+                .filter(|&(name, _)| !name.as_str().starts_with('_'))
+                .filter(|&(name, _)| !self.ambiguous.contains(&(module, name, true)))
+                .collect();
+            if !traits.is_empty() {
+                traits.sort_unstable_by_key(|&(name, id)| (id, name.as_str()));
+                found.insert(module, traits);
+            }
+        }
+        let package = self.package.own();
+        package.deps = self.roots.deps.iter().map(|&(_, dep)| dep).collect();
+        (package.sees, package.trait_names) = (sees, found);
+    }
+
     /// What `pkg::` means in `module`: its dependency's top module, or the root.
     pub(super) fn pkg_root(&self, module: DefId) -> DefId {
         let mut current = module;

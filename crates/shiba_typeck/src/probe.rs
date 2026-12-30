@@ -16,8 +16,9 @@ pub struct Candidate {
     pub def: DefId,
     pub substs: Substs,
     pub trait_: Option<DefId>,
-    /// Whether a bound or `dyn` gives it, so its trait need not be in scope.
-    pub bound: bool,
+    /// Whether Rust would find it: an inherent method, one of a bound or a `dyn`, or one of
+    /// a trait in scope.
+    pub near: bool,
 }
 
 /// Every impl block of the package, in declaration order.

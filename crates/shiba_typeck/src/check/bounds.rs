@@ -1604,6 +1604,7 @@ impl Checker<'_, '_> {
     ) -> Option<probe::Candidate> {
         let options = self.literal_types(self.infcx.var_kind_of(ty)?)?;
         let mut trait_ = None;
+        let mut near = true;
         for option in options {
             let found = self
                 .solver()
@@ -1612,6 +1613,7 @@ impl Checker<'_, '_> {
                 return None;
             };
             let this = only.trait_?;
+            near &= only.near;
             if trait_.is_some_and(|seen| seen != this) {
                 return None;
             }
@@ -1646,7 +1648,7 @@ impl Checker<'_, '_> {
             def,
             substs: Substs::new(args),
             trait_: Some(trait_),
-            bound: false,
+            near,
         })
     }
 

@@ -5819,6 +5819,17 @@ impl Session {
             diag.fixes
                 .retain(|fix| fix.kind != shiba_diag::FixKind::Insert || !fix.text.is_empty());
         }
+        if diag.code == codes::E0714 && diag.message.contains('\u{1}') {
+            let file = self
+                .sources
+                .files()
+                .get(diag.primary_span().file.0 as usize);
+            let source = file.map_or("", |file| &*file.text);
+            let filled = shiba_diag::fill_source_marks(&diag.message, source, 0);
+            // Text of more than one line is left out.
+            let call = filled.find(", as in `").filter(|_| filled.contains('\n'));
+            diag.message = call.map_or(filled.as_str(), |at| &filled[..at]).to_string();
+        }
         self.indent_arms(&mut diag);
         // A limit of 0 is none.
         let limit = self.options.error_limit;

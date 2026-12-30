@@ -333,6 +333,49 @@ impl Checker<'_, '_> {
         Pick::Ambiguous
     }
 
+    /// A path that surely names the trait `id` in this body: its name in the module, else its
+    /// path from a root if all of it is visible. `other` may have the same name in a block.
+    pub(super) fn callable(&self, id: DefId, other: DefId) -> Option<String> {
+        let pkg = self.ctxt.pkg();
+        let name = |id: DefId| pkg.def(id).name;
+        let block = |id: DefId| pkg.def(id).parent.is_some_and(|at| pkg.def(at).is_block());
+        if block(id) {
+            return Some(name(id).to_string());
+        }
+        let home = probe::module_of(pkg, self.owner)?;
+        let hidden = |here: Symbol| block(other) && name(other) == here;
+        if pkg.def(id).parent == Some(home) && !hidden(name(id)) {
+            return Some(name(id).to_string());
+        }
+        let imported = (pkg.trait_names.get(&home).into_iter().flatten())
+            .find(|&&(here, of)| of == id && !hidden(here));
+        if let Some((here, _)) = imported {
+            return Some(here.to_string());
+        }
+        let package = pkg.package_of(self.owner);
+        let of = pkg.package_of(id);
+        let mut path = Vec::new();
+        let mut at = id;
+        while at != of {
+            if !probe::visible_in(pkg, self.owner, at) {
+                return None;
+            }
+            path.push(name(at).to_string());
+            at = pkg.def(at).parent?;
+        }
+        let root = if of == package {
+            "pkg".to_string()
+        } else if name(of).as_str() == "std" {
+            "std".to_string()
+        } else {
+            let deps = &pkg.sees.get(&package)?.deps;
+            deps.iter().find(|&&(_, dep)| dep == of)?.0.to_string()
+        };
+        path.push(root);
+        path.reverse();
+        Some(path.join("::"))
+    }
+
     /// The names of `traits`, with their modules if two have one name.
     pub(super) fn trait_paths(&self, traits: &[DefId]) -> Vec<String> {
         let pkg = self.ctxt.pkg();

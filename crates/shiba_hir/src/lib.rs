@@ -414,11 +414,46 @@ pub struct Package {
     overflowed: bool,
     /// The top module of each dependency.
     pub deps: Vec<DefId>,
+    /// What each package, by its top module, may name of the others.
+    pub sees: FxHashMap<DefId, Sees>,
+    /// The traits each module imports, by the names they have there.
+    pub trait_names: FxHashMap<DefId, Vec<(Symbol, DefId)>>,
     /// What each body asks for, when the build checks its keys.
     reads: std::sync::OnceLock<std::sync::Arc<Reads>>,
 }
 
+/// What a package may name of the others, besides `std`.
+#[derive(Debug, Clone, Default)]
+pub struct Sees {
+    /// The dependencies it lists, by the name each has in it.
+    pub deps: Vec<(Symbol, DefId)>,
+    /// Further packages that a dependency exports, as `pub use other`.
+    pub through: Vec<DefId>,
+    /// Traits of further packages that a dependency exports.
+    pub traits: Vec<DefId>,
+}
+
 impl Package {
+    /// Whether the package with the top module `home` can name the trait `of`: its own,
+    /// `std`'s, and the public ones of what it [`Sees`].
+    #[must_use]
+    pub fn can_name(&self, home: DefId, of: DefId) -> bool {
+        let owner = self.package_of(of);
+        if owner == home {
+            return true;
+        }
+        if self.def(owner).name.as_str() == "std" {
+            return true;
+        }
+        let public = self.def(of).vis == shiba_ast::Vis::Public;
+        public
+            && self.sees.get(&home).is_some_and(|sees| {
+                sees.deps.iter().any(|&(_, dep)| dep == owner)
+                    || sees.through.contains(&owner)
+                    || sees.traits.contains(&of)
+            })
+    }
+
     #[must_use]
     pub fn new(pkg: PkgId) -> Package {
         Package {
@@ -431,6 +466,8 @@ impl Package {
             seek: None,
             overflowed: false,
             deps: Vec::new(),
+            sees: FxHashMap::default(),
+            trait_names: FxHashMap::default(),
             reads: std::sync::OnceLock::new(),
         }
     }

@@ -2479,13 +2479,40 @@ struct Made {
     hidden: Hidden,
 }
 
+/// What of `text`, a body, may find through [`shiba_hir::Sees`]: the
+/// packages, and the traits of others that they export with a method the text has a word of.
+fn sees_key(package: &Package, owner: DefId, text: &str, hasher: &mut FxHasher) {
+    if package.sees.is_empty() {
+        return;
+    }
+    let Some(sees) = package.sees.get(&package.package_of(owner)) else {
+        return;
+    };
+    let mut write = |id: DefId| {
+        hasher.write(package.def(id).name.as_str().as_bytes());
+        hasher.write_u8(0);
+    };
+    let packages = sees.deps.iter().map(|&(_, dep)| dep);
+    packages
+        .chain(sees.through.iter().copied())
+        .for_each(&mut write);
+    for &id in &sees.traits {
+        let mut names = package.children(id).iter().map(|&id| package.def(id).name);
+        if names.any(|name| text.contains(name.as_str())) {
+            write(package.package_of(id));
+            write(id);
+        }
+    }
+}
+
 /// The traits in scope a body's method calls see. A `use` of one binds
 /// the trait's name, not the method's, so the body's words miss it.
-fn scoped_key(package: &Package, owner: DefId) -> u64 {
+fn scoped_key(package: &Package, owner: DefId, text: &str) -> u64 {
     let Some(body) = package.bodies.get(&owner) else {
         return 0;
     };
     let mut hasher = FxHasher::default();
+    sees_key(package, owner, text, &mut hasher);
     for (id, traits) in &body.scoped {
         hasher.write_u32(id.0);
         for &trait_ in traits {
@@ -2586,7 +2613,7 @@ fn body_keys_timed(
         } else {
             (0, Key::default())
         };
-        let scoped = scoped_key(package, owner);
+        let scoped = scoped_key(package, owner, text);
         let hidden = if deps.user(span.file) {
             Hidden::of(package, &held[&owner])
         } else {
