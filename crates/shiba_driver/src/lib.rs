@@ -3331,7 +3331,10 @@ impl Session {
             Emit::Cdylib | Emit::Staticlib | Emit::Python | Emit::Rust
         );
         // Mono may start from the last build's instances.
-        let partial = self.plan_partial(&ctxt, &package, &pkg.name, is_program);
+        // A count needs every function.
+        let partial = (!shiba_codegen::counts_copies())
+            .then(|| self.plan_partial(&ctxt, &package, &pkg.name, is_program))
+            .flatten();
         mark("plan_partial (graph read)");
         let bodies = {
             let _timing = Timing::start("bodies");
@@ -3477,6 +3480,14 @@ impl Session {
             return Ok(Artifacts::default());
         }
         self.line_bases = self.line_bases_of(&package, &pkg.name);
+        let copies = shiba_codegen::counts_copies().then(|| {
+            let symbols: Vec<String> = (instances.iter())
+                .map(|instance| instance.symbol(&ctxt, &pkg.name))
+                .collect();
+            let _ = shiba_codegen::take_times();
+            let copies = shiba_mono::equal_copies(&ctxt, &pkg.name, &instances, &symbols);
+            (copies, symbols)
+        });
         let kept_statics = self.kept_statics(&ctxt);
         let options = CodegenOptions {
             package: pkg.name.clone(),
@@ -3628,6 +3639,16 @@ impl Session {
         };
         if self.gate().is_some_and(Gate::shut) {
             return Ok(Artifacts::default());
+        }
+        if let Some((copies, symbols)) = copies {
+            let times = shiba_codegen::take_times();
+            // With an object of an earlier build, the times are of a part only.
+            let whole = !times.is_empty() && self.stats.cgus_reused + self.stats.cgus_shared == 0;
+            let times: Option<Vec<u64>> = whole.then(|| {
+                let time = |symbol| times.get(symbol).copied().unwrap_or(0);
+                symbols.iter().map(time).collect()
+            });
+            eprint!("{}", copies.report(times.as_deref()));
         }
         let mut units = units;
         if let Some(lines) = self.line_unit(&options, &cache)? {

@@ -725,3 +725,136 @@ struct Zst { a: [(); 4294967295] }
     let names = ["Under", "At", "Wraps", "Sum", "Cast", "Zst"];
     assert_eq!(too_big(narrow, 4, &names), ["At", "Wraps", "Sum"]);
 }
+
+/// The groups of equal copies in `source`, each copy as `f<A>`, one whose address is taken
+/// with a `*`.
+fn equal(source: &str) -> Vec<Vec<String>> {
+    with_ctxt(source, |ctxt, _| {
+        // With the drops in the bodies, as the driver gives them.
+        let mut bodies = rustc_hash::FxHashMap::default();
+        for &def in ctxt.pkg().bodies.keys() {
+            if ctxt.pkg().def(def).kind == DefKind::AssocConst {
+                continue;
+            }
+            let (results, _) = shiba_typeck::typeck_body(ctxt, def);
+            if let Some(lowered) = shiba_sir::lower_body(ctxt, def, &results) {
+                let (moves, _) = shiba_borrowck::check_body(ctxt, &lowered.body);
+                let body = shiba_borrowck::elaborate(ctxt, &lowered.body, &moves);
+                bodies.insert(def, body);
+            }
+        }
+        let (instances, sink) = crate::collect_instances_with(ctxt, &roots(ctxt), &bodies);
+        assert!(sink.is_empty(), "{:#?}", sink.diagnostics());
+        let symbols: Vec<String> = (instances.iter())
+            .map(|instance| instance.symbol(ctxt, "pkg"))
+            .collect();
+        let copies = crate::equal_copies(ctxt, "pkg", &instances, &symbols);
+        let mut groups: Vec<Vec<String>> = (copies.groups.iter())
+            .map(|group| {
+                let name = |copy: &crate::EqualCopy| {
+                    let star = if copy.addressed { "*" } else { "" };
+                    format!(
+                        "{}{star}",
+                        copy.name.rsplit("::").next().unwrap_or_default()
+                    )
+                };
+                let mut names: Vec<String> = group.iter().map(name).collect();
+                names.sort();
+                names
+            })
+            .collect();
+        groups.sort();
+        groups
+    })
+}
+
+const TWINS: &str = "\
+struct A { x: i64, y: i32 }
+struct B { p: i64, q: i32 }
+struct Float { x: f64, y: i32 }
+fn a() -> A { A { x: 1, y: 2 } }
+fn b() -> B { B { p: 1, q: 2 } }
+fn float() -> Float { Float { x: 1.0, y: 2 } }
+";
+
+fn twins(rest: &str) -> Vec<Vec<String>> {
+    equal(&format!("{TWINS}{rest}"))
+}
+
+#[test]
+fn copies_for_types_of_one_layout_are_equal() {
+    let found = twins(
+        "fn keep<T>(x: T) -> T { x }
+fn even<T>(x: T, n: i32) -> T { if n == 0 { x } else { odd(x, n - 1) } }
+fn odd<T>(x: T, n: i32) -> T { if n == 0 { x } else { even(x, n - 1) } }
+fn main() {
+    let one = keep(a())
+    let two = keep(b())
+    let three = keep(float())
+    let four: i32 = keep(1)
+    let five: u32 = keep(1)
+    let six: f32 = keep(1.0)
+    let seven = even(a(), 3)
+    let eight = even(b(), 3)
+}
+",
+    );
+    assert_eq!(
+        found,
+        [
+            ["even<A>", "even<B>"],
+            ["keep<A>", "keep<B>"],
+            ["keep<i32>", "keep<u32>"],
+            ["odd<A>", "odd<B>"],
+        ]
+    );
+}
+
+#[test]
+fn copies_that_do_other_things_are_not_equal() {
+    let found = twins(
+        "trait Drop { fn drop(&mut self) }
+struct First { x: i64, y: i32 }
+struct Second { x: i64, y: i32 }
+impl Drop for First { fn drop(&mut self) {} }
+impl Drop for Second { fn drop(&mut self) {} }
+trait Num { const N: i32
+    fn num(&self) -> i32 }
+impl Num for A { const N: i32 = 1
+    fn num(&self) -> i32 { 1 } }
+impl Num for B { const N: i32 = 2
+    fn num(&self) -> i32 { 2 } }
+enum Opt<T> { None, Some(T) }
+fn eat<T>(x: T) {}
+fn call<T>(x: &T) -> i32 where T: Num { x.num() }
+fn constant<T>(x: &T) -> i32 where T: Num { T::N }
+fn wrap<T>(x: T) -> Opt<T> { Opt::Some(x) }
+fn main() {
+    let n: usize = 1
+    let whole: i64 = 1
+    eat(First { x: 1, y: 1 })
+    eat(Second { x: 1, y: 1 })
+    eat(a())
+    let (one, two) = (a(), b())
+    let three = call(&one) + call(&two) + constant(&one) + constant(&two)
+    let four = wrap(n)
+    let five = wrap(&whole)
+}
+",
+    );
+    assert_eq!(found, Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn a_copy_whose_address_is_taken_is_marked() {
+    let found = twins(
+        "fn keep<T>(x: T) -> T { x }
+fn main() {
+    let f: fn(A) -> A = keep
+    let one = f(a())
+    let two = keep(b())
+}
+",
+    );
+    assert_eq!(found, [["keep<A>*", "keep<B>"]]);
+}

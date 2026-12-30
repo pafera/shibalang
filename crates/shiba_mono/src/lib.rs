@@ -1,10 +1,12 @@
 //! Monomorphization, instance collection and type layouts.
 
+mod copies;
 mod instance;
 mod layout;
 mod mangle;
 mod unwind;
 
+pub use copies::{equal_copies, Copies, Copy as EqualCopy};
 pub use instance::{
     body_types, closure_body_substs, collect_instances, collect_instances_keeping,
     collect_instances_lazy, collect_instances_with, collect_recording, dyn_cast_slot,

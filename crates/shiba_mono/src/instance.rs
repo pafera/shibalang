@@ -2319,7 +2319,7 @@ fn trap(ctxt: &GlobalCtxt<'_>, next: BlockId) -> Terminator {
 }
 
 /// Whether `def` is one of std's intrinsics.
-fn is_intrinsic(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+pub(crate) fn is_intrinsic(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     ctxt.fn_sig(def)
         .and_then(|sig| sig.abi)
         .is_some_and(|abi| abi.as_str() == "shiba-intrinsic")

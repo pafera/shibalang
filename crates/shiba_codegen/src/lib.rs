@@ -10,7 +10,10 @@ mod promote;
 mod rotate;
 #[cfg(test)]
 mod tests;
+mod times;
 mod unwind;
+
+pub use times::{counts_copies, take_times};
 
 use cranelift_codegen::ir::{
     immediates::Imm64, ExtFuncData, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData,
@@ -1461,6 +1464,7 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             }
             let symbol = instance.symbol(self.ctxt, &self.package);
             let _reading = shiba_typeck::reading(Reader::Code(symbol.as_str().into()));
+            let start = times::start();
             match instance {
                 Instance::Fn { def, body, .. } => {
                     let track = shiba_mono::has_attr(self.ctxt, *def, "track_caller");
@@ -1480,6 +1484,9 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
                 }
                 Instance::DropGlue(ty) => glue::define(self, *ty),
                 Instance::Vtable(ty, reference) => self.define_vtable(*ty, reference),
+            }
+            if let Some(start) = start {
+                times::add(&symbol, times::nanos(start));
             }
         }
         while let Some(ty) = self.extra_glues.pop() {
@@ -1504,9 +1511,24 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             no_inline: &self.no_inline,
             hinted: &self.hinted,
         };
+        let took = std::sync::Mutex::new(Vec::new());
         let compiled = parallel::bottom_up_map(built, self.threads, |id, func, small| {
-            job.run(id, func, small)
+            let start = times::start();
+            let done = job.run(id, func, small);
+            if let (Some(start), Ok(mut took)) = (start, took.lock()) {
+                took.push((id, times::nanos(start)));
+            }
+            done
         });
+        let took = took.into_inner().unwrap_or_default();
+        if !took.is_empty() {
+            let took: FxHashMap<FuncId, u64> = took.into_iter().collect();
+            for (symbol, id) in &self.funcs {
+                if let Some(&nanos) = took.get(id) {
+                    times::add(symbol, nanos);
+                }
+            }
+        }
         for (id, code) in compiled {
             if self.broken.is_some() {
                 return;

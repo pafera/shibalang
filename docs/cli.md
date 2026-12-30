@@ -220,6 +220,7 @@ daemon starts.
 | `SHIBA_TIMINGS` | on when set: prints each compiler pass's time; `2` also prints the time since the start |
 | `SHIBA_TIME_PASSES` | the same as `SHIBA_TIMINGS=1` |
 | `SHIBA_CLIENT_TIMINGS` | on when set: prints the time spent talking to the daemon |
+| `SHIBA_COPIES` | on when set: a build prints how many copies of generic functions come out equal, and how much of the code generation they are. Build with an empty target folder, for the times |
 | `SHIBA_BACKTRACE` | on when set: adds a backtrace when the compiler crashes |
 | `SHIBA_INVALIDATED` | on when set: lists the function bodies a rebuild checks again |
 | `SHIBA_CHECK_STD` | on when set: checks all of `std`, not only what the program reaches |
