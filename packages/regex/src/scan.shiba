@@ -1,0 +1,415 @@
+//! Loops that look for bytes. Each tests 32 places at a time without a branch,
+//! which LLVM turns into vector instructions.
+use std::mem::find_byte
+use std::ptr
+
+/// How many places one step tests.
+const STEP: usize = 32
+
+/// The first byte after `at` that may start what is looked for: a run of bytes,
+/// where a letter may stand for both of its cases.
+#[derive(Clone)]
+pub(package) struct Run {
+    /// The bytes; a letter in both cases is the lower-case one.
+    pub(package) bytes: Vec<u8>
+    /// 32 for a letter in both cases, or else 0.
+    folds: Vec<u8>
+    /// The places of the two rarest bytes, which are the same in a run of one.
+    first: usize
+    second: usize
+    /// Whether the rarest byte is rare enough to look for it alone.
+    alone: bool
+}
+
+impl Run {
+    pub(package) fn new(bytes: Vec<u8>, folds: Vec<u8>) -> Run {
+        let mut first = 0
+        for (at, &byte) in bytes.iter().enumerate() {
+            if share(byte, folds[at]) < share(bytes[first], folds[first]) {
+                first = at
+            }
+        }
+        let mut second = first
+        for (at, &byte) in bytes.iter().enumerate() {
+            // Two places with one byte tell less than two bytes.
+            if byte != bytes[first] &&
+                (second == first || share(byte, folds[at]) < share(bytes[second], folds[second])) {
+                second = at
+            }
+        }
+        let alone = folds[first] == 0 && share(bytes[first], 0) <= 30
+        Run {
+            bytes,
+            folds,
+            first,
+            second,
+            alone,
+        }
+    }
+    pub(package) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    /// About how many of 10,000 places in a text pass the first test.
+    pub(package) fn odds(&self) -> usize {
+        let one = share(self.bytes[self.first], self.folds[self.first])
+        if self.first == self.second {
+            return one
+        }
+        one * share(self.bytes[self.second], self.folds[self.second]) / 10000
+    }
+    /// Whether the run is at `at`, where it must fit.
+    #[inline]
+    fn is_at(&self, hay: &[u8], at: usize) -> bool {
+        let size = self.bytes.len()
+        if at + size > hay.len() {
+            return false
+        }
+        for k in 0..size {
+            // Safety: `at + k` is below `hay.len()`, and `folds` is as long as
+            // `bytes`.
+            unsafe {
+                if (*hay.get_unchecked(at + k) |
+                    *self.folds.get_unchecked(k)) != *self.bytes.get_unchecked(k) {
+                    return false
+                }
+            }
+        }
+        true
+    }
+    /// Where the run is first at `at` or later, or `hay.len()`.
+    pub(package) fn find(&self, hay: &[u8], at: usize) -> usize {
+        let size = self.bytes.len()
+        if size > hay.len() || at > hay.len() - size {
+            return hay.len()
+        }
+        if self.alone {
+            return self.find_alone(hay, at)
+        }
+        self.find_pair(hay, at)
+    }
+    fn find_alone(&self, hay: &[u8], from: usize) -> usize {
+        let last = hay.len() - self.bytes.len()
+        let byte = self.bytes[self.first]
+        let mut at = from
+        let mut missed = 0
+        while at <= last {
+            let hit = find_byte(hay, byte, at + self.first)
+            if hit > last + self.first {
+                return hay.len()
+            }
+            let start = hit - self.first
+            if self.is_at(hay, start) {
+                return start
+            }
+            at = start + 1
+            missed += 1
+            // The byte is not as rare here as it is in most texts.
+            if missed >= 16 && (at - from) / missed < 256 {
+                return self.find_pair(hay, at)
+            }
+        }
+        hay.len()
+    }
+    fn find_pair(&self, hay: &[u8], from: usize) -> usize {
+        let size = self.bytes.len()
+        if size > hay.len() {
+            return hay.len()
+        }
+        let (one, two) = (self.bytes[self.first], self.bytes[self.second])
+        let (fold_one, fold_two) = (self.folds[self.first], self.folds[self.second])
+        find_places(
+            hay,
+            from,
+            hay.len() - size + 1,
+            self.first,
+            self.second,
+            fn(a, b) { ((a | fold_one) == one) as u8 & ((b | fold_two) == two) as u8 },
+            fn(at) { self.is_at(hay, at) },
+        )
+    }
+}
+
+/// The first place from `from` to `end` where `test` gives 1 for the bytes
+/// `one` and `two` after it, and `check` holds; or else `hay.len()`. Both bytes
+/// are in `hay` for a place before `end`.
+#[inline]
+fn find_places<T, C>(
+    hay: &[u8],
+    from: usize,
+    end: usize,
+    one: usize,
+    two: usize,
+    test: T,
+    check: C,
+) -> usize where T: Fn(u8, u8) -> u8, C: Fn(usize) -> bool {
+    let mut at = from
+    while at < end {
+        let mut skip = 0
+        let mut count = STEP
+        let mut left = hay.as_ptr()
+        let mut right = left
+        let mut few: [u8; 64] = [0; 64]
+        // Safety: `at` is below `end` and `at + count` not above it, so all
+        // bytes read are in `hay`, or in `few`, which has room for two steps.
+        unsafe {
+            if at + STEP > end {
+                if end - from >= STEP {
+                    // Some places are tested again.
+                    skip = at + STEP - end
+                    at = end - STEP
+                } else {
+                    count = end - at
+                    copy_few(left.add(at + one), few.as_mut_ptr(), count)
+                    copy_few(left.add(at + two), few.as_mut_ptr().add(STEP), count)
+                }
+            }
+            if count < STEP {
+                left = few.as_ptr()
+                right = left.add(STEP)
+            } else {
+                right = left.add(at + two)
+                left = left.add(at + one)
+            }
+            let mut hits: [u8; 32] = [0; 32]
+            let mut any: u8 = 0
+            for k in 0..STEP {
+                let hit = test(*left.add(k), *right.add(k))
+                hits[k] = hit
+                any |= hit
+            }
+            if any != 0 {
+                for k in skip..count {
+                    if hits[k] != 0 && check(at + k) {
+                        return at + k
+                    }
+                }
+            }
+        }
+        at += STEP
+    }
+    hay.len()
+}
+
+/// Copy `count` bytes, 1 to 31, without a call.
+///
+/// # Safety
+/// Both sides have so many bytes, and do not overlap.
+#[inline]
+unsafe fn copy_few(from: *const u8, to: *mut u8, count: usize) {
+    unsafe {
+        if count >= 8 {
+            let mut at = 0
+            while at + 8 <= count {
+                ptr::write_unaligned(
+                    to.add(at) as *mut u64,
+                    ptr::read_unaligned(from.add(at) as *const u64),
+                )
+                at += 8
+            }
+            let at = count - 8
+            ptr::write_unaligned(
+                to.add(at) as *mut u64,
+                ptr::read_unaligned(from.add(at) as *const u64),
+            )
+        } else {
+            for at in 0..count {
+                *to.add(at) = *from.add(at)
+            }
+        }
+    }
+}
+
+/// A set of bytes, a bit for each.
+#[derive(Clone, Copy)]
+pub(package) struct Bytes { bits: [u64; 4] }
+
+impl Bytes {
+    pub(package) fn new() -> Bytes {
+        Bytes { bits: [0; 4] }
+    }
+    pub(package) fn add(&mut self, byte: u8) {
+        self.bits[(byte / 64) as usize] |= 1 << (byte % 64) as u32
+    }
+    /// Add ASCII chars: a bit for each of them.
+    pub(package) fn add_ascii(&mut self, ascii: [u64; 2]) {
+        self.bits[0] |= ascii[0]
+        self.bits[1] |= ascii[1]
+    }
+    #[inline]
+    pub(package) fn has(&self, byte: u8) -> bool {
+        ((self.bits[(byte / 64) as usize] >> (byte % 64) as u32) & 1) != 0
+    }
+    pub(package) fn is_empty(&self) -> bool {
+        self.bits == [0; 4]
+    }
+    /// The first byte at `from` or later that is in the set, or is not when
+    /// `not`; 256 for none.
+    fn next(&self, from: usize, not: bool) -> usize {
+        let mut at = from
+        while at < 256 {
+            let mut word = self.bits[at / 64]
+            if not {
+                word = !word
+            }
+            word = word >> (at % 64) as u32
+            if word != 0 {
+                return at + word.trailing_zeros() as usize
+            }
+            at = (at / 64 + 1) * 64
+        }
+        256
+    }
+}
+
+/// A set of bytes as at most three ranges, which may hold more than the set.
+#[derive(Clone, Copy)]
+pub(package) struct Spans {
+    low: [u8; 3]
+    /// How many bytes above `low` each range goes.
+    width: [u8; 3]
+    /// How many ranges there are; the others are copies.
+    count: usize
+}
+
+impl Spans {
+    /// The ranges of `set`, which is not empty.
+    pub(package) fn new(set: &Bytes) -> Spans {
+        let mut low: [usize; 4] = [0; 4]
+        let mut high: [usize; 4] = [0; 4]
+        let mut count = 0
+        let mut at = set.next(0, false)
+        while at < 256 {
+            let end = set.next(at, true)
+            low[count] = at
+            high[count] = end - 1
+            count += 1
+            at = set.next(end, false)
+            if count == 4 {
+                // Close the smallest gap.
+                let mut best = 1
+                for k in 2..4 {
+                    if low[k] - high[k - 1] < low[best] - high[best - 1] {
+                        best = k
+                    }
+                }
+                high[best - 1] = high[best]
+                for k in best..3 {
+                    low[k] = low[k + 1]
+                    high[k] = high[k + 1]
+                }
+                count = 3
+            }
+        }
+        let mut out = Spans { low: [0; 3], width: [0; 3], count }
+        for k in 0..3 {
+            let from = k.min(count - 1)
+            out.low[k] = low[from] as u8
+            out.width[k] = (high[from] - low[from]) as u8
+        }
+        out
+    }
+    #[inline]
+    pub(package) fn has(&self, byte: u8) -> bool {
+        (byte.wrapping_sub(self.low[0]) <= self.width[0]) |
+            (byte.wrapping_sub(self.low[1]) <= self.width[1]) |
+            (byte.wrapping_sub(self.low[2]) <= self.width[2])
+    }
+    /// About how many of 10,000 bytes in a text it has; 10,000 for a set too
+    /// common to be of use.
+    pub(package) fn odds(&self) -> usize {
+        let mut sum = 0
+        for k in 0..self.count {
+            for more in 0..=self.width[k] {
+                sum += share(self.low[k] + more, 0)
+                if sum > 4000 {
+                    return 10000
+                }
+            }
+        }
+        sum
+    }
+}
+
+/// Where a byte of `first` is `one` after a place and a byte of `second` `two`
+/// after it: the first such place at `from` or later, or `hay.len()`. The byte
+/// at the place is one of `starts`.
+pub(package) fn find_spans(
+    hay: &[u8],
+    from: usize,
+    first: &Spans,
+    one: usize,
+    second: &Spans,
+    two: usize,
+    starts: &Bytes,
+) -> usize {
+    let size = one.max(two) + 1
+    if size > hay.len() {
+        return hay.len()
+    }
+    let (a, b) = (*first, *second)
+    find_places(
+        hay,
+        from,
+        hay.len() - size + 1,
+        one,
+        two,
+        fn(left, right) { a.has(left) as u8 & b.has(right) as u8 },
+        fn(at) { starts.has(hay[at]) },
+    )
+}
+
+/// One past the last newline in `from..to`, or `from`.
+pub(package) fn line_start(hay: &[u8], from: usize, to: usize) -> usize {
+    let mut at = to
+    while at >= from + STEP {
+        let mut any: u8 = 0
+        // Safety: the bytes from `at - STEP` to `at` are in `from..to`.
+        unsafe {
+            let base = hay.as_ptr().add(at - STEP)
+            for k in 0..STEP {
+                any |= (*base.add(k) == b'\n') as u8
+            }
+        }
+        if any != 0 {
+            break
+        }
+        at -= STEP
+    }
+    while at > from && hay[at - 1] != b'\n' {
+        at -= 1
+    }
+    at
+}
+
+/// About how many of 10,000 bytes in English and source code are `byte`, or
+/// either case of it when `fold` is not 0.
+pub(package) fn share(byte: u8, fold: u8) -> usize {
+    let both = if fold != 0 {
+        25
+    } else {
+        0
+    }
+    both +
+        match byte {
+            b' ' => 1500
+            b'e' => 800
+            b't' => 600
+            b'a' | b'i' | b'n' | b'o' => 480
+            b'r' | b's' => 450
+            b'l' => 300
+            b'c' | b'd' | b'\n' => 250
+            b'h' | b'u' => 200
+            b'f' | b'm' | b'p' | b'_' => 170
+            b'g' | b'.' | b',' => 120
+            b'b' | b'0' | b'(' | b')' => 100
+            b'w' | b'y' | b'1' | b'"' | b':' => 80
+            b'v' | b'/' | b'-' | b'=' => 60
+            b'k' | b'x' | b'2'..=b'9' | b';' => 50
+            // Many chars start with the same byte.
+            192..=255 => 300
+            128..=191 => 40
+            b'A'..=b'Z' => 25
+            b'!'..=b'~' => 20
+            _ => 2
+        }
+}

@@ -1,22 +1,24 @@
-// ! Regular expressions in pure shiba: a Pike VM (Thompson NFA simulation with
-// ! capture slots), so matching is O(pattern × input) and no input can make it
-// ! backtrack.
-// !
-// ! The syntax is the `regex` crate's minus look-around and backreferences,
-// ! which a Pike VM cannot express: literals and escapes, `.`, classes with
-// ! ranges and negation, `\d \w \s \D \W \S`, `\b \B`, `^ $ \A \z`, groups,
-// ! `(?:…)`, `(?P<name>…)`/`(?<name>…)`, the flags `i m s x` inline and scoped
-// ! `(?i:…)`, alternation, `* + ? {m} {m,} {m,n}` greedy and lazy. `.` and
-// ! classes match whole UTF-8 chars; `\d \w \s` and `\b` are Unicode (Nd,
-// ! White_Space, and Alphabetic + M + Nd + Pc + Join_Control), and `(?i)`
-// ! folds the whole Unicode simple case table, while the `\p{…}` classes of
-// ! the `regex` crate are not implemented.
-// !
-// ! A pattern may be hostile: `RegexBuilder` caps the compiled size (10 MiB)
-// ! and the group nesting (250), and counts are capped at 1000.
+//! Regular expressions in pure shiba: a deterministic automaton
+//! whose states are made when a search needs them, with a limit for their
+//! memory and a Pike VM for when they do not fit. So matching is
+//! O(pattern × input), and no input can make it try each way in turn.
+//!
+//! The syntax is the `regex` crate's minus look-around and backreferences,
+//! which an automaton cannot express: literals and escapes, `.`, classes with
+//! ranges and negation, `\d \w \s \D \W \S`, `\b \B`, `^ $ \A \z`, groups,
+//! `(?:…)`, `(?P<name>…)`/`(?<name>…)`, the flags `i m s x` inline and scoped
+//! `(?i:…)`, alternation, `* + ? {m} {m,} {m,n}` greedy and lazy. `.` and
+//! classes match whole UTF-8 chars; `\d \w \s` and `\b` are Unicode (Nd,
+//! White_Space, and Alphabetic + M + Nd + Pc + Join_Control), and `(?i)`
+//! folds the whole Unicode simple case table; `\p{…}` are the Unicode
+//! properties.
+//!
+//! A pattern may be hostile: `RegexBuilder` caps the compiled size (10 MiB)
+//! and the group nesting (250), and counts are capped at 1000.
 pub use pkg::engine::Cache
 pub use pkg::regex::Regex
 pub use pkg::regex::RegexBuilder
+pub use pkg::regex::Searcher
 
 /// Why a pattern was refused.
 #[derive(Debug)]

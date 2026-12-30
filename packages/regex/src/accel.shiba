@@ -1,0 +1,555 @@
+//! What a search looks for before it runs the program: bytes that every match
+//! has. Finding none answers it at once, and finding some skips what is before
+//! them. A wrong guess of how rare they are costs speed, never correctness.
+use pkg::engine::INST_ASSERT
+use pkg::engine::INST_CHAR
+use pkg::engine::INST_CLASS
+use pkg::engine::INST_JMP
+use pkg::engine::INST_MATCH
+use pkg::engine::INST_SAVE
+use pkg::engine::INST_SPLIT
+use pkg::engine::Inst
+use pkg::engine::KIND_ALTERNATE
+use pkg::engine::KIND_ANY
+use pkg::engine::KIND_ASSERT
+use pkg::engine::KIND_CLASS
+use pkg::engine::KIND_CONCAT
+use pkg::engine::KIND_EMPTY
+use pkg::engine::KIND_GROUP
+use pkg::engine::KIND_LITERAL
+use pkg::engine::NO_CHAR
+use pkg::engine::Node
+use pkg::engine::Set
+use pkg::engine::UNBOUNDED
+use pkg::engine::encode
+use pkg::engine::width
+use pkg::scan::Bytes
+use pkg::scan::Run
+use pkg::scan::Spans
+use pkg::scan::find_spans
+use pkg::scan::line_start
+
+/// The longest run looked for. A longer one is as rare, and slower to compare.
+const MAX_RUN: usize = 64
+
+/// A match has no place, or no upper bound.
+const NONE: usize = usize::MAX
+
+/// Above this many of 10,000 places, a test is not worth its time.
+const COMMON: usize = 1200
+
+/// How a search skips text.
+pub(package) enum Accel {
+    /// It does not.
+    Nothing
+    /// The run is the whole match.
+    Exact(Run)
+    /// Every match has the run, at most `before` bytes after its start, and
+    /// on the same line when `line`.
+    Inside {
+        run: Run
+        before: usize
+        line: bool
+    }
+    /// A match starts with bytes of these sets, so many bytes after its start.
+    Ahead {
+        first: Spans
+        one: usize
+        second: Spans
+        two: usize
+        starts: Bytes
+    }
+}
+
+/// Where a search goes on, and where the run is that it found.
+pub(package) struct Jump {
+    /// `usize::MAX` when there is no match.
+    pub(package) at: usize
+    pub(package) run: usize
+}
+
+impl Accel {
+    /// The first place at `at` or later where a match may start.
+    pub(package) fn jump(&self, hay: &[u8], at: usize) -> Jump {
+        match self {
+            Accel::Nothing => Jump { at, run: at }
+            Accel::Exact(run) => {
+                let found = run.find(hay, at)
+                Jump {
+                    at: if found == hay.len() {
+                        NONE
+                    } else {
+                        found
+                    },
+                    run: found,
+                }
+            }
+            Accel::Inside { run, before, line } => {
+                let found = run.find(hay, at)
+                if found == hay.len() {
+                    return Jump { at: NONE, run: found }
+                }
+                let mut start = at
+                if found - at > *before {
+                    start = found - *before
+                    while start < found && (hay[start] & 192) == 128 {
+                        start += 1
+                    }
+                }
+                if *line {
+                    start = line_start(hay, start, found)
+                }
+                Jump { at: start, run: found }
+            }
+            Accel::Ahead { first, one, second, two, starts } => {
+                let found = find_spans(hay, at, first, *one, second, *two, starts)
+                Jump {
+                    at: if found == hay.len() {
+                        NONE
+                    } else {
+                        found
+                    },
+                    run: found,
+                }
+            }
+        }
+    }
+    /// Whether it looks for what may be any number of bytes from the start.
+    pub(package) fn is_far(&self) -> bool {
+        match self {
+            Accel::Inside { before, .. } => *before == NONE
+            _ => false
+        }
+    }
+    /// The best way for a program and the run its matches have.
+    pub(package) fn new(need: &Need, insts: &[Inst], sets: &[Set]) -> Accel {
+        if need.whole {
+            if let Some(found) = &need.found {
+                return Accel::Exact(found.run.clone())
+            }
+        }
+        let ahead = Ahead::new(insts, sets)
+        let Some(found) = &need.found else {
+            return ahead.map_or(Accel::Nothing, fn(found) { found.accel })
+        }
+        let odds = found.run.odds()
+        if let Some(ahead) = ahead {
+            // The start is known at once, so it may be a little less rare.
+            if (found.before != 0 && ahead.odds <= odds * 2) || ahead.odds < odds {
+                return ahead.accel
+            }
+        }
+        if odds > COMMON {
+            return Accel::Nothing
+        }
+        Accel::Inside { run: found.run.clone(), before: found.before, line: found.line }
+    }
+}
+
+/// What the tree of a pattern says about its matches.
+pub(package) struct Need {
+    /// The rarest run every match has.
+    found: Option<Found>
+    /// Whether that is all of the match.
+    pub(package) whole: bool
+    /// How many bytes every match has, or `usize::MAX` when they differ.
+    pub(package) width: usize
+}
+
+impl Need {
+    pub(package) fn new(nodes: &[Node], root: usize) -> Need {
+        let sizes = sizes(nodes)
+        let size = sizes[root]
+        let mut finder = Finder {
+            nodes,
+            sizes,
+            bytes: Vec::new(),
+            folds: Vec::new(),
+            most: 0,
+            line: true,
+            start_most: 0,
+            start_line: true,
+            best: None,
+            budget: 1000,
+            exact: true,
+        }
+        finder.walk(root)
+        let whole = finder.exact && !finder.bytes.is_empty()
+        finder.cut()
+        Need {
+            found: finder.best,
+            whole,
+            width: if size.least == size.most {
+                size.most
+            } else {
+                NONE
+            },
+        }
+    }
+}
+
+/// How many bytes a node takes at least and at most, and whether it may take
+/// a newline.
+#[derive(Clone, Copy)]
+struct Size {
+    least: usize
+    most: usize
+    newline: bool
+}
+
+/// The size of each node. The parts of a node come before it.
+fn sizes(nodes: &[Node]) -> Vec<Size> {
+    let mut out: Vec<Size> = Vec::with_capacity(nodes.len())
+    for node in nodes {
+        let kind = node.kind
+        let mut size = Size { least: 0, most: 0, newline: false }
+        if kind == KIND_LITERAL {
+            let width = width(node.value)
+            size = Size { least: width, most: width, newline: node.value == 10 }
+        } else if kind == KIND_CLASS || kind == KIND_ANY {
+            size = Size {
+                least: 1,
+                most: if kind == KIND_ANY || !node.ranges.is_empty() {
+                    4
+                } else {
+                    1
+                },
+                newline: kind == KIND_ANY || (node.class[1] & 4) != 0,
+            }
+            if kind == KIND_ANY {
+                size.newline = (node.min & 4) != 0
+            }
+        } else if kind == KIND_ALTERNATE {
+            size.least = usize::MAX
+            for &kid in &node.kids {
+                size.least = size.least.min(out[kid].least)
+                size.most = size.most.max(out[kid].most)
+                size.newline |= out[kid].newline
+            }
+        } else if !node.kids.is_empty() {
+            for &kid in &node.kids {
+                size.least = size.least.saturating_add(out[kid].least)
+                size.most = size.most.saturating_add(out[kid].most)
+                size.newline |= out[kid].newline
+            }
+            if kind != KIND_CONCAT && kind != KIND_GROUP {
+                size.least = size.least.saturating_mul(node.min as usize)
+                size.most = if node.max == UNBOUNDED && size.most > 0 {
+                    usize::MAX
+                } else {
+                    size.most.saturating_mul(node.max as usize)
+                }
+            }
+        }
+        out.push(size)
+    }
+    out
+}
+
+/// A run every match has.
+struct Found {
+    run: Run
+    before: usize
+    line: bool
+}
+
+/// A walk over what every match has, in order.
+struct Finder<'n> {
+    nodes: &'n [Node]
+    sizes: Vec<Size>
+    /// The run so far.
+    bytes: Vec<u8>
+    folds: Vec<u8>
+    /// The most bytes before here, and whether none of them is a newline.
+    most: usize
+    line: bool
+    /// The same for the start of the run.
+    start_most: usize
+    start_line: bool
+    best: Option<Found>
+    /// How many more nodes to visit.
+    budget: usize
+    /// Whether the run is all there is.
+    exact: bool
+}
+
+impl<'n> Finder<'n> {
+    /// End the run, and keep it if it is the rarest.
+    fn cut(&mut self) {
+        if !self.bytes.is_empty() {
+            let run = Run::new(std::mem::take(&mut self.bytes), std::mem::take(&mut self.folds))
+            let better = match &self.best {
+                Some(best) => run.odds() < best.run.odds()
+                None => true
+            }
+            if better {
+                self.best = Some(Found { run, before: self.start_most, line: self.start_line })
+            }
+        }
+        self.start_most = self.most
+        self.start_line = self.line
+    }
+    /// Pass what `size` says without knowing its bytes.
+    fn pass(&mut self, size: Size) {
+        self.exact = false
+        self.most = self.most.saturating_add(size.most)
+        self.line = self.line && !size.newline
+        self.cut()
+    }
+    fn push(&mut self, byte: u8, fold: u8) {
+        if self.bytes.len() == MAX_RUN {
+            self.exact = false
+            self.cut()
+        }
+        self.bytes.push(byte)
+        self.folds.push(fold)
+        self.most = self.most.saturating_add(1)
+        self.line = self.line && byte != b'\n'
+    }
+    fn walk(&mut self, at: usize) {
+        let node = &self.nodes[at]
+        let kind = node.kind
+        if self.budget == 0 {
+            self.pass(self.sizes[at])
+            return
+        }
+        self.budget -= 1
+        if kind == KIND_LITERAL {
+            if node.value < 128 {
+                self.push(node.value as u8, 0)
+            } else {
+                for byte in encode(node.value) {
+                    self.push(byte, 0)
+                }
+            }
+        } else if kind == KIND_CLASS && node.ranges.is_empty() {
+            match one_letter(&node.class) {
+                Some((byte, fold)) => self.push(byte, fold)
+                None => self.pass(self.sizes[at])
+            }
+        } else if kind == KIND_CONCAT || kind == KIND_GROUP {
+            for index in 0..self.nodes[at].kids.len() {
+                self.walk(self.nodes[at].kids[index])
+            }
+        } else if kind == KIND_ASSERT {
+            // It takes nothing, but may not hold where the run is.
+            self.exact = false
+        } else if kind == KIND_EMPTY {
+            return
+        } else if kind == KIND_CLASS || kind == KIND_ANY || kind == KIND_ALTERNATE ||
+            node.min == 0 {
+            self.pass(self.sizes[at])
+        } else {
+            // A repeat: the copies there must be, then the others.
+            let (kid, least, max) = (node.kids[0], node.min, node.max)
+            let copies = if least <= 8 {
+                least
+            } else {
+                1
+            }
+            for _ in 0..copies {
+                self.walk(kid)
+            }
+            if max != copies {
+                let one = self.sizes[kid]
+                self.pass(
+                    Size {
+                        least: 0,
+                        most: if max == UNBOUNDED && one.most > 0 {
+                            usize::MAX
+                        } else {
+                            one.most.saturating_mul((max - copies) as usize)
+                        },
+                        newline: one.newline,
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// The byte of a class with one member, or with both cases of one letter.
+fn one_letter(class: &[u8]) -> Option<(u8, u8)> {
+    let mut count = 0
+    let mut last = 0
+    let mut before = 0
+    for index in 0..16 {
+        let mut bits = class[index]
+        count += bits.count_ones()
+        if count > 2 {
+            return None
+        }
+        while bits != 0 {
+            before = last
+            last = index * 8 + bits.trailing_zeros() as usize
+            bits &= bits - 1
+        }
+    }
+    if count == 1 {
+        return Some((last as u8, 0))
+    }
+    if count == 2 && last == before + 32 && (last as u8).is_ascii_lowercase() {
+        return Some((last as u8, 32))
+    }
+    None
+}
+
+/// The bytes a match starts with.
+struct Ahead {
+    accel: Accel
+    odds: usize
+}
+
+impl Ahead {
+    fn new(insts: &[Inst], sets: &[Set]) -> Option<Ahead> {
+        // The bytes a match may have at each place from its start.
+        let mut all: [Bytes; 8] = [Bytes::new(); 8]
+        let mut count = 0
+        // The instructions reached after so many bytes.
+        let mut here: Vec<u32> = vec![0]
+        let mut next: Vec<u32> = Vec::new()
+        let mut seen: Vec<u8> = vec![0; insts.len()]
+        let mut steps = 0
+        let mut round = 0
+        while count < 6 && steps < 2000 {
+            round += 1
+            let mut ends = false
+            // A bit for each length of a char, and the lowest for many chars.
+            let mut lengths: u32 = 0
+            while let Some(pc) = here.pop() {
+                if seen[pc as usize] == round {
+                    continue
+                }
+                seen[pc as usize] = round
+                steps += 1
+                let inst = insts[pc as usize]
+                if inst.kind == INST_MATCH {
+                    ends = true
+                    break
+                }
+                if inst.kind == INST_SPLIT {
+                    here.push(inst.a)
+                    here.push(inst.b)
+                } else if inst.kind == INST_JMP {
+                    here.push(inst.a)
+                } else if inst.kind == INST_SAVE || inst.kind == INST_ASSERT {
+                    here.push(inst.b)
+                } else {
+                    next.push(inst.b)
+                    if inst.kind == INST_CHAR {
+                        lengths |= 1 << width(inst.a) as u32
+                        add_char(&mut all, count, inst.a)
+                        continue
+                    }
+                    let set = &sets[inst.a as usize]
+                    if set.ascii != [0; 2] {
+                        lengths |= 1 << 1
+                        all[count].add_ascii(set.ascii)
+                    }
+                    if set.ranges.len() > 64 {
+                        // Any char, more or less.
+                        lengths |= 1
+                        for byte in 192..256 {
+                            all[count].add(byte as u8)
+                        }
+                        continue
+                    }
+                    for pair in set.ranges.chunks(2) {
+                        let (low, high) = (pair[0], pair[1])
+                        lengths |= (1 << width(low) as u32) | (1 << width(high) as u32)
+                        if (low < 256 && high >= 192) || (low <= NO_CHAR && high >= NO_CHAR) {
+                            // The first byte of a char that is cut short
+                            // stands for itself, and other bytes that are no
+                            // char for this one.
+                            lengths |= 1 << 1
+                            for byte in 192..256 {
+                                all[count].add(byte as u8)
+                            }
+                        }
+                        if high - low < 8 {
+                            for value in low..=high {
+                                add_char(&mut all, count, value)
+                            }
+                        } else {
+                            lengths |= 1
+                            for lead in first_byte(low)..=first_byte(high) {
+                                all[count].add(lead)
+                            }
+                        }
+                    }
+                }
+            }
+            if ends || all[count].is_empty() {
+                break
+            }
+            if lengths.count_ones() != 1 || lengths == 1 {
+                // What comes after is at no one place.
+                count += 1
+                break
+            }
+            count += lengths.trailing_zeros() as usize
+            here = std::mem::take(&mut next)
+        }
+        // A round that ended may have left bytes, but none before `count`.
+        if count == 0 {
+            return None
+        }
+        let mut one = 0
+        let mut two = 0
+        let mut spans: [Spans; 8] = [Spans::new(&all[0]); 8]
+        let mut odds: [usize; 8] = [spans[0].odds(); 8]
+        for at in 1..count.min(8) {
+            spans[at] = Spans::new(&all[at])
+            odds[at] = spans[at].odds()
+            if odds[at] < odds[one] {
+                two = one
+                one = at
+            } else if two == one || odds[at] < odds[two] {
+                two = at
+            }
+        }
+        let both = if one == two {
+            odds[one]
+        } else {
+            odds[one] * odds[two] / 10000
+        }
+        if both > COMMON {
+            return None
+        }
+        Some(
+            Ahead {
+                accel: Accel::Ahead {
+                    first: spans[one],
+                    one,
+                    second: spans[two],
+                    two,
+                    starts: all[0],
+                },
+                odds: both,
+            },
+        )
+    }
+}
+
+/// Add the bytes of `value` to the sets from `at` on, as far as there are any.
+fn add_char(all: &mut [Bytes; 8], at: usize, value: u32) {
+    if value < 128 {
+        all[at].add(value as u8)
+        return
+    }
+    for (more, byte) in encode(value).into_iter().enumerate() {
+        if at + more < 8 {
+            all[at + more].add(byte)
+        }
+    }
+}
+
+fn first_byte(value: u32) -> u8 {
+    if value < 2048 {
+        192 + (value >> 6) as u8
+    } else if value < 65536 {
+        224 + (value >> 12) as u8
+    } else {
+        240 + (value >> 18) as u8
+    }
+}
