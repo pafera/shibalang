@@ -941,3 +941,129 @@ fn the_start_of_the_text_is_only_at_0() {
     assert(regex.captures("b").unwrap().start(1) == Some(0))
     assert(Regex::new("(?m)^a").unwrap().find("b\na").unwrap().start == 2)
 }
+
+/// The groups of all matches, as `start:end`, or `x` for no part.
+fn all(pattern: &str, text: &str) -> String {
+    let regex = Regex::new(pattern).unwrap()
+    let mut out: Vec<String> = Vec::new()
+    for found in regex.captures_iter(text) {
+        let mut groups: Vec<String> = Vec::new()
+        for index in 0..regex.captures_len() {
+            groups.push(
+                match (found.start(index), found.end(index)) {
+                    (Some(start), Some(end)) => format("{start}:{end}")
+                    _ => String::from("x")
+                },
+            )
+        }
+        out.push(groups.join(","))
+    }
+    out.join(" ")
+}
+
+#[test]
+fn a_repeat_with_an_empty_body_ends() {
+    for (pattern, text, want) in [
+        ("(?:)+\\w", "a", "0:1"),
+        ("(?:)+a+", "baa", "1:3"),
+        ("(?:a{0})+b+", "abb", "1:3"),
+        ("(?:(?:)*?)+?b", "ab", "1:2"),
+        ("(?:|a{0}){2,}b", "ab", "1:2"),
+        ("a(?:b{0})+", "aab", "0:1 1:2"),
+        ("(?:(?:(?:){1000}){1000}){1000}a", "a", "0:1"),
+        ("(?:()+)+a", "a", "0:1,0:0"),
+    ] {
+        assert_eq(all(pattern, text).as_str(), want)
+    }
+}
+
+#[test]
+fn a_lazy_counted_repeat_leaves_out_all_copies_at_once() {
+    for (pattern, text, want) in [
+        ("(?:a0 |[^s]){1,3}?0", "ba0 a0", "0:6"),
+        ("(?:a0 |[^s]){1,3}0", "ba0 a0", "0:6"),
+        ("(a|ab){0,2}?c", "abac", "0:4,2:3"),
+    ] {
+        assert_eq(all(pattern, text).as_str(), want)
+    }
+}
+
+#[test]
+fn every_ascii_char_can_have_its_own_class() {
+    let mut pattern = String::new()
+    let mut text = String::new()
+    for byte in 0u8..128 {
+        pattern.push_str(&format("\\x{byte:02x}"))
+        text.push(byte as char)
+    }
+    let twice = text.repeat(2)
+    for more in ["", "$", "(?m)$", "\\b?", "[é日]?", "|[a-z]é"] {
+        let regex = Regex::new(&format("(?:{pattern})+{more}")).unwrap()
+        assert(regex.find(&twice).unwrap().end == 256, more)
+    }
+}
+
+#[test]
+fn bytes_that_are_no_char_match_only_what_leaves_chars_out() {
+    let above = [0xf4, 0x90, 0x80, 0x80]
+    let surrogate = [0xed, 0xa0, 0x80]
+    let is = fn(pattern: &str, bytes: &[u8]) -> bool {
+        Regex::new(pattern).unwrap().is_match_bytes(bytes)
+    }
+    for pattern in [".", "\\W", "[^a]", "\\PL"] {
+        assert(!is(pattern, &above) && is(pattern, &surrogate), pattern)
+    }
+    for pattern in ["(?i)\u{fffd}", "\u{fffd}", "[\u{fffd}é]", "[\\x{d7ff}-\\x{e000}]", "\\w"] {
+        assert(!is(pattern, &surrogate), pattern)
+    }
+    assert(
+        is("[\\x{d7ff}-\\x{e000}]", "\u{e000}".as_bytes()) &&
+            is("[\u{fffd}é]", "\u{fffd}".as_bytes()),
+    )
+    assert(is("[^\\x{0}-\\x{d7ff}]", "\u{e000}".as_bytes()))
+}
+
+#[test]
+fn a_group_that_is_repeated_0_times_is_not_there() {
+    let last = Regex::new("(?P<x>x){0}").unwrap()
+    assert(last.captures_len() == 1 && last.group_names().is_empty())
+    let first = Regex::new("(?P<x>x){0}(?P<y>y)").unwrap()
+    assert(first.captures_len() == 3 && first.group_index("x").is_none())
+    assert(first.group_index("y") == Some(2))
+    assert_eq(all("(x){0}(y)", "xy").as_str(), "1:2,x,1:2")
+}
+
+#[test]
+fn classes_of_long_chars_count_towards_the_room_for_states() {
+    // Thousands of states before the first long char, then 512 classes.
+    let mut pattern = String::from("(?:a|b)*a(?:a|b){12}c|Q")
+    for bit in 0..9u32 {
+        pattern.push('[')
+        for k in 0..600u32 {
+            if ((k >> bit) & 1) == 1 {
+                pattern.push_str(&format("\\x{{{:x}}}", 0x4e00 + k))
+            }
+        }
+        pattern.push(']')
+    }
+    let regex = Regex::new(&pattern).unwrap()
+    let mut text = String::new()
+    let mut bits: u32 = 1
+    for at in 0..400000u32 {
+        bits ^= bits << 13
+        bits ^= bits >> 17
+        bits ^= bits << 5
+        text.push(
+            if at > 100000 && bits % 7 == 0 {
+                char::from_u32(0x4e00 + bits % 600).unwrap()
+            } else if ((bits >> 9) & 1) == 0 {
+                'a'
+            } else {
+                'b'
+            },
+        )
+    }
+    let mut cache = regex.cache()
+    assert(!regex.is_match_bytes_with(text.as_bytes(), &mut cache))
+    assert(cache.finder.entries() <= (1 << 19), format("{}", cache.finder.entries()))
+}

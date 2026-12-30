@@ -85,3 +85,20 @@ fn iterators_stop_where_they_are_left() {
     assert(word.splitn("a-b", 1).collect::<Vec<&str>>() == vec!["a-b"])
     assert(word.split("").collect::<Vec<&str>>() == vec![""])
 }
+
+#[test]
+fn groups_made_elsewhere_are_replaced() {
+    // As `rs_fancy_regex` 0.1.0 calls it.
+    let names = vec![(String::from("k"), 1)]
+    let all = vec![Captures::new("a=1", vec![Some((0, 1)), Some((0, 1))], names)]
+    let out = pkg::captures::replaced("a=1", all.into_iter(), 0, "<$k>")
+    assert_eq(out.as_ref(), "<a>=1")
+}
+
+#[test]
+fn a_group_that_is_repeated_0_times_has_no_name() {
+    let regex = Regex::new("(?<a>a){0}(?<b>b)").unwrap()
+    let names: Vec<Option<String>> = regex.capture_names().collect()
+    assert(names == vec![None, None, Some(String::from("b"))])
+    assert(regex.captures("ab").unwrap().name("a").is_none())
+}

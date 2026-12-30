@@ -1574,7 +1574,7 @@ impl Set {
         for at in 0..16 {
             ascii[at / 8] |= (class[at] as u64) << (at % 8 * 8) as u32
         }
-        Set {
+        let mut set = Set {
             ascii,
             ranges: if sorted {
                 ranges
@@ -1582,6 +1582,24 @@ impl Set {
                 tidy(ranges)
             },
         }
+        if !sorted && set.has(NO_CHAR) && !set.has(0xfffd) {
+            // A few chars around the surrogates do not mean bytes that are no
+            // char, as `.` or `\W` does. Tables are not looked at, for speed.
+            let mut kept: Vec<u32> = Vec::with_capacity(set.ranges.len() + 2)
+            for pair in set.ranges.chunks(2) {
+                for (low, high) in [
+                    (pair[0], pair[1].min(NO_CHAR - 1)),
+                    (pair[0].max(0xe000), pair[1]),
+                ] {
+                    if low <= high {
+                        kept.push(low)
+                        kept.push(high)
+                    }
+                }
+            }
+            set.ranges = kept
+        }
+        set
     }
     #[inline]
     pub(package) fn has_ascii(&self, byte: u32) -> bool {
@@ -1636,6 +1654,8 @@ struct Code<'p> {
     /// The set of each node, or `NOTHING`.
     known: Vec<u32>
     costs: &'p [u64]
+    /// Whether a repeat was left out, maybe with groups.
+    gone: bool
 }
 
 impl Code<'_> {
@@ -1644,6 +1664,17 @@ impl Code<'_> {
     fn emit(&mut self, kind: u32, a: u32) -> usize {
         self.insts.push(Inst { kind, a, b: self.insts.len() as u32 + 1 })
         self.insts.len() - 1
+    }
+    /// Let `split` go to `body` first and to `after` second, or the other way
+    /// round when not `greedy`.
+    fn fork(&mut self, split: usize, greedy: bool, body: u32, after: u32) {
+        let (a, b) = if greedy {
+            (body, after)
+        } else {
+            (after, body)
+        }
+        self.insts[split].a = a
+        self.insts[split].b = b
     }
     /// The set of a class or a `.`; equal ones are mostly one.
     fn set(&mut self, nodes: &mut [Node], node: usize) -> u32 {
@@ -1764,19 +1795,40 @@ impl Program {
             sets: Vec::new(),
             known: vec![NOTHING; nodes.len()],
             costs: &parser.costs,
+            gone: false,
         }
         code.emit(INST_SAVE, 0)
         compile(&mut code, nodes, root)
         code.emit(INST_SAVE, 1)
         code.emit(INST_MATCH, 0)
         code.link()
+        let mut groups = parser.groups + 1
+        let mut names = parser.names
+        let mut names_at = parser.names_at
+        if code.gone {
+            // As in Rust, a group that is repeated 0 times is not there.
+            let mut there: Vec<bool> = vec![false; groups as usize]
+            groups = 1
+            for inst in &code.insts {
+                if inst.kind == INST_SAVE {
+                    there[(inst.a / 2) as usize] = true
+                    groups = groups.max(inst.a / 2 + 1)
+                }
+            }
+            for at in (0..names.len()).rev() {
+                if !there[names_at[at] as usize] {
+                    names.remove(at)
+                    names_at.remove(at)
+                }
+            }
+        }
         Ok(
             Program {
                 insts: code.insts,
                 sets: code.sets,
-                groups: parser.groups + 1,
-                names: parser.names,
-                names_at: parser.names_at,
+                groups,
+                names,
+                names_at,
                 pattern: pattern.to_string(),
                 need,
                 plan: OnceLock::new(),
@@ -2018,6 +2070,10 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
         return
     }
     // KIND_REPEAT
+    if is_nothing(nodes, node) {
+        code.gone = true
+        return
+    }
     let inner = nodes[node].kids[0]
     let min = nodes[node].min
     let max = nodes[node].max
@@ -2026,9 +2082,10 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
         // As Rust does it: `(x+)?` for `x*`, and the last of the least copies
         // is the one that repeats. A copy that matched nothing then ends the
         // repeat, with its groups set, rather than skip over the text.
-        let skip = code.insts.len()
-        if min == 0 {
-            code.emit(INST_SPLIT, 0)
+        let skip = if min == 0 {
+            Some(code.emit(INST_SPLIT, 0))
+        } else {
+            None
         }
         for _ in 1..min {
             compile(code, nodes, inner)
@@ -2037,55 +2094,43 @@ fn compile(code: &mut Code, nodes: &mut [Node], node: usize) {
         compile(code, nodes, inner)
         let again = code.emit(INST_SPLIT, 0)
         let after = code.insts.len() as u32
-        for split in [skip, again] {
-            if split == skip && min > 0 {
-                continue
-            }
-            code.insts[split].a = if greedy {
-                body
-            } else {
-                after
-            }
-            code.insts[split].b = if greedy {
-                after
-            } else {
-                body
-            }
+        code.fork(again, greedy, body, after)
+        if let Some(skip) = skip {
+            code.fork(skip, greedy, body, after)
         }
         return
     }
-    for i in 0..min {
+    for _ in 0..min {
         compile(code, nodes, inner)
     }
     if max == UNBOUNDED {
         let split = code.emit(INST_SPLIT, 0)
-        let body = code.insts.len() as u32
         compile(code, nodes, inner)
         let jump = code.emit(INST_JMP, 0)
         code.insts[jump].a = split as u32
         let after = code.insts.len() as u32
-        if greedy {
-            code.insts[split].a = body
-            code.insts[split].b = after
-        } else {
-            code.insts[split].a = after
-            code.insts[split].b = body
-        }
+        code.fork(split, greedy, split as u32 + 1, after)
         return
     }
-    for copies in min..max {
-        let split = code.emit(INST_SPLIT, 0)
-        let body = code.insts.len() as u32
+    let mut splits: Vec<usize> = Vec::new()
+    for _ in min..max {
+        splits.push(code.emit(INST_SPLIT, 0))
         compile(code, nodes, inner)
-        let after = code.insts.len() as u32
-        if greedy {
-            code.insts[split].a = body
-            code.insts[split].b = after
-        } else {
-            code.insts[split].a = after
-            code.insts[split].b = body
-        }
     }
+    // Who leaves out one copy leaves out those after it.
+    let after = code.insts.len() as u32
+    for split in splits {
+        code.fork(split, greedy, split as u32 + 1, after)
+    }
+}
+
+/// Whether `node` compiles to no instruction.
+fn is_nothing(nodes: &[Node], node: usize) -> bool {
+    let kids = &nodes[node].kids
+    let kind = nodes[node].kind
+    kind == KIND_EMPTY || (kind == KIND_REPEAT && nodes[node].max == 0) ||
+        ((kind == KIND_REPEAT || kind == KIND_CONCAT) &&
+            kids.iter().all(fn(kid) { is_nothing(nodes, *kid) }))
 }
 
 /// A thread list: the pcs visited at one position, stamped with the list's
@@ -2360,7 +2405,10 @@ impl Pike {
                     break
                 }
                 if takes(program, inst, &symbol) {
-                    self.scratch.copy_from_slice(slots)
+                    // Mostly two slots, so without a call.
+                    for slot in 0..width {
+                        self.scratch[slot] = slots[slot]
+                    }
                     Pike::add(
                         program,
                         &mut self.next,
@@ -2425,7 +2473,9 @@ impl Pike {
                     pc = inst.a
                 } else {
                     list.pcs.push(pc)
-                    list.slots.extend_from_slice(scratch.as_slice())
+                    for &slot in &*scratch {
+                        list.slots.push(slot)
+                    }
                     break
                 }
             }
@@ -2528,8 +2578,9 @@ pub(package) fn is_word_char(value: u32) -> bool {
     in_sorted_ranges(WORDS, value)
 }
 
-/// What bytes stand for that have the form of a char and are none.
-pub(package) const NO_CHAR: u32 = 0xfffd
+/// What bytes stand for that have the form of a char and are none: the first
+/// surrogate, which no pattern can name.
+pub(package) const NO_CHAR: u32 = 0xd800
 
 /// One char of the text.
 pub(package) struct Symbol {
@@ -2574,11 +2625,10 @@ fn decode_long(input: &[u8], at: usize, lead: u32) -> Symbol {
         }
         value = (value << 6) | (byte & 63)
     }
-    if value < 128 {
+    if value < 128 || value > 1114111 {
         return Symbol { value: NOTHING, length, exact: false }
     }
-    if lead >= 248 || width(value) != length || value > 1114111 ||
-        (value >= 55296 && value < 57344) {
+    if lead >= 248 || width(value) != length || (value >= 55296 && value < 57344) {
         return Symbol { value: NO_CHAR, length, exact: false }
     }
     Symbol { value, length, exact: true }

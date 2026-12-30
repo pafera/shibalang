@@ -62,8 +62,8 @@ Positions are byte offsets.
 
 ## Speed
 
-A pattern keeps what it learned about texts for the next search, up to a few MiB
-for each thread that searches at the same time. `searcher()` is the fastest way
+A pattern keeps what it learned about texts for the next search: mostly a few KiB,
+and at most about 14 MiB for each of up to 8 threads that search at the same time. `searcher()` is the fastest way
 to walk through matches one at a time:
 
 ```shiba
@@ -73,6 +73,12 @@ while let Some(m) = searcher.find(text.as_bytes(), at) {
     at = m.end // for a pattern that matches no empty text
 }
 ```
+
+## Changes
+
+- 0.1.2: `searcher()` is new. The module `regex::literal`, which was not described
+  here, is gone. A group that is repeated 0 times, as in `(a){0}`, is no longer
+  counted, as in Rust.
 
 ## Limits
 
