@@ -1567,7 +1567,12 @@ pub fn cargo_home() -> Option<PathBuf> {
 }
 
 /// The variables of `shibac` that name a place.
-const PLACES: [&str; 3] = ["SHIBA_HOME", "SHIBA_RT_ARCHIVE", "SHIBA_RT_SAN_ARCHIVE"];
+const PLACES: [&str; 4] = [
+    "SHIBA_HOME",
+    "SHIBA_RT_ARCHIVE",
+    "SHIBA_RT_SAN_ARCHIVE",
+    "SHIBA_SHARED_CACHE",
+];
 
 /// Where git looks for no repository, nor above.
 const CEILING: &str = "GIT_CEILING_DIRECTORIES";
