@@ -69,25 +69,16 @@ pub struct Checked {
 pub const FIXING: &str = "rewriting in shiba's idioms";
 pub const CHECKING: &str = "checking";
 
-/// Where the checks keep what they know, so that the second one is fast.
-fn target() -> PathBuf {
-    std::env::temp_dir().join(format!("shibac-import-{}", std::process::id()))
-}
-
-/// Remove it after the last check.
-pub fn clean() {
-    let _ = std::fs::remove_dir_all(target());
-}
-
 /// Check every package where it now is; with `fix`, `shibac fix` it first.
+/// `target` keeps what a check knows, so that a second one is fast.
 pub fn check(
     dest: &Path,
+    target: &Path,
     imported: &Imported,
     globals: &Globals,
     fix: bool,
     again: bool,
 ) -> Vec<Checked> {
-    let target = target();
     let mut own = globals.clone();
     own.stdout_tty = Some(false);
     own.in_process = true;
@@ -96,7 +87,7 @@ pub fn check(
     own.strict = false;
     own.features = Vec::new();
     own.no_default_features = false;
-    own.target_dir = Some(target.clone());
+    own.target_dir = Some(target.to_path_buf());
     if imported.hangs {
         return unchecked(imported, "`shibac check` would not end");
     }

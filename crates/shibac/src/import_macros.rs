@@ -11,14 +11,14 @@ use std::process::Command;
 use shiba_rsimport::{Asked, BuildScript, Built, MacroCrate, Written};
 use toml::{Table, Value};
 
+use crate::import_tests;
+
 /// Starts the file of a derive that panicked.
 const PANIC: &str = "!panic ";
 
 /// What each of `asked` gives.
 pub fn run(given: &MacroCrate<'_>, asked: &[Asked]) -> Result<Vec<Written>, String> {
-    let dir = tempfile::Builder::new()
-        .prefix("shibac-macros-")
-        .tempdir()
+    let dir = import_tests::private("shibac-macros-", &std::env::temp_dir())
         .map_err(|why| why.to_string())?;
     let at = dir.path();
     let show = |path: &Path, why: std::io::Error| format!("`{}`: {why}", path.display());
@@ -196,9 +196,7 @@ pub fn build(given: &BuildScript<'_>) -> Result<Built, String> {
         let path = given.source.join(path);
         shiba_pkg::physical(&path).map_err(|why| show(&path, why))
     };
-    let dir = tempfile::Builder::new()
-        .prefix("shibac-build-")
-        .tempdir()
+    let dir = import_tests::private("shibac-build-", &std::env::temp_dir())
         .map_err(|why| why.to_string())?;
     let at = dir.path();
     let put = |path: &Path, text: &str| fs::write(path, text).map_err(|why| show(path, why));

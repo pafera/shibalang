@@ -179,7 +179,7 @@ pub fn run(
 }
 
 /// A new directory in `dir` that only the user can enter, whatever the umask is.
-fn private(prefix: &str, dir: &Path) -> std::io::Result<tempfile::TempDir> {
+pub fn private(prefix: &str, dir: &Path) -> std::io::Result<tempfile::TempDir> {
     let mut made = tempfile::Builder::new();
     made.prefix(prefix);
     #[cfg(unix)]
