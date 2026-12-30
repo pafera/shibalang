@@ -420,6 +420,9 @@ fn round_small(v: f32) -> f32 {
 /// Horizontal pass: f32 rows of width `w` to rows of `new_w`, clamped to
 /// `[0, max]` and rounded half away from zero (`FloatNearest`) as f32.
 fn horizontal(tmp: &Vec<f32>, w: u32, h: u32, c: usize, new_w: u32, max: f32) -> Vec<f32> {
+    if h == 0 {
+        return Vec::new()
+    }
     let ratio = w as f32 / new_w as f32
     let sratio = if ratio < 1.0 {
         1.0
