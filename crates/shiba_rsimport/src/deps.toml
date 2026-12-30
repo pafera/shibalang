@@ -31,7 +31,7 @@ notes = [
     { text = "An `f32` made a JSON value prints `0.1`, not `0.10000000149011612`", when = ["f32"] },
     { text = "A JSON value made of NaN or infinity is a number, and `null` only when it is written", when = ["Value", "Number", "json", "to_value"] },
     { text = "`{:#}` of a JSON value is compact", when = [":#}"] },
-    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["Deserialize"] },
+    { text = "Typed reads of JSON accept a member twice, and the last one wins", when = ["Deserialize"] },
     { text = "Of two faults in one JSON text, a typed read may report the other one", when = ["Deserialize"] },
     { text = "The texts of JSON errors differ", when = ["from_str", "from_slice", "from_reader", "from_value", "from_string", "parse", "Deserializer", "StreamDeserializer", "Json", "json"] },
     { text = "A `RawValue` holds the value without the spaces it was written with", when = ["RawValue"] },
@@ -282,13 +282,13 @@ differs = "`plist`: an `Error` does not say where in a binary file; a date befor
 [axum]
 differs = "`axum`: HTTP/1 only, a thread for each connection; a request that no reader wants any more stops at its next wait; the texts of JSON and form errors may differ"
 notes = [
-    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["Json"] },
+    { text = "Typed reads of JSON accept a member twice, and the last one wins", when = ["Json"] },
 ]
 
 [reqwest]
 differs = "`reqwest`: HTTP/1.1 only; the addresses of a host are tried in turn; the texts of TLS and JSON errors differ; a charset it does not know is an error"
 notes = [
-    { text = "Typed reads of JSON accept a field twice and refuse an array for a struct", when = ["json"] },
+    { text = "Typed reads of JSON accept a member twice, and the last one wins", when = ["json"] },
 ]
 
 [mockito]
