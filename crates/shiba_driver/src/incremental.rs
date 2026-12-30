@@ -3660,21 +3660,40 @@ impl Keys {
         // What each body reaches through the functions of this build, which the manifest may not
         // know: a new impl of a trait's method is behind an old call of it.
         let hiding = self.hiding(ctxt, package);
+        // From what is read to who reads it: a body reads traits and functions, and a function
+        // stands for its bodies.
+        let mut readers: FxHashMap<Key, Vec<Key>> = FxHashMap::default();
         let mut reached: FxHashMap<Key, BTreeSet<Key>> = FxHashMap::default();
-        for &key in self.searches.of.keys() {
-            let mut traits = BTreeSet::new();
-            let (mut seen, mut next) = (FxHashSet::from_iter([key]), vec![key]);
-            while let Some(at) = next.pop() {
-                for read in self.searches.of.get(&at).into_iter().flatten() {
-                    if let Some(bodies) = hiding.get(read) {
-                        next.extend(bodies.iter().filter(|&&body| seen.insert(body)));
-                    } else {
-                        traits.insert(*read);
-                    }
+        for (&body, read) in &self.searches.of {
+            for read in read {
+                if hiding.contains_key(read) {
+                    readers.entry(*read).or_default().push(body);
+                } else {
+                    reached.entry(body).or_default().insert(*read);
                 }
             }
-            if !traits.is_empty() {
-                reached.insert(key, traits);
+        }
+        // Nothing to follow where no body searched.
+        if !reached.is_empty() {
+            for (&function, bodies) in &hiding {
+                for &body in bodies {
+                    readers.entry(body).or_default().push(function);
+                }
+            }
+        }
+        let mut next: Vec<Key> = reached.keys().copied().collect();
+        while let Some(at) = next.pop() {
+            let Some(to) = readers.get(&at) else {
+                continue;
+            };
+            let traits = reached[&at].clone();
+            for &reader in to {
+                let held = reached.entry(reader).or_default();
+                let before = held.len();
+                held.extend(&traits);
+                if held.len() > before {
+                    next.push(reader);
+                }
             }
         }
         let mut sets: BTreeMap<Key, Vec<Key>> = (reached.values().flatten())
