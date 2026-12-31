@@ -425,30 +425,71 @@ fn a_helper_program_goes_beside_the_program() {
 fn what_an_installer_needs_is_told_in_one_line() {
     let config = r#"{
   "identifier": "org.example.app",
-  "plugins": { "updater": {} },
+  "plugins": { "updater": {}, "deep-link": { "desktop": { "schemes": ["one", "two"] } } },
+  "mainBinaryName": "a/b",
+  "build": { "frontendDist": ["a.html"], "beforeBundleCommand": "make more" },
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi", "deb"],
     "macOS": { "signingIdentity": "-", "entitlements": null, "dmg": { "windowSize": 1 } },
-    "windows": { "certificateThumbprint": "AB", "nsis": { "template": "own.nsi" } }
+    "fileAssociations": [{ "ext": ["x"] }],
+    "linux": { "deb": { "depends": [] } }, "license": "MIT", "licenseFile": "a", "longDescription": "b",
+    "shortDescription": "c", "vscode": "d",
+    "windows": {
+      "certificateThumbprint": "AB", "digestAlgorithm": "x", "timestampUrl": "y", "tsp": true,
+      "signCommand": "s", "webviewInstallMode": { "type": "downloadBootstrapper", "silent": false },
+      "nsis": { "template": "own.nsi", "headerImage": "h", "sidebarImage": "i", "compression": "none",
+        "installMode": "all" }
+    }
   }
 }"#;
-    let (data, _) = import(&project(BUILD, config, &[]));
+    let (data, files) = import(&project(BUILD, config, &[]));
     let found = findings(&data);
     let told: Vec<&String> = found
         .iter()
-        .filter(|one| one.contains("installer"))
+        .filter(|one| one.contains("without a counterpart"))
         .collect();
     assert_eq!(told.len(), 1, "{found:#?}");
     assert!(
         told[0].contains(
-            "tauri.conf.json:4 `shibac bundle` makes the installers of `[bundle]`; it does not \
-             make `msi`, `deb`, make the files of the updater, notarize or sign for Windows; \
-             without a counterpart: `macOS.dmg.windowSize`, `windows.certificateThumbprint`, \
-             `windows.nsis.template`"
+            "it does not make `msi`, `deb`, make the files of the updater, notarize or sign for \
+             Windows; without a counterpart: "
         ),
         "{told:?}"
     );
+    // Each of them, however many there are.
+    for name in [
+        "macOS.dmg.windowSize",
+        "license",
+        "licenseFile",
+        "longDescription",
+        "shortDescription",
+        "vscode",
+        "windows.certificateThumbprint",
+        "windows.digestAlgorithm",
+        "windows.timestampUrl",
+        "windows.tsp",
+        "windows.signCommand",
+        "windows.nsis.template",
+        "windows.nsis.headerImage",
+        "windows.nsis.sidebarImage",
+        "windows.nsis.compression",
+    ] {
+        assert!(told[0].contains(&format!("`{name}`")), "{name}: {told:?}");
+    }
+    for text in [
+        "the links `one`, `two` are not given to the program",
+        "its registry keys `Software\\Classes\\one`, `Software\\Classes\\two` stay",
+        "`bundle.fileAssociations` is left out",
+        "`mainBinaryName` is left out of `[bundle]`: `a/b` is no name for a program",
+        "`build.frontendDist` is left out of `[bundle]`: it is a list of files",
+        "`shibac bundle` does not run `make more` between the build and the bundle",
+        "`all` is none of `currentUser`, `perMachine` and `both`",
+        "WebView2 is always installed without its window",
+    ] {
+        has(&found, text);
+    }
+    assert!(files["shiba.toml"].contains("[bundle]"), "{data:#}");
 
     // Tauri makes none if it is not active.
     let config = r#"{ "identifier": "org.example.app", "bundle": { "targets": "all" } }"#;

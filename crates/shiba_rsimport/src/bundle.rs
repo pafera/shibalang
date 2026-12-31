@@ -856,12 +856,13 @@ impl Work<'_> {
     /// What `tauri build` does and `shibac bundle` does not.
     fn left(&mut self) {
         // The part for an installer tells of its own.
-        const TAKEN: [&str; 32] = [
+        const TAKEN: [&str; 33] = [
             "active",
             "category",
             "copyright",
             "externalBin",
             "external-bin",
+            "fileAssociations",
             "homepage",
             "icon",
             "iOS",
@@ -890,7 +891,6 @@ impl Work<'_> {
             "createUpdaterArtifacts",
             "useLocalToolsDir",
         ];
-        const MOST: usize = 12;
         if self.bundle.installer.is_none() {
             return;
         }
@@ -924,12 +924,7 @@ impl Work<'_> {
         }
         text.push_str(" notarize or sign for Windows");
         if !left.is_empty() {
-            let more = left.len().saturating_sub(MOST);
-            left.truncate(MOST);
             text.push_str(&format!("; without a counterpart: {}", names(&left)));
-            if more > 0 {
-                text.push_str(&format!(" and {more} more"));
-            }
         }
         self.in_config(Kind::NotConverted, "bundle", text);
     }

@@ -140,7 +140,18 @@ impl Work<'_> {
         self.for_macos(&mut made);
         self.for_nsis(&mut made);
         made.front = self.front();
-        made.main = self.string("/mainBinaryName");
+        if let Some(main) = self.string("/mainBinaryName") {
+            let tables = format!(
+                "[bundle]\n{line}[bundle.programs]\napp = {}\n",
+                quoted(&main)
+            );
+            match refused(&tables, None) {
+                None => made.main = Some(main),
+                Some(why) => self.left_out("/mainBinaryName", &main, &why),
+            }
+        }
+        self.commands();
+        self.links();
         self.bundle.installer = Some(made);
     }
 
@@ -160,6 +171,15 @@ impl Work<'_> {
         let Some(value) = self.string(path).filter(|text| !text.is_empty()) else {
             return;
         };
+        let modes = ["currentUser", "perMachine", "both"];
+        if key == "install-mode" && !modes.contains(&&*value) {
+            let why = format!(
+                "`{}` is none of `currentUser`, `perMachine` and `both`",
+                shown(&value)
+            );
+            self.left_out(path, &value, &why);
+            return;
+        }
         let written = quoted(&value);
         let table = format!("\n[bundle]\nidentifier = \"org.example.app\"\n{table}\n{key} = ");
         match refused(&format!("{table}{written}\n"), None) {
@@ -292,13 +312,19 @@ impl Work<'_> {
         if let Some(hooks) = self.file_at(lines, "installer-hooks", &at("installerHooks")) {
             let text = files::read(self.source.join(&hooks)).unwrap_or_default();
             let text = String::from_utf8_lossy(&text).to_lowercase();
+            let value = self.string(&at("installerHooks")).unwrap_or_default();
+            let told = format!(
+                "`{}` is code of the project that `shibac bundle` gives to NSIS: it can run \
+                 commands on this computer while the installer is made, and runs in the installer",
+                shown(&paths::slashed(&hooks))
+            );
+            self.in_config(Kind::Check, &value, told);
             let is_word = |word: &str| text.lines().any(|line| line.trim().starts_with(word));
             if is_word("!include") || is_word("file ") || text.contains("nsis_tauri_utils::") {
                 let text = format!(
                     "`{}` may name files and plugins of its own: only the file itself was copied",
                     shown(&paths::slashed(&hooks))
                 );
-                let value = self.string(&at("installerHooks")).unwrap_or_default();
                 self.in_config(Kind::Check, &value, text);
             }
         }
@@ -327,6 +353,14 @@ impl Work<'_> {
             }
             _ => {}
         }
+        let silent = "/bundle/windows/webviewInstallMode/silent";
+        if self.get(silent) == Some(&Value::Bool(false)) {
+            self.left_out(
+                silent,
+                "silent",
+                "WebView2 is always installed without its window",
+            );
+        }
         let oldest = at("minimumWebview2Version");
         let oldest = match self.get(&oldest) {
             Some(_) => oldest,
@@ -338,9 +372,70 @@ impl Work<'_> {
         }
     }
 
+    /// A command that has no key.
+    fn commands(&mut self) {
+        let path = "/build/beforeBundleCommand";
+        let command = match self.get(path) {
+            Some(Value::String(command)) => command.clone(),
+            Some(value) => {
+                let script = value.get("script").and_then(Value::as_str);
+                script.unwrap_or_default().to_string()
+            }
+            None => return,
+        };
+        let why = format!(
+            "`shibac bundle` does not run `{}` between the build and the bundle",
+            shown(&command)
+        );
+        self.left_out(path, &command, &why);
+    }
+
+    /// What Tauri's installer writes into the registry for links and files.
+    fn links(&mut self) {
+        let desktop = self.get("/plugins/deep-link/desktop");
+        let all: Vec<&Value> = match desktop {
+            Some(Value::Array(all)) => all.iter().collect(),
+            Some(one) => vec![one],
+            None => Vec::new(),
+        };
+        let schemes: Vec<String> = (all.iter())
+            .filter_map(|one| one.get("schemes"))
+            .flat_map(|schemes| match schemes {
+                Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
+                one => one.as_str().into_iter().collect::<Vec<_>>(),
+            })
+            .map(shown)
+            .collect();
+        if !schemes.is_empty() {
+            let names: Vec<String> = schemes.iter().map(|one| format!("`{one}`")).collect();
+            let keys: Vec<String> = (schemes.iter())
+                .map(|one| format!("`Software\\Classes\\{one}`"))
+                .collect();
+            let text = format!(
+                "the links {} are not given to the program: neither `Info.plist` \
+                 (`CFBundleURLTypes`) nor the installer has them. If the installer replaces that \
+                 of Tauri, its registry keys {} stay, also after the program is uninstalled",
+                names.join(", "),
+                keys.join(", ")
+            );
+            self.in_config(Kind::NotConverted, "deep-link", text);
+        }
+        if self.get("/bundle/fileAssociations").is_some() {
+            let text =
+                "`bundle.fileAssociations` is left out: the program is not the one for these \
+                        files. If the installer replaces that of Tauri, its registry keys below \
+                        `Software\\Classes` stay";
+            self.in_config(Kind::NotConverted, "fileAssociations", text.to_string());
+        }
+    }
+
     /// `frontendDist` and `beforeBuildCommand`.
     fn front(&mut self) -> Option<Front> {
-        let dist = self.string("/build/frontendDist")?;
+        let Value::String(dist) = self.get("/build/frontendDist")?.clone() else {
+            let why = "it is a list of files, and `[bundle.front-end]` has one folder";
+            self.left_out("/build/frontendDist", "frontendDist", why);
+            return None;
+        };
         if dist.contains("://") {
             return None;
         }
