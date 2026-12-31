@@ -152,6 +152,8 @@ const EXAMPLES: &[Example] = &[
     Example { first: "[dependencies]", kind: Kind::Text },
     // §12.4
     Example { first: "shiba:link-lib=m", kind: Kind::Text },
+    // §12.5
+    Example { first: "[bundle]", kind: Kind::Text },
     // §13: `add` and `parse` are the reader's; `main` runs both tests.
     Example {
         first: "#[test]",
