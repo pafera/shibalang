@@ -232,10 +232,12 @@ fn measured(more: i64) -> i64 {
     }
 }
 
+/// Not where nothing is counted, as in a virtual machine: the time is compared there.
 fn has_programs() -> bool {
-    unsafe {
-        shiba_rt_bench_has_programs() != 0
-    }
+    counters().is_some() &&
+        unsafe {
+            shiba_rt_bench_has_programs() != 0
+        }
 }
 
 /// Instructions, the time in which they were not counted, and the time of other programs.
