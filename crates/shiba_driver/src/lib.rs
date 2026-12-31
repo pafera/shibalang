@@ -642,7 +642,9 @@ fn compile_c(
     // move its mtime and so relink a build that changed nothing.
     let deps = object.with_extension("d");
     let stamp = object.with_extension("stamp");
-    let command = format!("{program}\n{}", args.join("\n"));
+    // Apple's clang reads it.
+    let oldest = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+    let command = format!("{program}\n{}\n{oldest}", args.join("\n"));
     if c_object_is_fresh(object, &deps, &stamp, &command) {
         return Ok(object.to_path_buf());
     }
@@ -656,7 +658,7 @@ fn compile_c(
         source,
         object,
         deps: &deps,
-        target: &target.to_string(),
+        target: &format!("{target} {oldest}"),
     };
     match ccache::compile(&job) {
         Ok(()) => {

@@ -3598,7 +3598,11 @@ pub fn link_stamp(
     field(&mut hasher, output.as_os_str().as_encoded_bytes());
     file_stamp(&mut hasher, &archive);
     field(&mut hasher, &[u8::from(shiba_link::sanitize())]);
-    for var in ["SHIBA_CC".to_string(), shiba_link::target_cc_env(target)] {
+    for var in [
+        "SHIBA_CC".to_string(),
+        shiba_link::target_cc_env(target),
+        "MACOSX_DEPLOYMENT_TARGET".to_string(),
+    ] {
         let value = std::env::var_os(var).unwrap_or_default();
         field(&mut hasher, value.as_encoded_bytes());
     }
@@ -4449,6 +4453,7 @@ pub fn replay_key(global: Key, options: &str) -> Key {
         // What `[dependencies.c]` pkg-config links.
         "SHIBA_STATIC_C",
         "PKG_CONFIG_PATH",
+        "MACOSX_DEPLOYMENT_TARGET",
     ] {
         let value = std::env::var_os(var).unwrap_or_default();
         field(&mut hasher, value.as_encoded_bytes());
