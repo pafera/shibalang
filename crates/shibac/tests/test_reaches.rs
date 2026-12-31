@@ -729,3 +729,123 @@ fn a_skipped_test_that_starts_a_program_is_named() {
     assert!(all.contains(note), "{all}");
     assert!(all.contains("1 passed"), "{all}");
 }
+
+/// `std` functions that the compiler expands in place are found by the code that names them, or
+/// the tests that may use them run as not known.
+#[test]
+fn a_function_the_compiler_expands_is_not_missed() {
+    let main = "fn main() {}\n\n#[test]\nfn prints() {\n    println(\"a {}\", 1)\n}\n\n#[test]\nfn eprints() {\n    eprint(\"a\")\n}\n\n#[test]\nfn formats() {\n    let _ = format(\"{}\", 2)\n}\n\n#[test]\nfn ranges() {\n    let mut n = 0\n    for i in 0..3 {\n        n += i\n    }\n    if n != 3 {\n        std::process::exit(1)\n    }\n}\n\n#[test]\nfn walks() {\n    let v: Vec<i64> = vec![1, 2]\n    for (_, _) in v.iter().enumerate() {}\n}\n\n#[test]\nfn nothing() {}\n";
+    let dir = package("", &[("main.shiba", main)]);
+    let dir = dir.path();
+    for (function, test) in [
+        ("println", "prints"),
+        ("eprint", "eprints"),
+        ("fmt::format", "formats"),
+    ] {
+        let tests = reaching(dir, function);
+        assert!(tests.contains(&test.to_string()), "{function}: {tests:?}");
+        assert!(
+            !tests.contains(&"nothing".to_string()),
+            "{function}: {tests:?}"
+        );
+    }
+    assert_eq!(reaching(dir, "println"), ["prints"]);
+    for (function, test) in [
+        ("<Range as Iterator>::next", "app::ranges"),
+        ("[T]::iter", "app::walks"),
+        ("IterExt::enumerate", "app::walks"),
+    ] {
+        let data = json(dir, &["--reaches", function]);
+        let unknown = data["reaches"]["unknown"].as_array().expect("unknown");
+        assert!(unknown.contains(&test.into()), "{function}: {data}");
+        assert!(
+            !unknown.contains(&"app::nothing".into()),
+            "{function}: {data}"
+        );
+    }
+}
+
+/// The printed name, passed back, selects the same function.
+#[test]
+fn a_printed_name_can_be_passed_back() {
+    let main = "struct X\n\ntrait Tr<T> {\n    fn go(&self, t: T) -> i64\n}\n\nimpl Tr<i32> for X {\n    fn go(&self, t: i32) -> i64 {\n        1\n    }\n}\n\nimpl Tr<i64> for X {\n    fn go(&self, t: i64) -> i64 {\n        2\n    }\n}\n\nfn main() {}\n\n#[test]\nfn a() {\n    assert_eq(X.go(1i32), 1)\n}\n\n#[test]\nfn b() {\n    assert_eq(X.go(1i64), 2)\n}\n";
+    let dir = package("", &[("main.shiba", main)]);
+    let dir = dir.path();
+    for name in ["<X as Tr<i32>>::go", "app::<X as Tr<i32>>::go"] {
+        let data = json(dir, &["--reaches", name]);
+        assert_eq!(data["reaches"]["function"], "app::<X as Tr<i32>>::go");
+        assert_eq!(ran(&data), ["a"]);
+        let (_, all) = text(dir, &["--reaches", name]);
+        assert!(all.contains("reach `app::<X as Tr<i32>>::go`\n"), "{all}");
+    }
+    for name in ["go", "<X as Tr>::go", "Tr::go"] {
+        let (code, all) = text(dir, &["--reaches", name]);
+        assert_eq!(code, 2, "{all}");
+        let list = "\n  app::<X as Tr<i32>>::go\n  app::<X as Tr<i64>>::go\n";
+        assert!(all.contains(list), "{all}");
+    }
+}
+
+/// With a filter the main program may not be built, and the output says so.
+#[test]
+fn a_program_that_was_not_searched_is_named() {
+    let dir = package(
+        "\n[dependencies]\ndep = { path = \"dep\" }\n\n[[bin]]\nname = \"tool\"\npath = \"src/tool.shiba\"\n",
+        &[
+            ("main.shiba", "fn calc() -> i64 {\n    1\n}\n\nfn main() {}\n\n#[test]\nfn a() {\n    assert_eq(calc(), 1)\n}\n"),
+            ("tool.shiba", "fn main() {}\n\n#[test]\nfn b() {\n    assert_eq(dep::calc(), 2)\n}\n"),
+        ],
+    );
+    let dir = dir.path();
+    fs::create_dir_all(dir.join("dep/src")).expect("dep");
+    let manifest = "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n";
+    fs::write(dir.join("dep/shiba.toml"), manifest).expect("dep manifest");
+    let lib = "pub fn calc() -> i64 {\n    2\n}\n";
+    fs::write(dir.join("dep/src/lib.shiba"), lib).expect("dep");
+    let note = "programs without a selected test, not searched for the name: app\n";
+    let (_, all) = text(dir, &["--reaches", "calc", "tool"]);
+    assert!(all.contains("reach `dep::calc`\n"), "{all}");
+    assert!(all.contains(note), "{all}");
+    let data = json(dir, &["--reaches", "calc", "tool"]);
+    assert_eq!(data["reaches"]["programs_not_searched"][0], "app", "{data}");
+    // All programs are searched, or the whole path leaves no doubt.
+    let (_, all) = text(dir, &["--reaches", "calc"]);
+    assert!(all.contains("reach `app::calc`\n"), "{all}");
+    assert!(!all.contains("not searched"), "{all}");
+    let (_, all) = text(dir, &["--reaches", "dep::calc", "tool"]);
+    assert!(!all.contains("not searched"), "{all}");
+}
+
+/// C code may start a program, if the binary imports what does.
+#[test]
+#[cfg(unix)] // `system` is not an import of its own on Windows
+fn a_skipped_test_whose_c_code_may_start_a_program_is_named() {
+    let main = "import c \"low.h\" as low\n\nfn f() -> i64 {\n    1\n}\n\nfn main() {}\n\n#[test]\nfn a() {\n    assert_eq(f(), 1)\n}\n\n#[test]\nfn in_c() {\n    let _ = unsafe { low::low() }\n}\n\n#[test]\nfn plain() {}\n";
+    let dir = package(
+        "\n[dependencies.c]\nlow = { header = \"low.h\", sources = [\"low.c\"] }\n",
+        &[("main.shiba", main)],
+    );
+    let dir = dir.path();
+    let skipped = |code: &str| {
+        fs::write(dir.join("low.h"), "int low(void);\n").expect("header");
+        fs::write(dir.join("low.c"), code).expect("source");
+        json(dir, &["--reaches", "f"])["reaches"]["skipped_starting_programs"].clone()
+    };
+    let starts =
+        "#include <stdlib.h>\n#include \"low.h\"\nint low(void) { return system(\"true\"); }\n";
+    assert_eq!(skipped(starts), serde_json::json!(["app::in_c"]));
+    let quiet = "#include \"low.h\"\nint low(void) { return 1; }\n";
+    assert_eq!(skipped(quiet), serde_json::json!([]));
+}
+
+#[test]
+fn control_characters_of_the_name_are_not_printed() {
+    let dir = package(
+        "",
+        &[("main.shiba", "fn main() {}\n\n#[test]\nfn a() {}\n")],
+    );
+    let (code, all) = text(dir.path(), &["--reaches", "no\u{1b}[31mpe"]);
+    assert_eq!(code, 2, "{all}");
+    assert!(all.contains("no function `no?[31mpe`"), "{all}");
+    assert!(!all.contains('\u{1b}'), "{all}");
+}

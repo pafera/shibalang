@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use shiba_ast::Symbol;
+use shiba_ast::{AssignOp, BinOp, Symbol, UnOp};
 use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{
     Body, DefId, DefKind, ExprKind, GenericParam, HirExpr, HirPat, HirTraitRef, HirType, ItemKind,
@@ -48,6 +48,8 @@ pub struct Reaching {
     pub functions: Vec<String>,
     /// Per root, when just one function fits.
     pub roots: Vec<Reach>,
+    /// Per root, whether it calls foreign code, other than `std`'s own. Empty when none does.
+    pub foreign: Vec<bool>,
     /// Functions with a similar name and how far each is, nearest first.
     pub near: Vec<(usize, String)>,
     /// For a trait method without code that fits: the methods that implement it.
@@ -72,49 +74,57 @@ pub(crate) fn find(
     };
     let last = |path: &str| path.rsplit("::").next().unwrap_or_default().to_string();
     let written = last(&wanted.name);
-    let mut fits: Vec<(u8, DefId, Name)> = Vec::new();
-    let mut near: BTreeSet<(usize, bool, String)> = BTreeSet::new();
-    let mut implemented = BTreeSet::new();
+    let mut all: Vec<(DefId, Option<usize>, Name)> = Vec::new();
     for (def, data) in package.iter_defs() {
         if !matches!(data.kind, DefKind::Fn | DefKind::AssocFn) || names.generated(def) {
             continue;
         }
         let far = shiba_diag::near_name(&written, data.name.as_str());
-        let same = data.name.as_str() == written;
-        if far.is_none() && !same {
-            continue;
+        if far.is_some() || data.name.as_str() == written {
+            all.push((def, far, names.of(def)));
         }
-        let own = names.own(def);
-        let name = names.of(def);
+    }
+    // Impls of one type or trait at several arguments: their full spelling tells them apart.
+    let mut shown: FxHashMap<&str, usize> = FxHashMap::default();
+    for (_, _, name) in &all {
+        *shown.entry(&name.shown).or_default() += 1;
+    }
+    let path = |name: &Name| {
+        if shown[name.shown.as_str()] > 1 || wanted.name == name.full {
+            name.full.clone()
+        } else {
+            name.shown.clone()
+        }
+    };
+    let mut fits: Vec<(u8, DefId, String)> = Vec::new();
+    let mut near: BTreeSet<(usize, bool, String)> = BTreeSet::new();
+    let mut implemented = BTreeSet::new();
+    for (def, far, name) in &all {
+        let own = names.own(*def);
         let rank = name.fits(&wanted.name, own);
-        let declared = data.parent.filter(|&at| {
-            package.def(at).kind == DefKind::Trait && !package.bodies.contains_key(&def)
+        let declared = package.def(*def).parent.filter(|&at| {
+            package.def(at).kind == DefKind::Trait && !package.bodies.contains_key(def)
         });
         if let Some(trait_) = declared {
             if rank.is_some() {
-                implemented.extend(names.implementing(trait_, data.name));
+                let methods = (all.iter())
+                    .filter(|(_, _, name)| name.method)
+                    .filter(|(def, ..)| names.implements(*def, trait_));
+                implemented.extend(methods.map(|(_, _, name)| path(name)));
             }
             continue;
         }
         if let Some(far) = far {
-            near.insert((far, !own, name.shown.clone()));
+            near.insert((*far, !own, path(name)));
         }
         if let Some(rank) = rank {
-            fits.push((rank, def, name));
+            fits.push((rank, *def, path(name)));
         }
     }
     let rank = fits.iter().map(|fit| fit.0).min().unwrap_or_default();
-    fits.retain(|fit| fit.0 == rank);
-    // Impls of one type at several arguments: their full spelling tells them apart.
-    let mut shown: BTreeMap<String, FxHashSet<DefId>> = BTreeMap::new();
-    for (_, def, name) in &fits {
-        let shared = (fits.iter()).any(|(_, other, at)| other != def && at.shown == name.shown);
-        let path = if shared || wanted.name == name.full {
-            &name.full
-        } else {
-            &name.shown
-        };
-        shown.entry(path.clone()).or_default().insert(*def);
+    let mut functions: BTreeMap<String, FxHashSet<DefId>> = BTreeMap::new();
+    for (_, def, path) in fits.into_iter().filter(|fit| fit.0 == rank) {
+        functions.entry(path).or_default().insert(def);
     }
     let mut found = Reaching {
         rank,
@@ -124,26 +134,30 @@ pub(crate) fn find(
         implemented: implemented.into_iter().collect(),
         ..Reaching::default()
     };
-    if let (1, Some(targets)) = (shown.len(), shown.values().next()) {
-        found.roots = match graph {
-            Some(graph) => reach(ctxt, graph, roots, targets),
-            None => vec![Reach::Unknown; roots.len()],
-        };
+    if let (1, Some(targets)) = (functions.len(), functions.values().next()) {
+        match graph {
+            Some(graph) => reach(ctxt, graph, roots, targets, &mut found),
+            None => found.roots = vec![Reach::Unknown; roots.len()],
+        }
     }
-    found.functions = shown.into_keys().collect();
+    found.functions = functions.into_keys().collect();
     found
 }
 
-/// Per root, whether it reaches one of `targets`.
+/// Per root, whether it reaches one of `targets`, and whether it calls foreign code.
 fn reach(
     ctxt: &GlobalCtxt<'_>,
     graph: &Graph,
     roots: &[String],
     targets: &FxHashSet<DefId>,
-) -> Vec<Reach> {
+    found: &mut Reaching,
+) {
     let package = ctxt.pkg();
-    let fns: Vec<Option<DefId>> = (graph.nodes.iter())
-        .map(|node| node_fn(package, graph, node))
+    let codes: Vec<Option<DefId>> = (graph.nodes.iter())
+        .map(|node| node_code(package, graph, node))
+        .collect();
+    let fns: Vec<Option<DefId>> = (codes.iter())
+        .map(|code| code.map(|def| enclosing(package, def)))
         .collect();
     let users = |defs: &FxHashSet<DefId>| {
         let is = |at: usize| fns[at].is_some_and(|def| defs.contains(&def));
@@ -151,43 +165,64 @@ fn reach(
     };
     let is_const =
         |def: DefId| matches!(package.item(def), Some(ItemKind::Fn(sig)) if sig.is_const);
+    let in_std = |def: DefId| package.def(package.package_of(def)).name.as_str() == "std";
     let exported = |def: DefId| {
         ["export", "unsafe_no_mangle"]
             .iter()
             .any(|name| shiba_mono::has_attr(ctxt, def, name))
     };
-    let mut mentions = None;
-    let hits = if targets.iter().any(|&def| is_const(def)) {
-        // Its value may be in the program where no call of it is.
-        mentions
-            .get_or_insert_with(|| Mentions::new(ctxt))
-            .evaluating(targets)
+    let mentions = Mentions::new(ctxt);
+    // The value of a `const fn` may be in the program where no call of it is.
+    let mut hits = if targets.iter().any(|&def| is_const(def)) {
+        mentions.evaluating(targets)
     } else {
         targets.clone()
     };
+    // The compiler expands calls of some of `std`'s functions in place, and the graph has none.
+    let mut expanded = None;
+    if targets.iter().any(|&def| in_std(def)) {
+        let named = targets.iter().filter_map(|def| mentions.users.get(def));
+        hits.extend(named.flatten().map(|user| user.0));
+        let names: FxHashSet<Symbol> = targets.iter().map(|&def| package.def(def).name).collect();
+        let lacks = |at: usize| {
+            let Some(words) = codes[at].and_then(|code| mentions.calls.get(&code)) else {
+                return false;
+            };
+            names.iter().any(|name| {
+                let written = words.get(name).copied().unwrap_or_default();
+                let used: FxHashSet<DefId> = (graph.nodes[at].uses.iter())
+                    .filter_map(|&to| *codes.get(to as usize)?)
+                    .filter(|&def| package.def(def).name == *name)
+                    .collect();
+                written > used.len()
+            })
+        };
+        expanded = Some(partial::users(
+            graph,
+            (0..codes.len()).filter(|&at| lacks(at)),
+        ));
+    }
     let reached = users(&hits);
+    let foreign = mentions.foreign();
+    let foreign = (!foreign.is_empty()).then(|| users(&foreign));
     // Foreign code may call back what the program exports.
     let called_back = (0..fns.len()).any(|at| reached[at] && fns[at].is_some_and(exported));
-    let foreign = called_back.then(|| {
-        users(
-            &mentions
-                .get_or_insert_with(|| Mentions::new(ctxt))
-                .foreign(),
-        )
-    });
     let named = partial::plain_nodes(graph);
-    (roots.iter())
-        .map(|root| match named.get(root.as_str()) {
-            Some(&at) if reached[at] => Reach::Yes,
-            Some(&at) if foreign.as_ref().is_some_and(|foreign| foreign[at]) => Reach::Unknown,
+    let is = |flags: &Option<Vec<bool>>, at: usize| flags.as_ref().is_some_and(|flags| flags[at]);
+    for root in roots {
+        let at = named.get(root.as_str()).copied();
+        found.roots.push(match at {
+            Some(at) if reached[at] => Reach::Yes,
+            Some(at) if (called_back && is(&foreign, at)) || is(&expanded, at) => Reach::Unknown,
             Some(_) => Reach::No,
             None => Reach::Unknown,
-        })
-        .collect()
+        });
+        found.foreign.push(at.is_some_and(|at| is(&foreign, at)));
+    }
 }
 
-/// The function whose code `node` has: a closure's is the one it is written in.
-fn node_fn(package: &Package, graph: &Graph, node: &crate::graph::Node) -> Option<DefId> {
+/// The function or closure whose code `node` has.
+fn node_code(package: &Package, graph: &Graph, node: &crate::graph::Node) -> Option<DefId> {
     let def = node.def.or_else(|| {
         (node.sources.iter()).find_map(|source| match source {
             Source::ClosureBody(def, ..) => Some(*def),
@@ -196,9 +231,10 @@ fn node_fn(package: &Package, graph: &Graph, node: &crate::graph::Node) -> Optio
     })?;
     let (pkg, index, _) = graph.defs.get(def as usize)?;
     let def = DefId::new(PkgId(*pkg), *index);
-    package.contains(def).then(|| enclosing(package, def))
+    package.contains(def).then_some(def)
 }
 
+/// The function that `def`, if a closure, is written in.
 fn enclosing(package: &Package, mut def: DefId) -> DefId {
     while let (DefKind::Closure, Some(parent)) = (package.def(def).kind, package.def(def).parent) {
         def = parent;
@@ -212,6 +248,8 @@ struct Name {
     /// With the arguments of its impl.
     full: String,
     others: Vec<String>,
+    /// It is in an impl.
+    method: bool,
 }
 
 impl Name {
@@ -295,6 +333,7 @@ impl Names<'_, '_> {
                 shown: name.to_string(),
                 full: name.to_string(),
                 others: Vec::new(),
+                method: false,
             };
         };
         let ty = (package.def(parent).kind == DefKind::Impl)
@@ -306,6 +345,7 @@ impl Names<'_, '_> {
                 shown: path.clone(),
                 full: path,
                 others: Vec::new(),
+                method: false,
             };
         };
         let tcx = self.ctxt.tcx();
@@ -343,22 +383,16 @@ impl Names<'_, '_> {
             shown,
             full,
             others,
+            method: true,
         }
     }
 
-    /// The methods `name` in the impls of `trait_`.
-    fn implementing(&self, trait_: DefId, name: Symbol) -> Vec<String> {
+    /// Whether `def` is in an impl of `trait_`.
+    fn implements(&self, def: DefId, trait_: DefId) -> bool {
         let package = self.ctxt.pkg();
-        (package.iter_defs())
-            .filter(|(_, data)| data.kind == DefKind::AssocFn && data.name == name)
-            .filter(|(_, data)| {
-                data.parent.is_some_and(|at| {
-                    matches!(package.item(at), Some(ItemKind::Impl(imp))
-                        if imp.trait_ref.as_ref().is_some_and(|tr| tr.trait_ == trait_))
-                })
-            })
-            .map(|(def, _)| self.of(def).shown)
-            .collect()
+        let parent = package.def(def).parent.and_then(|at| package.item(at));
+        matches!(parent, Some(ItemKind::Impl(decl))
+            if decl.trait_ref.as_ref().is_some_and(|tr| tr.trait_ == trait_))
     }
 }
 
@@ -369,6 +403,8 @@ struct Mentions<'pkg> {
     users: FxHashMap<DefId, Vec<(DefId, bool)>>,
     /// The same per name of a method that may be called while compiling.
     methods: FxHashMap<Symbol, Vec<(DefId, bool)>>,
+    /// Per function or closure, how often its code may call something of each name.
+    calls: FxHashMap<DefId, FxHashMap<Symbol, usize>>,
 }
 
 impl<'pkg> Mentions<'pkg> {
@@ -378,6 +414,7 @@ impl<'pkg> Mentions<'pkg> {
             package,
             users: FxHashMap::default(),
             methods: FxHashMap::default(),
+            calls: FxHashMap::default(),
         };
         for (def, data) in package.iter_defs() {
             let item = package.item(def);
@@ -399,6 +436,7 @@ impl<'pkg> Mentions<'pkg> {
                 let runs = matches!(package.item(user), Some(ItemKind::Fn(sig)) if !sig.is_const);
                 let mut walk = Walk::new(package, !runs);
                 walk.walk_body(body);
+                all.calls.insert(def, std::mem::take(&mut walk.calls));
                 all.add(user, walk, runs);
             }
         }
@@ -473,6 +511,7 @@ struct Walk<'pkg> {
     constant: bool,
     defs: FxHashSet<DefId>,
     methods: FxHashSet<Symbol>,
+    calls: FxHashMap<Symbol, usize>,
 }
 
 impl<'pkg> Walk<'pkg> {
@@ -482,6 +521,7 @@ impl<'pkg> Walk<'pkg> {
             constant,
             defs: FxHashSet::default(),
             methods: FxHashSet::default(),
+            calls: FxHashMap::default(),
         }
     }
 
@@ -489,9 +529,18 @@ impl<'pkg> Walk<'pkg> {
         if let Res::Def(def) = res {
             self.defs.insert(*def);
             let data = self.package.def(*def);
+            if matches!(data.kind, DefKind::Fn | DefKind::AssocFn) {
+                *self.calls.entry(data.name).or_default() += 1;
+            }
             if data.kind == DefKind::Variant {
                 self.defs.extend(data.parent);
             }
+        }
+    }
+
+    fn calls(&mut self, names: &[&str]) {
+        for name in names {
+            *self.calls.entry(Symbol::intern(name)).or_default() += 1;
         }
     }
 
@@ -499,6 +548,78 @@ impl<'pkg> Walk<'pkg> {
         let before = std::mem::replace(&mut self.constant, true);
         self.walk_expr(expr);
         self.constant = before;
+    }
+}
+
+/// The methods that this syntax may stand for, whether or not the compiler calls them. Without a
+/// `_` arm: new syntax has to say.
+fn implied(kind: &ExprKind) -> &'static [&'static str] {
+    match kind {
+        ExprKind::Unary(UnOp::Neg, _) => &["neg"],
+        ExprKind::Unary(UnOp::Not, _) => &["not"],
+        ExprKind::Binary(op, ..) => match op {
+            BinOp::Add => &["add"],
+            BinOp::Sub => &["sub"],
+            BinOp::Mul => &["mul"],
+            BinOp::Div => &["div"],
+            BinOp::Rem => &["rem"],
+            BinOp::Eq => &["eq"],
+            BinOp::Ne => &["ne", "eq"],
+            BinOp::Lt => &["lt"],
+            BinOp::Le => &["le"],
+            BinOp::Gt => &["gt"],
+            BinOp::Ge => &["ge"],
+            BinOp::BitAnd => &["bitand"],
+            BinOp::BitOr => &["bitor"],
+            BinOp::BitXor => &["bitxor"],
+            BinOp::Shl => &["shl"],
+            BinOp::Shr => &["shr"],
+            BinOp::And | BinOp::Or => &[],
+        },
+        ExprKind::Assign(op, ..) => match op {
+            AssignOp::AddAssign => &["add_assign"],
+            AssignOp::SubAssign => &["sub_assign"],
+            AssignOp::MulAssign => &["mul_assign"],
+            AssignOp::DivAssign => &["div_assign"],
+            AssignOp::RemAssign => &["rem_assign"],
+            AssignOp::BitAndAssign => &["bitand_assign"],
+            AssignOp::BitOrAssign => &["bitor_assign"],
+            AssignOp::BitXorAssign => &["bitxor_assign"],
+            AssignOp::ShlAssign => &["shl_assign"],
+            AssignOp::ShrAssign => &["shr_assign"],
+            AssignOp::Assign => &[],
+        },
+        ExprKind::Index(..) => &["index", "index_mut", "deref", "deref_mut"],
+        // A receiver, a borrow or an argument may go through a `Deref`.
+        ExprKind::Deref(_)
+        | ExprKind::Field(..)
+        | ExprKind::TupleField(..)
+        | ExprKind::MethodCall(..)
+        | ExprKind::Ref(..) => &["deref", "deref_mut"],
+        ExprKind::Call(..) => &["deref", "deref_mut", "call", "call_mut", "call_once"],
+        ExprKind::Try(_) => &["from", "from_residual"],
+        ExprKind::For(..) => &["into_iter", "iter", "next"],
+        ExprKind::Range(..) => &["new"],
+        // A string literal may become a `String`.
+        ExprKind::Lit(_) => &["from"],
+        ExprKind::Res(..)
+        | ExprKind::Cast(..)
+        | ExprKind::Tuple(_)
+        | ExprKind::Array(_)
+        | ExprKind::ArrayRepeat(..)
+        | ExprKind::StructLit(..)
+        | ExprKind::Block(_)
+        | ExprKind::If(..)
+        | ExprKind::Match(..)
+        | ExprKind::Loop(..)
+        | ExprKind::While(..)
+        | ExprKind::IfChain(..)
+        | ExprKind::WhileChain(..)
+        | ExprKind::Closure(..)
+        | ExprKind::Return(_)
+        | ExprKind::Break(..)
+        | ExprKind::Continue(_)
+        | ExprKind::Unsafe(_) => &[],
     }
 }
 
@@ -527,6 +648,7 @@ impl<'hir> Visitor<'hir> for Walk<'_> {
     }
 
     fn walk_expr(&mut self, expr: &'hir HirExpr) {
+        self.calls(implied(&expr.kind));
         match &expr.kind {
             ExprKind::Res(res, _) => self.res(res),
             ExprKind::StructLit(res, args, ..) => {
@@ -536,6 +658,7 @@ impl<'hir> Visitor<'hir> for Walk<'_> {
                 }
             }
             ExprKind::MethodCall(receiver, name, ..) => {
+                *self.calls.entry(name.name).or_default() += 1;
                 if self.constant || !has_local(receiver) {
                     self.methods.insert(name.name);
                 }
@@ -585,6 +708,12 @@ impl<'hir> Visitor<'hir> for Walk<'_> {
             &pat.kind
         {
             self.res(res);
+        }
+        // A literal or a constant is compared.
+        if matches!(pat.kind, PatKind::Lit(_) | PatKind::Res(_)) {
+            self.calls(&["eq"]);
+        } else if matches!(pat.kind, PatKind::Range(..)) {
+            self.calls(&["le", "lt", "ge", "gt"]);
         }
         walk::pat(self, pat);
     }

@@ -162,6 +162,8 @@ pub fn run(
     let building = crate::target_lock::hold(&ctx.out_dir);
     // What each program has of the function of `--reaches`, and which of `tests` are its.
     let mut found: Vec<(Reaching, std::ops::Range<usize>)> = Vec::new();
+    // The programs that were not built, so not searched for it.
+    let mut unsearched: Vec<String> = Vec::new();
     let mut pending: Vec<(bool, bool, Option<shiba_pkg::BinTarget>)> = (targets.into_iter())
         .enumerate()
         .map(|(at, target)| (at == 0, false, target))
@@ -190,7 +192,14 @@ pub fn run(
         let missing = options.reaches.is_some()
             && (!tests.is_empty() || filter.is_empty())
             && found.iter().all(|(it, _)| it.functions.is_empty());
-        pending = if missing { unbuilt } else { Vec::new() };
+        pending = if missing {
+            unbuilt
+        } else {
+            let label = |bin: Option<shiba_pkg::BinTarget>| bin.map(|bin| bin.name);
+            unsearched
+                .extend((unbuilt.into_iter()).map(|it| label(it.2).unwrap_or(package.clone())));
+            Vec::new()
+        };
     }
     shiba_driver::mark("test programs");
     let phases = Phases {
@@ -208,7 +217,10 @@ pub fn run(
     }
     let reached = match options.reaches {
         Some(name) => match one_function(name, &found) {
-            Ok((function, others)) => {
+            Ok((function, others, whole)) => {
+                if whole {
+                    unsearched.clear();
+                }
                 // The function is not in these programs.
                 for test in others.into_iter().flatten() {
                     tests[test].reach = Reach::No;
@@ -270,7 +282,7 @@ pub fn run(
     let (mut report, passed) = run_binary(ctx, &tests, mode, &skip, options);
     if let Some(function) = &reached {
         let all = filter.is_empty() && options.ignored != Ignored::Only;
-        note_reaches(&mut report, function, &tests, &skip, all);
+        note_reaches(&mut report, (function, &unsearched), &tests, &skip, all);
     }
     phases.note(&mut report, started.elapsed());
     shiba_driver::mark("test run");
@@ -305,13 +317,14 @@ enum Skip {
     Unchanged,
 }
 
-/// The one function `name` means in the programs `found` is of, and the tests of those that
-/// do not have it.
+/// The one function `name` means in the programs `found` is of, the tests of those that do not
+/// have it, and whether `name` is its whole path.
 #[allow(clippy::result_large_err)]
 fn one_function(
     name: &str,
     found: &[(Reaching, std::ops::Range<usize>)],
-) -> Result<(String, Vec<std::ops::Range<usize>>), Report> {
+) -> Result<(String, Vec<std::ops::Range<usize>>, bool), Report> {
+    let name = crate::commands::printable(name);
     let having = || (found.iter()).filter(|(it, _)| !it.functions.is_empty());
     let best = having().map(|(it, _)| it.rank).min();
     let functions: std::collections::BTreeSet<&String> = having()
@@ -335,7 +348,7 @@ fn one_function(
             .filter(|(it, _)| Some(it.rank) != best || !it.functions.contains(&function))
             .map(|(_, tests)| tests.clone())
             .collect();
-        return Ok((function, others));
+        return Ok((function, others, best == Some(0)));
     }
     let methods: std::collections::BTreeSet<&String> =
         found.iter().flat_map(|(it, _)| &it.implemented).collect();
@@ -358,7 +371,13 @@ fn one_function(
 }
 
 /// Say which function the run is about, and what is not known of its tests.
-fn note_reaches(report: &mut Report, function: &str, tests: &[Test], skip: &[Skip], all: bool) {
+fn note_reaches(
+    report: &mut Report,
+    (function, unsearched): (&str, &[String]),
+    tests: &[Test],
+    skip: &[Skip],
+    all: bool,
+) {
     let names = |keep: &dyn Fn(&Test, Skip) -> bool| -> Vec<&str> {
         (tests.iter().zip(skip))
             .filter(|(test, skip)| keep(test, **skip))
@@ -375,6 +394,7 @@ fn note_reaches(report: &mut Report, function: &str, tests: &[Test], skip: &[Ski
             "reaches".into(),
             serde_json::json!({
                 "function": function,
+                "programs_not_searched": unsearched,
                 "tests": reaching,
                 "unknown": unknown,
                 "skipped_starting_programs": spawning,
@@ -397,6 +417,12 @@ fn note_reaches(report: &mut Report, function: &str, tests: &[Test], skip: &[Ski
                 tests.len()
             ),
         };
+        if !unsearched.is_empty() {
+            head.push_str(&format!(
+                "programs without a selected test, not searched for the name: {}\n",
+                unsearched.join(", ")
+            ));
+        }
         if !unknown.is_empty() {
             head.push_str(&format!(
                 "run too, as what they reach is not known: {}\n",
@@ -837,7 +863,9 @@ fn build(
     shiba_driver::mark("test build");
     let binary = out_dir.join(&package);
     // For a test the graph does not name.
-    let any = std::cell::LazyCell::new(|| starts_programs(&binary));
+    let any = std::cell::LazyCell::new(|| starts_programs(&binary, b""));
+    // The runtime of every test binary imports `execv`.
+    let more = std::cell::LazyCell::new(|| starts_programs(&binary, b"execv"));
     let mut picked = Vec::new();
     let mut keys = Vec::new();
     for (index, (mut test, selected)) in tests.into_iter().zip(selected).enumerate() {
@@ -848,7 +876,10 @@ fn build(
                 && (starters.get(index).copied().flatten()).unwrap_or_else(|| *any);
             if let Some(it) = &reaching {
                 test.reach = it.roots.get(index).copied().unwrap_or(Reach::Unknown);
-                test.spawns = starters.get(index).copied().flatten() == Some(true);
+                // C code may start one too, if the binary has what it takes.
+                let foreign = it.foreign.get(index).copied().unwrap_or_default();
+                test.spawns =
+                    starters.get(index).copied().flatten() == Some(true) || (foreign && *more);
             }
             picked.push(test);
             keys.push(reach.get(index).cloned().flatten());
@@ -862,8 +893,8 @@ fn build(
     }))
 }
 
-/// Whether `binary` imports what starts a program: the linker drops what nothing reaches.
-fn starts_programs(binary: &Path) -> bool {
+/// Whether `binary` imports what starts a program, other than `except`: the linker drops what nothing reaches.
+fn starts_programs(binary: &Path, except: &[u8]) -> bool {
     use object::Object;
     let Ok(bytes) = fs::read(binary) else {
         return true;
@@ -879,11 +910,12 @@ fn starts_programs(binary: &Path) -> bool {
             return false;
         };
         let name = name.strip_prefix(b"_").unwrap_or(name);
-        name.starts_with(b"exec")
-            || matches!(
-                name,
-                b"posix_spawn" | b"posix_spawnp" | b"system" | b"popen"
-            )
+        name != except
+            && (name.starts_with(b"exec")
+                || matches!(
+                    name,
+                    b"posix_spawn" | b"posix_spawnp" | b"system" | b"popen"
+                ))
     })
 }
 
