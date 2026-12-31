@@ -2484,8 +2484,15 @@ impl Session {
             } else {
                 None
             };
-            if why.is_some() {
-                self.stats.dropped = why;
+            if let Some(why) = why {
+                if timing_on() {
+                    let what = match why {
+                        "global" => "a file, an option or the compiler is another",
+                        _ => "the modules, an `import` or `std` changed",
+                    };
+                    eprintln!("  nothing of the last build is used: {what}");
+                }
+                self.stats.dropped = Some(why);
                 self.manifest = None;
             }
         }
