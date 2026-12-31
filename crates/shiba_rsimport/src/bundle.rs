@@ -392,6 +392,13 @@ impl Work<'_> {
         let line = line.or(found.as_ref().map(|(line, _)| *line));
         match found {
             Some((line, What::Included(path))) => self.manifest_file(line, &beside, &path),
+            Some((line, What::Text(text)))
+                if shiba_pkg::check_manifest(text.as_bytes()).is_err() =>
+            {
+                let text =
+                    "the text of the manifest is none: a Windows program gets the default one";
+                self.in_script(Kind::NotConverted, line, text.to_string());
+            }
             Some((_, What::Text(text))) => {
                 let name = "windows-app-manifest.xml";
                 self.bundle.manifest = Some(name.to_string());
@@ -434,7 +441,10 @@ impl Work<'_> {
     fn manifest_file(&mut self, line: usize, from: &Path, path: &str) {
         let found = self.file(from, path).and_then(|(own, path)| {
             let bytes = shiba_pkg::files::read(self.source.join(&path));
-            let text = recoded(&bytes.map_err(|why| why.to_string())?)?;
+            let bytes = bytes.map_err(|why| why.to_string())?;
+            let text = recoded(&bytes)?;
+            let taken = text.as_ref().map_or(&*bytes, |text| text.as_bytes());
+            shiba_pkg::check_manifest(taken).map_err(|why| format!("it {why}"))?;
             self.tell_outside("the build script", &path, (self.script.clone(), line));
             Ok((own, text.map_or(Content::Copy(path), Content::Text)))
         });
@@ -548,7 +558,13 @@ impl Work<'_> {
             }
         }
         let icon = icon.unwrap_or_else(|| "icons/icon.ico".to_string());
-        match self.file(&from, &icon) {
+        let found = self.file(&from, &icon).and_then(|(own, path)| {
+            let bytes = shiba_pkg::files::read(self.source.join(&path));
+            shiba_pkg::check_icon(&bytes.map_err(|why| why.to_string())?)
+                .map_err(|why| format!("it {why}"))?;
+            Ok((own, path))
+        });
+        match found {
             Ok((own, path)) => {
                 let by = match line {
                     Some(line) => (self.script.clone(), line),
@@ -582,12 +598,24 @@ impl Work<'_> {
             let second = identifier.split('.').nth(1).map(str::to_string);
             Some(second.unwrap_or(identifier))
         });
-        let names = &mut self.bundle.names;
-        names.push(("product-name", name.clone()));
-        names.push(("file-description", name));
-        names.extend(company.map(|company| ("company-name", company)));
         let copyright = self.string("/bundle/copyright");
-        (self.bundle.names).extend(copyright.map(|text| ("copyright", text)));
+        for (key, text) in [
+            ("product-name", Some(name.clone())),
+            ("file-description", Some(name)),
+            ("company-name", company),
+            ("copyright", copyright),
+        ] {
+            let Some(text) = text else {
+                continue;
+            };
+            match shiba_pkg::check_text(&text) {
+                Ok(()) => self.bundle.names.push((key, text)),
+                Err(why) => {
+                    let said = format!("`{key}` of `[windows]` is left out: its text {why}");
+                    self.in_config(Kind::NotConverted, &text, said);
+                }
+            }
+        }
 
         let numbers = self.package.version.split(['.', '-', '+']).take(3);
         if numbers
@@ -596,8 +624,8 @@ impl Work<'_> {
         {
             let manifest = self.package.dir.join("Cargo.toml");
             let text = format!(
-                "a number in the version `{}` is above 65535, the most that a Windows program \
-                 can have in its version",
+                "a number in the version `{}` is above 65535: a Windows program has \
+                 the whole version as text, and 65535 in its place as a number",
                 shown(&self.package.version)
             );
             self.findings

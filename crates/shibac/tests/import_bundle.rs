@@ -11,6 +11,17 @@ const CARGO: &str = "[package]\nname = \"app\"\nversion = \"1.2.3\"\nedition = \
 const MAIN: &str = "fn main() {\n    println!(\"hi\");\n}\n";
 const BUILD: &str = "fn main() {\n    tauri_build::build()\n}\n";
 
+/// `.ico` files of one pixel, a black and a grey one.
+const ICON: &str = "\0\0\x01\0\x01\0\x01\x01\x02\0\x01\0\x01\0\x38\0\0\0\x16\0\0\0\x28\0\0\0\
+     \x01\0\0\0\x02\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\
+     \0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+const OWN: &str = "\0\0\x01\0\x01\0\x01\x01\x02\0\x01\0\x01\0\x38\0\0\0\x16\0\0\0\x28\0\0\0\
+     \x01\0\0\0\x02\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\
+     \0\0\0\0\0\0\0\0\0\0\x60\x60\x60\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+/// The least that is a manifest.
+const XML: &str = "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"/>";
+
 /// The new `shiba.toml` from `[windows]` to the profiles.
 fn tables(text: &str) -> &str {
     let from = text.find("\n[windows]").expect("[windows]");
@@ -24,7 +35,7 @@ fn project(script: &str, config: &str, more: &[(&str, &str)]) -> TempDir {
         ("rs/build.rs", script),
         ("rs/src/main.rs", MAIN),
         ("rs/tauri.conf.json", config),
-        ("rs/icons/icon.ico", "icon"),
+        ("rs/icons/icon.ico", ICON),
     ];
     tree(&[&files[..], more].concat())
 }
@@ -41,7 +52,7 @@ fn a_program_gets_the_icon_and_the_names_of_the_configuration() {
   "identifier": "org.example.app",
   "bundle": { "icon": ["icons/a.png", "art/own.ico"], "copyright": "(c) me", "publisher": "Me" }
 }"#;
-    let dir = project(BUILD, config, &[("rs/art/own.ico", "own")]);
+    let dir = project(BUILD, config, &[("rs/art/own.ico", OWN)]);
     let (data, files) = import(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
     let manifest = &files["shiba.toml"];
@@ -51,7 +62,7 @@ fn a_program_gets_the_icon_and_the_names_of_the_configuration() {
          file-description = 'My \"App\"'\ncompany-name = \"Me\"\ncopyright = \"(c) me\""
     );
     assert!(manifest.contains("shibac = \">=0.2.8\""), "{manifest}");
-    assert_eq!(files["art/own.ico"], "own");
+    assert_eq!(files["art/own.ico"], OWN);
     let found = findings(&data);
     hasnt(&found, "tauri");
     hasnt(&found, "installer");
@@ -117,7 +128,7 @@ fn the_script_names_the_icon_and_the_manifest() {
             "",
         ),
         (
-            with(&format!("{new}.app_manifest(\"<xml/>\")")),
+            with(&format!("{new}.app_manifest(r#\"{XML}\"#)")),
             Some("windows-app-manifest.xml"),
             "",
         ),
@@ -143,13 +154,13 @@ fn the_script_names_the_icon_and_the_manifest() {
             "the manifest `../app.xml` is left out",
         ),
     ] {
-        let (data, files) = import(&project(&script, "{}", &[("rs/app.xml", "<xml/>")]));
+        let (data, files) = import(&project(&script, "{}", &[("rs/app.xml", XML)]));
         let text = &files["shiba.toml"];
         let line = manifest.map(|name| format!("[windows]\nmanifest = \"{name}\"\n"));
         let is_there = tables(text).starts_with(line.as_deref().unwrap_or("[windows]\nicon"));
         assert!(is_there, "{script}{text}{:#?}", findings(&data));
         if let Some(name) = manifest {
-            assert_eq!(files[name], "<xml/>", "{script}");
+            assert_eq!(files[name], XML, "{script}");
         }
         let found = findings(&data);
         if note.is_empty() {
@@ -160,7 +171,7 @@ fn the_script_names_the_icon_and_the_manifest() {
     }
 
     let icon = with(&format!("{new}.window_icon_path(\"own.ico\")"));
-    let (_, files) = import(&project(&icon, "{}", &[("rs/own.ico", "own")]));
+    let (_, files) = import(&project(&icon, "{}", &[("rs/own.ico", OWN)]));
     assert!(tables(&files["shiba.toml"]).contains("icon = \"own.ico\"\n"));
 }
 
@@ -174,7 +185,7 @@ fn a_library_gets_the_manifest_only() {
         "{ \"bundle\": { \"resources\": [\"data\"] } }",
         &[
             ("rs/src/lib.rs", "pub fn f() {}\n"),
-            ("rs/app.xml", "<xml/>"),
+            ("rs/app.xml", XML),
             ("rs/data/a.txt", "a"),
         ],
     );
@@ -244,7 +255,8 @@ fn resources(config: &str, more: &[(&str, &str)]) -> (Vec<String>, Vec<String>, 
                 .display()
                 .to_string();
             let name = name.replace('\\', "/");
-            if path.is_dir() && name != ".incremental" {
+            if path.is_dir() && ![shiba_pkg::out::INCREMENTAL, shiba_pkg::out::C].contains(&&*name)
+            {
                 left.push(path);
             } else if path.is_file()
                 && ![
@@ -747,7 +759,7 @@ fn what_is_from_outside_the_package_is_told() {
         ("rs/work/app/src/main.rs", MAIN),
         ("rs/work/app/tauri.conf.json", config),
         ("rs/work/app/data.txt", "data"),
-        ("rs/work/art/own.ico", "own"),
+        ("rs/work/art/own.ico", OWN),
         ("rs/work/note.txt", "note"),
         ("rs/work/x.txt", "x"),
         ("rs/top.txt", "top"),
@@ -780,7 +792,7 @@ fn what_cargo_builds_stays_behind() {
         ("rs/app/Cargo.toml", CARGO),
         ("rs/app/build.rs", BUILD),
         ("rs/app/src/main.rs", MAIN),
-        ("rs/app/icons/icon.ico", "icon"),
+        ("rs/app/icons/icon.ico", ICON),
         ("rs/target/release/helper", "built"),
         ("rs/other/.rustc_info.json", "{}"),
         ("rs/other/helper", "built"),
@@ -836,7 +848,7 @@ fn a_windows_program_takes_no_larger_version() {
 #[test]
 fn a_manifest_becomes_utf_8() {
     let script = "fn main() {\n    println!(\"cargo:rustc-link-arg=/MANIFESTINPUT:app.xml\");\n    tauri_build::build()\n}\n";
-    let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<a>\u{e9}</a>";
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\u{e9}</assembly>";
     let little: Vec<u8> = std::iter::once(0xfeff)
         .chain(text.encode_utf16())
         .flat_map(u16::to_le_bytes)
@@ -849,7 +861,7 @@ fn a_manifest_becomes_utf_8() {
         assert_eq!(files["app.xml"], text.replace("UTF-16", "UTF-8"));
     }
     let dir = project(script, "{}", &[]);
-    fs::write(dir.path().join("rs/app.xml"), b"<a>\xe9</a>").expect("write");
+    fs::write(dir.path().join("rs/app.xml"), b"<assembly>\xe9</assembly>").expect("write");
     let (data, files) = import(&dir);
     assert!(!files.contains_key("app.xml"));
     has(&findings(&data), "it is neither UTF-8 nor UTF-16");
@@ -874,8 +886,8 @@ fn an_icon_and_a_manifest_outside_the_package_are_copied_in() {
         ("rs/app/build.rs", script),
         ("rs/app/src/main.rs", MAIN),
         ("rs/app/tauri.conf.json", "{}"),
-        ("rs/art/own.ico", "own"),
-        ("rs/art/app.xml", "<xml/>"),
+        ("rs/art/own.ico", OWN),
+        ("rs/art/app.xml", XML),
     ]);
     let (data, files) = import(&dir);
     let table = tables(&files["app/shiba.toml"]);
@@ -884,8 +896,8 @@ fn an_icon_and_a_manifest_outside_the_package_are_copied_in() {
         "{table} {:#?}",
         findings(&data)
     );
-    assert_eq!(files["app/_up_/art/own.ico"], "own");
-    assert_eq!(files["app/_up_/art/app.xml"], "<xml/>");
+    assert_eq!(files["app/_up_/art/own.ico"], OWN);
+    assert_eq!(files["app/_up_/art/app.xml"], XML);
 }
 
 #[cfg(unix)]
@@ -978,4 +990,49 @@ fn a_pipe_is_no_file() {
     pipe(&dir.path().join("rs/Cargo.toml"));
     let (code, _, all) = run(&dir);
     assert!(code > 0, "{all}");
+}
+
+/// One that no build would take is told, and the rest is imported.
+#[test]
+fn a_damaged_icon_or_manifest_is_left_out() {
+    let script = "fn main() {\n    println!(\"cargo:rustc-link-arg=/MANIFESTINPUT:app.xml\");\n    tauri_build::build()\n}\n";
+    let whole = [("rs/icons/icon.ico", ICON), ("rs/app.xml", XML)];
+    for (at, (name, bytes, key, why)) in [
+        (
+            "rs/icons/icon.ico",
+            &ICON[..60],
+            "icon = ",
+            "a Windows program gets no icon, as `icons/icon.ico` is left out: it is damaged",
+        ),
+        (
+            "rs/app.xml",
+            "no",
+            "manifest = ",
+            "the manifest `app.xml` is left out: it is not whole XML: it has text outside its element",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = project(script, "{}", &[whole[1 - at], (name, bytes)]);
+        let (data, files) = import(&dir);
+        has(&findings(&data), why);
+        let table = tables(&files["shiba.toml"]);
+        assert!(!table.contains(key), "{table}");
+        assert!(table.contains("product-name"), "{table}");
+        assert!(!files.contains_key(name.strip_prefix("rs/").expect("rs")));
+    }
+}
+
+#[test]
+fn a_text_that_no_program_can_have_is_left_out() {
+    let config = r#"{ "productName": "a\tb", "bundle": { "copyright": "(c) me\nAll rights reserved", "publisher": "Me" } }"#;
+    let (data, files) = import(&project(BUILD, config, &[]));
+    let table = tables(&files["shiba.toml"]);
+    assert!(table.contains("company-name = \"Me\""), "{table}");
+    for key in ["product-name", "file-description", "copyright"] {
+        assert!(!table.contains(key), "{table}");
+        let text = format!("`{key}` of `[windows]` is left out: its text has a control character");
+        has(&findings(&data), &text);
+    }
 }
