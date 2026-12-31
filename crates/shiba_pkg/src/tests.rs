@@ -3471,3 +3471,14 @@ fn a_new_source_keeps_the_other_options_of_an_entry() {
     assert_eq!(manifest.dependencies[0].features(), ["a"], "{path}");
     assert!(manifest.dependencies[0].optional, "{path}");
 }
+
+#[test]
+fn a_windows_table_has_its_own_keys() {
+    let with = |table: &str| parsed(&format!("{HEADER}\n[windows]\n{table}")).1;
+    let all = "icon = \"a.ico\"\nmanifest = \"a.xml\"\nproduct-name = \"A\"\n\
+               file-description = \"B\"\ncompany-name = \"C\"\ncopyright = \"D\"\n";
+    assert_eq!(with(all), Vec::<String>::new());
+    assert_eq!(with(""), Vec::<String>::new());
+    assert_eq!(with("icons = \"a.ico\"\n"), ["E1003"]);
+    assert_eq!(with("icon = [\"a.ico\"]\n"), ["E1001"]);
+}
