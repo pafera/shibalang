@@ -310,7 +310,7 @@ type CBuilt = (Vec<PathBuf>, Vec<PathBuf>, Vec<String>, Vec<Diagnostic>);
 /// cannot collide with an artifact: a package or script named `c` links to
 /// `out_dir/c`, which a directory there made fail.
 fn c_build(root: &Path, out_dir: &Path, deps: &[shiba_pkg::CDep], target: &Triple) -> CBuilt {
-    let dir = out_dir.join(".c");
+    let dir = out_dir.join(shiba_pkg::out::C);
     let mut libs = Vec::new();
     let mut errors = Vec::new();
     let mut static_archives = Vec::new();
@@ -2399,7 +2399,7 @@ impl Session {
     /// since the build began: the program may not be made from it.
     fn reach_world(&self) -> Option<incremental::Key> {
         let options = &self.options;
-        let dir = options.out_dir.join(".c");
+        let dir = options.out_dir.join(shiba_pkg::out::C);
         let told = |dep: &shiba_pkg::CDep, source: &PathBuf| {
             (c_object_path(&dir, &dep.name, source).with_extension("d")).is_file()
         };
@@ -3797,7 +3797,12 @@ impl Session {
             let emit = self.options.emit;
             // A rerun `build.shiba` may have rewritten a library it links.
             let mut read = c_objects.clone();
-            read.push(self.options.out_dir.join("build").join("stamp"));
+            read.push(
+                self.options
+                    .out_dir
+                    .join(shiba_pkg::out::BUILD)
+                    .join("stamp"),
+            );
             for (script, _) in &self.options.build_scripts {
                 read.push(self.build_dir_for(script).join("stamp"));
             }
@@ -4771,7 +4776,7 @@ impl Session {
             .iter()
             .find(|item| item.module.is_root())
             .map_or_else(Span::dummy, |item| Span::new(item.id, 0, 0));
-        let dir = self.options.out_dir.join("ffi");
+        let dir = self.options.out_dir.join(shiba_pkg::out::FFI);
         let _ = fs::create_dir_all(&dir);
         for dep in go {
             let archive = dir.join(format!("{}.a", dep.name));

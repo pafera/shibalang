@@ -1,34 +1,23 @@
 //! `[resources]` of the root package: copied beside its programs by `build` and `run`.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use shiba_diag::{codes, Diagnostic};
+use shiba_pkg::files::Identity;
 use shiba_pkg::Resource;
 use shiba_span::Span;
 
 use crate::context::Context;
 use crate::report::{Report, Status};
 
-/// Folders that a build has in the output folder.
-const BUILD_FOLDERS: [&str; 9] = [
-    "bin",
-    "build",
-    "check-test",
-    "cimport",
-    "cpp",
-    "ffi",
-    "incremental",
-    "python",
-    "tests",
-];
-
 /// A file to have beside the program.
 pub struct Copy {
     from: PathBuf,
+    /// Its physical path, which is in the package.
+    real: PathBuf,
     meta: Metadata,
     /// From the output folder.
     place: PathBuf,
@@ -56,10 +45,13 @@ pub fn copy(ctx: &Context, plan: &[Copy]) -> Result<(), Report> {
     }
     let _alone = crate::target_lock::hold(&ctx.out_dir);
     let mut folders = BTreeSet::new();
+    let mut there = There::new(&ctx.out_dir, programs(&ctx.root_package().manifest));
     for one in plan {
         let place = ctx.out_dir.join(&one.place);
         folder(&ctx.out_dir, &one.place, &mut folders)
+            .and_then(|()| there.is_free(&one.place))
             .and_then(|()| put(one, &ctx.out_dir))
+            .and_then(|()| there.keep(&one.place))
             .map_err(|why| {
                 let (from, to) = (one.from.display(), place.display());
                 error(
@@ -102,6 +94,7 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
     let mut search = Search {
         root: shiba_pkg::physical(&ctx.root).unwrap_or_else(|_| ctx.root.clone()),
         built: shiba_pkg::physical(&ctx.target_dir.join("shiba")).ok(),
+        linked: HashMap::new(),
         found: Vec::new(),
     };
     let mut copies = Vec::new();
@@ -124,6 +117,7 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
             only_names(&place).map_err(|why| (one.to_span, why.to_string()))?;
             copies.push(Copy {
                 from: file.path,
+                real: file.real,
                 meta: file.meta,
                 place,
                 span: one.to_span,
@@ -131,6 +125,14 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
         }
     }
     distinct(ctx, copies)
+}
+
+/// The names of the programs that a build puts there.
+fn programs(manifest: &shiba_pkg::Manifest) -> Vec<&str> {
+    let bins = manifest.bins.iter().map(|bin| bin.name.as_str());
+    std::iter::once(manifest.package.name.as_str())
+        .chain(bins)
+        .collect()
 }
 
 /// `path` as a file system that ignores case has it.
@@ -143,43 +145,15 @@ fn key(path: &Path) -> String {
 /// the build.
 fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
     let manifest = &ctx.root_package().manifest;
-    let is_wasm = ctx.target.architecture == target_lexicon::Architecture::Wasm32;
-    let end_of_program = match ctx.target.operating_system {
-        target_lexicon::OperatingSystem::Windows => ".exe",
-        _ if is_wasm => ".wasm",
-        _ => "",
-    };
-    let names =
-        std::iter::once(&manifest.package.name).chain(manifest.bins.iter().map(|bin| &bin.name));
-    let programs: BTreeSet<String> = (names.clone())
-        .map(|name| format!("{name}{end_of_program}").to_lowercase())
-        .collect();
-    let bins: BTreeSet<String> = names
-        .map(|name| format!("bin/{name}").to_lowercase())
-        .collect();
+    let programs = programs(manifest);
     let mut taken: BTreeMap<String, Copy> = BTreeMap::new();
     for one in copies {
         let place = key(&one.place);
         let shown = one.place.display();
-        let first = place.split('/').next().unwrap_or_default();
-        let second: Vec<&str> = place.split('/').take(2).collect();
-        if programs.contains(first) {
-            return Err((
-                one.span,
-                format!("`{shown}` would overwrite the program `{first}`"),
-            ));
-        }
-        let is_part = [".panic.o", ".pdb"].iter().any(|end| {
-            place
-                .strip_suffix(end)
-                .is_some_and(|name| programs.contains(&format!("{name}{end_of_program}")))
-        });
-        if is_part
-            || BUILD_FOLDERS.contains(&&*place)
-            || ["check-test", "incremental", "lock-stamps.json"].contains(&first)
-            || bins.contains(&second.join("/"))
-        {
-            let why = format!("`{shown}` is a name that the build itself uses beside the program");
+        let whole: Vec<_> = (one.place.iter())
+            .map(|part| part.to_string_lossy())
+            .collect();
+        if let Some(why) = shiba_pkg::out::fault(&whole.join("/"), programs.iter().copied()) {
             return Err((one.span, why));
         }
         match taken.get(&place) {
@@ -205,12 +179,85 @@ fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
     Ok(taken.into_values().collect())
 }
 
+/// What is in the output folder and is not to be replaced, by what a name leads to: which names
+/// are one differs between file systems.
+struct There<'a> {
+    out: &'a Path,
+    /// The names of the build.
+    names: Vec<String>,
+    build: BTreeMap<String, Identity>,
+    /// What this run has put there.
+    kept: HashMap<Identity, PathBuf>,
+}
+
+impl<'a> There<'a> {
+    fn new(out: &'a Path, programs: Vec<&str>) -> There<'a> {
+        let mut there = There {
+            out,
+            names: shiba_pkg::out::names(programs),
+            build: BTreeMap::new(),
+            kept: HashMap::new(),
+        };
+        there.look();
+        there
+    }
+
+    fn look(&mut self) {
+        for name in &self.names {
+            if let Ok(one) = Identity::of(&self.out.join(name)) {
+                self.build.insert(name.clone(), one);
+            }
+        }
+    }
+
+    /// Whether `place` is no other file than its name says.
+    fn is_free(&self, place: &Path) -> io::Result<()> {
+        let first = place.iter().next().unwrap_or_default();
+        if let Ok(is) = Identity::of(&self.out.join(first)) {
+            if let Some((name, _)) = self.build.iter().find(|(_, one)| **one == is) {
+                let why = format!("this is `{name}` of the build, by another name");
+                return Err(io::Error::other(why));
+            }
+        }
+        if let Ok(is) = Identity::of(&self.out.join(place)) {
+            if let Some(other) = self.kept.get(&is) {
+                let why = format!("this is `{}`, by another name", other.display());
+                return Err(io::Error::other(why));
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes what is at `place` now. A name of the build that was free may lead there too.
+    fn keep(&mut self, place: &Path) -> io::Result<()> {
+        let first = place.iter().next().unwrap_or_default();
+        if !first.is_ascii() {
+            self.look();
+            if let Err(why) = self.is_free(Path::new(first)) {
+                let _ = fs::remove_file(self.out.join(place));
+                for dir in place
+                    .ancestors()
+                    .skip(1)
+                    .filter(|dir| *dir != Path::new(""))
+                {
+                    let _ = fs::remove_dir(self.out.join(dir));
+                }
+                return Err(why);
+            }
+        }
+        let is = Identity::of(&self.out.join(place))?;
+        self.kept.insert(is, place.to_path_buf());
+        Ok(())
+    }
+}
+
 fn is_same(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 struct Found {
     path: PathBuf,
+    real: PathBuf,
     meta: Metadata,
     /// Its path below the folder that was named; none for a file that was named itself.
     below: Option<PathBuf>,
@@ -221,13 +268,19 @@ struct Search {
     root: PathBuf,
     /// Where builds go.
     built: Option<PathBuf>,
+    /// How often one entry got to a folder through links.
+    linked: HashMap<PathBuf, usize>,
     found: Vec<Found>,
 }
+
+/// Links that each lead to two folders with more such links make a tree without an end in sight.
+const MOST_WAYS: usize = 16;
 
 impl Search {
     /// Finds the files of `from`, a path or a pattern in the package. The error goes on after
     /// that name.
     fn all(&mut self, from: &[String]) -> Result<(), String> {
+        self.linked.clear();
         let parts: Vec<&str> = from.iter().map(String::as_str).collect();
         let fixed = parts.iter().take_while(|part| !part.contains('*')).count();
         let (base, pattern) = parts.split_at(fixed);
@@ -246,6 +299,7 @@ impl Search {
         } else if meta.is_file() {
             self.found.push(Found {
                 path,
+                real,
                 meta,
                 below: None,
             });
@@ -253,6 +307,10 @@ impl Search {
         } else {
             Err("is no file and no folder".to_string())
         }
+    }
+
+    fn is_built(&self, real: &Path) -> bool {
+        (self.built.as_ref()).is_some_and(|built| real.starts_with(built))
     }
 
     /// Where `path` leads, if that is in the package and not made by a build.
@@ -270,7 +328,7 @@ impl Search {
                 real.display()
             ));
         }
-        if (self.built.as_ref()).is_some_and(|built| real.starts_with(built)) {
+        if self.is_built(&real) {
             return Err(format!(
                 "has a folder that a build makes, `{}`",
                 real.display()
@@ -317,16 +375,52 @@ impl Search {
             if kind.is_dir() && (is_deep || !rest.is_empty()) {
                 let real = match real {
                     Some(real) => real,
-                    None => self.real(&reals.last().expect("a folder").join(&name))?,
+                    None => {
+                        let real = reals.last().expect("a folder").join(&name);
+                        // A pattern may go over it; only its name is an error.
+                        if self.is_built(&real) {
+                            continue;
+                        }
+                        self.real(&real)?
+                    }
                 };
+                // Whether a link is on the way: the path is not that of the folder itself.
+                if path != real {
+                    let ways = self.linked.entry(real.clone()).or_default();
+                    *ways += 1;
+                    if *ways > MOST_WAYS {
+                        return Err(format!(
+                            "has more than {MOST_WAYS} ways through links to one folder, `{}`",
+                            real.display()
+                        ));
+                    }
+                }
                 reals.push(real);
                 let pattern = if is_deep { pattern } else { rest };
                 self.below(&path, reals, &below, pattern)?;
                 reals.pop();
-            } else if kind.is_file() && rest.is_empty() {
-                let meta = fs::metadata(&path).map_err(failed)?;
+            } else if kind.is_dir() || !rest.is_empty() {
+                // Another part of the pattern has to come, or one for files.
+            } else if !kind.is_file() {
+                let why = format!("has `{}`, which is no file and no folder", path.display());
+                return Err(why);
+            } else {
+                if let Some(name) = (below.iter()).find(|name| !is_name(name)) {
+                    let name = name.to_string_lossy();
+                    return Err(format!(
+                        "has `{}`: `{}` is no name that every system has",
+                        path.display(),
+                        name.escape_debug()
+                    ));
+                }
+                let real = match real {
+                    Some(real) => real,
+                    None => reals.last().expect("a folder").join(&name),
+                };
+                let meta = fs::symlink_metadata(&real).map_err(failed)?;
                 self.found.push(Found {
                     path,
+                    real,
                     meta,
                     below: Some(below),
                 });
@@ -334,6 +428,10 @@ impl Search {
         }
         Ok(())
     }
+}
+
+fn is_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(Resource::is_name)
 }
 
 /// Whether `name` is `pattern`, where each `*` stands for any text.
@@ -386,7 +484,11 @@ fn folder(out: &Path, place: &Path, known: &mut BTreeSet<PathBuf>) -> io::Result
                 return Err(io::Error::other(why));
             }
             Ok(_) => {
-                let why = format!("`{}` is a file; remove it", dir.display());
+                let why = format!(
+                    "`{}` is a file, maybe of an earlier build, where a folder has to be; \
+                     remove it",
+                    dir.display()
+                );
                 return Err(io::Error::other(why));
             }
             Err(why) if why.kind() == io::ErrorKind::NotFound => fs::create_dir(&dir)?,
@@ -415,16 +517,17 @@ fn put(one: &Copy, out: &Path) -> io::Result<()> {
     let place = &*out.join(&one.place);
     match fs::symlink_metadata(place) {
         Ok(there) if is_current(&one.meta, &there) => return Ok(()),
-        Ok(there) if there.is_dir() => return Err(io::Error::other("a folder is there")),
+        Ok(there) if there.is_dir() => {
+            let why = "a folder is there, maybe of an earlier build; remove it";
+            return Err(io::Error::other(why));
+        }
         _ => {}
     }
-    let mut name = OsString::from(".");
-    name.push(place.file_name().unwrap_or_default());
-    name.push(format!(".{}", std::process::id()));
-    let temp = place.with_file_name(name);
+    // Not made of the file's name, which may be as long as a name can be.
+    let temp = place.with_file_name(format!(".shiba-{}", std::process::id()));
     let _ = fs::remove_file(&temp);
     // A new file, renamed over the old: macOS may stop a program that is written in place.
-    let made = write(&one.from, &temp).and_then(|()| {
+    let made = write(&one.real, &temp).and_then(|()| {
         fs::rename(&temp, place).or_else(|_| {
             // Windows does not rename over a program that runs.
             shiba_driver::make_way(place);
@@ -438,7 +541,7 @@ fn put(one: &Copy, out: &Path) -> io::Result<()> {
 
 /// A copy with the time of the file, by which the next build knows it.
 fn write(from: &Path, to: &Path) -> io::Result<()> {
-    let mut old = File::open(from)?;
+    let mut old = shiba_pkg::files::open_real(from)?;
     let meta = old.metadata()?;
     let mut new = File::create_new(to)?;
     io::copy(&mut old, &mut new)?;
@@ -470,6 +573,7 @@ mod tests {
         for place in ["../x", "a/../../x", "", whole.to_str().expect("utf-8")] {
             let one = Copy {
                 from: from.clone(),
+                real: from.clone(),
                 meta: std::fs::metadata(&from).expect("meta"),
                 place: place.into(),
                 span: shiba_span::Span::dummy(),

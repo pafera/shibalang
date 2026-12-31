@@ -400,7 +400,8 @@ impl Session {
             read.extend(dep.static_libs.iter().map(|path| options.root.join(path)));
             for source in &dep.sources {
                 read.push(options.root.join(source));
-                let object = c_object_path(&options.out_dir.join(".c"), &dep.name, source);
+                let object =
+                    c_object_path(&options.out_dir.join(shiba_pkg::out::C), &dep.name, source);
                 if let Ok(text) = fs::read_to_string(object.with_extension("d")) {
                     read.extend(depfile_inputs(&text));
                 }

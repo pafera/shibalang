@@ -3382,7 +3382,7 @@ impl Manifest {
     /// The cache directory below `out_dir`.
     #[must_use]
     pub fn dir(out_dir: &Path) -> PathBuf {
-        out_dir.join("incremental")
+        out_dir.join(shiba_pkg::out::INCREMENTAL)
     }
 
     /// The manifest in `dir`; `None` when it is missing, unreadable, corrupt

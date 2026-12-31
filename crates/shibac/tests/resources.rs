@@ -383,3 +383,204 @@ fn links_are_followed_in_the_package_only() {
         "away"
     );
 }
+
+#[test]
+fn nothing_goes_below_a_folder_of_the_build_or_over_a_program() {
+    for place in [
+        ".c/shim-shim.o",
+        "build/out/gen.txt",
+        "Bin/app",
+        "cimport/x",
+        "cpp/x",
+        "ffi/x",
+        "python/x",
+        "tests/x",
+        "check-test/x",
+        "__std.shiba",
+        "app.o",
+        "libapp.a",
+        "APP",
+    ] {
+        let found = refused(&app(&format!("\"read.me\" = \"{place}\"\n")));
+        let is_told =
+            found.contains("the build itself uses") || found.contains("the program `app`");
+        assert!(is_told, "{place}: {found}");
+    }
+}
+
+/// Whatever a build of any kind leaves in the output folder is refused as a place.
+#[test]
+fn every_name_that_a_build_makes_is_known() {
+    let dir = app("");
+    let text = manifest("").replace("[resources]\n", "")
+        + "[[bin]]\nname = \"two\"\n[dependencies.c]\nshim = { sources = [\"c/shim.c\"], header = \"c/shim.h\" }\n";
+    write(&dir, "app/shiba.toml", &text);
+    for folder in ["app/c", "app/src/bin"] {
+        fs::create_dir_all(dir.path().join(folder)).expect("mkdir");
+    }
+    write(&dir, "app/c/shim.h", "int shim(void);\n");
+    write(&dir, "app/c/shim.c", "int shim(void) { return 1; }\n");
+    write(&dir, "app/build.shiba", "fn main() {}\n");
+    write(
+        &dir,
+        "app/src/bin/two.shiba",
+        "fn main() {}\n\n#[test]\nfn t() {}\n",
+    );
+    let flags = crate::build_script_flag();
+    for command in ["build", "check", "test"] {
+        ok(&dir, &[&[command], flags].concat());
+    }
+    let made: Vec<String> = fs::read_dir(out(&dir))
+        .expect("read")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    for folder in ["build", ".c", "tests"] {
+        assert!(made.iter().any(|name| name == folder), "{made:?}");
+    }
+    for name in made {
+        let why = shiba_pkg::out::fault(&name, ["app", "two"]);
+        assert!(why.is_some(), "{name}");
+    }
+}
+
+/// Names that a file system takes for one, though their small letters differ.
+#[cfg(target_os = "macos")]
+#[test]
+fn another_name_of_the_same_file_is_an_error() {
+    let text = manifest("\"read.me\" = \"app\u{17f}\"\n").replace("\"app\"", "\"apps\"");
+    let dir = app("");
+    write(&dir, "app/shiba.toml", &text);
+    let found = refused(&dir);
+    assert!(
+        found.contains("this is `apps` of the build, by another name"),
+        "{found}"
+    );
+    assert!(fs::metadata(out(&dir).join("apps")).expect("program").len() > 1000);
+
+    // One that the build makes only later.
+    write(
+        &dir,
+        "app/shiba.toml",
+        &text.replace("app\u{17f}", "te\u{17f}ts/x"),
+    );
+    let found = refused(&dir);
+    assert!(found.contains("this is `tests` of the build"), "{found}");
+    assert!(!out(&dir).join("tests").exists());
+
+    let dir = app("\"read.me\" = \"caf\u{e9}\"\n\"data/one.txt\" = \"cafe\u{301}\"\n");
+    for _ in 0..2 {
+        let found = refused(&dir);
+        assert!(found.contains("by another name"), "{found}");
+    }
+}
+
+#[test]
+fn a_pattern_goes_over_what_builds_make() {
+    let dir = app("\"**/*.txt\" = \"all/\"\n");
+    ok(&dir, &["build"]);
+    let first = beside(&dir);
+    ok(&dir, &["build"]);
+    assert_eq!(beside(&dir), first);
+    write(
+        &dir,
+        "app/shiba.toml",
+        &manifest("\"target/shiba/debug/all\" = \"x\"\n"),
+    );
+    assert!(refused(&dir).contains("a folder that a build makes"));
+}
+
+#[test]
+fn a_failed_copy_is_no_build() {
+    // Where a file was, a folder has to be, and the other way round.
+    for (first, then, why) in [
+        ("x", "x/", "is a file, maybe of an earlier build"),
+        ("x/", "x", "a folder is there, maybe of an earlier build"),
+    ] {
+        let dir = app(&format!("\"read.me\" = \"{first}\"\n"));
+        ok(&dir, &["build"]);
+        write(
+            &dir,
+            "app/shiba.toml",
+            &manifest(&format!("\"read.me\" = \"{then}\"\n")),
+        );
+        let found = refused(&dir);
+        assert!(found.contains(why), "{found}");
+        let (code, _, all) = shibac(&dir.path().join("app"), &["build"]);
+        assert!(code == 1 && !all.contains("built app"), "{all}");
+    }
+}
+
+#[test]
+fn a_name_is_one_on_every_system() {
+    for name in [
+        "con",
+        "Aux.txt",
+        "a/COM1.log",
+        "a<b",
+        "a|b",
+        "a?b",
+        "a\\u0007b",
+        "lpt9",
+        "nul",
+    ] {
+        for entry in [
+            format!("\"read.me\" = \"{name}\"\n"),
+            format!("\"{name}\" = \"x\"\n"),
+        ] {
+            let found = refused(&app(&entry));
+            assert!(
+                found.contains("no name that every system has"),
+                "{entry}{found}"
+            );
+        }
+    }
+    let dir = app("\"read.me\" = \"console\"\n\"data\" = \"com10\"\n");
+    ok(&dir, &["build"]);
+    // As long as a name can be.
+    let long = "n".repeat(250);
+    let dir = app(&format!("\"read.me\" = \"{long}\"\n"));
+    ok(&dir, &["build"]);
+    assert!(out(&dir).join(long).is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_with_what_is_no_file_is_an_error() {
+    use std::os::unix::fs::symlink;
+    let dir = app("\"data\" = \"data\"\n");
+    let pipe = dir.path().join("app/data/pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo").success());
+    let found = refused(&dir);
+    assert!(found.contains("which is no file and no folder"), "{found}");
+    // No business of a pattern for others.
+    write(
+        &dir,
+        "app/shiba.toml",
+        &manifest("\"data/**/*.txt\" = \"\"\n"),
+    );
+    ok(&dir, &["build"]);
+    write(&dir, "app/shiba.toml", &manifest("\"data/pipe\" = \"\"\n"));
+    assert!(refused(&dir).contains("is no file and no folder"));
+
+    // Two links in each folder to the next one.
+    let dir = app("\"many\" = \"many\"\n");
+    let many = dir.path().join("app/many");
+    for level in 0..14 {
+        let folder = many.join(level.to_string());
+        fs::create_dir_all(&folder).expect("mkdir");
+        for name in ["a", "b"] {
+            let next = format!("../{}", level + 1);
+            symlink(next, folder.join(name)).expect("link");
+        }
+    }
+    fs::create_dir(many.join("14")).expect("mkdir");
+    write(&dir, "app/many/14/file", "x");
+    assert!(refused(&dir).contains("ways through links to one folder"));
+}

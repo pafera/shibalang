@@ -5,9 +5,11 @@
 //! into the units a build compiles.
 
 mod edit;
+pub mod files;
 pub mod git;
 mod lockfile;
 mod manifest;
+pub mod out;
 mod plan;
 pub mod registry;
 mod resolve;
