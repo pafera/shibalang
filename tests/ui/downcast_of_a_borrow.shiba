@@ -1,0 +1,34 @@
+// An error that holds a borrow is not found as one that holds a `&'static`.
+use std::error::Error
+use std::fmt
+
+#[derive(Debug)]
+struct Failed<'a>(&'a str)
+
+impl fmt::Display for Failed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl Error for Failed<'_> {}
+
+fn by_ref() {
+    let text = "a".to_string()
+    let failed = Failed(&text)
+//~ E0805 18:25
+    let error: &dyn Error + '_ = &failed
+    println("{}", error.downcast_ref::<Failed<'static>>().is_some())
+}
+
+fn by_box() {
+    let text = "a".to_string()
+    let error: Box<dyn Error + '_> = Box::new(Failed(&text))
+//~ E0805 26:54
+    println("{}", error.downcast::<Failed<'static>>().is_ok())
+}
+
+fn main() {
+    by_ref()
+    by_box()
+}

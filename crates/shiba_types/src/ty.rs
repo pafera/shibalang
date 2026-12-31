@@ -152,6 +152,18 @@ impl TyFlags {
     /// An erased lifetime.
     pub const ERASED: TyFlags = TyFlags(1 << 8);
 
+    /// A lifetime that is a parameter or an inference variable.
+    pub const NAMED: TyFlags = TyFlags(1 << 9);
+
+    /// An erased lifetime that is not inside a `fn` or `dyn` type.
+    pub const BARE: TyFlags = TyFlags(1 << 10);
+
+    /// These flags without those of `other`.
+    #[must_use]
+    pub fn without(self, other: TyFlags) -> TyFlags {
+        TyFlags(self.0 & !other.0)
+    }
+
     /// Whether any flag of `other` is set.
     #[must_use]
     pub fn intersects(self, other: TyFlags) -> bool {

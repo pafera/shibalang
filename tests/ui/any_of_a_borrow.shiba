@@ -1,0 +1,60 @@
+// `Any` and an error's `downcast_ref` go by a type's name, which has no lifetime. So neither may
+// take a borrow: it would come back as `&'static`.
+use std::any::{Any, TypeId}
+use std::error::Error
+use std::fmt
+
+trait Made {
+    type Out
+    fn out(self) -> Self::Out
+}
+
+struct Lent<'a>(&'a str)
+
+impl<'a> Made for Lent<'a> {
+    type Out = &'a str
+    fn out(self) -> &'a str {
+        self.0
+    }
+}
+
+#[derive(Debug)]
+struct Failed<'a>(&'a str)
+
+impl fmt::Display for Failed<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) {
+        f.write_str(self.0)
+    }
+}
+
+impl Error for Failed<'_> {}
+
+fn id_of_borrow<'a>(_text: &'a str) -> TypeId {
+    TypeId::of::<&'a str>()
+//~ E0748 33:5
+}
+
+fn id_of_any<T>(_value: T) -> TypeId {
+    TypeId::of::<T>()
+//~ E0748 38:5
+}
+
+fn boxed_for<'a>(text: &'a str) -> Box<dyn Any + 'a> {
+    Box::new(text)
+//~ E0710 43:5
+}
+
+fn boxed_out<T>(made: T) -> Box<dyn Any> where T: Made {
+    Box::new(made.out())
+//~ E0710 48:5
+}
+
+fn boxed_static<T>(made: T) -> Box<dyn Any> where T: Made, T::Out: 'static {
+    Box::new(made.out())
+}
+
+fn main() {
+    let text = "a".to_string()
+    let _ = boxed_static(Lent(&text))
+//~ E0748 58:13
+}

@@ -713,7 +713,7 @@ fn encode_args(ctxt: &GlobalCtxt<'_>, defs: &mut Defs, substs: &Substs) -> Optio
         .map(|arg| match arg {
             GenericArg::Ty(ty) => encode(ctxt, defs, *ty).map(Arg::Ty),
             GenericArg::Region(Region::Erased) => Some(Arg::Erased),
-            GenericArg::Region(Region::Erased) => Some(Arg::Static),
+            GenericArg::Region(Region::Static) => Some(Arg::Static),
             GenericArg::Region(_) => None,
         })
         .collect()
@@ -791,7 +791,7 @@ fn decode_args(ctxt: &GlobalCtxt<'_>, defs: &[DefId], args: &[Arg]) -> Option<Su
         .map(|arg| match arg {
             Arg::Ty(code) => decode(ctxt, defs, code).map(GenericArg::Ty),
             Arg::Erased => Some(GenericArg::Region(Region::Erased)),
-            Arg::Static => Some(GenericArg::Region(Region::Erased)),
+            Arg::Static => Some(GenericArg::Region(Region::Static)),
         })
         .collect();
     args.map(Substs::new)
@@ -1203,7 +1203,7 @@ impl Derive {
 fn lifetimes(count: u32) -> Substs {
     Substs::new(
         (0..count)
-            .map(|_| GenericArg::Region(Region::Erased))
+            .map(|_| GenericArg::Region(Region::Static))
             .collect(),
     )
 }

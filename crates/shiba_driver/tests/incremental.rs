@@ -1554,6 +1554,14 @@ fn apply<T>(x: T) -> T {
     same(x)
 }
 
+fn main() {
+    println(\"{} {}\", apply(5), apply(\"a\"))
+}
+";
+    let after = before.replacen("same(x)", "let out = same(x)\n    out", 1);
+    stays_partial(before, &after);
+}
+
 /// So does one that is called with closures, from several functions and through another one.
 #[test]
 fn a_function_called_with_closures_rebuilds_partially() {
@@ -1563,6 +1571,59 @@ fn a_function_called_with_closures_rebuilds_partially() {
     let before = "\
 fn each<F>(n: i64, f: F) -> i64 where F: Fn(i64) -> i64 {
     f(n) + 1
+}
+
+fn twice<F>(n: i64, f: F) -> i64 where F: Fn(i64) -> i64 {
+    each(each(n, fn(x) { f(x) }), fn(x) { f(x) * 2 })
+}
+
+fn first(k: i64) -> i64 {
+    each(k, fn(x) { x + k })
+}
+
+fn main() {
+    let k = 3
+    println(\"{} {} {}\", first(k), each(k, fn(x) { x * k }), twice(k, fn(x) { x - k }))
+}
+";
+    let edited = before.replacen("f(n) + 1", "f(n) + 100", 1);
+    stays_partial(before, &edited);
+    let edited = before.replacen("f(x) * 2", "f(x) * 5", 1);
+    stays_partial(before, &edited);
+}
+
+/// A lifetime in a type's arguments is no part of its instance's name: the second build knows
+/// the function by its erased one.
+#[test]
+fn an_instance_named_with_a_lifetime_rebuilds_partially() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+use std::collections::HashMap
+
+struct Table { all: HashMap<i64, String> }
+
+struct Clear<'a>(&'a mut Table)
+
+impl Drop for Clear<'_> {
+    fn drop(&mut self) {
+        for (_, text) in self.0.all.drain() {
+            println(\"{text}\")
+        }
+    }
+}
+
+fn edited() -> i64 { 1 }
+
+fn main() {
+    let mut table = Table { all: HashMap::new() }
+    table.all.insert(edited(), \"a\".to_string())
+    let _clear = Clear(&mut table)
+}
+";
+    let after = before.replacen("i64 { 1 }", "i64 { 2 }", 1);
+    stays_partial(before, &after);
 }
 
 /// An edit that adds code leaves the later functions of the file alone, also those that call
@@ -1580,6 +1641,21 @@ mod shapes {
     impl Area for i64 {
         fn area(&self) -> i64 { *self * *self }
     }
+}
+
+use shapes::Area
+
+fn number() -> i64 { 1 }
+
+fn square(side: i64) -> i64 { side.area() }
+
+fn main() {
+    println(\"{} {}\", number(), square(3) + 4i64.area())
+}
+";
+    let after = before.replacen("{ 1 }", "{ let one = 1; one }", 1);
+    let stats = stays_partial(before, &after);
+    assert_eq!(stats.invalidated, 1, "{stats:?}");
 }
 
 /// A body with warnings and no error is not checked again: a front-end

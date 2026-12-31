@@ -2671,7 +2671,9 @@ impl<'a, 'ctx, 'pkg> BodyLower<'a, 'ctx, 'pkg> {
             "type_name" | "type_key" => {
                 let text = match name {
                     "type_key" => shiba_mono::type_key(self.ctxt, argument_ty(0)),
-                    _ => argument_ty(0).display(self.ctxt.tcx()).to_string(),
+                    _ => shiba_types::erase_regions(self.ctxt.tcx(), argument_ty(0))
+                        .display(self.ctxt.tcx())
+                        .to_string(),
                 };
                 let addr = self.c_string(&text)?;
                 let len: BasicValueEnum<'ctx> = self.ptr_int(text.len() as u64).into();

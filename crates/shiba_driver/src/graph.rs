@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::incremental::{self, Key};
 
 /// Bumped when the file's meaning changes.
-pub const GRAPH_FORMAT: u32 = 9;
+pub const GRAPH_FORMAT: u32 = 10;
 
 /// postcard, not JSON: 3 MB of JSON took 18 ms to read on a large package.
 const FILE: &str = "mono.bin";

@@ -42,7 +42,9 @@ use crate::Options;
 ///
 /// 15: a body's key covers what its code names and its text does not, and the impls that decided a
 /// type for it.
-pub const CACHE_FORMAT: u32 = 15;
+///
+/// 16: an instance has one lifetime, so the names of many changed.
+pub const CACHE_FORMAT: u32 = 16;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

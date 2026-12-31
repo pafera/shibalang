@@ -384,9 +384,10 @@ impl<'pkg> TyCtxt<'pkg> {
 
     fn flags_of(&self, kind: &TyKind) -> TyFlags {
         let region = |region: &Region| match region {
-            Region::Param(_) => TyFlags::RE_PARAM | TyFlags::REGION,
-            Region::Erased => TyFlags::ERASED,
-            _ => TyFlags::REGION,
+            Region::Param(_) => TyFlags::RE_PARAM | TyFlags::REGION | TyFlags::NAMED,
+            Region::Infer(_) => TyFlags::REGION | TyFlags::NAMED,
+            Region::Erased => TyFlags::ERASED | TyFlags::BARE,
+            Region::Static => TyFlags::REGION,
         };
         let substs = |substs: &Substs| {
             substs
@@ -409,16 +410,18 @@ impl<'pkg> TyCtxt<'pkg> {
             TyKind::Array(inner, len) => self.flags(*inner) | self.flags(*len),
             TyKind::Slice(inner) | TyKind::Ptr(_, inner) => self.flags(*inner),
             TyKind::Ref(r, _, inner) => region(r) | self.flags(*inner),
-            TyKind::FnPtr(inputs, output) => TyFlags::FN_PTR | tys(inputs) | self.flags(*output),
+            TyKind::FnPtr(inputs, output) => {
+                (TyFlags::FN_PTR | tys(inputs) | self.flags(*output)).without(TyFlags::BARE)
+            }
             TyKind::Dyn(refs, bindings, r) => {
-                let flags = refs
-                    .iter()
-                    .fold(TyFlags::DYN | region(r), |flags, reference| {
-                        flags | self.flags(reference.self_ty) | substs(&reference.substs)
-                    });
+                let flags = refs.iter().fold(TyFlags::DYN, |flags, reference| {
+                    flags | self.flags(reference.self_ty) | substs(&reference.substs)
+                });
                 bindings
                     .iter()
                     .fold(flags, |flags, &(_, value)| flags | self.flags(value))
+                    .without(TyFlags::BARE)
+                    | region(r)
             }
             TyKind::Projection { substs: args, .. } | TyKind::Opaque(_, _, args) => {
                 TyFlags::PROJECTION | substs(args)

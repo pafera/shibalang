@@ -2969,7 +2969,9 @@ impl<'a, 'b, 'pkg> Func<'a, 'b, 'pkg> {
             "type_name" | "type_key" => {
                 let text = match name {
                     "type_key" => shiba_mono::type_key(self.ctxt, argument_ty(0)),
-                    _ => argument_ty(0).display(tcx).to_string(),
+                    _ => shiba_types::erase_regions(tcx, argument_ty(0))
+                        .display(tcx)
+                        .to_string(),
                 };
                 let id = m.string_id(&text);
                 let addr = self.data_addr(m, id);
