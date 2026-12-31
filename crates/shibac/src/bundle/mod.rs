@@ -74,7 +74,8 @@ fn out(ctx: &Context) -> PathBuf {
 /// Runs the command in a second process, so that one that is stopped leaves nothing: its exit
 /// code. `None` if it is to be run here.
 pub fn apart(ctx: &Context) -> Option<u8> {
-    stopped::apart(&[out(ctx)], macos::detach)
+    let free = cfg!(target_os = "macos").then_some(&macos::detach as stopped::Free);
+    stopped::apart(&[out(ctx)], free)
 }
 
 const STAGE: &str = ".stage-";
@@ -97,7 +98,7 @@ fn hold(ctx: &Context, out: &Path) -> Done<Option<std::sync::Arc<crate::target_l
         for entry in fs::read_dir(out).into_iter().flatten().flatten() {
             let is_stage = entry.file_name().to_string_lossy().starts_with(STAGE);
             if is_stage && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                macos::detach(&entry.path());
+                macos::release(&entry.path());
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -115,10 +116,38 @@ fn folder(ctx: &Context, dir: &Path) -> Done<()> {
     made.map_err(|why| failed("cannot make", dir, &why))
 }
 
-/// Gives what is whole its place.
+/// Gives what is whole its place. What an earlier run made is moved beside `from`, into the stage,
+/// and deleted last: one that is stopped leaves no half of it.
 fn place(from: &Path, to: &Path) -> Done<()> {
-    clear(to)?;
-    fs::rename(from, to).map_err(|why| failed("cannot make", to, &why))
+    let old = from.with_file_name("old");
+    let is_there = fs::symlink_metadata(to).is_ok();
+    if is_there {
+        fs::rename(to, &old).map_err(|why| failed("cannot replace", to, &why))?;
+    }
+    if let Err(why) = fs::rename(from, to) {
+        let mut said = format!("cannot make `{}`: {why}", to.display());
+        if let Some(why) = is_there.then(|| fs::rename(&old, to).err()).flatten() {
+            said.push_str(&format!("; the old one is lost: {why}"));
+        }
+        return Err(Failed::Work(said));
+    }
+    if is_there {
+        clear(&old)?;
+    }
+    Ok(())
+}
+
+/// The folder of all builds has to be one: a bundle deletes in there.
+fn no_link(ctx: &Context) -> Done<()> {
+    let dir = &ctx.target_dir;
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) {
+        return Ok(());
+    }
+    Err(Failed::Usage(format!(
+        "`{}` is a symbolic link: name the folder that it leads to, or another one, with \
+         `--target-dir <folder>` or the variable SHIBA_TARGET_DIR",
+        dir.display()
+    )))
 }
 
 pub fn run(ctx: &Context, options: &Options) -> Report {
@@ -162,6 +191,7 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     let mut notes = Vec::new();
     front_end(ctx, bundle, options, &mut notes)?;
     let plan = plan(ctx, bundle)?;
+    no_link(ctx)?;
     if options.script_only {
         let _alone = hold(ctx, &plan.out)?;
         let file = nsis::script(&plan, &named)?.write(&plan)?;
@@ -179,7 +209,9 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     let mut makensis = None;
     if targets.contains(&Target::Nsis) {
         nsis::script(&plan, &named)?;
-        makensis = Some(nsis::compiler(options.makensis.as_deref())?);
+        let found = nsis::compiler(options.makensis.as_deref())?;
+        nsis::check(&found)?;
+        makensis = Some(found);
     }
     if targets.contains(&Target::App) || targets.contains(&Target::Dmg) {
         macos::prepare(bundle)?;
@@ -629,4 +661,40 @@ fn tool(command: &mut Command) -> Result<Vec<u8>, String> {
         output.status,
         said.join("\n")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+    use std::fs;
+
+    #[test]
+    fn a_result_replaces_the_old_one_only_as_a_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (new, last) = (dir.path().join("stage/x.app"), dir.path().join("x.app"));
+        let make = |path: &std::path::Path, text: &str| {
+            fs::create_dir_all(path).expect("mkdir");
+            fs::write(path.join("a"), text).expect("write");
+        };
+        let text = || fs::read_to_string(last.join("a")).expect("read");
+        make(&last, "old");
+        fs::create_dir(dir.path().join("stage")).expect("mkdir");
+        // There is no new one, so the second step fails.
+        assert!(place(&new, &last).is_err());
+        assert_eq!(text(), "old");
+        for (which, is_there) in [("one", true), ("two", false)] {
+            make(&new, which);
+            if !is_there {
+                fs::remove_dir_all(&last).expect("remove");
+            }
+            assert!(place(&new, &last).is_ok());
+            assert_eq!(text(), which);
+            assert_eq!(
+                fs::read_dir(dir.path().join("stage"))
+                    .expect("read")
+                    .count(),
+                0
+            );
+        }
+    }
 }

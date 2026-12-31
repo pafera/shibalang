@@ -362,7 +362,7 @@ pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
     let _ = link;
     let mut tries = 0;
     loop {
-        let mut command = Command::new("/usr/bin/hdiutil");
+        let mut command = Command::new(HDIUTIL);
         command
             .args(["create", "-quiet", "-ov", "-fs", "HFS+", "-format", "UDZO"])
             .args(["-volname", &plan.bundle.product_name.text, "-srcfolder"])
@@ -374,11 +374,11 @@ pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
             // Something else, as a virus scanner, may look at the new volume.
             Err(why) if tries < 4 && why.contains("busy") => {
                 tries += 1;
-                detach(stage.path());
+                detach(stage.path(), false);
                 std::thread::sleep(std::time::Duration::from_secs(tries));
             }
             Err(why) => {
-                detach(stage.path());
+                release(stage.path());
                 return Err(Failed::Work(why));
             }
         }
@@ -393,33 +393,47 @@ pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
             .current_dir(stage.path());
         sign(plan, &mut command)?;
     }
-    let mut verify = Command::new("/usr/bin/hdiutil");
+    let mut verify = Command::new(HDIUTIL);
     verify.args(["verify", "-quiet"]).arg(&image);
     tool(verify.current_dir(stage.path())).map_err(Failed::Work)?;
     place(&image, &last)?;
     Ok(last)
 }
 
-/// Detaches the images in `stage` that a stopped `hdiutil` left behind: another process has them.
-pub fn detach(stage: &Path) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let Ok(stage) = shiba_pkg::physical(stage) else {
-        return;
-    };
-    let Ok(said) = tool(Command::new("/usr/bin/hdiutil").arg("info")) else {
-        return;
-    };
-    for device in attached(&String::from_utf8_lossy(&said), &stage) {
-        // By force only if it is in use: macOS warns the user about that.
-        for force in [&[][..], &["-force"]] {
-            let mut command = Command::new("/usr/bin/hdiutil");
-            if tool(command.args(["detach", "-quiet", &device]).args(force)).is_ok() {
-                break;
-            }
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+
+/// Detaches the images in `stage` that a stopped `hdiutil` left behind, as another process has
+/// them: whether none is left. macOS warns the user of one that is detached by force.
+pub fn detach(stage: &Path, force: bool) -> bool {
+    !cfg!(target_os = "macos") || detach_with(Path::new(HDIUTIL), stage, force)
+}
+
+/// Detaches them by force only if they stay in use.
+pub fn release(stage: &Path) {
+    for _ in 0..5 {
+        if detach(stage, false) {
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
+    detach(stage, true);
+}
+
+fn detach_with(hdiutil: &Path, stage: &Path, force: bool) -> bool {
+    let Ok(stage) = shiba_pkg::physical(stage) else {
+        return true;
+    };
+    let Ok(said) = tool(Command::new(hdiutil).arg("info")) else {
+        return false;
+    };
+    let mut is_free = true;
+    for device in attached(&String::from_utf8_lossy(&said), &stage) {
+        let mut command = Command::new(hdiutil);
+        command.args(["detach", "-quiet", &device]);
+        command.args(force.then_some("-force"));
+        is_free &= tool(&mut command).is_ok();
+    }
+    is_free
 }
 
 /// The whole disks of the images below `stage`, from what `hdiutil info` says.
@@ -442,6 +456,32 @@ fn attached(said: &str, stage: &Path) -> Vec<String> {
 mod tests {
     use super::{attached, built_for};
     use std::path::Path;
+
+    /// With a stand-in for `hdiutil`, which says that an image is in use unless it is forced.
+    #[cfg(unix)]
+    #[test]
+    fn force_is_only_used_if_it_is_asked_for() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stage = shiba_pkg::physical(dir.path()).expect("physical");
+        let hdiutil = stage.join("hdiutil");
+        let text = format!(
+            "#!/bin/sh\ncd '{0}'\nif [ $1 = info ]; then\nprintf 'image-path : {0}/i.dmg\\n\
+             /dev/disk5\\tx\\n'\nexit\nfi\necho \"$*\" >> log\n[ \"$4\" = -force ]\n",
+            stage.display()
+        );
+        fs::write(&hdiutil, text).expect("write");
+        fs::set_permissions(&hdiutil, fs::Permissions::from_mode(0o755)).expect("mode");
+        assert!(!super::detach_with(&hdiutil, &stage, false));
+        assert!(super::detach_with(&hdiutil, &stage, true));
+        let log = fs::read_to_string(stage.join("log")).expect("log");
+        assert_eq!(
+            log,
+            "detach -quiet /dev/disk5\ndetach -quiet /dev/disk5 -force\n"
+        );
+    }
 
     #[test]
     fn only_images_of_the_stage_are_detached() {

@@ -210,11 +210,14 @@ impl Script {
     /// Writes it to read, alone in its folder: `makensis` looks there first for what a script
     /// includes.
     pub fn write(&self, plan: &Plan) -> Done<PathBuf> {
-        // Before anything is deleted: no link may lead there.
-        super::folder(plan.ctx, self.dir.parent().unwrap_or(&self.dir))?;
-        super::clear(&self.dir)?;
-        super::folder(plan.ctx, &self.dir)?;
-        self.write_in(&self.dir)
+        let last = self.dir.parent().unwrap_or(&self.dir);
+        super::folder(plan.ctx, last)?;
+        let stage = super::stage(&plan.out)?;
+        let new = stage.path().join("new");
+        fs::create_dir(&new).map_err(|why| failed("cannot make", &new, &why))?;
+        self.write_in(&new)?;
+        super::place(&new, &self.dir)?;
+        Ok(self.dir.join(SCRIPT))
     }
 
     fn write_in(&self, dir: &Path) -> Done<PathBuf> {
@@ -396,9 +399,14 @@ fn is_new(compiler: &Path, stage: &Path) -> Result<(), String> {
     ))
 }
 
+/// Whether `compiler` can be used, in a folder where nothing is.
+pub fn check(compiler: &Path) -> Done<()> {
+    let empty = tempfile::tempdir()
+        .map_err(|why| failed("cannot make a folder in", &std::env::temp_dir(), &why))?;
+    is_new(compiler, empty.path()).map_err(Failed::Usage)
+}
+
 pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
-    let stage = super::stage(&plan.out)?;
-    is_new(compiler, stage.path()).map_err(Failed::Usage)?;
     let script = script(plan, named)?;
     let file = script.write(plan)?;
     let last = plan.out.join("nsis");
@@ -408,6 +416,7 @@ pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
     if let Some(hooks) = hooks {
         eprintln!("shibac: {}", warning(&hooks.text));
     }
+    let stage = super::stage(&plan.out)?;
     script.write_in(stage.path())?;
     compile(stage.path(), compiler).map_err(|why| {
         let Some(hooks) = hooks else {

@@ -53,6 +53,36 @@ An imported project gives names, texts and files.
 - `command` in `[bundle.front-end]` is code of the project. It runs with `--run-before` only.
   Otherwise the front end has to be there, and the command is told.
 
+## To try on Windows
+
+A project whose names no real program has, so that nothing of the computer is replaced. With any
+`src/main.shiba` that waits for a key, `shibac bundle` makes the installer.
+
+```toml
+[package]
+name = "shiba_bundle_trial"
+version = "1.0.0"
+
+[bundle]
+identifier = "org.example.shiba-bundle-trial"
+product-name = "Shiba Bundle Trial"
+publisher = "Shiba Bundle Trial Publisher"
+
+[bundle.nsis]
+install-mode = "currentUser"
+webview2 = "skip"
+```
+
+1. Install with `/S`: `%LOCALAPPDATA%\Shiba Bundle Trial`, the entry in the list of programs, and the
+   shortcut in the start menu, which starts the program and has the identifier
+   (`Get-StartApps`).
+2. Raise the version, start the program and install again with `/S`: the program was closed, and the new
+   version is there. The old version with `/S` then: a message in the console if `allow-downgrades` is
+   `false`, else it is installed.
+3. Uninstall with `uninstall.exe /S`: the folder, the entry and the shortcuts are gone.
+4. The same with the windows, and once with `install-mode = "perMachine"` on a computer for tests: is the
+   shortcut gone after uninstalling?
+
 ## Signing
 
 The table has the name of an identity, never a key or a password: there is no key for one, and an
@@ -76,7 +106,8 @@ would say. An `info-plist` may raise that value and not lower it.
 same for all programs is `runtime/nsis/installer.nsi`. It is a part
 of the runtime library, for which RUNTIME-EXCEPTION.md holds. It was written after Tauri's template:
 names, pages, registry keys and the order of the steps follow that, and some lines are the same, so
-`runtime/nsis/NOTICE` has Tauri's MIT notice. The code for shortcuts and versions is new. What others rely on has Tauri's names and values:
+`runtime/nsis/NOTICE` has Tauri's MIT notice. The code for shortcuts and versions is new. What others
+rely on has Tauri's names and values:
 
 | | |
 |---|---|
@@ -111,6 +142,10 @@ As in Tauri:
 - The page about an installed version runs the uninstaller that the registry names. For one user that
   is a value which each program of the user can write, and it runs with the user's rights only; for the
   whole computer it takes an administrator to write it.
+- The installer is a 32-bit program. A shortcut counts as ours if Windows gives it the path of the
+  program for the shortcut, with the same call and comparison as Tauri. If Windows gives a 32-bit program
+  `Program Files (x86)` for one in `Program Files`, the shortcut of a `perMachine` program stays after
+  uninstalling, for both. Not tried on Windows yet.
 - Registry keys that only Tauri's installer writes, for schemes of links and kinds of files, stay when
   this installer replaces it.
 
@@ -130,7 +165,12 @@ of the user, nor of `NSISCONFDIR`. `NSISDIR` is left to the user: it says where 
 compiled (`!system`). A build runs the project's `build.shiba` already, so there is no option to allow
 it, but the command says so before it starts `makensis`.
 
-What a tool makes is checked and gets its name when it is whole. On Unix the command works in a second
-process. If a signal stops it, the first ends all that it started, detaches the image that `hdiutil`
-had mounted and removes the folder. If both were killed, the next run does that. No symbolic link in the
-output folder is followed.
+What a tool makes is checked and gets its name when it is whole. The old one is moved into the stage
+before, and deleted last; if the new one cannot get its place, the old one goes back. No symbolic link
+in the output folder is followed, and the folder of all builds itself cannot be one.
+
+On Unix the command works in a second process. If a signal stops it on macOS while a tool runs, the
+first sends the tool SIGINT, waits up to 8 seconds, detaches the image that `hdiutil` had mounted, and
+removes the folder. Only what does not end is killed, and only an image that stays in use is detached by
+force, as macOS warns the user of both. A second signal ends all at once and leaves the folder to the
+next run.

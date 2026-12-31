@@ -18,13 +18,17 @@ pub fn prefix(prefix: impl AsRef<OsStr>) -> OsString {
     name
 }
 
+/// Lets go what other processes hold in a folder that is to be removed, by force or not: whether
+/// nothing is left. A command that has one is asked to end before it is killed.
+pub type Free<'a> = &'a dyn Fn(&std::path::Path, bool) -> bool;
+
 #[cfg(unix)]
 pub use unix::apart;
 
 /// Run this command line, which makes folders in `dirs`, in a second process: its exit code.
-/// `None` if it is to be run here. `before` is called with each folder that is to be removed.
+/// `None` if it is to be run here.
 #[cfg(not(unix))]
-pub fn apart(_dirs: &[std::path::PathBuf], _before: fn(&std::path::Path)) -> Option<u8> {
+pub fn apart(_dirs: &[std::path::PathBuf], _free: Option<Free>) -> Option<u8> {
     None
 }
 
@@ -35,13 +39,16 @@ mod unix {
     use std::os::fd::{AsRawFd as _, IntoRawFd as _};
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::SeqCst};
     use std::sync::{Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::TOKEN;
+    use super::{Free, TOKEN};
+
+    /// How long a program that was asked to end may take.
+    const PATIENCE: Duration = Duration::from_secs(8);
 
     /// The number of the first process, and the token.
     const VARIABLE: &str = "SHIBAC_IMPORT_OF";
@@ -50,12 +57,15 @@ mod unix {
     static TO: AtomicI32 = AtomicI32::new(-1);
     /// The last signal that ends the import.
     static CAME: AtomicI32 = AtomicI32::new(0);
+    /// How many of them came.
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
     /// The second process, until its number is free again.
     static SECOND: Mutex<Option<i32>> = Mutex::new(None);
 
     extern "C" fn on_signal(signal: libc::c_int) {
         if signal != libc::SIGTSTP {
             CAME.store(signal, SeqCst);
+            COUNT.fetch_add(1, SeqCst);
         }
         let byte = signal as u8;
         // SAFETY: `write` is async-signal-safe, and `byte` lives until it is done.
@@ -71,8 +81,8 @@ mod unix {
     }
 
     /// See the other one.
-    pub fn apart(dirs: &[PathBuf], before: fn(&Path)) -> Option<u8> {
-        if is_second() {
+    pub fn apart(dirs: &[PathBuf], free: Option<Free>) -> Option<u8> {
+        if is_second(free.is_some()) {
             return None;
         }
         let own = std::process::id();
@@ -99,11 +109,12 @@ mod unix {
         };
         *SECOND.lock().unwrap_or_else(PoisonError::into_inner) = Some(second.id() as i32);
         std::thread::spawn(move || pass_on(from));
-        Some(end(&mut second, &token, dirs, before))
+        Some(end(&mut second, &token, dirs, free))
     }
 
-    /// Whether this is the second process. It ends with the first.
-    fn is_second() -> bool {
+    /// Whether this is the second process. It ends with the first, but if it `is_patient`, what
+    /// it started may end by itself, and its folders go.
+    fn is_second(is_patient: bool) -> bool {
         // SAFETY: always succeeds.
         let parent = || unsafe { libc::getppid() };
         let Ok(given) = std::env::var(VARIABLE) else {
@@ -137,6 +148,14 @@ mod unix {
             std::thread::sleep(Duration::from_millis(500));
             if parent() != first {
                 crate::harness::end_tests();
+                if is_patient {
+                    // SAFETY: as below; this process does not end by it.
+                    unsafe {
+                        libc::signal(libc::SIGINT, libc::SIG_IGN);
+                        libc::kill(0, libc::SIGINT);
+                    }
+                    std::thread::sleep(PATIENCE);
+                }
                 // SAFETY: signals the group that this process leads.
                 unsafe { libc::kill(0, libc::SIGKILL) };
             }
@@ -188,7 +207,7 @@ mod unix {
 
     /// Wait for the second process: its exit code. If a signal ended it, leave nothing of it and
     /// end by that signal.
-    fn end(second: &mut Child, token: &str, dirs: &[PathBuf], before: fn(&Path)) -> u8 {
+    fn end(second: &mut Child, token: &str, dirs: &[PathBuf], free: Option<Free>) -> u8 {
         let has_exited = loop {
             // SAFETY: a zeroed siginfo is valid, and lives until the call returns. The process
             // keeps its number, which is its group's too.
@@ -210,12 +229,16 @@ mod unix {
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
-        if !has_exited || CAME.load(SeqCst) != 0 {
+        let is_stopped = !has_exited || CAME.load(SeqCst) != 0;
+        if is_stopped && !free.is_none_or(|free| ask(token, dirs, free, PATIENCE)) {
+            // Whoever stops it does not want to wait: the next run removes the folders.
+            send(libc::SIGKILL, true);
+        } else if is_stopped {
             // One of the group may be in the middle of making a file.
             let mut empty = 0;
             for _ in 0..200 {
                 send(libc::SIGKILL, true);
-                empty = if remove(token, dirs, before) {
+                empty = if remove(token, dirs, free) {
                     0
                 } else {
                     empty + 1
@@ -243,9 +266,67 @@ mod unix {
         128 + signal as u8
     }
 
+    /// Ask all that the second process, which is dead, started to end, and let its folders go
+    /// without force. `false` if another signal came.
+    fn ask(token: &str, dirs: &[PathBuf], free: Free, patience: Duration) -> bool {
+        if own(token, dirs).is_empty() {
+            return true;
+        }
+        let start = Instant::now();
+        let mut seen = COUNT.load(SeqCst);
+        // One Ctrl-C can come twice, from the terminal and from the program that started this.
+        let mut is_again = move || {
+            if start.elapsed() < Duration::from_millis(500) {
+                seen = COUNT.load(SeqCst);
+            }
+            COUNT.load(SeqCst) > seen
+        };
+        send(libc::SIGINT, true);
+        while start.elapsed() < patience && is_alive() {
+            if is_again() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..5 {
+            let held = own(token, dirs)
+                .iter()
+                .filter(|dir| !free(dir, false))
+                .count();
+            if held == 0 {
+                return true;
+            }
+            for _ in 0..20 {
+                if is_again() {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        true
+    }
+
+    /// Whether the group has a process that runs: macOS does not count a dead one.
+    fn is_alive() -> bool {
+        let second = *SECOND.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: as in `send`; no signal is sent.
+        second.is_some_and(|id| unsafe { libc::kill(-id, 0) } == 0)
+    }
+
     /// Remove the folders of the import in `dirs`: whether there was one.
-    fn remove(token: &str, dirs: &[PathBuf], before: fn(&Path)) -> bool {
-        let mut found = false;
+    fn remove(token: &str, dirs: &[PathBuf], free: Option<Free>) -> bool {
+        let all = own(token, dirs);
+        for dir in &all {
+            if let Some(free) = free {
+                free(dir, true);
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+        !all.is_empty()
+    }
+
+    fn own(token: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
+        let mut found = Vec::new();
         for entry in dirs.iter().flat_map(fs::read_dir).flatten().flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -253,11 +334,101 @@ mod unix {
             // What follows makes it unique.
             let is_own = last.len() > token.len() && last.starts_with(token);
             if is_own && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                found = true;
-                before(&entry.path());
-                let _ = fs::remove_dir_all(entry.path());
+                found.push(entry.path());
             }
         }
         found
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::path::Path;
+
+        /// What a stand-in for `hdiutil` was asked, and what was asked of its folder. No real
+        /// image is stopped here: macOS tells the user of each.
+        #[test]
+        fn a_program_is_asked_before_it_is_killed() {
+            for (on_signal, held, again, wanted) in [
+                (
+                    "echo INT >> log; sleep 0.2; exit 1",
+                    0,
+                    false,
+                    "INT\nfree\n",
+                ),
+                // An image that is in use for a while.
+                ("echo INT >> log; exit 1", 1, false, "INT\nfree\nfree\n"),
+                // One that does not end.
+                (
+                    "echo INT >> log",
+                    9,
+                    false,
+                    "INT\nfree\nfree\nfree\nfree\nfree\nforce\n",
+                ),
+                // Another signal: at once, and the folder is for the next run.
+                ("echo INT >> log", 0, true, "INT\n"),
+            ] {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let stage = dir.path().join(".stage-tokenxyz");
+                fs::create_dir(&stage).expect("mkdir");
+                let file = dir.path().join("stand-in");
+                let text = format!(
+                    "#!/bin/sh\ntrap '{on_signal}' INT\n: > ready\nwhile :; do sleep 0.05; done\n"
+                );
+                fs::write(&file, text).expect("write");
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
+                // The second process, which the signal has ended.
+                let mut second = Command::new("/bin/sh")
+                    .args(["-c", "./stand-in; :"])
+                    .current_dir(dir.path())
+                    .process_group(0)
+                    .spawn()
+                    .expect("run");
+                while !dir.path().join("ready").exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                *SECOND.lock().expect("lock") = Some(second.id() as i32);
+                send(libc::SIGKILL, false);
+                std::thread::sleep(Duration::from_millis(50));
+
+                let log = dir.path().join("log");
+                let note = |line: &str| {
+                    let old = fs::read_to_string(&log).unwrap_or_default();
+                    fs::write(&log, old + line + "\n").expect("write");
+                };
+                let calls = std::cell::Cell::new(0);
+                let free = |folder: &Path, force: bool| {
+                    assert_eq!(folder, stage);
+                    note(if force { "force" } else { "free" });
+                    calls.set(calls.get() + 1);
+                    calls.get() > held
+                };
+                let dirs = [dir.path().to_path_buf()];
+                if again {
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(800));
+                        COUNT.fetch_add(1, SeqCst);
+                    });
+                }
+                let start = Instant::now();
+                let patience = Duration::from_secs(if again { 60 } else { 2 });
+                let done = ask("token", &dirs, &free, patience);
+                assert_eq!(done, !again);
+                if done && held == 9 {
+                    remove("token", &dirs, Some(&free));
+                    assert!(!stage.exists());
+                }
+                assert!(start.elapsed() < Duration::from_secs(20));
+                assert_eq!(
+                    fs::read_to_string(&log).expect("log"),
+                    wanted,
+                    "{on_signal}"
+                );
+                send(libc::SIGKILL, true);
+                *SECOND.lock().expect("lock") = None;
+                second.wait().expect("wait");
+            }
+        }
     }
 }

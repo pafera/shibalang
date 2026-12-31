@@ -128,6 +128,7 @@ fn the_command_line_names_what_there_is() {
 fn a_link_in_the_output_folder_is_not_followed() {
     let scripts = "x86_64-pc-windows-msvc";
     let mut all = vec![
+        ("target".to_string(), "--script-only"),
         (format!("target/shiba/{scripts}/bundle"), "--script-only"),
         (
             format!("target/shiba/{scripts}/bundle/nsis"),
@@ -457,6 +458,16 @@ info-plist = "Own.plist"
         );
     }
 
+    /// The folder of a run that was killed goes in the next one.
+    #[test]
+    fn an_old_stage_is_removed() {
+        let dir = app(BUNDLE, &[]);
+        let old = at(&dir, "target/shiba/bundle/.stage-1x");
+        fs::create_dir_all(old.join("whole")).expect("mkdir");
+        assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
+        assert_eq!(stages(&dir), 0);
+    }
+
     /// Whether an image below `dir` is attached.
     fn is_attached(dir: &TempDir) -> bool {
         let dir = dir.path().canonicalize().expect("a path");
@@ -521,9 +532,15 @@ info-plist = "Own.plist"
                 assert_eq!(stages(&dir), 0);
             }
         }
-        // The second process sees that the first is gone.
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert_eq!(stages(&dir), 1);
+        // The second process sees that the first is gone and may clean up itself. What it leaves,
+        // the next run removes.
+        for _ in 0..30 {
+            if stages(&dir) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        assert_eq!(image(&dir), 0);
         fs::remove_file(at(&dir, "data/noise")).expect("remove");
         let (code, all) = bundle(&dir, &[]);
         assert_eq!(code, 0, "{all}");
@@ -848,6 +865,24 @@ allow-downgrades = false
             all.contains("it can run commands while `makensis`"),
             "{all}"
         );
+    }
+
+    /// The project to try an installer with on Windows.
+    #[test]
+    fn the_project_of_the_design_has_a_script() {
+        let design = include_str!("../../../docs/design/bundle.md");
+        let (_, rest) = design.split_once("```toml\n[package]").expect("a project");
+        let (table, _) = rest.split_once("```").expect("its end");
+        let dir = app("", &[]);
+        fs::write(at(&dir, "shiba.toml"), format!("[package]{table}")).expect("write");
+        let text = script(&dir);
+        for line in [
+            "!define INSTALLWEBVIEW2MODE \"skip\"",
+            "!define SHELLCONTEXT \"current\"",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+        compile(&dir, &text);
     }
 
     #[test]
