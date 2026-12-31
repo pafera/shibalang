@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
+use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use shiba_pkg::bundle::{is_device, line_fault, InstallMode, WebView2};
 use shiba_pkg::files;
@@ -290,7 +292,8 @@ fn numbers(version: &Version) -> String {
     all.map(|part| part.min(65535).to_string()).join(".")
 }
 
-/// The compiler of NSIS: that of the user, else on `PATH`, else where installers put it.
+/// The compiler of NSIS: that of the user, which is used or refused, else the first new one on
+/// `PATH` or where installers put it.
 pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
     let variable = std::env::var_os(VARIABLE).filter(|value| !value.is_empty());
     let named = match (asked, variable) {
@@ -299,11 +302,14 @@ pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
         (None, None) => None,
     };
     if let Some((path, by)) = named {
-        if path.is_file() {
-            return Ok(std::path::absolute(&path).unwrap_or(path));
+        if !path.is_file() {
+            let why = format!("{by} names `{}`, which is no file", shown(&path));
+            return Err(Failed::Usage(why));
         }
-        let why = format!("{by} names `{}`, which is no file", path.display());
-        return Err(Failed::Usage(why));
+        let path = std::path::absolute(&path).unwrap_or(path);
+        return is_new(&path, PATIENCE)
+            .map(|()| path)
+            .map_err(Failed::Usage);
     }
     let program = if cfg!(windows) {
         "makensis.exe"
@@ -346,12 +352,14 @@ pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
         folders.extend(usual.map(PathBuf::from));
     }
     // A relative folder of `PATH` may be one of the project.
-    let mut all = folders.iter().filter(|folder| folder.is_absolute());
-    let found = all.find_map(|folder| {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in folders.iter().filter(|folder| folder.is_absolute()) {
         let path = folder.join(program);
-        path.is_file().then_some(path)
-    });
-    found.ok_or_else(|| {
+        if path.is_file() && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    first_new(found, PATIENCE).map_err(|refused| {
         let how = if cfg!(windows) {
             "`winget install NSIS.NSIS`"
         } else if cfg!(target_os = "macos") {
@@ -359,13 +367,38 @@ pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
         } else {
             "the package `nsis` of your system"
         };
-        Failed::Usage(format!(
-            "`nsis` needs `makensis`, the compiler of NSIS 3.11 or later, which is not on this \
-             computer. Install it with {how} or from https://nsis.sourceforge.io, or name it with \
+        let there = if refused.is_empty() {
+            "which is not on this computer"
+        } else {
+            "and none on this computer can be used"
+        };
+        let mut why = format!(
+            "`nsis` needs `makensis`, the compiler of NSIS 3.11 or later, {there}. \
+             Install it with {how} or from https://nsis.sourceforge.io, or name it with \
              `--makensis <file>` or the variable {VARIABLE}"
-        ))
+        );
+        for one in refused {
+            let _ = write!(why, "\n{one}");
+        }
+        Failed::Usage(why)
     })
 }
+
+/// The first of `found` that can be used, else why each of them cannot: a folder may be the rest
+/// of an old version.
+fn first_new(found: Vec<PathBuf>, patience: Duration) -> Result<PathBuf, Vec<String>> {
+    let mut refused = Vec::new();
+    for path in found {
+        match is_new(&path, patience) {
+            Ok(()) => return Ok(path),
+            Err(why) => refused.push(why),
+        }
+    }
+    Err(refused)
+}
+
+/// How long a compiler may take to tell its version.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The version in what `makensis` says: `v3.13-1` is 3.13, `v3.0rc2` is 3.0. A build of the
 /// developers has a date and no version.
@@ -381,11 +414,9 @@ fn numbered(said: &str) -> Option<(u32, u32)> {
     ))
 }
 
-/// Runs `compiler` in `stage` and refuses one that is too old or does not tell its version.
-fn is_new(compiler: &Path, stage: &Path) -> Result<(), String> {
-    let mut command = Command::new(compiler);
-    let said = tool(command.arg("-VERSION").current_dir(stage))?;
-    let said = String::from_utf8_lossy(&said);
+/// Refuses a compiler that is too old or does not tell its version.
+fn is_new(compiler: &Path, patience: Duration) -> Result<(), String> {
+    let said = version(compiler, patience)?;
     if numbered(&said).is_some_and(|version| version >= (3, 11)) {
         return Ok(());
     }
@@ -394,16 +425,74 @@ fn is_new(compiler: &Path, stage: &Path) -> Result<(), String> {
     Err(format!(
         "`{}` says that its version is `{}`: NSIS 3.11 or later is needed, as installers of older \
          ones can be used to get the rights of an administrator",
-        compiler.display(),
+        shown(compiler),
         super::shown(&line)
     ))
 }
 
-/// Whether `compiler` can be used, in a folder where nothing is.
-pub fn check(compiler: &Path) -> Done<()> {
-    let empty = tempfile::tempdir()
-        .map_err(|why| failed("cannot make a folder in", &std::env::temp_dir(), &why))?;
-    is_new(compiler, empty.path()).map_err(Failed::Usage)
+/// What `compiler` says of its version, in a folder where nothing is. It writes into a file: a
+/// pipe stays open for as long as a process that it started.
+fn version(compiler: &Path, patience: Duration) -> Result<String, String> {
+    let name = shown(compiler);
+    let cannot = |why: std::io::Error| format!("cannot run `{name}`: {why}");
+    let empty = tempfile::tempdir().map_err(cannot)?;
+    let (mut out, mut err) = (
+        tempfile::tempfile().map_err(cannot)?,
+        tempfile::tempfile().map_err(cannot)?,
+    );
+    let mut child = Command::new(compiler)
+        .arg("-VERSION")
+        .current_dir(empty.path())
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(cannot)?)
+        .stderr(err.try_clone().map_err(cannot)?)
+        .spawn()
+        .map_err(cannot)?;
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(cannot)? {
+            break status;
+        }
+        if start.elapsed() >= patience {
+            stop(&mut child);
+            let long = patience.as_secs();
+            return Err(format!(
+                "`{name}` did not tell its version in {long} seconds"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let read = |file: &mut fs::File| -> std::io::Result<String> {
+        let mut said = Vec::new();
+        file.rewind()?;
+        file.take(1000).read_to_end(&mut said)?;
+        Ok(String::from_utf8_lossy(&said).into_owned())
+    };
+    let mut said = read(&mut out).map_err(cannot)?;
+    if status.success() {
+        return Ok(said);
+    }
+    said.push_str(&read(&mut err).map_err(cannot)?);
+    let said: Vec<String> = said.lines().map(super::shown).collect();
+    Err(format!("`{name}` failed ({status}):\n{}", said.join("\n")))
+}
+
+/// Ends `child`. On Windows `makensis` only starts another program, which has our output open.
+fn stop(child: &mut Child) {
+    if let Some(root) = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        let _ = Command::new(Path::new(&root).join("System32/taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn shown(path: &Path) -> String {
+    super::shown(&path.to_string_lossy())
 }
 
 pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
@@ -460,9 +549,13 @@ pub fn notes(plan: &Plan, notes: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, escaped, is_new, numbered, numbers, Script, SCRIPT};
+    use super::{compile, escaped, first_new, numbered, numbers, Script, SCRIPT};
+    #[cfg(unix)]
+    use super::{is_new, PATIENCE};
     use shiba_pkg::semver::Version;
     use std::fs;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     /// Files that `makensis` would include, in all places that a project can fill.
     #[test]
@@ -539,6 +632,57 @@ mod tests {
         }
     }
 
+    /// Folders as an update may leave them behind, before the good one.
+    #[test]
+    fn a_compiler_that_does_not_work_is_passed_over() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let make = |name: &str, windows: &str, unix: &str| -> PathBuf {
+            let folder = dir.path().join(name);
+            fs::create_dir(&folder).expect("mkdir");
+            if cfg!(windows) {
+                let file = folder.join("makensis.cmd");
+                fs::write(&file, format!("@echo off\r\n{windows}\r\n")).expect("write");
+                return file;
+            }
+            let file = folder.join("makensis");
+            fs::write(&file, format!("#!/bin/sh\n{unix}\n")).expect("write");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
+            }
+            file
+        };
+        let starter = make(
+            "starter",
+            "echo no child\r\nexit 2",
+            "echo no child\nexit 2",
+        );
+        let old = make("old", "echo v3.10", "echo v3.10");
+        let stuck = make("stuck", "ping -n 40 127.0.0.1 >nul", "while :; do :; done");
+        let good = make(
+            "good",
+            "echo a warning>&2\r\necho v3.13",
+            "echo a warning >&2\necho v3.13",
+        );
+
+        let some = Duration::from_secs(20);
+        let all = vec![starter.clone(), old.clone(), good.clone()];
+        assert_eq!(first_new(all, some), Ok(good));
+        let why = first_new(vec![starter, old], some).expect_err("none is new");
+        assert_eq!(why.len(), 2, "{why:?}");
+        assert!(
+            why[0].contains("starter") && why[0].contains("no child"),
+            "{why:?}"
+        );
+        assert!(why[1].contains("`v3.10`: NSIS 3.11"), "{why:?}");
+
+        let start = Instant::now();
+        let why = first_new(vec![stuck], Duration::from_secs(1)).expect_err("no answer");
+        assert!(why[0].contains("in 1 seconds"), "{why:?}");
+        assert!(start.elapsed() < some);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_compiler_without_a_new_version_is_refused() {
@@ -572,7 +716,7 @@ mod tests {
             let text = format!("#!/bin/sh\ncat <<'END'\n{says}\nEND\nexit {code}\n");
             fs::write(&file, text).expect("write");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
-            let found = is_new(&file, dir.path());
+            let found = is_new(&file, PATIENCE);
             match why {
                 None => assert_eq!(found, Ok(()), "{says}"),
                 Some(why) => assert!(found.clone().is_err_and(|e| e.contains(why)), "{found:?}"),

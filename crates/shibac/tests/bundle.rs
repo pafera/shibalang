@@ -680,7 +680,16 @@ mod nsis {
 
     use super::*;
 
-    const WINDOWS: &str = "target/shiba/x86_64-pc-windows-msvc";
+    /// Where the script is: the computer's own target has no folder of its name.
+    fn place(dir: &TempDir) -> PathBuf {
+        let is_own = cfg!(all(windows, target_arch = "x86_64"));
+        let target = if is_own {
+            ""
+        } else {
+            "x86_64-pc-windows-msvc/"
+        };
+        at(dir, &format!("target/shiba/{target}bundle/nsis/x64"))
+    }
 
     /// The script of the installer, which every system can write.
     fn script(dir: &TempDir) -> String {
@@ -688,8 +697,7 @@ mod nsis {
         let (code, all) = bundle(dir, &target);
         assert_eq!(code, 0, "{all}");
         assert!(all.contains("installer.nsi"), "{all}");
-        let file = at(dir, WINDOWS).join("bundle/nsis/x64/installer.nsi");
-        fs::read_to_string(file).expect("a script")
+        fs::read_to_string(place(dir).join("installer.nsi")).expect("a script")
     }
 
     fn makensis() -> Option<PathBuf> {
@@ -726,7 +734,7 @@ mod nsis {
                 fs::write(&from, "MZ").expect("write");
             }
         }
-        let place = at(dir, WINDOWS).join("bundle/nsis/x64");
+        let place = place(dir);
         let output = Command::new(makensis)
             .args(["-V2", "-WX", "-INPUTCHARSET", "UTF8", "installer.nsi"])
             .current_dir(&place)
@@ -854,7 +862,7 @@ allow-downgrades = false
         assert!(text.contains("Tauri Apps Contributors"));
         compile(&dir, &text);
         // Files that a project has in the folder of the script are gone before it is written.
-        let place = at(&dir, WINDOWS).join("bundle/nsis/x64");
+        let place = place(&dir);
         let bad = "!system 'touch made'\n!error \"included\"\n";
         fs::write(place.join("MUI2.nsh"), bad).expect("write");
         compile(&dir, &script(&dir));
@@ -926,7 +934,7 @@ start-menu-folder = "$SMPROGRAMS `x` ; !error 'no'"
             assert!(text.lines().any(|one| one == line), "no `{line}`:\n{text}");
         }
         compile(&dir, &text);
-        let place = at(&dir, WINDOWS).join("bundle/nsis/x64");
+        let place = place(&dir);
         for folder in [&place, &at(&dir, ""), &dir.path().to_path_buf()] {
             assert!(!folder.join("made").exists(), "{}", folder.display());
         }

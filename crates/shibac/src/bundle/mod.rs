@@ -209,9 +209,7 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     let mut makensis = None;
     if targets.contains(&Target::Nsis) {
         nsis::script(&plan, &named)?;
-        let found = nsis::compiler(options.makensis.as_deref())?;
-        nsis::check(&found)?;
-        makensis = Some(found);
+        makensis = Some(nsis::compiler(options.makensis.as_deref())?);
     }
     if targets.contains(&Target::App) || targets.contains(&Target::Dmg) {
         macos::prepare(bundle)?;
