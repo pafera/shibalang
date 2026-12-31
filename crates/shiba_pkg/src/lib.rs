@@ -17,6 +17,8 @@ mod resolve;
 mod resources;
 pub mod semver;
 mod solve;
+mod windows;
+mod windows_xml;
 
 pub use edit::{
     add_c_dependency, add_path_dependency, add_registry_dependency, add_rust_dependency,
@@ -36,6 +38,9 @@ pub use resolve::{
 };
 pub use resources::Resource;
 pub use semver::{Version, VersionReq};
+pub use windows::{
+    check_icon, check_manifest, check_text, Fault, Windows, WindowsResources, ICON_ID,
+};
 
 #[cfg(test)]
 mod git_lock_tests;

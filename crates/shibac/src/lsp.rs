@@ -559,6 +559,7 @@ impl Server {
                 go_deps: Vec::new(),
                 zig_deps: Vec::new(),
                 rust_deps: Vec::new(),
+                windows: None,
                 allow_unsandboxed_build: true,
                 // The editor checks, it never generates code, so the profile's
                 // backend cannot matter here.

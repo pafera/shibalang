@@ -199,6 +199,8 @@ pub struct Options {
     pub zig_deps: Vec<shiba_pkg::FFIDep>,
     /// The Rust crates `[dependencies.rust]` names (SPEC §8.3).
     pub rust_deps: Vec<shiba_pkg::RustDep>,
+    /// The icon, version block and manifest `[windows]` gives a program (SPEC §12.2).
+    pub windows: Option<shiba_pkg::WindowsResources>,
     /// Run `build.shiba` without a sandbox, which a machine without
     /// `sandbox-exec` or `bwrap` needs.
     pub allow_unsandboxed_build: bool,
@@ -254,6 +256,7 @@ impl Default for Options {
             go_deps: Vec::new(),
             zig_deps: Vec::new(),
             rust_deps: Vec::new(),
+            windows: None,
             allow_unsandboxed_build: false,
             build_scripts: Vec::new(),
             root_script: true,
@@ -2017,6 +2020,7 @@ impl Session {
             && options.go_deps.is_empty()
             && options.zig_deps.is_empty()
             && options.rust_deps.is_empty()
+            && self.resources().is_none()
             && !self.saw_import
             && !self.python
             && self.cpp_objects.is_empty()
@@ -2720,6 +2724,7 @@ impl Session {
                 || !options.go_deps.is_empty()
                 || !options.zig_deps.is_empty()
                 || !options.rust_deps.is_empty()
+                || self.resources().is_some()
                 || options.has_build_script()
                 || self.is_part();
             let tree = match &result {
@@ -3731,7 +3736,8 @@ impl Session {
             &self.options.target,
         ));
         mark("before c_objects");
-        let (c_objects, mut c_libs) = self.c_objects(&package);
+        let (mut c_objects, mut c_libs) = self.c_objects(&package);
+        c_objects.extend(self.resource_file(&pkg.name)?);
         mark("c_objects (pkg-config)");
         if self.has_errors() {
             return Err(self.aborted());
@@ -3897,6 +3903,40 @@ impl Session {
             self.options.emit,
             Emit::Check | Emit::Ast | Emit::Sir | Emit::Object
         )
+    }
+
+    /// The resources of the program this build links, if it is one for Windows.
+    fn resources(&self) -> Option<&shiba_pkg::WindowsResources> {
+        let program =
+            self.options.emit == Emit::Exe && shiba_link::is_windows(&self.options.target);
+        self.options.windows.as_ref().filter(|_| program)
+    }
+
+    /// Write the `.res` file with [`Self::resources`] for the program `name`.
+    fn resource_file(&mut self, name: &str) -> Result<Option<PathBuf>, Aborted> {
+        let Some(resources) = self.resources() else {
+            return Ok(None);
+        };
+        let bytes = match resources.build(&self.options.root, name) {
+            Ok(bytes) => bytes,
+            // One that changed since the manifest was read.
+            Err(faults) => {
+                for fault in faults {
+                    let found = Diagnostic::error(codes::E1023, Span::dummy(), fault.message);
+                    self.sink.emit(found);
+                }
+                return Err(self.aborted());
+            }
+        };
+        // Not beside the program, where `[resources]` may put a file of this name.
+        let dir = self.options.out_dir.join(shiba_pkg::out::C);
+        fs::create_dir_all(&dir).map_err(internal)?;
+        let path = dir.join(format!("{name}.res"));
+        // The same bytes keep their time, by which the link knows them.
+        if fs::read(&path).ok().as_deref() != Some(&bytes) {
+            fs::write(&path, bytes).map_err(internal)?;
+        }
+        Ok(Some(path))
     }
 
     /// Start compiling the C dependencies a linking build will link in

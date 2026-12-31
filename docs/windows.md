@@ -114,6 +114,20 @@ What is different on Windows:
 - **Child processes.** Any signal sent to a child ends it with exit code 1, like Rust's
   `Child::kill`. A process group is a Job Object. `.bat` and `.cmd` files run through
   `cmd.exe`.
+- **Icon, version and manifest.** `[windows]` in `shiba.toml` gives a program all three:
+
+  ```toml
+  [windows]
+  icon = "icons/icon.ico"
+  product-name = "My App"
+  company-name = "Me"
+  copyright = "Copyright 2026 Me"
+  ```
+
+  Without a `manifest` key, the program gets a default manifest with Common Controls 6,
+  which dialogs in the current style need. An empty `[windows]` table is enough for that.
+  The windows of the `webview` package use the icon. See
+  [SPEC §12.2](spec/07-packages-testing.md).
 - **Release builds.** A `shibac` installed with `-Cranelift` fails on `--release` with
   `E1018`, unless `shiba.toml` says:
 
@@ -161,6 +175,8 @@ This section is for contributors.
 - **Linking.** `shibac` links through `clang`, which finds the MSVC linker and the SDK.
   Programs get an 8 MiB main-thread stack, as on Linux and macOS. The link is
   reproducible: equal inputs give equal bytes.
+- **Resources.** `crates/shiba_pkg/src/windows.rs` reads the icon and writes the `.res`
+  file that goes to the linker with the objects, so no `rc.exe` is needed.
 - **Finding tools.** `shibac` looks for `clang` and `llvm-ar` on `PATH`, then in
   `%ProgramFiles%\LLVM\bin`.
 - **Unwinding.** Windows object files have no `__start_` and `__stop_` symbols. Unwind

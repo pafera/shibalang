@@ -815,6 +815,7 @@ impl Context {
                 go_deps: self.root_package().manifest.go_deps.clone(),
                 zig_deps: self.root_package().manifest.zig_deps.clone(),
                 rust_deps: self.root_package().manifest.rust_deps.clone(),
+                windows: self.root_package().manifest.windows_resources(),
                 allow_unsandboxed_build: self.globals.allow_unsandboxed_build,
                 profile_spec,
                 // The session narrows this to what the cache covers.

@@ -41,6 +41,7 @@ const REACHED_ELSEWHERE: &[(&str, &str)] = &[
     ("E1018", "crates/shibac/tests/cli.rs"),
     ("E1019", "crates/shibac/tests/cli.rs"),
     ("E1022", "crates/shibac/tests/resources.rs"),
+    ("E1023", "crates/shibac/tests/windows_resources.rs"),
     ("E1024", "crates/shibac/tests/bundle.rs"),
     ("E1020", "crates/shibac/tests/cli_plumbing.rs"),
     ("W0005", "crates/shibac/tests/cli.rs"),

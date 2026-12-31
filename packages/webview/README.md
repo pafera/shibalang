@@ -176,6 +176,7 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 
 - Your own schemes, menus, dialogs and the clipboard are not available yet. They return
   an error.
+- Windows show the icon that `[windows]` in your `shiba.toml` names.
 - `DropEvent::Enter` has no file names. They come with `Drop`.
 - Window positions are in physical pixels. Pane positions and the size given to
   `Window::new` are scaled with the screen.

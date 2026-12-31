@@ -78,6 +78,9 @@ pub fn build(ctx: &Context, lib_type: Option<&str>, bin: Option<&str>, sizes: bo
             }
         },
     };
+    if let Err(report) = resources::check_windows(ctx) {
+        return report;
+    }
     // Every program the package has: its own, then each `[[bin]]`; `--bin`
     // names one. Anything but an executable is the package itself.
     let targets = if emit == Emit::Exe || bin.is_some() {
@@ -556,6 +559,9 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// `shibac check`; `tests`: the test configuration too (the default; `--no-tests` skips).
 pub fn check_with(ctx: &Context, tests: bool) -> Report {
+    if let Err(report) = resources::check_windows(ctx) {
+        return report;
+    }
     // Each `[[bin]]` has a root file the package's own program never reads;
     // the package's own program, when it has one, is checked last (a
     // `[[bin]]`-only package has no root of its own, so checking it made every
@@ -792,6 +798,9 @@ pub fn run(ctx: &Context, bin: Option<&str>, args: &[String]) -> Report {
         Ok(plan) => plan,
         Err(report) => return report,
     };
+    if let Err(report) = resources::check_windows(ctx) {
+        return report;
+    }
     let mut report = ctx.compile(Emit::Exe);
     put_beside(ctx, &beside, &mut report);
     drop(build);
@@ -945,6 +954,9 @@ pub fn clean_cache() -> Report {
 
 /// `shibac publish [--registry <name>]`.
 pub fn publish(ctx: &Context, registry: Option<&str>) -> Report {
+    if let Err(report) = resources::check_windows(ctx) {
+        return report;
+    }
     let found = match shiba_pkg::registry::find(registry) {
         Ok(found) => found,
         Err(why) => return Report::usage(why),

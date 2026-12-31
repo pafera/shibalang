@@ -525,6 +525,15 @@ static LRESULT CALLBACK msg_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
 static LRESULT CALLBACK app_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 static LRESULT CALLBACK pane_window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
 
+/* The program's own icon (`icon` under `[windows]` in shiba.toml has the number
+ * of IDI_APPLICATION), in the size the title bar or the taskbar wants; else the
+ * system's. */
+static HICON app_icon(HINSTANCE instance, int width, int height) {
+    HICON own = (HICON)LoadImageW(instance, (LPCWSTR)IDI_APPLICATION, IMAGE_ICON,
+                                  GetSystemMetrics(width), GetSystemMetrics(height), 0);
+    return own != NULL ? own : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+}
+
 static int class_register(HINSTANCE instance, const wchar_t *name, WNDPROC proc) {
     WNDCLASSEXW info;
     memset(&info, 0, sizeof(info));
@@ -532,8 +541,8 @@ static int class_register(HINSTANCE instance, const wchar_t *name, WNDPROC proc)
     info.style = CS_HREDRAW | CS_VREDRAW;
     info.lpfnWndProc = proc;
     info.hInstance = instance;
-    info.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-    info.hIconSm = info.hIcon;
+    info.hIcon = app_icon(instance, SM_CXICON, SM_CYICON);
+    info.hIconSm = app_icon(instance, SM_CXSMICON, SM_CYSMICON);
     info.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     info.lpszClassName = name;
     if (RegisterClassExW(&info) != 0) {

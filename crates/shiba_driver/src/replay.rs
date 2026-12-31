@@ -388,13 +388,17 @@ impl Session {
         Some(artifacts)
     }
 
-    /// The files clang and the C compiler read for this build, and the sources and
-    /// static libraries it links.
+    /// The files clang and the C compiler read for this build, and the sources,
+    /// static libraries and Windows resources it links.
     pub(super) fn c_reads(&self) -> Vec<PathBuf> {
         let options = &self.options;
         let mut read = self.import_headers.clone();
         if !self.links() {
             return read;
+        }
+        if let Some(resources) = self.resources() {
+            let files = resources.table.files();
+            read.extend(files.map(|path| options.root.join(path)));
         }
         for dep in &options.c_deps {
             read.extend(dep.static_libs.iter().map(|path| options.root.join(path)));

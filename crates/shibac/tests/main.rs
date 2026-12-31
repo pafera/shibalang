@@ -80,6 +80,7 @@ mod target_lock;
 mod test_changed;
 mod test_reaches;
 mod treekey;
+mod windows_resources;
 
 /// `text` with the canonical package directory `dir` named `$DIR`, so two
 /// runs in different directories compare equal. On Windows, where a path

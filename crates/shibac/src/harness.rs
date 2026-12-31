@@ -274,6 +274,9 @@ fn run_measured(
     options: Options<'_>,
     benches: &mut Benches,
 ) -> Report {
+    if let Err(report) = crate::resources::check_windows(ctx) {
+        return report;
+    }
     // The runner execs a native binary and reads its signals.
     if ctx.target.architecture == target_lexicon::Architecture::Wasm32 {
         return Report::usage("`shibac test` does not run wasm32 modules; drop `--target`");

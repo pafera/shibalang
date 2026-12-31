@@ -667,6 +667,7 @@ impl Session {
         options.go_deps = Vec::new();
         options.zig_deps = Vec::new();
         options.rust_deps = Vec::new();
+        options.windows = None;
         options.allow_unsandboxed_build = true;
         let mut session = Session::new(options);
         match session.compile_package(&source) {

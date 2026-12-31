@@ -1,11 +1,12 @@
-//! `[resources]` of the root package: copied beside its programs by `build` and `run`.
+//! The files that the root package names for its programs: `[resources]`, copied beside them by
+//! `build` and `run`, and the icon and the manifest of `[windows]`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use shiba_diag::{codes, Diagnostic};
+use shiba_diag::{codes, Code, Diagnostic};
 use shiba_pkg::files::Identity;
 use shiba_pkg::out::{self, Own};
 use shiba_pkg::Resource;
@@ -38,6 +39,22 @@ pub fn plan(ctx: &Context) -> Result<Vec<Copy>, Report> {
     find(ctx, resources).map_err(|refused| error(ctx, refused))
 }
 
+/// Whether the files of `[windows]` can go into a program, on every system.
+#[allow(clippy::result_large_err)]
+pub fn check_windows(ctx: &Context) -> Result<(), Report> {
+    let Some(resources) = ctx.root_package().manifest.windows_resources() else {
+        return Ok(());
+    };
+    let Err(faults) = resources.build(&ctx.root, "a") else {
+        return Ok(());
+    };
+    let found = faults.into_iter().map(|fault| {
+        let span = fault.span.unwrap_or(Span::dummy());
+        (codes::E1023, span, fault.message)
+    });
+    Err(errors(ctx, found))
+}
+
 /// Copy the files that are new or changed.
 #[allow(clippy::result_large_err)]
 pub fn copy(ctx: &Context, plan: &[Copy]) -> Result<(), Report> {
@@ -63,22 +80,29 @@ pub fn copy(ctx: &Context, plan: &[Copy]) -> Result<(), Report> {
 }
 
 fn error(ctx: &Context, (span, why): Refused) -> Report {
+    errors(ctx, [(codes::E1022, span, why)])
+}
+
+/// Errors at places in `shiba.toml`.
+fn errors(ctx: &Context, found: impl IntoIterator<Item = (Code, Span, String)>) -> Report {
     let mut report = Report {
         status: Status::Errors,
         ..Report::new()
     };
     let path = ctx.root.join(shiba_pkg::MANIFEST);
     let text = fs::read_to_string(&path).unwrap_or_default();
-    // It may have changed since it was read.
-    let is_there =
-        text.is_char_boundary(span.lo as usize) && text.is_char_boundary(span.hi as usize);
-    let file = report.sources.add_file(&path, text);
-    let span = if is_there {
-        Span::new(file, span.lo, span.hi)
-    } else {
-        Span::new(file, 0, 0)
-    };
-    (report.diagnostics).push(Diagnostic::error(codes::E1022, span, why));
+    let file = report.sources.add_file(&path, text.clone());
+    for (code, span, why) in found {
+        // It may have changed since it was read.
+        let is_there =
+            text.is_char_boundary(span.lo as usize) && text.is_char_boundary(span.hi as usize);
+        let span = if is_there {
+            Span::new(file, span.lo, span.hi)
+        } else {
+            Span::new(file, 0, 0)
+        };
+        (report.diagnostics).push(Diagnostic::error(code, span, why));
+    }
     report.base = Some(ctx.root.clone());
     report
 }

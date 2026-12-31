@@ -1002,6 +1002,15 @@ impl Resolver<'_, '_> {
                 self.names.insert((name, major), root.clone());
             }
         }
+        if let (Source::Root, Some(resources)) = (&source, manifest.windows_resources()) {
+            // Only the package that is built has a use for them. The commands that use the files
+            // check those.
+            for fault in resources.faults() {
+                let at = fault.span.unwrap_or(Span::new(id, 0, 0));
+                let found = Diagnostic::error(codes::E1023, at, fault.message);
+                self.sink.emit(found);
+            }
+        }
         let local = matches!(source, Source::Root | Source::Path);
         if !local && !self.world.cache.safe.contains(&root) {
             if !self.native_decls_are_safe(&root, &manifest, id) {
@@ -1060,7 +1069,6 @@ impl Resolver<'_, '_> {
     /// What a git or registry package declares for native code stays
     /// plain: paths under its own root, bare library names, plain names.
     fn native_decls_are_safe(&mut self, root: &Path, manifest: &Manifest, id: FileId) -> bool {
-        let base = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut problem = None;
         let plain = |text: &str| {
             !text.is_empty()
@@ -1100,23 +1108,7 @@ impl Resolver<'_, '_> {
             }
         }
         for (path, _) in crate::lockfile::native_paths(manifest) {
-            // On Windows `/etc` and `C:x` are not absolute, yet the one names
-            // the current drive's root and the other a drive's current
-            // directory: a root or a prefix leaves the package too.
-            let escapes = path.is_absolute()
-                || path.components().any(|part| {
-                    matches!(
-                        part,
-                        std::path::Component::ParentDir
-                            | std::path::Component::RootDir
-                            | std::path::Component::Prefix(_)
-                    )
-                })
-                || root
-                    .join(&path)
-                    .canonicalize()
-                    .is_ok_and(|real| !real.starts_with(&base));
-            if escapes {
+            if crate::windows::leaves(root, &path) {
                 problem = Some(format!(
                     "native path `{}` is outside the package; a git or registry package may not reach outside its own directory",
                     path.display()

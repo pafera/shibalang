@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::bundle::{self, Bundle};
 use crate::resources::{self, Resource};
 use crate::semver::{Version, VersionReq};
+use crate::windows::{Windows, WindowsResources};
 use serde::Deserialize;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_span::{FileId, Span};
@@ -46,6 +47,8 @@ pub struct Manifest {
     pub resources: Vec<Resource>,
     /// `[bundle]`: what `shibac bundle` makes.
     pub bundle: Option<Bundle>,
+    /// `[windows]`: what a program for Windows carries.
+    pub windows: Option<Windows>,
 }
 
 /// The `[package]` table.
@@ -320,6 +323,16 @@ impl Manifest {
             }
         }
         Ok(found)
+    }
+
+    /// What a program of this package carries on Windows, when it has a `[windows]` table.
+    #[must_use]
+    pub fn windows_resources(&self) -> Option<WindowsResources> {
+        Some(WindowsResources {
+            table: self.windows.clone()?,
+            package: self.package.name.clone(),
+            version: self.package.version.clone(),
+        })
     }
 
     pub(crate) fn is_optional(&self, dep: &str) -> bool {
@@ -701,10 +714,10 @@ impl Manifest {
             });
         }
         let windows = raw.windows.as_ref();
-        let of_windows = |value: Option<&String>| {
+        let of_windows = |value: Option<&toml::Spanned<String>>| {
             value.map(|value| bundle::Text {
-                text: value.clone(),
-                span: find_quoted(text, id, value),
+                text: value.get_ref().clone(),
+                span: find_quoted(text, id, value.get_ref()),
             })
         };
         let rest = bundle::Rest {
@@ -717,6 +730,7 @@ impl Manifest {
             copyright: of_windows(windows.and_then(|table| table.copyright.as_ref())),
         };
         let bundle = raw.bundle.map(|raw| bundle::read(raw, rest, id, &mut sink));
+        let windows = (raw.windows).map(|raw| windows_table(raw, id));
         let manifest = Manifest {
             package: PackageMeta {
                 name,
@@ -740,11 +754,34 @@ impl Manifest {
             rust_deps,
             resources: resources::read(raw.resources, id, &mut sink),
             bundle,
+            windows,
         };
         if sink.has_errors() {
             return (None, sink);
         }
         (Some(manifest), sink)
+    }
+}
+
+/// `[windows]`. What is wrong in it matters only to the package that is built:
+/// [`WindowsResources::build`] checks it.
+fn windows_table(raw: RawWindows, id: FileId) -> Windows {
+    let words = |value: toml::Spanned<String>| {
+        let range = value.span();
+        let span = Span::new(id, range.start as u32, range.end as u32);
+        (value.into_inner(), span)
+    };
+    let file = |value| {
+        let (path, span) = words(value);
+        (PathBuf::from(path), span)
+    };
+    Windows {
+        icon: raw.icon.map(file),
+        manifest: raw.manifest.map(file),
+        product_name: raw.product_name.map(words),
+        file_description: raw.file_description.map(words),
+        company_name: raw.company_name.map(words),
+        copyright: raw.copyright.map(words),
     }
 }
 
@@ -1325,17 +1362,22 @@ struct RawManifest {
     bundle: Option<bundle::Raw>,
 }
 
-/// `[windows]`. Only its keys and their types are checked so far.
+/// The `[windows]` table as the manifest writes it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-#[expect(dead_code, reason = "no build reads it yet")]
 struct RawWindows {
-    icon: Option<String>,
-    manifest: Option<String>,
-    product_name: Option<String>,
-    file_description: Option<String>,
-    company_name: Option<String>,
-    copyright: Option<String>,
+    #[serde(default)]
+    icon: Option<toml::Spanned<String>>,
+    #[serde(default)]
+    manifest: Option<toml::Spanned<String>>,
+    #[serde(default)]
+    product_name: Option<toml::Spanned<String>>,
+    #[serde(default)]
+    file_description: Option<toml::Spanned<String>>,
+    #[serde(default)]
+    company_name: Option<toml::Spanned<String>>,
+    #[serde(default)]
+    copyright: Option<toml::Spanned<String>>,
 }
 
 /// One `[[bin]]` entry as the manifest writes it.

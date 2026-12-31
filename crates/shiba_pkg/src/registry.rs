@@ -1460,30 +1460,35 @@ fn tarball_of(root: &Path, package: &crate::Manifest, registry: &str) -> Result<
     let base = root
         .canonicalize()
         .map_err(|why| format!("`{}`: {why}", root.display()))?;
+    let mut named: Vec<PathBuf> = Vec::new();
     for dep in &package.c_deps {
-        let header = PathBuf::from(&dep.header);
-        let named = dep
-            .sources
-            .iter()
+        let paths = (dep.sources.iter())
             .chain(&dep.include)
-            .chain(&dep.static_libs)
-            .chain([&header])
-            .map(|path| root.join(path));
-        for path in named {
-            if fs::symlink_metadata(&path).map_or(true, |meta| meta.file_type().is_symlink()) {
-                continue;
-            }
-            let Ok(path) = path.canonicalize() else {
-                continue;
-            };
-            if !path.starts_with(&base) || path == base {
-                continue;
-            }
-            if path.is_dir() {
-                collect(&base, &path, &mut files)?;
-            } else if path.is_file() {
-                files.push(entry(&base, &path)?);
-            }
+            .chain(&dep.static_libs);
+        named.extend(paths.cloned());
+        named.push(PathBuf::from(&dep.header));
+    }
+    for path in named {
+        let path = root.join(path);
+        if fs::symlink_metadata(&path).map_or(true, |meta| meta.file_type().is_symlink()) {
+            continue;
+        }
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        if !path.starts_with(&base) || path == base {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&base, &path, &mut files)?;
+        } else if path.is_file() {
+            files.push(entry(&base, &path)?);
+        }
+    }
+    // Under the names that `[windows]` has for them, by whatever links those lead there.
+    for path in (package.windows.iter()).flat_map(crate::Windows::files) {
+        if !crate::windows::leaves(root, path) {
+            files.push(entry(root, &root.join(path))?);
         }
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
@@ -1530,7 +1535,11 @@ fn entry(root: &Path, path: &Path) -> Result<(String, Vec<u8>), String> {
                 .all(|part| matches!(part, std::path::Component::Normal(_)))
         })
         .ok_or_else(|| format!("`{}` is not inside the package", path.display()))?;
-    let name = relative.to_string_lossy().replace('\\', "/");
+    // Its parts, without a `.` or a `/` too many.
+    let parts = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy());
+    let name = parts.collect::<Vec<_>>().join("/");
     let bytes = fs::read(path).map_err(|why| format!("`{}`: {why}", path.display()))?;
     Ok((name, bytes))
 }

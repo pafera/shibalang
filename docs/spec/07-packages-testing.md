@@ -69,6 +69,14 @@ backend = "llvm"
 panic = "abort"
 overflow-checks = true
 strip = true
+
+[windows]                                     # what the program carries on Windows
+icon = "icons/icon.ico"
+manifest = "windows-app-manifest.xml"
+product-name = "My App"
+file-description = "Does what my app does"
+company-name = "Me"
+copyright = "Copyright 2026 Me"
 ```
 
 `[dev-dependencies]` takes the same entries as `[dependencies]`, and every build has both, so the features that a dev-dependency asks for are always on. `dev_dependencies` is an alias.
@@ -91,6 +99,18 @@ strip = true
 - `strip` is `true` (or `"symbols"`: the symbol table and debug info), `"debuginfo"` (debug info only) or `false` (or `"none"`), as in Cargo. It is `true` by default for `release` and `false` for `debug`. It applies to executables only, after the link, with `strip` or the tool `SHIBA_STRIP` names. A missing tool leaves the program as linked. A panic message and its location do not need symbols.
 
 - `target-cpu` is unset (the default: `apple-m1` on aarch64 macOS, else LLVM's generic CPU), `"native"` (the host's CPU and features; `E1009` if the target is not the host), or an LLVM CPU name such as `"apple-m2"` or `"x86-64-v3"`. Only the LLVM backend reads it, and the program may not run on other CPUs.
+
+**`[windows]`** gives the package's programs for Windows, test programs included, an icon, a version block and an application manifest. It changes nothing on another system or in a library, and a dependency's table has no effect. Without the table a program has none of the three.
+
+| Key | Meaning |
+|---|---|
+| `icon` | an `.ico` file. It is icon 32512 (`IDI_APPLICATION`) of the program |
+| `manifest` | an application manifest, UTF-8. The default one asks for Common Controls 6 and the user's own rights, and names Windows 10 and 11 as supported |
+| `product-name` | the product; the default is the package's name |
+| `file-description` | what Explorer and the Task Manager call the program; the default is the product's name |
+| `company-name`, `copyright` | left out by default |
+
+All keys are optional, and the version is that of `[package]`. Windows also has it as numbers of 16 bits, where one above 65535 is 65535. `check`, `build`, `run`, `test`, `bench` and `publish` read the two files, on every system. `E1023` is a file that is missing, outside the package or damaged, or a text with a control character or of more than 1000 characters. Of the manifest, its XML and its root element are checked, not what the other elements say. `shibac publish` includes both files.
 
 `shibac` in `[package]` is a version requirement (§12.3) on the compiler; one that does not parse is `E1005`. Any package of the graph may have one. When this `shibac` is outside a range, every command (`check`, `build`, `fix`, `test`, `run`, …) stops with exit code 1 and one line: `` error[E1019]: `app` needs shibac >=0.1.11; this is shibac 0.1.10 ``.
 
