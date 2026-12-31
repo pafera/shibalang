@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use quote::ToTokens;
+use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
 
 use crate::calls;
@@ -25,14 +27,14 @@ pub fn rewrite(
     edits: &mut Edits,
     out: &mut Rewritten,
 ) {
-    let mut impls = Impls {
-        soas: &crates.soas,
-        others: BTreeSet::new(),
-        found: Vec::new(),
-    };
-    impls.others = others(file, &crates.soas);
-    impls.visit_file(file);
-    out.differ.append(&mut impls.found);
+    if !crates.soas.is_empty() {
+        let mut impls = Impls {
+            crates,
+            found: Vec::new(),
+        };
+        impls.visit_file(file);
+        out.differ.append(&mut impls.found);
+    }
     let uses = names::uses(file);
     let mut named: Vec<&str> = (uses.iter().flat_map(|item| &item.leaves))
         .filter(|leaf| is_derive(&leaf.path, crates))
@@ -163,23 +165,30 @@ fn fields(input: &DeriveInput) -> impl Iterator<Item = &syn::Field> {
     data.into_iter().flatten()
 }
 
-/// Whether dropping a `ty` does no more than free memory.
+/// Whether dropping a `ty` does no more than free memory: a type of `std` that is known by its
+/// name, if nothing else in the crate may have that name.
 fn only_frees(ty: &Type, crates: &Crate) -> bool {
-    const PLAIN: [&str; 28] = [
-        "Arc", "BTreeMap", "BTreeSet", "Box", "Duration", "HashMap", "HashSet", "Instant",
-        "Option", "PathBuf", "Rc", "String", "Vec", "VecDeque", "bool", "char", "f32", "f64",
-        "i128", "i16", "i32", "i64", "i8", "isize", "str", "u16", "u32", "u64",
+    const PRIMITIVE: [&str; 17] = [
+        "bool", "char", "f32", "f64", "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128",
+        "u16", "u32", "u64", "u8", "usize",
     ];
-    const MORE: [&str; 3] = ["u128", "u8", "usize"];
+    const PRELUDE: [&str; 4] = ["Box", "Option", "String", "Vec"];
+    const IMPORTED: [&str; 10] = [
+        "Arc", "BTreeMap", "BTreeSet", "Duration", "HashMap", "HashSet", "Instant", "PathBuf",
+        "Rc", "VecDeque",
+    ];
     match ty {
         Type::Reference(_) | Type::Ptr(_) | Type::FnPtr(_) => true,
         Type::Array(of) => only_frees(&of.elem, crates),
         Type::Slice(of) => only_frees(&of.elem, crates),
         Type::Paren(of) => only_frees(&of.elem, crates),
         Type::Tuple(of) => of.elems.iter().all(|ty| only_frees(ty, crates)),
-        Type::Path(path) => path.path.segments.last().is_some_and(|last| {
-            let name = last.ident.to_string();
-            let given = match &last.arguments {
+        Type::Path(path) => {
+            let parts: Vec<String> = (path.path.segments.iter())
+                .map(|part| part.ident.to_string())
+                .collect();
+            let name = parts[parts.len() - 1].as_str();
+            let given = path.path.segments.iter().all(|part| match &part.arguments {
                 syn::PathArguments::AngleBracketed(given) => {
                     given.args.iter().all(|arg| match arg {
                         syn::GenericArgument::Type(ty) => only_frees(ty, crates),
@@ -187,81 +196,355 @@ fn only_frees(ty: &Type, crates: &Crate) -> bool {
                     })
                 }
                 _ => true,
+            });
+            let imports = crates.imported.get(name);
+            let of_std = imports.is_none_or(|paths| paths.iter().all(|path| is_std(path)));
+            let known = if parts.len() > 1 {
+                is_std(&parts) && (PRELUDE.contains(&name) || IMPORTED.contains(&name))
+            } else if PRIMITIVE.contains(&name) {
+                true
+            } else {
+                PRELUDE.contains(&name) && !globs_outside(crates)
+                    || IMPORTED.contains(&name) && imports.is_some()
             };
-            let plain = PLAIN.contains(&name.as_str()) || MORE.contains(&name.as_str());
-            plain && given && !crates.defined.contains(&name)
-        }),
+            path.qself.is_none() && given && known && of_std && !crates.defined.contains(name)
+        }
         _ => false,
     }
 }
 
-/// For each struct of the project that has the derive, what else it derives.
-pub type Soas = BTreeMap<String, BTreeSet<String>>;
-
-/// The names of `soas` that this file gives to a type without the derive.
-fn others(file: &syn::File, soas: &Soas) -> BTreeSet<String> {
-    let mut defined = names::defined_in(file);
-    let mut own = Soas::new();
-    made_in(file, &mut own);
-    defined.retain(|name| !own.contains_key(name));
-    let has = |name: &&String| soas.contains_key(*name) || row_of(name, soas).is_some();
-    defined.iter().filter(has).cloned().collect()
+fn is_std(path: &[String]) -> bool {
+    path.len() > 1 && ["std", "core", "alloc"].contains(&path[0].as_str())
 }
 
-/// What the struct derives that `name` is a made type of.
-fn row_of<'s>(name: &str, soas: &'s Soas) -> Option<&'s BTreeSet<String>> {
-    (["Vec", "RefMut", "Ref"].iter()).find_map(|end| soas.get(name.strip_suffix(end)?))
+/// Whether a `use ..::*` may bring in any name, also one of the prelude.
+fn globs_outside(crates: &Crate) -> bool {
+    crates.globs.iter().any(|path| {
+        path.first().is_some_and(|head| {
+            !["alloc", "core", "crate", "self", "std", "super"].contains(&head.as_str())
+                && !crates.defined.contains(head)
+                && crates.package(head) != Some(CRATE)
+        })
+    })
 }
 
-/// The `impl`s that do not go with the derive.
+/// What the whole project has of the derive.
+#[derive(Debug, Default, Clone)]
+pub struct Soas {
+    /// For each struct with it, what else it derives.
+    derives: BTreeMap<String, BTreeSet<String>>,
+    /// The names that a `use .. as` or a `type` gives, and those they may stand for.
+    names: BTreeMap<String, BTreeSet<String>>,
+    /// The functions of each trait.
+    traits: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// One of the types that the derive makes, or the struct itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Made {
+    Own,
+    Vec,
+    Ref,
+    RefMut,
+}
+
+impl Made {
+    const ALL: [Made; 4] = [Made::Own, Made::Vec, Made::Ref, Made::RefMut];
+
+    fn end(self) -> &'static str {
+        match self {
+            Made::Own => "",
+            Made::Vec => "Vec",
+            Made::Ref => "Ref",
+            Made::RefMut => "RefMut",
+        }
+    }
+
+    /// The inherent methods that `soa_derive` 0.14 gives it and `#[derive(SoA)]` does not.
+    fn theirs(self) -> &'static [&'static str] {
+        match self {
+            Made::Own => &["as_mut", "as_ref"],
+            Made::Vec => &[
+                "append",
+                "as_mut_ptr",
+                "as_mut_slice",
+                "as_ptr",
+                "as_slice",
+                "capacity",
+                "from_raw_parts",
+                "get_unchecked",
+                "get_unchecked_mut",
+                "index",
+                "index_mut",
+                "replace",
+                "reserve_exact",
+                "resize",
+                "retain",
+                "retain_mut",
+                "shrink_to_fit",
+                "slice",
+                "slice_mut",
+                "split_off",
+            ],
+            Made::Ref => &["as_ptr"],
+            Made::RefMut => &["as_mut_ptr", "as_ptr", "replace"],
+        }
+    }
+
+    /// Those that only `#[derive(SoA)]` gives it.
+    fn ours(self) -> &'static [&'static str] {
+        match self {
+            Made::Vec => &["sort_by_key"],
+            _ => &[],
+        }
+    }
+}
+
+impl Soas {
+    pub fn is_empty(&self) -> bool {
+        self.derives.is_empty()
+    }
+
+    /// Note the other names and the traits of the file `text`.
+    pub fn learn(&mut self, text: &str) {
+        let Ok(file) = crate::tree::parse(text, syn::parse_file) else {
+            return;
+        };
+        for leaf in names::uses(&file).iter().flat_map(|item| &item.leaves) {
+            if let (Some(alias), Some(last)) = (&leaf.alias, leaf.path.last()) {
+                let names = self.names.entry(alias.clone()).or_default();
+                names.insert(last.clone());
+            }
+        }
+        self.visit_file(&file);
+    }
+
+    /// `name` and all that it may stand for.
+    fn meant(&self, name: &str) -> BTreeSet<String> {
+        let mut all = BTreeSet::new();
+        let mut pending = vec![name.to_string()];
+        while let Some(name) = pending.pop() {
+            if all.insert(name.clone()) {
+                pending.extend(self.names.get(&name).into_iter().flatten().cloned());
+            }
+        }
+        all
+    }
+
+    /// The structs and made types that `name` may be, wherever they are defined.
+    fn of(&self, name: &str) -> BTreeSet<(Made, String)> {
+        let mut found = BTreeSet::new();
+        for name in self.meant(name) {
+            for made in Made::ALL {
+                let of = name.strip_suffix(made.end());
+                if let Some(of) = of.filter(|of| self.derives.contains_key(*of)) {
+                    found.insert((made, of.to_string()));
+                }
+            }
+        }
+        found
+    }
+}
+
+impl<'ast> Visit<'ast> for Soas {
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        let names = self.names.entry(item.ident.to_string()).or_default();
+        names::words(item.ty.to_token_stream(), names);
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let methods = self.traits.entry(item.ident.to_string()).or_default();
+        methods.extend(item.items.iter().filter_map(|item| match item {
+            syn::TraitItem::Fn(method) => Some(method.sig.ident.to_string()),
+            _ => None,
+        }));
+        syn::visit::visit_item_trait(self, item);
+    }
+}
+
+/// The `impl`s that do not go with the derive. Names are not resolved: one that may be a made
+/// type counts as one, since a line too many is better than none.
 struct Impls<'a> {
-    soas: &'a Soas,
-    others: BTreeSet<String>,
+    crates: &'a Crate,
     found: Vec<(usize, String)>,
 }
 
 impl<'ast> Visit<'ast> for Impls<'_> {
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        if let (Some((of, _)), Type::Path(on)) = (&item.trait_, &*item.self_ty) {
-            if let (Some(of), Some(on)) = (of.segments.last(), on.path.segments.last()) {
-                let (of, on) = (of.ident.to_string(), on.ident.to_string());
-                if !self.others.contains(&on) {
-                    let line = item.impl_token.span.start().line;
-                    (self.found).extend(against(&of, &on, self.soas).map(|what| (line, what)));
-                }
-            }
+        if let Some((of, _)) = &item.trait_ {
+            let line = item.impl_token.span.start().line;
+            let said = self.against(of, item);
+            self.found.extend(said.into_iter().map(|what| (line, what)));
         }
         syn::visit::visit_item_impl(self, item);
     }
+
+    fn visit_macro(&mut self, call: &'ast syn::Macro) {
+        let mut words = BTreeSet::new();
+        names::words(call.tokens.clone(), &mut words);
+        if !words.contains("impl") {
+            return;
+        }
+        let traits = &self.crates.soas.traits;
+        let of_traits = words.iter().filter_map(|word| traits.get(word)).flatten();
+        let methods: BTreeSet<&String> = words.iter().chain(of_traits).collect();
+        let named: Vec<String> = (Made::ALL.iter())
+            .flat_map(|made| made.theirs().iter().chain(made.ours()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|name| methods.contains(&name.to_string()))
+            .map(|name| format!("`{name}()`"))
+            .collect();
+        if !named.is_empty() {
+            let what = format!(
+                "an `impl` in this macro may be for a type of `#[derive(SoA)]`: `soa_derive` and \
+                 it do not have the same methods of their own, so a call of {} may be another one",
+                named.join(", ")
+            );
+            self.found.push((call.path.span().start().line, what));
+        }
+    }
 }
 
-/// What does not go with the derive in an `impl of for on`.
-fn against(of: &str, on: &str, soas: &Soas) -> Option<String> {
-    if soas.contains_key(on) {
-        return match of {
-            "AsRef" | "AsMut" | "Deref" => {
-                let (call, gives) = match of {
-                    "AsMut" => ("as_mut", "RefMut"),
-                    _ => ("as_ref", "Ref"),
-                };
-                Some(format!(
-                    "`soa_derive` gives `{on}` a method `{call}()` that makes a `{on}{gives}`, and \
-                     `#[derive(SoA)]` does not: a `{call}()` of a `{on}` is now that of this `{of}`"
-                ))
-            }
-            "Drop" => Some(format!(
-                "`#[derive(SoA)]` refuses a struct with a `Drop`: move it to the type of a field \
-                 of `{on}`"
-            )),
-            _ => None,
+impl Impls<'_> {
+    /// What does not go with the derive in `item`, an `impl` of the trait `of`.
+    fn against(&self, of: &syn::Path, item: &syn::ItemImpl) -> Vec<String> {
+        let soas = &self.crates.soas;
+        let mut ty = &*item.self_ty;
+        loop {
+            ty = match ty {
+                Type::Reference(inner) => &inner.elem,
+                Type::Paren(inner) => &inner.elem,
+                Type::Group(inner) => &inner.elem,
+                _ => break,
+            };
+        }
+        let (Type::Path(on), Some(trait_)) = (ty, of.segments.last()) else {
+            return Vec::new();
         };
+        let trait_ = trait_.ident.to_string();
+        let on = (on.path.segments.last()).map_or(String::new(), |last| last.ident.to_string());
+        let mut types = soas.of(&on);
+        if item.generics.type_params().any(|param| param.ident == on) {
+            // It is for every type.
+            let all = soas.derives.keys();
+            types = all
+                .flat_map(|name| Made::ALL.map(|made| (made, name.clone())))
+                .collect();
+        }
+        let mut methods: BTreeSet<String> = (item.items.iter())
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+                _ => None,
+            })
+            .collect();
+        let meant = soas.meant(&trait_);
+        let written: Vec<_> = (meant.iter())
+            .filter_map(|name| soas.traits.get(name))
+            .collect();
+        // One of another crate may have more methods than this writes.
+        let unknown = written.is_empty() && !self.is_of_std(of, &trait_);
+        methods.extend(written.into_iter().flatten().cloned());
+        let mut said = Vec::new();
+        for made in Made::ALL {
+            let names: Vec<&String> = (types.iter())
+                .filter(|(kind, _)| *kind == made)
+                .map(|(_, name)| name)
+                .collect();
+            let Some(first) = names.first() else {
+                continue;
+            };
+            let name = format!("{first}{}", made.end());
+            if made == Made::Own && trait_ == "Drop" {
+                said.push(format!(
+                    "`#[derive(SoA)]` refuses a struct with a `Drop`: move it to the type of a \
+                     field of `{name}`"
+                ));
+                continue;
+            }
+            let derives = |of: &str| names.iter().any(|name| soas.derives[*name].contains(of));
+            if made != Made::Own && DERIVED.contains(&trait_.as_str()) && derives(&trait_) {
+                said.push(format!(
+                    "`{name}` has `{trait_}` already, since its struct derives it: leave this one \
+                     out, or write the struct's by hand"
+                ));
+                continue;
+            }
+            // `to_owned()` of a row needs `Clone` here.
+            let owned = matches!(made, Made::Ref | Made::RefMut)
+                && names
+                    .iter()
+                    .any(|name| !soas.derives[*name].contains("Clone"));
+            let mut theirs = made.theirs().to_vec();
+            theirs.extend(owned.then_some("to_owned"));
+            let list = |all: &[&str]| {
+                let has = |one: &&&str| unknown || trait_ == "Deref" || methods.contains(**one);
+                let named = all.iter().filter(has).map(|one| format!("`{one}()`"));
+                named.collect::<Vec<_>>().join(", ")
+            };
+            let may = if unknown {
+                format!(". `{trait_}` is of another crate: look whether it has one of them")
+            } else {
+                String::new()
+            };
+            let (theirs, ours) = (list(&theirs), list(made.ours()));
+            if !theirs.is_empty() {
+                said.push(format!(
+                    "`soa_derive` gives `{name}` a method of its own for each of {theirs}, and \
+                     `#[derive(SoA)]` does not: a call is now that of this `{trait_}`{may}"
+                ));
+            }
+            if !ours.is_empty() && trait_ != "Deref" {
+                said.push(format!(
+                    "`#[derive(SoA)]` gives `{name}` a method of its own for {ours}, and \
+                     `soa_derive` does not: a call is no longer that of this `{trait_}`{may}"
+                ));
+            }
+        }
+        said
     }
-    row_of(on, soas)?.contains(of).then(|| {
-        format!(
-            "`{on}` has `{of}` already, since its struct derives it: leave this one out, or write \
-             the struct's by hand"
-        )
-    })
+
+    /// Whether the trait `path`, whose last part is `name`, is one of `std`.
+    fn is_of_std(&self, path: &syn::Path, name: &str) -> bool {
+        const PRELUDE: [&str; 24] = [
+            "AsMut",
+            "AsRef",
+            "Clone",
+            "Copy",
+            "Default",
+            "DoubleEndedIterator",
+            "Drop",
+            "Eq",
+            "ExactSizeIterator",
+            "Extend",
+            "From",
+            "FromIterator",
+            "Into",
+            "IntoIterator",
+            "Iterator",
+            "Ord",
+            "PartialEq",
+            "PartialOrd",
+            "Send",
+            "Sync",
+            "ToOwned",
+            "ToString",
+            "TryFrom",
+            "TryInto",
+        ];
+        let parts: Vec<String> = (path.segments.iter())
+            .map(|part| part.ident.to_string())
+            .collect();
+        if parts.len() > 1 {
+            let head = self.crates.imported.get(&parts[0]);
+            return is_std(&parts)
+                || head.is_some_and(|paths| paths.iter().all(|path| is_std(path)));
+        }
+        match self.crates.imported.get(name) {
+            Some(paths) => paths.iter().all(|path| is_std(path)),
+            None => PRELUDE.contains(&name),
+        }
+    }
 }
 
 /// The structs of `text` that have the derive.
@@ -292,6 +575,7 @@ fn made_in(file: &syn::File, found: &mut Soas) {
         }
         if derives.iter().any(|name| named.contains(name)) {
             found
+                .derives
                 .entry(input.ident.to_string())
                 .or_default()
                 .extend(derives);
@@ -496,6 +780,7 @@ mod tests {
             "use soa_derive::StructOfArray;\n#[derive({derives}, StructOfArray)]\nstruct P {{\n    x: f32,\n}}\n"
         );
         super::made(&struct_, &mut crates.soas);
+        crates.soas.learn(text);
         let tokens: proc_macro2::TokenStream = text.parse().unwrap();
         crates.add(&syn::parse_file(text).unwrap(), tokens);
         crate::rules::rewrite(text, &crates).unwrap().unwrap()
@@ -518,19 +803,113 @@ mod tests {
             said(&derive("Clone", "Vec<(String, [u8; 4])>"), "Clone"),
             ""
         );
-        for (of, on, wanted) in [
-            ("AsRef<str>", "P", "`as_ref()`"),
-            ("AsMut<str>", "P", "`as_mut()`"),
-            ("Drop", "P", "refuses a struct with a `Drop`"),
-            ("std::fmt::Debug", "PVec", "has `Debug` already"),
-            ("std::fmt::Display", "PVec", ""),
-            ("Default", "P", ""),
+        for (text, wanted) in [
+            // By another name, and by one that another type has.
+            (
+                "impl AsRef<str> for P { fn as_ref(&self) {} }",
+                "`P` a method of its own for each of `as_ref()`",
+            ),
+            (
+                "use rows::P as Row; impl AsMut<str> for Row { fn as_mut(&mut self) {} }",
+                "`as_mut()`",
+            ),
+            (
+                "type A = rows::P; type B = A; impl AsRef<str> for B { fn as_ref(&self) {} }",
+                "`as_ref()`",
+            ),
+            (
+                "mod inner { pub struct P; } impl AsRef<str> for rows::P { fn as_ref(&self) {} }",
+                "`as_ref()`",
+            ),
+            (
+                "impl std::ops::Deref for P { fn deref(&self) {} }",
+                "`as_mut()`, `as_ref()`",
+            ),
+            // A trait of the project's, with what it gives by itself.
+            (
+                "trait T { fn capacity(&self) {} } impl T for PVec {}",
+                "`PVec` a method of its own for each of `capacity()`",
+            ),
+            (
+                "trait T { fn sort_by_key(&self); } impl T for PVec { fn sort_by_key(&self) {} }",
+                "is no longer that of this `T`",
+            ),
+            (
+                "trait T { fn replace(&self); } impl T for PRefMut<'_> { fn replace(&self) {} }",
+                "`PRefMut`",
+            ),
+            (
+                "trait T { fn to_owned(&self); } impl T for PRef<'_> { fn to_owned(&self) {} }",
+                "`to_owned()`",
+            ),
+            (
+                "trait T { fn as_ref(&self); } impl<X> T for X { fn as_ref(&self) {} }",
+                "`P` a method",
+            ),
+            (
+                "trait T { fn as_ref(self); } impl T for &P { fn as_ref(self) {} }",
+                "`P` a method",
+            ),
+            (
+                "impl std::ops::Index<usize> for PVec { fn index(&self, at: usize) {} }",
+                "`index()`",
+            ),
+            ("use far::T; impl T for PVec {}", "is of another crate"),
+            (
+                "macro_rules! m { ($t:ty) => { impl T for $t { fn as_ref(&self) {} } } }",
+                "an `impl` in this macro",
+            ),
+            (
+                "impl Drop for P { fn drop(&mut self) {} }",
+                "refuses a struct with a `Drop`",
+            ),
+            (
+                "impl std::fmt::Debug for PVec { fn fmt(&self) {} }",
+                "has `Debug` already",
+            ),
+            // Nothing of the two.
+            ("impl std::fmt::Display for PVec { fn fmt(&self) {} }", ""),
+            ("impl Default for P { fn default() -> P {} }", ""),
+            (
+                "trait T { fn name(&self); fn len(&self); } impl T for PVec {} impl T for P {}",
+                "",
+            ),
+            (
+                "struct Other; impl AsRef<str> for Other { fn as_ref(&self) {} }",
+                "",
+            ),
+            (
+                "macro_rules! m { ($t:ty) => { impl T for $t { fn name(&self) {} } } }",
+                "",
+            ),
         ] {
-            let text = said(&format!("impl {of} for {on} {{}}"), "Debug");
+            let said = said(text, "Debug");
             assert!(
-                text.contains(wanted) && text.is_empty() == wanted.is_empty(),
-                "{of}: {text}"
+                said.contains(wanted) && said.is_empty() == wanted.is_empty(),
+                "{text}: {said}"
             );
+        }
+        // A name of `std` that is another type's.
+        for (uses, ty, frees) in [
+            ("use std::time::Instant;", "Instant", true),
+            ("use loud::Dd as Instant;", "Instant", false),
+            ("use loud::Instant;", "Instant", false),
+            ("", "Instant", false),
+            ("", "std::time::Instant", true),
+            ("", "loud::Instant", false),
+            ("", "String", true),
+            ("use loud::Dd as String;", "String", false),
+            ("use loud::*;", "String", false),
+            ("use loud::*;", "u8", true),
+            (
+                "use super::*; use soa_derive::*;",
+                "Vec<Option<String>>",
+                true,
+            ),
+            ("struct Vec;", "Vec", false),
+        ] {
+            let said = said(&format!("{uses} {}", derive("Clone", ty)), "Clone");
+            assert_eq!(said.is_empty(), frees, "{uses} {ty}: {said}");
         }
     }
 
