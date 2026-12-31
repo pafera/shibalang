@@ -420,7 +420,7 @@ fn png(bytes: &[u8]) -> Result<Image<'_>, String> {
         if name == b"IEND" {
             break;
         }
-        has_colours |= name == b"PLTE";
+        has_colours |= name == b"PLTE" && matches!(length, 3..=768);
         if name == b"IDAT" && !has_colours {
             return Err("is a PNG without its colours".to_string());
         }

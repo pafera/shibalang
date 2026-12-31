@@ -326,6 +326,8 @@ fn a_manifest_that_would_keep_the_program_from_starting_is_refused() {
         &format!("{start}><a b='&amp;&#38;&#x26;'><![CDATA[<&]]></a></assembly>"),
         &MANIFEST.replace("asm.v1", "asm.v3"),
         &format!("{start}><x:a/></assembly>"),
+        &format!("{start}><:x/><q:\u{e44}\u{e21}\u{e49} a\u{b7}=''/></assembly>"),
+        &MANIFEST.replace("asm.v1", "asm&#46;v&#x31;"),
         &format!("\n{head}{MANIFEST}"),
     ] {
         assert_eq!(check_manifest(good.as_bytes()), Ok(()), "{good}");
@@ -371,4 +373,18 @@ fn a_manifest_that_would_keep_the_program_from_starting_is_refused() {
     ] {
         assert!(check_manifest(bad.as_bytes()).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_long_manifest_is_judged_soon_and_in_few_words() {
+    let start = MANIFEST.trim_end_matches("/>");
+    let many: String = (0..200_000).map(|at| format!(" a{at}=''")).collect();
+    let long = format!("{start}><a{many}/></assembly>");
+    let before = std::time::Instant::now();
+    assert_eq!(check_manifest(long.as_bytes()), Ok(()));
+    // Each against all others would take minutes.
+    assert!(before.elapsed().as_secs() < 20);
+    let name = "\u{e9}$".repeat(100_000);
+    let why = check_manifest(format!("{start}><{name}/></assembly>").as_bytes());
+    assert!(why.expect_err("no name").len() < 1000);
 }

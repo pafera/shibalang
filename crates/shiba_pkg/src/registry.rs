@@ -1540,6 +1540,9 @@ fn entry(root: &Path, path: &Path) -> Result<(String, Vec<u8>), String> {
         .components()
         .map(|part| part.as_os_str().to_string_lossy());
     let name = parts.collect::<Vec<_>>().join("/");
+    if safe_name(&name).is_none() {
+        return Err(format!("`{name}` is not a path a package may hold"));
+    }
     let bytes = fs::read(path).map_err(|why| format!("`{}`: {why}", path.display()))?;
     Ok((name, bytes))
 }

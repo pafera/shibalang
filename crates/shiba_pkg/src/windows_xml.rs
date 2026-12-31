@@ -2,10 +2,18 @@
 //! not start. What its elements say is not checked.
 
 /// Deeper than any manifest is.
-const DEEPEST: usize = 1000;
+const DEEPEST: usize = 3000;
 
 /// Checks the bytes of a file, whose error text goes on after "it" or the file's name.
 pub(crate) fn check(bytes: &[u8]) -> Result<(), String> {
+    // A name in it may be as long as the file.
+    read(bytes).map_err(|why| match why.char_indices().nth(200) {
+        Some((at, _)) => format!("{}...", &why[..at]),
+        None => why,
+    })
+}
+
+fn read(bytes: &[u8]) -> Result<(), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8 text")?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let broken = |why: String| format!("is not whole XML: {why}");
@@ -94,10 +102,12 @@ fn is_space(one: char) -> bool {
     matches!(one, ' ' | '\t' | '\r' | '\n')
 }
 
-/// Of an element or an attribute. Windows takes a prefix that nothing declares.
+/// Of an element or an attribute. Windows takes a prefix that nothing declares, and which other
+/// letters it takes is not told here.
 fn is_name(name: &str) -> bool {
-    name.starts_with(|one: char| one.is_alphabetic() || one == '_')
-        && (name.chars()).all(|one| one.is_alphanumeric() || "_-.:".contains(one))
+    let is_letter = |one: char| one.is_ascii_alphabetic() || !one.is_ascii() || "_:".contains(one);
+    name.starts_with(is_letter)
+        && (name.chars()).all(|one| is_letter(one) || one.is_ascii_digit() || "-.".contains(one))
 }
 
 /// `<?xml` has its parts in this order.
@@ -153,11 +163,29 @@ fn references(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `text` with what its numbers stand for: `asm&#46;v1` is `asm.v1`.
+fn plain(text: &str) -> String {
+    let mut parts = text.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (name, rest) = part.split_once(';').unwrap_or((part, ""));
+        let digits = name.strip_prefix('#').unwrap_or_default();
+        let number = match digits.strip_prefix('x') {
+            Some(digits) => u32::from_str_radix(digits, 16),
+            None => digits.parse(),
+        };
+        out.extend(number.ok().and_then(char::from_u32));
+        out.push_str(rest);
+    }
+    out
+}
+
 type Attributes<'a> = Vec<(&'a str, &'a str)>;
 
 /// The attributes at the start of `text`, each after a space, and what follows them.
 fn attributes(text: &str) -> Result<(Attributes<'_>, &str), String> {
     let mut found: Attributes<'_> = Vec::new();
+    let mut names = std::collections::HashSet::new();
     let mut rest = text;
     loop {
         let next = rest.trim_start_matches(is_space);
@@ -175,7 +203,7 @@ fn attributes(text: &str) -> Result<(Attributes<'_>, &str), String> {
             return Err(format!("`{key}` has a `<`"));
         }
         references(value)?;
-        if !is_name(key) || found.iter().any(|(old, _)| *old == key) {
+        if !is_name(key) || !names.insert(key) {
             return Err(format!("the attribute `{key}` is not right or there twice"));
         }
         found.push((key, value));
@@ -193,7 +221,8 @@ fn is_root(name: &str, attributes: &[(&str, &str)]) -> bool {
         Some((prefix, local)) => (format!("xmlns:{prefix}"), local),
         None => ("xmlns".to_string(), name),
     };
-    let space = value(&key).and_then(|space| space.strip_prefix("urn:schemas-microsoft-com:asm."));
+    let space = value(&key).map(plain).unwrap_or_default();
+    let space = space.strip_prefix("urn:schemas-microsoft-com:asm.");
     local == "assembly"
         && value("manifestVersion") == Some("1.0")
         && matches!(space, Some("v1" | "v2" | "v3"))
