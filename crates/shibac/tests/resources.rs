@@ -50,6 +50,7 @@ fn beside(dir: &TempDir) -> Vec<String> {
             let own = [
                 "app",
                 "app.exe",
+                "app.panic.o",
                 "app.pdb",
                 "incremental",
                 "lock-stamps.json",
@@ -262,6 +263,10 @@ fn an_entry_that_cannot_be_copied_is_an_error_in_the_manifest() {
         ("\"data/*{exe}*\" = \"\"\n", "`**` stands for folders"),
         ("\"read.me\" = \"*\"\n", "a place has no `*`"),
         ("\"read.me\" = \"app{exe}\"\n", "6: `app"),
+        (
+            "\"read.me\" = \"App.panic.o\"\n",
+            "a name that the build itself uses",
+        ),
         (
             "\"read.me\" = \"incremental/x\"\n",
             "a name that the build itself uses",
