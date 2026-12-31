@@ -71,7 +71,7 @@ enum Pin<'a> {
     /// Nothing: it is new, or asks for something else now.
     New,
     Commit(&'a str),
-    /// One of these; an older lock does not say which, or for which tag.
+    /// One of these: an older lock does not say which, or for which tag, or a merge left both.
     OneOf(Vec<&'a str>),
 }
 
@@ -98,6 +98,7 @@ impl Locked {
             ..Locked::default()
         };
         match crate::lockfile::read_regular(&root.join(crate::LOCKFILE)) {
+            Ok(text) if text.trim().is_empty() => unread,
             Ok(text) => crate::Lockfile::parse(&text).map_or(unread, |found| Locked::of(&found)),
             Err(why) if why.kind() == std::io::ErrorKind::NotFound => Locked::new(),
             Err(_) => unread,
@@ -190,23 +191,28 @@ impl Locked {
     /// version is known only from the commit, so it takes no part.
     fn commit(&self, name: &str, url: &str, selector: git::Selector<'_>) -> Pin<'_> {
         let asked = selector.to_string();
-        let mut old = Vec::new();
+        let (mut old, mut found) = (Vec::new(), BTreeSet::new());
         for (held, _, pinned) in &self.entries {
             let (Some(place), Some(commit)) = (&pinned.repository, &pinned.commit) else {
                 continue;
             };
             // The commit that a `rev` names is not another one.
-            let rest = place.strip_prefix(url);
-            let (true, true, Some(rest)) = (held == name, selector.allows(commit), rest) else {
+            if held != name || !selector.allows(commit) {
                 continue;
-            };
-            if rest.is_empty() {
-                old.push(commit.as_str());
-            } else if (rest.strip_prefix('?'))
-                .is_some_and(|all| all.split('&').any(|one| one == asked))
-            {
-                return Pin::Commit(commit);
             }
+            // The URL may have a `?` too, and a selector has none.
+            let named = place.rsplit_once('?').filter(|(at, _)| *at == url);
+            if place == url {
+                old.push(commit.as_str());
+            } else if named.is_some_and(|(_, all)| all.split('&').any(|one| one == asked)) {
+                found.insert(commit.as_str());
+            }
+        }
+        match found.len() {
+            0 => {}
+            1 => return Pin::Commit(found.first().unwrap_or(&"")),
+            // A merge left both.
+            _ => return Pin::OneOf(found.into_iter().collect()),
         }
         match old[..] {
             [] => Pin::New,
@@ -629,9 +635,9 @@ impl<'a> World<'a> {
                         return Ok(found);
                     }
                     if let ([commit], git::Selector::Tag(tag)) = (&commits[..], selector) {
-                        return Err(format!("the tag `{tag}` is at {}, but `shiba.lock`, which an older version wrote, pins {commit}; `shibac update {name}` takes the tag's", found.commit));
+                        return Err(format!("the tag `{tag}` is at {}, but `shiba.lock`, which an older version wrote, pins {commit}; `shibac update {name}` takes the tag's, or `shibac update` when others are named too", found.commit));
                     }
-                    Err(format!("`shiba.lock` pins {} commits of `{name}` and does not say which one is meant; `shibac update {name}` chooses anew", commits.len()))
+                    Err(format!("`shiba.lock` pins {} commits of `{name}` and does not say which one is meant; `shibac update {name}` chooses anew, or `shibac update` when others are named too", commits.len()))
                 }
             })
             .clone()
@@ -833,7 +839,9 @@ impl Packages for World<'_> {
                     let why = format!("`{}` cannot be read", near.display());
                     return Err(broken(of, why));
                 }
-                let found = registry::find(registry.as_deref()).map_err(|why| broken(of, why))?;
+                let is_read = self.options.locked.is_read();
+                let found = is_read.and_then(|()| registry::find(registry.as_deref()));
+                let found = found.map_err(|why| broken(of, why))?;
                 let key = (found.index.clone(), dependency.package_name().to_string());
                 self.registries.entry(key.0.clone()).or_insert(found);
                 return Ok(Target::Registry(key, version.clone()));

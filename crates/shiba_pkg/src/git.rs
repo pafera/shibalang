@@ -253,7 +253,7 @@ pub fn fetch(
                 return Err(match unfetched {
                     _ if offline => format!("{what} is not in the git cache, and `--offline` forbids fetching it"),
                     Some(why) => format!("{what} is not in the git cache, and `{url}` cannot be fetched: {why}"),
-                    None => format!("{what} is not in `{url}` any more; `shibac update {package}` takes another one"),
+                    None => format!("{what} is not in `{url}` any more; `shibac update {package}` takes another one, or `shibac update` when others are named too"),
                 });
             }
             want

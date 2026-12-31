@@ -14,6 +14,7 @@ pub const LOCKFILE: &str = "shiba.lock";
 
 /// Every package the build resolved, sorted by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lockfile {
     #[serde(rename = "package", default)]
     pub packages: Vec<LockedPackage>,

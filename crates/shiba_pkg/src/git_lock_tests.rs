@@ -431,6 +431,8 @@ fn a_lock_that_cannot_be_read_does_not_move_a_commit() {
         left.commit(version);
         for bad in [
             format!("<<<<<<< ours\n{good}"),
+            String::new(),
+            good.replace("[[package]]", "[[packages]]"),
             good.replace("name = \"left\"", "name = \"left\"\nmore = 1"),
             good.replace(&format!("\"{version}\""), "\"one\""),
         ] {
@@ -444,4 +446,31 @@ fn a_lock_that_cannot_be_read_does_not_move_a_commit() {
         update(&app, None).expect("an update");
         build_locked(&app).expect("a good lock");
     }
+}
+
+/// Both sides of a merge, and an entry whose URL holds what looks like a selector.
+#[test]
+fn an_entry_counts_only_if_it_is_the_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _env = env_for(&dir.path().join("home"), None);
+    let app = dir.path().join("app");
+    let left = Repo::new(&dir.path().join("left"), "left", "1.0.0");
+    let first = left.head();
+    write_app(&app, &left.entry("left", ", branch = \"main\""));
+    build(&app).expect("a graph");
+    let good = lock(&app);
+    let second = left.commit("1.0.0");
+    let entry = &good[good.find("[[package]]").expect("an entry")..];
+    let third = left.commit("1.0.0");
+    fs::write(
+        app.join(LOCKFILE),
+        format!("{good}\n{}", entry.replace(&first, &second)),
+    )
+    .expect("a lock");
+    let why = build(&app).expect_err("two commits");
+    assert!(why.contains("does not say which one"), "{why}");
+    let other = good.replace("?branch=main#", "?branch=main&x?head#");
+    assert_ne!(other, good);
+    fs::write(app.join(LOCKFILE), other).expect("a lock");
+    assert_eq!(build(&app), Ok(vec![format!("left 1.0.0 {third}")]));
 }
