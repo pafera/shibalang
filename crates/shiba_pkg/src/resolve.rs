@@ -71,7 +71,7 @@ enum Pin<'a> {
     /// Nothing: it is new, or asks for something else now.
     New,
     Commit(&'a str),
-    /// One of these; an older lock does not say which.
+    /// One of these; an older lock does not say which, or for which tag.
     OneOf(Vec<&'a str>),
 }
 
@@ -90,7 +90,7 @@ impl Locked {
     }
 
     /// The pins of `root/shiba.lock`. One that cannot be read pins nothing, and
-    /// is an error once a `git` dependency is resolved.
+    /// is an error once a `git` or registry dependency is resolved.
     #[must_use]
     pub fn read(root: &Path) -> Locked {
         let unread = Locked {
@@ -113,7 +113,8 @@ impl Locked {
             let git = package.source.strip_prefix("git+");
             let place = git.and_then(|git| git.rsplit_once('#'));
             let version = Version::parse(&package.version);
-            unread |= git.is_some() && (place.is_none() || version.is_none());
+            let fetched = git.is_some() || package.source.starts_with("registry+");
+            unread |= git.is_some() && place.is_none() || fetched && version.is_none();
             let Some(version) = version else {
                 continue;
             };
@@ -177,6 +178,14 @@ impl Locked {
             .map(|(name, version, _)| (name.clone(), version.major))
     }
 
+    /// An error if the lock may pin something that is not known.
+    fn is_read(&self) -> Result<(), String> {
+        if self.unread {
+            return Err(String::from("`shiba.lock` cannot be read, and may pin it; restore the file, or write a new one with `shibac update`"));
+        }
+        Ok(())
+    }
+
     /// The commit of the package `name` that `selector` led to in `url`. The
     /// version is known only from the commit, so it takes no part.
     fn commit(&self, name: &str, url: &str, selector: git::Selector<'_>) -> Pin<'_> {
@@ -201,7 +210,7 @@ impl Locked {
         }
         match old[..] {
             [] => Pin::New,
-            [commit] => Pin::Commit(commit),
+            [commit] if !matches!(selector, git::Selector::Tag(_)) => Pin::Commit(commit),
             _ => Pin::OneOf(old),
         }
     }
@@ -601,9 +610,7 @@ impl<'a> World<'a> {
         };
         let name = dependency.package_name();
         let ResolveOptions { locked, offline } = self.options;
-        if locked.unread {
-            return Err(String::from("`shiba.lock` cannot be read, and may pin its commit; restore the file, or write a new one with `shibac update`"));
-        }
+        locked.is_read()?;
         let key = (
             name.to_string(),
             url.to_string(),
@@ -620,6 +627,9 @@ impl<'a> World<'a> {
                     let found = git::fetch(url, selector, None, local, *offline)?;
                     if commits.contains(&found.commit.as_str()) {
                         return Ok(found);
+                    }
+                    if let ([commit], git::Selector::Tag(tag)) = (&commits[..], selector) {
+                        return Err(format!("the tag `{tag}` is at {}, but `shiba.lock`, which an older version wrote, pins {commit}; `shibac update {name}` takes the tag's", found.commit));
                     }
                     Err(format!("`shiba.lock` pins {} commits of `{name}` and does not say which one is meant; `shibac update {name}` chooses anew", commits.len()))
                 }
@@ -1157,7 +1167,8 @@ impl Resolver<'_, '_> {
                 if let Some(near) = self.world.stand_in(Some(root), dependency) {
                     return Some((near.clone(), Source::Path));
                 }
-                let found = match registry::find(registry.as_deref()) {
+                let is_read = self.world.options.locked.is_read();
+                let found = match is_read.and_then(|()| registry::find(registry.as_deref())) {
                     Ok(found) => found,
                     Err(why) => {
                         self.sink.emit(Diagnostic::error(

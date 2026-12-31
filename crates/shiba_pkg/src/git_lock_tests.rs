@@ -296,7 +296,6 @@ fn a_lock_without_selectors_keeps_its_commits() {
             let old = lock(&app);
             assert_ne!(old, full);
             left.commit(version);
-            git(&left.dir, &["tag", "--force", "v"]);
             assert_eq!(build_locked(&app).as_ref(), Ok(&first), "{rest}");
             assert_eq!(lock(&app), old, "--locked writes nothing");
             assert_eq!(build(&app).as_ref(), Ok(&first), "{rest}");
@@ -306,6 +305,29 @@ fn a_lock_without_selectors_keeps_its_commits() {
             let changed = lock(&app).replace("sha256:", "sha256:0");
             fs::write(app.join(LOCKFILE), changed).expect("a lock");
             assert!(build_locked(&app).is_err());
+        }
+        // A tag that moved, or another one, is not what the lock had.
+        for (at, moves) in [("v", true), ("w", false)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let _env = env_for(&dir.path().join("home"), None);
+            let app = dir.path().join("app");
+            let left = Repo::new(&dir.path().join("left"), "left", version);
+            git(&left.dir, &["tag", "v"]);
+            write_app(&app, &left.entry("left", ", tag = \"v\""));
+            build(&app).expect("a graph");
+            make_old(&app);
+            let old = lock(&app);
+            let new = left.commit(version);
+            let force: &[&str] = if moves { &["--force"] } else { &[] };
+            git(&left.dir, &[&["tag"], force, &[at]].concat());
+            write_app(&app, &left.entry("left", &format!(", tag = \"{at}\"")));
+            for result in [build(&app), build_locked(&app)] {
+                let why = result.expect_err("another commit");
+                assert!(why.contains("`shibac update left`"), "{why}");
+                assert_eq!(lock(&app), old);
+            }
+            let wanted = Ok(vec![format!("left {version} {new}")]);
+            assert_eq!(update(&app, Some("left")), wanted);
         }
         // A `rev` says by itself that the lock is of another one.
         let dir = tempfile::tempdir().expect("tempdir");

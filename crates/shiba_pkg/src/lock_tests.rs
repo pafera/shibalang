@@ -633,3 +633,29 @@ fn many_next_builds_have_the_same_graph() {
     let from = read("SHIBA_FROM", 0);
     println!("{:?}", run(from..from + read("SHIBA_SETS", 400)));
 }
+
+/// A lock that cannot be read may pin a version, so none is chosen anew.
+#[test]
+fn a_lock_that_cannot_be_read_does_not_move_a_version() {
+    let machine = Machine::empty();
+    machine.publish("default", &plain("x", "1.0.0", ""));
+    let app = machine.dir.path().join("app");
+    write(&app, &plain("app", "0.1.0", "x = \"1\""));
+    let _env = env_for(&machine.home(false), None);
+    let found = resolved(&app, Locked::new(), false).expect("a graph");
+    crate::sync_lockfile(&app, &found, false, None).expect("a lock");
+    let good = fs::read_to_string(app.join(crate::LOCKFILE)).expect("a lock");
+    machine.publish("default", &plain("x", "1.1.0", ""));
+    for bad in [
+        format!("<<<<<<< ours\n{good}"),
+        good.replace("\"1.0.0\"", "\"one\""),
+    ] {
+        fs::write(app.join(crate::LOCKFILE), bad).expect("a lock");
+        for locked in [Locked::read(&app), Locked::read(&app).without(Some("y"))] {
+            assert!(resolved(&app, locked, false).is_err());
+        }
+        let all = Locked::read(&app).without(None);
+        let new = resolved(&app, all, false).expect("an update");
+        assert_eq!(versions_of(&new, "x"), ["1.1.0"]);
+    }
+}
