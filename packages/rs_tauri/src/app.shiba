@@ -32,6 +32,7 @@ use pkg::ipc::Call
 use pkg::ipc::Command
 use pkg::ipc::Invoke
 use pkg::page
+use pkg::path::PathResolver
 use pkg::plugin::TauriPlugin
 use pkg::state::State
 use pkg::state::States
@@ -299,6 +300,10 @@ pub trait Manager {
     }
     fn package_info(&self) -> PackageInfo {
         self.app_handle().shared.context.package_info()
+    }
+    /// Where the files are that came with the program.
+    fn path(&self) -> PathResolver {
+        PathResolver { app: self.app_handle().clone() }
     }
 }
 

@@ -10,7 +10,7 @@ checksum = "sha256:408d5599ce18b25d374c12f56b494a28e75c33a19b4d1e9eafca7f047bce3
 name = "rs_tauri"
 version = "0.1.0"
 source = "path+../rs_tauri"
-checksum = "sha256:86bf39cd391f4e365ccb227c12f742ab07184bf894fd2f9b5eb8d98bf82518a5"
+checksum = "sha256:8e7ceb5a1e08cd16f46c3a9e92cde0a9486180b519b52cb3a7bfd938723a9c2a"
 dependencies = ["rs_tokio", "webview"]
 
 [[package]]

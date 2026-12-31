@@ -16,6 +16,8 @@ use pkg::ipc::Call
 use pkg::ipc::Command
 use pkg::ipc::Invoke
 use pkg::page
+use pkg::path
+use pkg::path::BaseDirectory
 use pkg::plugin::TauriPlugin
 
 const CONFIG: &str = "{\"productName\": \"Demo\", \"identifier\": \"com.example.demo\", \"app\": {\"windows\": [{\"title\": \"T\"}], \"security\": {\"csp\": {\"default-src\": \"'self'\", \"img-src\": [\"'self'\", \"data:\"]}}}}"
@@ -252,4 +254,29 @@ fn a_bad_configuration_is_an_error() {
     assert(bad(split).to_string().contains("`csp` is not a policy"))
     let named = "{\"identifier\": \"a\", \"app\": {\"security\": {\"capabilities\": \"safe\"}}}"
     assert(bad(named).to_string().contains("`capabilities` is not a list"))
+}
+
+#[test]
+fn a_resource_is_beside_the_program() {
+    let app = app()
+    let dir = app.path().resource_dir().unwrap()
+    assert_eq(dir, std::env::current_exe().unwrap().parent().unwrap().to_path_buf())
+    let there = app.path().resolve("../a/./b.txt", BaseDirectory::Resource).unwrap()
+    assert_eq(there, dir.join("_up_").join("a").join("b.txt"))
+    assert_eq(path::below(dir.clone(), std::path::Path::new("/a")), dir.join("_root_").join("a"))
+    let tool = if cfg(windows) {
+        "tool.exe"
+    } else {
+        "tool"
+    }
+    assert_eq(app.path().resolve_external_bin("tool").unwrap(), dir.join(tool))
+    assert_eq(app.path().resolve_external_bin("tool.exe").unwrap(), dir.join(tool))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_bundle_has_a_folder_for_resources() {
+    let of = fn(dir: &str) { path::resources(std::path::Path::new(dir), "a") }
+    assert_eq(of("/x/A.app/Contents/MacOS").to_str(), Some("/x/A.app/Contents/Resources"))
+    assert_eq(of("/x/bin").to_str(), Some("/x/bin"))
 }

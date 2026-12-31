@@ -60,8 +60,12 @@ The page uses `@tauri-apps/api` as it is: `invoke`, `listen`, `once`, `emit` and
 - A permission that is narrowed (`{"identifier": "opener:default", "allow": [..]}`) gives
   nothing, and permissions of a plugin's own other than `default`, `allow-..` and `deny-..`
   are not known.
+- `path()` has `resource_dir`, `resolve` with `BaseDirectory::Resource` and
+  `resolve_external_bin`. The resources are beside the program, where `[resources]` of
+  `shiba.toml` puts them; in a macOS `.app` they are in `Contents/Resources`. The other
+  folders are left out: `std::env` and `rs_dirs` have them.
 - The text of an error in an argument is `std::json`'s, not serde's.
 
 Left out: Windows (`webview` cannot answer its own schemes there yet), `devUrl`, windows made
-by the program, menus, trays, icons, paths, assets of the `asset` scheme, channels, `Listener`,
+by the program, menus, trays, icons, assets of the `asset` scheme, channels, `Listener`,
 `RunEvent::WindowEvent`, and the page's API for windows, menus and paths.
