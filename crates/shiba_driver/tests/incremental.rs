@@ -1556,6 +1556,36 @@ fn main() {
     assert!(!stats.mono_partial, "{stats:?}");
 }
 
+/// `before` built, then `after`, which must be a partial build with a clean one's outcome.
+fn stays_partial(before: &str, after: &str) -> IncrementalStats {
+    assert_ne!(before, after);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), before);
+    assert_eq!(first, clean(before));
+    let (outcome, stats) = build(dir.path(), after);
+    assert_eq!(outcome, clean(after));
+    assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
+    assert!(stats.mono_partial, "{stats:?}");
+    stats
+}
+
+/// An edit that adds code leaves the later functions of the file alone, also those that call
+/// a method of a trait in scope.
+#[test]
+fn an_edit_leaves_later_users_of_a_trait_clean() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+mod shapes {
+    pub trait Area {
+        fn area(&self) -> i64
+    }
+    impl Area for i64 {
+        fn area(&self) -> i64 { *self * *self }
+    }
+}
+
 /// A body with warnings and no error is not checked again: a front-end
 /// warning is reported by every build anyway, and a body's own is kept
 /// with its key and reported from there, wherever the body has moved to.

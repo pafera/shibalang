@@ -2557,8 +2557,11 @@ fn scoped_key(package: &Package, owner: DefId, text: &str) -> u64 {
     };
     let mut hasher = FxHasher::default();
     sees_key(package, owner, text, &mut hasher);
+    // A file numbers its nodes from its start: counted from the body's own, an edit in an earlier
+    // body leaves them.
+    let own = body.value.id.0;
     for (id, traits) in &body.scoped {
-        hasher.write_u32(id.0);
+        hasher.write_u32(id.0.wrapping_sub(own));
         for &trait_ in traits {
             hash_path(package, trait_, &mut hasher);
         }
