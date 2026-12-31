@@ -2035,6 +2035,150 @@ fn bench_reports_one_record_per_benchmark() {
     assert!(human.stdout.contains("ns/iter"), "{}", human.stdout);
 }
 
+#[test]
+fn bench_compares_with_a_saved_run() {
+    let bench = |push: &str| {
+        format!(
+            "#[bench]\nfn filling(b: &mut Bencher) {{\n    b.iter(fn() -> usize {{\n        \
+             let mut list: Vec<u64> = Vec::new()\n        for i in 0..black_box({push}) {{\n\
+             list.push(i)\n        }}\n        list.len()\n    }})\n}}\n\nfn main() {{\n}}\n"
+        )
+    };
+    let dir = package(&bench("100"));
+    let root = dir.path();
+    let manifest = root.join("shiba.toml");
+    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
+    text.push_str("\n[profile.release]\nbackend = \"cranelift\"\n");
+    std::fs::write(&manifest, text).expect("write");
+    let main = root.join("src/main.shiba");
+
+    let none = shibac(root, &["bench", "--compare", "old"]);
+    assert_eq!(none.code, 2, "{}{}", none.stdout, none.stderr);
+    let outside = shibac(root, &["bench", "--save", "../old"]);
+    assert_eq!(outside.code, 2, "{}{}", outside.stdout, outside.stderr);
+
+    let saved = shibac(root, &["bench", "--save", "old", "--json"]);
+    assert_eq!(saved.code, 0, "{}{}", saved.stdout, saved.stderr);
+    let event = envelope(&saved)["data"]["events"][0].clone();
+    assert!(
+        event["allocations_per_iter"].as_f64() >= Some(1.0),
+        "{event}"
+    );
+    // Not every machine counts them.
+    if let Some(count) = event["instructions_per_iter"].as_f64() {
+        assert!(count > 100.0, "{event}");
+    }
+
+    // Time decides on Windows, so the limit is far off.
+    let same = ["bench", "--compare", "old", "--limit", "900"];
+    let again = shibac(root, &same);
+    assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
+
+    // Each run that is too slow fails, also one that is to become the baseline.
+    std::fs::write(&main, bench("100000")).expect("write");
+    for _ in 0..2 {
+        let args = ["bench", "--compare", "old", "--save", "old", "--json"];
+        let slower = shibac(root, &args);
+        assert_eq!(slower.code, 1, "{}{}", slower.stdout, slower.stderr);
+        let row = envelope(&slower)["data"]["comparison"][0].clone();
+        assert_eq!(row["allocations"]["over"], true, "{row}");
+        assert!(envelope(&slower)["data"]["saved"].is_null());
+    }
+
+    let kept = root.join("target/bench/app/old.json");
+    let text = std::fs::read_to_string(&kept).expect("the baseline");
+    let other = |from: &str, to: &str| {
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&kept, text.replace(from, to)).expect("write");
+    };
+    other("\"shibac\": \"", "\"shibac\": \"9");
+    let compiler = shibac(root, &["bench", "--compare", "old"]);
+    assert_eq!(compiler.code, 2, "{}{}", compiler.stdout, compiler.stderr);
+    let across = ["bench", "--compare", "old", "--across-compilers"];
+    let allowed = shibac(root, &across);
+    assert_eq!(allowed.code, 1, "{}{}", allowed.stdout, allowed.stderr);
+    other("\"cpu\": \"", "\"cpu\": \"other ");
+    let cpu = shibac(root, &across);
+    assert_eq!(cpu.code, 2, "{}{}", cpu.stdout, cpu.stderr);
+}
+
+/// A comparison fails when it could not compare every benchmark, and says which.
+#[test]
+fn bench_says_what_it_could_not_compare() {
+    let bench = |name: &str, body: &str| {
+        format!("#[bench]\nfn {name}(b: &mut Bencher) {{\n    b.iter(fn() {{ {body} }})\n}}\n\n")
+    };
+    let one = bench("one", "black_box(1)");
+    let dir = package(&format!(
+        "{one}{}fn main() {{}}\n",
+        bench("two", "black_box(2)")
+    ));
+    let root = dir.path();
+    let manifest = root.join("shiba.toml");
+    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
+    text.push_str("\n[profile.release]\nbackend = \"cranelift\"\n");
+    std::fs::write(&manifest, &text).expect("write");
+    let main = root.join("src/main.shiba");
+    let run = |args: &[&str], code: i32| {
+        let run = shibac(root, args);
+        assert_eq!(run.code, code, "{args:?}: {}{}", run.stdout, run.stderr);
+        run
+    };
+    let same = ["bench", "--compare", "old", "--limit", "900"];
+    run(&["bench", "--save", "old"], 0);
+    run(&same, 0);
+
+    // `two` has another name now.
+    let renamed = bench("other", "black_box(2)");
+    std::fs::write(&main, format!("{one}{renamed}fn main() {{}}\n")).expect("write");
+    let found = run(&same, 1).stdout;
+    assert!(found.contains("two: in the baseline"), "{found}");
+    assert!(found.contains("other: not in the baseline"), "{found}");
+    run(&["bench", "one", "--compare", "old", "--limit", "900"], 0);
+    // A run of one benchmark is added to the baseline.
+    run(&["bench", "other", "--save", "old"], 0);
+    let found = run(&same, 1).stdout;
+    assert!(!found.contains("other: not in"), "{found}");
+    assert!(found.contains("two: in the baseline"), "{found}");
+    run(&["bench", "nothing", "--save", "old"], 2);
+
+    // Work that grows costs less for each iteration the more there are, in each `iter`.
+    let grows = "#[bench]\nfn grows(b: &mut Bencher) {\n    let mut slow = Vec::new()\n    \
+        b.iter(fn() { std::thread::sleep(Duration::from_millis(15)); slow.push(Box::new(1)) })\n    \
+        let mut all = Vec::new()\n    \
+        b.iter(fn() { all.push(1); all.iter().sum::<i64>() })\n}\n";
+    std::fs::write(&main, format!("{grows}fn main() {{}}\n")).expect("write");
+    let grown = root.join("target/bench/app/grown.json");
+    run(&["bench", "--save", "grown"], 0);
+    let before = std::fs::read_to_string(&grown).expect("the baseline");
+    let saved: serde_json::Value = serde_json::from_str(&before).expect("json");
+    let cost = &saved["benches"]["app::grows"];
+    for key in ["batches", "counted"] {
+        assert_eq!(cost[key].as_array().map(Vec::len), Some(2), "{cost}");
+    }
+    run(&["bench", "--compare", "grown"], 0);
+    run(&["bench", "--compare", "grown", "--features", "none"], 2);
+
+    // Nothing to save leaves the baseline.
+    std::fs::write(&main, "fn main() {}\n").expect("write");
+    let empty = run(&["bench", "--save", "grown"], 1);
+    assert!(empty.stdout.contains("nothing saved"), "{}", empty.stdout);
+    let kept = std::fs::read_to_string(&grown).expect("the baseline");
+    assert_eq!(kept, before);
+
+    // A run that fails only while it counts.
+    let fails = "if std::env::var(\"SHIBA_BENCH_ALLOCATIONS\").is_ok() { panic(\"counting\") }";
+    std::fs::write(&main, format!("{}fn main() {{}}\n", bench("one", fails))).expect("write");
+    let found = run(&["bench", "one", "--compare", "old"], 1).stdout;
+    assert!(found.contains("counts allocations"), "{found}");
+
+    let other = text.replace("\"cranelift\"", "\"cranelift\"\noverflow-checks = false");
+    std::fs::write(&manifest, other).expect("write");
+    let found = run(&same, 2);
+    let said = format!("{}{}", found.stdout, found.stderr);
+    assert!(said.contains("overflow checks"), "{said}");
+}
+
 /// What a shared library exports. A PE library lists its exports in the
 /// export table, which `nm` does not read.
 fn shared_exports(shared: &Path) -> String {

@@ -494,7 +494,7 @@ fn runs(program: &str) -> bool {
 /// The C sources of the runtime, embedded so `shibac target add` works from a
 /// packaged compiler that ships no `runtime/` directory.
 #[must_use]
-pub fn runtime_sources() -> [(&'static str, &'static str); 7] {
+pub fn runtime_sources() -> [(&'static str, &'static str); 8] {
     [
         ("rt.c", include_str!("../../../runtime/shiba_rt/rt.c")),
         ("entry.c", include_str!("../../../runtime/shiba_rt/entry.c")),
@@ -509,6 +509,7 @@ pub fn runtime_sources() -> [(&'static str, &'static str); 7] {
             "random.c",
             include_str!("../../../runtime/shiba_rt/random.c"),
         ),
+        ("bench.c", include_str!("../../../runtime/shiba_rt/bench.c")),
     ]
 }
 

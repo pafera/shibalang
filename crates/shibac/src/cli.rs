@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use shiba_driver::{DiagFormat, Emit};
 
+use crate::bench_costs;
 use crate::commands;
 use crate::context::{self, Context};
 use crate::daemon;
@@ -404,7 +405,27 @@ pub enum Command {
         include_ignored: bool,
     },
     /// Build and run the package's benchmarks, optimized (SPEC §11.3).
-    Bench { filter: Option<String> },
+    Bench {
+        filter: Option<String>,
+        /// Keep what is measured as the baseline NAME, in `target/bench`.
+        #[arg(long, value_name = "NAME")]
+        save: Option<String>,
+        /// Compare with the baseline NAME: exit code 1 when a benchmark runs more
+        /// instructions or allocates more often than the limit allows.
+        #[arg(long, value_name = "NAME")]
+        compare: Option<String>,
+        /// How many percent more than the baseline is allowed.
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            default_value_t = 5.0,
+            requires = "compare"
+        )]
+        limit: f64,
+        /// Compare with a baseline that another version of shibac made.
+        #[arg(long, requires = "compare")]
+        across_compilers: bool,
+    },
     /// Format the package's sources.
     Fmt {
         /// List the files that would change instead of writing them.
@@ -833,20 +854,26 @@ pub fn run(cli: Cli) -> u8 {
                 harness::run(ctx, filter, harness::Mode::Test, *changed, options)
             }),
         ),
-        Command::Bench { filter } => {
+        Command::Bench {
+            filter,
+            save,
+            compare,
+            limit,
+            across_compilers,
+        } => {
+            let baseline = bench_costs::Options {
+                save: save.clone(),
+                compare: compare.clone(),
+                limit: *limit,
+                across_compilers: *across_compilers,
+            };
             // A benchmark of unoptimized code measures the wrong thing.
             let mut optimized = globals.clone();
             optimized.release = true;
             (
                 "bench",
                 load(&optimized, |ctx| {
-                    harness::run(
-                        ctx,
-                        filter.as_slice(),
-                        harness::Mode::Bench,
-                        false,
-                        harness::Options::default(),
-                    )
+                    harness::bench(ctx, filter.as_slice(), &baseline)
                 }),
             )
         }

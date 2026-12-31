@@ -161,7 +161,7 @@ const EXAMPLES: &[Example] = &[
         ),
     },
     Example { first: "{\"name\": \"mypkg::math::adds\", \"status\": \"pass\", \"duration_ms\": 0.02}", kind: Kind::Text },
-    Example { first: "{\"name\": \"mypkg::math::fib\", \"status\": \"pass\", \"ns_per_iter\": 12.5, \"deviation\": 0.75}", kind: Kind::Text },
+    Example { first: "{\"name\": \"mypkg::math::fib\", \"status\": \"pass\", \"ns_per_iter\": 12.5, \"deviation\": 0.75, \"instructions_per_iter\": 96.0, \"allocations_per_iter\": 1.0}", kind: Kind::Text },
     // §15
     Example { first: "file        = { item } ;", kind: Kind::Text },
     // §16: without `config.json`, `main` returns the `Err` and exits 1.

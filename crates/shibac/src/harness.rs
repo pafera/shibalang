@@ -23,6 +23,7 @@ use shiba_parser::parse_file;
 use shiba_resolve::ModulePath;
 use shiba_span::{SourceMap, Span};
 
+use crate::bench_costs::{self, Cost};
 use crate::commands::death;
 use crate::context::{abort_status, ChildEnv, Context};
 use crate::report::{Report, Status};
@@ -138,6 +139,128 @@ pub fn run(
     changed: bool,
     options: Options<'_>,
 ) -> Report {
+    run_measured(ctx, filter, mode, changed, options, &mut Benches::default())
+}
+
+/// `shibac bench`: run the benchmarks, then compare and save what they cost.
+pub fn bench(ctx: &Context, filter: &[String], options: &bench_costs::Options) -> Report {
+    if options.limit.is_nan() || options.limit < 0.0 {
+        return Report::usage("`--limit` is a percentage, 0 or more");
+    }
+    let mut old = None;
+    if let Some(name) = &options.compare {
+        match bench_costs::load(ctx, name, options.across_compilers) {
+            Ok(baseline) => old = Some(baseline),
+            Err(why) => return Report::usage(why),
+        }
+    }
+    // A run of some of the benchmarks leaves the others of the baseline.
+    let into = !filter.is_empty();
+    if let Some(name) = &options.save {
+        let found = if into {
+            bench_costs::load_to_extend(ctx, name).map(|_| ())
+        } else {
+            bench_costs::check_name(ctx, name)
+        };
+        if let Err(why) = found {
+            return Report::usage(why);
+        }
+    }
+    let mut benches = Benches {
+        old: old.as_ref().map(|old| (old, options.limit)),
+        saves: options.save.is_some(),
+        costs: Vec::new(),
+    };
+    let mut report = run_measured(
+        ctx,
+        filter,
+        Mode::Bench,
+        false,
+        Options::default(),
+        &mut benches,
+    );
+    let costs = benches.costs;
+    if report.status != Status::Ok || (options.save.is_some() && costs.is_empty()) {
+        if let Some(name) = &options.save {
+            let why = format!("nothing saved as `{name}`");
+            if ctx.globals.json {
+                report.data["saved"] = Value::Null;
+            } else {
+                (report.text.get_or_insert_with(String::new)).push_str(&format!("{why}\n"));
+            }
+            if report.status == Status::Ok {
+                report.data["message"] = Value::from(why);
+                report.status = Status::Errors;
+            }
+        }
+        return report;
+    }
+    let mut said = String::new();
+    if let Some(old) = old {
+        let selects = |name: &str| {
+            filter.is_empty() || filter.iter().any(|filter| name.contains(filter.as_str()))
+        };
+        let compared = old.compare(ctx, &costs, options.limit, selects);
+        said.push_str(&compared.text);
+        if ctx.globals.json {
+            report.data["comparison"] = Value::from(compared.data);
+            report.data["not_compared"] = Value::from(compared.missing.clone());
+        }
+        if compared.over != 0 || !compared.missing.is_empty() {
+            report.status = Status::Errors;
+        }
+    }
+    if let Some(name) = &options.save {
+        // A slower run in place of the baseline it is compared with would pass next time. On
+        // some systems a file has one name in capitals and not.
+        let is_compared =
+            (options.compare.as_ref()).is_some_and(|old| old.eq_ignore_ascii_case(name));
+        let mut saved = None;
+        if is_compared && report.status != Status::Ok {
+            said.push_str(&format!(
+                "not saved as `{name}`, which it is compared with\n"
+            ));
+        } else {
+            match bench_costs::save(ctx, name, &costs, into) {
+                Ok(path) => {
+                    said.push_str(&format!("saved as `{name}` ({})\n", path.display()));
+                    saved = Some(path.display().to_string());
+                }
+                Err(why) => {
+                    said.push_str(&format!("{why}\n"));
+                    report.data["message"] = Value::from(why);
+                    report.status = Status::Errors;
+                }
+            }
+        }
+        if ctx.globals.json {
+            report.data["saved"] = Value::from(saved);
+        }
+    }
+    if !ctx.globals.json {
+        report.text.get_or_insert_with(String::new).push_str(&said);
+    }
+    report
+}
+
+/// What `shibac bench` gives a run, and takes from it.
+#[derive(Default)]
+struct Benches<'a> {
+    /// What the run is compared with, and how many percent more are an error.
+    old: Option<(&'a bench_costs::Baseline, f64)>,
+    /// The numbers are kept for later runs.
+    saves: bool,
+    costs: Vec<(String, Cost)>,
+}
+
+fn run_measured(
+    ctx: &Context,
+    filter: &[String],
+    mode: Mode,
+    changed: bool,
+    options: Options<'_>,
+    benches: &mut Benches,
+) -> Report {
     // The runner execs a native binary and reads its signals.
     if ctx.target.architecture == target_lexicon::Architecture::Wasm32 {
         return Report::usage("`shibac test` does not run wasm32 modules; drop `--target`");
@@ -249,7 +372,7 @@ pub fn run(
     drop(building);
     if mode == Mode::Bench {
         let started = std::time::Instant::now();
-        let mut report = run_binary(ctx, &tests, mode, &[], options).0;
+        let mut report = run_binary(ctx, &tests, mode, &[], options, benches).0;
         phases.note(&mut report, started.elapsed());
         return report;
     }
@@ -279,7 +402,7 @@ pub fn run(
         .collect();
     shiba_driver::mark("test state");
     let started = std::time::Instant::now();
-    let (mut report, passed) = run_binary(ctx, &tests, mode, &skip, options);
+    let (mut report, passed) = run_binary(ctx, &tests, mode, &skip, options, benches);
     if let Some(function) = &reached {
         let all = filter.is_empty() && options.ignored != Ignored::Only;
         note_reaches(&mut report, (function, &unsearched), &tests, &skip, all);
@@ -939,8 +1062,8 @@ const SOURCE_DONE: &str = "\\u{1}shiba-test-done-";
 /// How one test's process ended.
 enum Outcome {
     Passed,
-    /// A benchmark: the median nanoseconds per iteration, and its deviation.
-    Measured(f64, f64),
+    /// A benchmark.
+    Measured(Cost),
     Failed(String),
     /// Killed by a signal other than a panic's SIGABRT.
     Crashed(u8, String),
@@ -1054,14 +1177,21 @@ impl<'a> Runner<'a> {
                 }
             }
         }
+        self.spawn(test, |_| {})
+    }
+
+    /// As `output`, always in a process of its own, which `with` may change.
+    fn spawn(
+        &self,
+        test: &Test,
+        with: impl FnOnce(&mut Command),
+    ) -> std::io::Result<(Output, bool)> {
         if let Some(mark) = &self.mark {
             let _ = std::fs::remove_file(mark);
         }
-        spawn_output(
-            command(binary, index, self.child, self.mark.as_ref()),
-            self.limit,
-            Ran::Test,
-        )
+        let mut command = command(&test.binary, test.index, self.child, self.mark.as_ref());
+        with(&mut command);
+        spawn_output(command, self.limit, Ran::Test)
     }
 }
 
@@ -1618,31 +1748,108 @@ fn outcome_of(
     Outcome::Failed(panic_message(said, exited))
 }
 
-/// Run a bench and read the numbers it printed.
-fn run_bench(runner: &mut Runner, test: &Test) -> Outcome {
-    let (binary, index) = (&test.binary, test.index);
-    let (output, timed_out) = match runner.output(test) {
-        Ok(output) => output,
-        Err(why) => return Outcome::Failed(format!("{}: {why}", binary.display())),
-    };
-    if timed_out {
-        return Outcome::Failed(timeout_message(runner.limit));
-    }
+/// What the benchmark `index` printed last: nanoseconds, deviation, instructions and
+/// allocations, each below 0 when it was not measured, and over how many iterations each call
+/// of `iter` counted. `None` when it printed nothing.
+fn measured(output: &Output, index: usize) -> Option<([Option<f64>; 4], Vec<u64>)> {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if let Some((_, rest)) = stdout.rsplit_once(&format!("{DONE}{index} ")) {
-        let rest = rest.lines().next().unwrap_or_default();
-        let mut parts = rest.split_whitespace();
-        let ns = parts.next().and_then(|text| text.parse::<f64>().ok());
-        let deviation = parts.next().and_then(|text| text.parse::<f64>().ok());
-        if let (Some(ns), Some(deviation)) = (ns, deviation) {
-            return Outcome::Measured(ns, deviation);
+    let (_, rest) = stdout.rsplit_once(&format!("{DONE}{index} "))?;
+    let (numbers, rounds) = rest.lines().next()?.split_once('[')?;
+    let mut parts = numbers.split_whitespace();
+    let numbers = std::array::from_fn(|_| {
+        parts
+            .next()
+            .and_then(|text| text.parse().ok())
+            .filter(|&count: &f64| count >= 0.0)
+    });
+    let rounds = (rounds.trim_end_matches(']').split(','))
+        .filter_map(|round| round.trim().parse().ok())
+        .collect();
+    Some((numbers, rounds))
+}
+
+/// How often a benchmark is measured again.
+const AGAIN: usize = 2;
+
+/// Measure a benchmark. Other programs, the turns of threads and the seeds of maps change what
+/// a run counts, so the lowest of a few runs is what it costs: always for a baseline, and above
+/// the limit of one.
+fn run_bench(
+    runner: &Runner,
+    test: &Test,
+    old: Option<(&bench_costs::Baseline, f64)>,
+    saves: bool,
+) -> Outcome {
+    let like = old.and_then(|(old, _)| old.cost(&test.name));
+    let mut cost = match measure(runner, test, like) {
+        Ok(cost) => cost,
+        Err(failed) => return failed,
+    };
+    for _ in 0..AGAIN {
+        let is_over = old.is_some_and(|(old, limit)| old.is_over(&test.name, &cost, limit));
+        // A run that gave up is much slower, or the machine stood still.
+        let is_whole = like.is_none_or(|like| like.has_rounds_of(&cost));
+        if !saves && is_over != is_whole {
+            break;
+        }
+        // One that is slower for sure is not asked for as many iterations again.
+        let like = like.filter(|_| is_whole || !is_over).unwrap_or(&cost);
+        let next = match measure(runner, test, Some(like)) {
+            Ok(next) => next,
+            Err(failed) => return failed,
+        };
+        if next.has_rounds_of(&cost) {
+            cost = cost.lowest(next);
+        } else if !is_whole {
+            cost = next;
         }
     }
-    if let Some((signal, text)) = death(&output.status).filter(|(signal, _)| *signal != 6) {
-        return Outcome::Crashed(signal, text);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Outcome::Failed(panic_message(&stderr, output.status.code()))
+    Outcome::Measured(cost)
+}
+
+/// Run a benchmark twice and read the numbers it printed: for time and instructions, and for
+/// allocations, as counting makes each of those slower. Both make as many iterations as `like`.
+fn measure(runner: &Runner, test: &Test, like: Option<&Cost>) -> Result<Cost, Outcome> {
+    let run = |set: &str, unset: &str, rounds: Option<&Vec<u64>>| {
+        let rounds: Vec<String> = (rounds.into_iter().flatten()).map(u64::to_string).collect();
+        let (output, timed_out) = runner
+            .spawn(test, |command| {
+                command.env(set, rounds.join(",")).env_remove(unset);
+            })
+            .map_err(|why| Outcome::Failed(format!("{}: {why}", test.binary.display())))?;
+        if timed_out {
+            return Err(Outcome::Failed(timeout_message(runner.limit)));
+        }
+        if let Some(found) = measured(&output, test.index) {
+            return Ok(found);
+        }
+        if let Some((signal, text)) = death(&output.status).filter(|(signal, _)| *signal != 6) {
+            return Err(Outcome::Crashed(signal, text));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let why = panic_message(&stderr, output.status.code());
+        Err(Outcome::Failed(why))
+    };
+    let (batches, counts) = ("SHIBA_BENCH_BATCHES", "SHIBA_BENCH_ALLOCATIONS");
+    let ([ns, deviation, instructions, _], batches) =
+        run(batches, counts, like.map(|like| &like.batches))?;
+    let ([.., allocations], counted) = run(
+        counts,
+        "SHIBA_BENCH_BATCHES",
+        like.map(|like| &like.counted),
+    )
+    .map_err(|outcome| match outcome {
+        Outcome::Failed(why) => Outcome::Failed(format!("the run that counts allocations: {why}")),
+        other => other,
+    })?;
+    Ok(Cost {
+        ns: ns.unwrap_or(0.0),
+        deviation: deviation.unwrap_or(0.0),
+        instructions,
+        allocations,
+        batches,
+        counted,
+    })
 }
 
 /// Ends a test's watch when its worker leaves the iteration.
@@ -1670,8 +1877,10 @@ fn run_binary(
     mode: Mode,
     skip: &[Skip],
     options: Options<'_>,
+    benches: &mut Benches,
 ) -> (Report, Vec<Option<bool>>) {
     let skipped = |index: usize| skip.get(index).is_some_and(|skip| *skip != Skip::No);
+    let (old, saves) = (benches.old, benches.saves);
     let next = AtomicUsize::new(0);
     let order = run_order(tests);
     let outcomes: Vec<OutcomeSlot> = tests.iter().map(|_| Mutex::new(None)).collect();
@@ -1700,7 +1909,9 @@ fn run_binary(
                             let started = std::time::Instant::now();
                             let outcome = match mode {
                                 Mode::Test => run_one(&mut runner, test),
-                                Mode::Bench => (run_bench(&mut runner, test), String::new()),
+                                Mode::Bench => {
+                                    (run_bench(&runner, test, old, saves), String::new())
+                                }
                             };
                             let spent = started.elapsed().as_secs_f64() * 1000.0;
                             *outcomes[index]
@@ -1764,9 +1975,10 @@ fn run_binary(
                     records.lines.push_str(&shown);
                 }
             }
-            Outcome::Measured(ns, deviation) => {
+            Outcome::Measured(cost) => {
                 passed += 1;
-                records.bench(&test.name, ns, deviation);
+                records.bench(&test.name, &cost);
+                benches.costs.push((test.name.clone(), cost));
             }
             Outcome::Failed(mut message) => {
                 if let Some(shown) = shown {
@@ -1850,18 +2062,27 @@ impl Records {
 
     /// One SPEC §13 benchmark record: the median nanoseconds per iteration and
     /// its deviation, or the human line.
-    fn bench(&mut self, name: &str, ns: f64, deviation: f64) {
+    fn bench(&mut self, name: &str, cost: &Cost) {
         if !self.json {
             self.lines.push_str(&format!(
-                "bench {name} ... {ns:.3} ns/iter (+/- {deviation:.3})\n"
+                "bench {name} ... {:.3} ns/iter (+/- {:.3})",
+                cost.ns, cost.deviation
             ));
+            for (count, what) in [
+                (cost.instructions, "instructions"),
+                (cost.allocations, "allocations"),
+            ] {
+                if let Some(count) = count {
+                    self.lines.push_str(&format!(", {count:.1} {what}"));
+                }
+            }
+            self.lines.push('\n');
             return;
         }
         let mut object = Map::new();
         object.insert("name".into(), Value::String(name.to_string()));
         object.insert("status".into(), Value::String(String::from("pass")));
-        object.insert("ns_per_iter".into(), Value::from(ns));
-        object.insert("deviation".into(), Value::from(deviation));
+        object.extend(cost.fields());
         self.events.push(Value::Object(object.clone()));
         self.lines.push_str(&Value::Object(object).to_string());
         self.lines.push('\n');
@@ -2010,7 +2231,7 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
                     text.push_str("        let mut __bench = std::test::Bencher::new()\n");
                     text.push_str(&format!("        {}(&mut __bench)\n", call_of(test)));
                     text.push_str(&format!(
-                        "        println(\"{SOURCE_DONE}{index} {{:.6}} {{:.6}}\", __bench.ns_per_iter(), __bench.deviation())\n"
+                        "        println(\"{SOURCE_DONE}{index} {{:.6}} {{:.6}} {{:.6}} {{:.6}} {{:?}}\", __bench.ns_per_iter(), __bench.deviation(), __bench.instructions_per_iter().unwrap_or(-1.0), __bench.allocations_per_iter().unwrap_or(-1.0), __bench.counted_iterations())\n"
                     ));
                 }
             }

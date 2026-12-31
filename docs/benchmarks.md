@@ -194,6 +194,7 @@ repository. The file server test needs [`oha`](https://github.com/hatoo/oha).
 ```sh
 cargo build --release -p shibac
 sh bench/runtime/run.sh                          # the small programs
+sh bench/runtime/compare.sh <old shibac>          # the small programs, old compiler against new
 python3 bench/chart.py                           # the chart in the README
 python3 -I bench/ports.py build shibacode        # or shibaterm, shibafileserver, shibafd, shibaripgrep
 python3 -I bench/ports.py run shibacode --runs 30
