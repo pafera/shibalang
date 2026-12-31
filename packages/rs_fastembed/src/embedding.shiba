@@ -1,4 +1,5 @@
 //! `TextEmbedding` and its options.
+use std::convert::AsRef
 use std::env
 use std::fs
 use std::path::Path
@@ -102,7 +103,7 @@ impl TextEmbedding {
     /// [`TextEmbedding::try_new`] with what comes from outside.
     pub(package) fn load(
         options: &TextInitOptions,
-        cache: &Path,
+        cache: Path,
         endpoint: &str,
         engine: &dyn Engine,
     ) -> Result<TextEmbedding, Error> {
