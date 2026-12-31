@@ -217,13 +217,13 @@ mod macos {
 
     impl Drop for Mounted {
         fn drop(&mut self) {
-            let detach = || {
+            let detach = |force: &[&str]| {
                 let mut command = Command::new("/usr/bin/hdiutil");
-                command.args(["detach", "-force"]).arg(self.0.path());
+                command.arg("detach").args(force).arg(self.0.path());
                 command.output().is_ok_and(|output| output.status.success())
             };
-            for _ in 0..5 {
-                if detach() {
+            for force in [&[][..], &[], &[], &["-force"], &["-force"]] {
+                if detach(force) {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
@@ -469,6 +469,11 @@ info-plist = "Own.plist"
     fn a_stopped_command_leaves_no_half_image() {
         use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 
+        // macOS tells the user "Disk Not Ejected Properly" for each image that is stopped.
+        if std::env::var_os("CI").is_none() {
+            eprintln!("skipped: it runs where `CI` is set");
+            return;
+        }
         let rest = format!("[resources]\n\"data\" = \"data\"\n\n{BUNDLE}");
         let dir = app(&rest, &[]);
         // What does not get smaller takes long enough.

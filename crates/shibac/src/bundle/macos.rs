@@ -412,8 +412,13 @@ pub fn detach(stage: &Path) {
         return;
     };
     for device in attached(&String::from_utf8_lossy(&said), &stage) {
-        let mut command = Command::new("/usr/bin/hdiutil");
-        let _ = tool(command.args(["detach", "-force", "-quiet", &device]));
+        // By force only if it is in use: macOS warns the user about that.
+        for force in [&[][..], &["-force"]] {
+            let mut command = Command::new("/usr/bin/hdiutil");
+            if tool(command.args(["detach", "-quiet", &device]).args(force)).is_ok() {
+                break;
+            }
+        }
     }
 }
 
