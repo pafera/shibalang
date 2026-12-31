@@ -1,0 +1,171 @@
+// A constant of an impl has the type that the trait gives it (rustc E0326).
+use std::fmt::Debug
+
+const THREE: usize = 3
+
+struct P {}
+
+struct Q {}
+
+struct Wrap<T> {
+    t: T
+}
+
+trait Plain {
+    const C: i32
+}
+
+impl Plain for P {
+    const C: &'static str = "abc" //~ E0742 19:14
+}
+
+impl Plain for Q {
+    const C: i64 = 1 //~ E0742 23:14
+}
+
+fn get<T>() -> i32 where T: Plain {
+    T::C
+}
+
+// The trait's own value does not matter.
+trait Preset {
+    const C: i32 = 1
+}
+
+impl Preset for P {}
+
+impl Preset for Q {
+    const C: u32 = 1 //~ E0742 38:14
+}
+
+trait OfSelf: Sized {
+    const C: Option<Self>
+}
+
+impl OfSelf for P {
+    const C: Option<P> = None
+}
+
+impl OfSelf for Q {
+    const C: Option<P> = None //~ E0742 50:14
+}
+
+trait OfParam<A, B> {
+    const C: Option<(A, B)>
+}
+
+impl OfParam<u8, u16> for P {
+    const C: Option<(u8, u16)> = None
+}
+
+impl<A, B> OfParam<B, A> for Q {
+    const C: Option<(A, B)> = None //~ E0742 62:14
+}
+
+trait OfItem {
+    type X
+    const C: Option<Self::X>
+}
+
+impl OfItem for P {
+    type X = u8
+    const C: Option<u8> = None
+}
+
+impl OfItem for Q {
+    type X = u8
+    const C: Option<u16> = None //~ E0742 77:14
+}
+
+impl<T> OfItem for Wrap<T> where T: Iterator {
+    type X = T::Item
+    const C: Option<T> = None //~ E0742 82:14
+}
+
+trait Sub: OfItem {
+    const D: Option<Self::X>
+}
+
+impl Sub for P {
+    const D: Option<u8> = None
+}
+
+impl Sub for Q {
+    const D: Option<i8> = None //~ E0742 94:14
+}
+
+// What the bounds of the impl say.
+impl<T> OfParam<T::Item, u8> for Wrap<T> where T: Iterator<Item = u8> {
+    const C: Option<(u8, u8)> = None
+}
+
+trait Blanket {
+    const C: usize
+}
+
+impl<T> Blanket for T {
+    const C: u8 = 1 //~ E0742 107:14
+}
+
+trait Bytes<const N: usize, const M: usize> {
+    const C: Option<[[u8; N]; M]>
+}
+
+impl<const M: usize, const N: usize> Bytes<M, N> for P {
+    const C: Option<[[u8; M]; N]> = None
+}
+
+impl<const M: usize, const N: usize> Bytes<M, N> for Q {
+    const C: Option<[[u8; N]; M]> = None //~ E0742 119:14
+}
+
+trait Three {
+    const C: [u8; THREE]
+}
+
+impl Three for P {
+    const C: [u8; 3] = [1, 2, 3]
+}
+
+impl Three for Q {
+    const C: [u8; 4] = [1, 2, 3, 4] //~ E0742 131:14
+}
+
+fn wide(x: i64) -> i32 {
+    2
+}
+
+trait Pointer {
+    const C: fn(i32) -> i32
+}
+
+impl Pointer for P {
+    const C: fn(i64) -> i32 = wide //~ E0742 143:14
+}
+
+trait Object {
+    const C: Option<&'static dyn Debug>
+}
+
+impl Object for P {
+    const C: Option<&'static dyn Display> = None //~ E0742 151:14
+}
+
+// The subtrait's own `C`.
+trait Same: Plain {
+    const C: i64
+}
+
+impl Same for Q {
+    const C: i32 = 1 //~ E0742 160:14
+}
+
+// One of an impl of no trait is not compared.
+impl P {
+    const C: bool = true
+}
+
+fn main() {
+    let n = get::<P>()
+    println("{n}")
+}

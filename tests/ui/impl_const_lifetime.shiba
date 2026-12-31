@@ -1,0 +1,111 @@
+// A constant of an impl lives as long as the trait says (rustc E0308).
+use std::cell::Cell
+
+struct P {}
+
+struct Q<'a> {
+    s: &'a str
+}
+
+trait Named<'a> {
+    const C: &'a str
+}
+
+impl<'a> Named<'a> for P {
+    const C: &'static str = "x"
+}
+
+impl<'a, 'b> Named<'a> for Q<'b> {
+    const C: &'b str = "x" //~ E0805 19:14
+}
+
+trait Longer<'a> {
+    const C: &'a str
+}
+
+impl<'a, 'b> Longer<'a> for Q<'b> where 'b: 'a {
+    const C: &'b str = "x"
+}
+
+trait Static {
+    const C: &str
+}
+
+impl Static for P {
+    const C: &'static str = "x"
+}
+
+impl<'a> Static for Q<'a> {
+    const C: &'a str = "x" //~ E0805 39:14
+}
+
+trait Item {
+    type X
+    const C: Option<Self::X>
+}
+
+impl<'a> Item for Q<'a> {
+    type X = &'a str
+    const C: Option<&'static str> = None
+}
+
+struct R<'a> {
+    s: &'a str
+}
+
+impl<'a> Item for R<'a> {
+    type X = &'static str
+    const C: Option<&'a str> = None //~ E0805 58:14
+}
+
+// A cell's lifetime is exact.
+trait Exact<'a> {
+    const C: Cell<Option<&'a str>>
+}
+
+impl<'a> Exact<'a> for Q<'a> {
+    const C: Cell<Option<&'a str>> = Cell::new(None)
+//~ W0010 67:5
+}
+
+impl<'a> Exact<'a> for P {
+    const C: Cell<Option<&'static str>> = Cell::new(None) //~ E0805 72:14
+//~ W0010 72:5
+}
+
+fn any(s: &str) -> i32 {
+    1
+}
+
+fn long(s: &'static str) -> i32 {
+    1
+}
+
+trait Pointer {
+    const ANY: fn(&str) -> i32
+    const LONG: fn(&'static str) -> i32
+}
+
+impl Pointer for P {
+    const ANY: fn(&'static str) -> i32 = long //~ E0805 90:16
+    const LONG: fn(&str) -> i32 = any
+}
+
+trait Object {
+    const C: Option<Box<dyn Fn()>>
+}
+
+impl<'a> Object for Q<'a> {
+    const C: Option<Box<dyn Fn() + 'a>> = None //~ E0805 99:14
+}
+
+// Without a name in the header.
+trait Whole: Sized {
+    const C: Option<Self>
+}
+
+impl Whole for Q<'_> {
+    const C: Option<Self> = None
+}
+
+fn main() {}

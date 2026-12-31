@@ -1,0 +1,92 @@
+//! stdout:
+//! 7 8 9
+//! [1, 2, 3] 4
+//! long 12
+//! 5 6
+//! 3
+// Constants of impls whose types are the trait's, written in another way.
+type Count = i32
+
+trait Num {
+    type Of
+    const N: Count
+    const M: Self::Of
+}
+
+struct P {}
+
+impl Num for P {
+    type Of = u8
+    const N: i32 = 7
+    const M: u8 = 8
+}
+
+struct Q {}
+
+impl Num for Q {
+    type Of = i64
+    const N: Count = 9
+    const M: Self::Of = 4
+}
+
+fn n<T>() -> i32 where T: Num {
+    T::N
+}
+
+trait Bytes<const N: usize> {
+    const C: [u8; N]
+}
+
+impl Bytes<3> for P {
+    const C: [u8; 3] = [1, 2, 3]
+}
+
+trait Text<'a> {
+    const S: &'a str
+}
+
+impl<'a> Text<'a> for P {
+    const S: &'static str = "long"
+}
+
+fn twice(x: i32) -> i32 {
+    x * 2
+}
+
+trait Call {
+    const F: fn(i32) -> i32
+}
+
+impl Call for P {
+    const F: fn(i32) -> i32 = twice
+}
+
+trait Preset {
+    const A: i32 = 5
+}
+
+impl Preset for P {}
+
+impl Preset for Q {
+    const A: i32 = 6
+}
+
+trait Every {
+    const SIZE: usize
+}
+
+impl<T> Every for T {
+    const SIZE: usize = 3
+}
+
+fn size<T>() -> usize where T: Every {
+    T::SIZE
+}
+
+fn main() {
+    println("{} {} {}", n::<P>(), P::M, n::<Q>())
+    println("{:?} {}", P::C, Q::M)
+    println("{} {}", <P as Text<'static>>::S, (P::F)(6))
+    println("{} {}", <P as Preset>::A, <Q as Preset>::A)
+    println("{}", size::<u8>())
+}

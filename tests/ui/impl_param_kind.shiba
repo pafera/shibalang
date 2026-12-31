@@ -1,0 +1,56 @@
+// A parameter of an impl's method or associated type takes what the trait's does (rustc E0053,
+// E0049).
+struct P {}
+
+struct Q {}
+
+trait Method {
+    fn number<const N: u32>() -> char
+    fn size<T>() -> usize
+    fn count<const N: usize>() -> usize
+}
+
+impl Method for P {
+    fn number<const N: char>() -> char { //~ E0742 14:5
+        N
+    }
+
+    fn size<const N: usize>() -> usize { //~ E0742 18:5
+        N
+    }
+
+    fn count<T>() -> usize { //~ E0742 22:5
+        1
+    }
+}
+
+impl Method for Q {
+    fn number<const M: u32>() -> char {
+        'a'
+    }
+
+    fn size<U>() -> usize {
+        1
+    }
+
+    fn count<const M: usize>() -> usize {
+        M
+    }
+}
+
+trait Item {
+    type One<T>
+    type Len<const N: usize>
+}
+
+impl Item for P {
+    type One<T, U> = (T, U) //~ E0742 47:5
+    type Len<T> = Option<T> //~ E0742 48:5
+}
+
+impl Item for Q {
+    type One<U> = Option<U>
+    type Len<const M: usize> = [u8; 3]
+}
+
+fn main() {}
