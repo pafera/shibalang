@@ -44,6 +44,8 @@ fi
 for file in LICENSE RUNTIME-EXCEPTION.md THIRD-PARTY-LICENSES.txt std/NOTICE; do
   [ -s "$home/$file" ] || { echo "smoke: the package has no $file" >&2; exit 1; }
 done
+grep -q 'Cargo-Bundle' "$home/THIRD-PARTY-LICENSES.txt" ||
+  { echo "smoke: the notice of Tauri is not in THIRD-PARTY-LICENSES.txt" >&2; exit 1; }
 
 # The version the tarball names must be the one the binary reports.
 expected=$(basename "${tarball:-$home}" | sed -n 's/^shibalang-\([0-9][0-9.]*\)-.*/\1/p')

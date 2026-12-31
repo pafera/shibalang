@@ -80,7 +80,8 @@ impl Installer {
             text.push_str(&format!("\n[bundle.programs]\n{names}"));
         }
         if let Some(front) = &self.front {
-            let of = |path: &Path| quoted(&paths::relative(home.dir, path));
+            // A directory of `--with` has another place in the new project.
+            let of = |path: &Path| quoted(&paths::relative(home.dir, &paths::placed(path)));
             text.push_str(&format!("\n[bundle.front-end]\ndir = {}\n", of(&front.dir)));
             if let Some((command, dir)) = &front.command {
                 let (command, dir) = (quoted(command), of(dir));

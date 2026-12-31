@@ -24,6 +24,8 @@ foreach ($file in 'README.md', 'LICENSE', 'RUNTIME-EXCEPTION.md') {
 $licences = Join-Path $out 'THIRD-PARTY-LICENSES.txt'
 python (Join-Path $PSScriptRoot 'third-party.py') $licences
 if ($LASTEXITCODE -ne 0) { throw 'third-party.py failed' }
+"`nTauri (the installers of shibac bundle)`n" | Add-Content $licences
+Get-Content (Join-Path $root 'runtime\nsis\NOTICE') | Add-Content $licences
 "`nLLVM`n" | Add-Content $licences
 Get-Content (Join-Path $root 'packaging\LLVM-LICENSE.txt') | Add-Content $licences
 

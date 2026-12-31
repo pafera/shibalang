@@ -72,6 +72,7 @@ cp -R "$root/std" "$out/std"
 rm -rf "${out:?}/std/target"
 cp "$root/README.md" "$root/LICENSE" "$root/RUNTIME-EXCEPTION.md" "$out/"
 python3 "$root/scripts/third-party.py" "$out/THIRD-PARTY-LICENSES.txt"
+{ printf '\nTauri (the installers of shibac bundle)\n\n'; cat "$root/runtime/nsis/NOTICE"; } >>"$out/THIRD-PARTY-LICENSES.txt"
 if [ -n "${SHIBA_STATIC_LLVM:-}" ]; then
   { printf '\nLLVM\n\n'; cat "$root/packaging/LLVM-LICENSE.txt"; } >>"$out/THIRD-PARTY-LICENSES.txt"
 fi

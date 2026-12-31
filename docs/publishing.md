@@ -31,8 +31,8 @@ For a new version, raise `version` in `shiba.toml` and do the same again.
 
 ## What is in the archive
 
-`shiba.toml`, `src/`, `tests/`, `build.shiba`, `README.md`, the licence files, and the C
-files that `[dependencies.c]` names. Symbolic links are left out.
+`shiba.toml`, `src/`, `tests/`, `build.shiba`, `README.md`, the licence files, the C
+files that `[dependencies.c]` names, and the icon and the manifest that `[windows]` names. Symbolic links are left out.
 
 ## A private registry
 

@@ -745,6 +745,65 @@ fn a_file_of_another_directory_has_the_true_reason() {
     hasnt(&found, "it is hidden");
 }
 
+/// The usual project of Tauri, where only `src-tauri` is imported.
+#[test]
+fn a_front_end_beside_the_project_is_named_where_it_was_put() {
+    let config = r#"{ "identifier": "org.example.app", "bundle": { "active": true },
+        "build": { "frontendDist": "../dist", "beforeBuildCommand": "true" } }"#;
+    let cargo = format!("{CARGO}\n[dependencies]\ntauri = \"2\"\n");
+    let main = "fn main() {\n    tauri::Builder::default()\n        \
+                .run(tauri::generate_context!())\n        .expect(\"run\");\n}\n";
+    let library = ("rs/src/lib.rs", "pub fn one() -> i32 { 1 }\n");
+    for (more, name) in [(None, "one package"), (Some(library), "with a library")] {
+        let own = [
+            ("rs/Cargo.toml", &*cargo),
+            ("rs/src/main.rs", main),
+            ("dist/index.html", "<p>"),
+        ];
+        let more: Vec<_> = own.into_iter().chain(more).collect();
+        let dir = project(BUILD, config, &more);
+        let args = [
+            "import",
+            "--no-check",
+            "rs",
+            "out",
+            "--with",
+            "dist",
+            "--json",
+        ];
+        let (code, _, all) = shibac(dir.path(), &args);
+        assert_eq!(code, 0, "{all}");
+        let mut manifests: Vec<_> = walk(&dir.path().join("out"));
+        manifests.retain(|path| {
+            fs::read_to_string(path).is_ok_and(|text| text.contains("[bundle.front-end]"))
+        });
+        assert_eq!(manifests.len(), 1, "{name}: {manifests:?}");
+        let text = fs::read_to_string(&manifests[0]).expect("manifest");
+        let front = text.lines().find_map(|line| line.strip_prefix("dir = "));
+        let front = front.expect("dir").trim_matches('"');
+        let place = manifests[0].parent().expect("folder").join(front);
+        // Not the folder that the project had.
+        let copy = dir.path().join("out/dist").canonicalize().expect("a copy");
+        assert_eq!(place.canonicalize().expect(front), copy, "{name}: {front}");
+    }
+}
+
+/// Each `shiba.toml` below `dir`.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let (mut found, mut left) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(at) = left.pop() {
+        for entry in fs::read_dir(at).expect("read") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                left.push(path);
+            } else if path.ends_with("shiba.toml") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 /// A workspace may be as large as a home folder.
 #[test]
 fn what_is_from_outside_the_package_is_told() {
