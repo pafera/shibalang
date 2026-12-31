@@ -11,7 +11,7 @@ use pkg::runtime::Library
 use pkg::tokenizer::Batch
 
 /// The stand-in as a library in `folder`, or `None` without a C compiler.
-fn stub(folder: &Path, version: &str) -> Option<PathBuf> {
+fn stub(folder: Path, version: &str) -> Option<PathBuf> {
     let path = folder.join(
         if cfg(windows) {
             "ort_stub.dll"
@@ -110,7 +110,7 @@ fn a_model_is_run() {
 #[test]
 fn an_older_library_or_another_is_refused() {
     let dir = TempDir::new().unwrap()
-    let error = fn(named: Option<&str>, beside: Option<&Path>) {
+    let error = fn(named: Option<&str>, beside: Option<Path>) {
         Library::find(named, beside).err().unwrap().to_string()
     }
     if let Some(path) = stub(&place("old"), "1.9.1") {
@@ -129,7 +129,7 @@ fn an_older_library_or_another_is_refused() {
 fn a_library_that_it_needs_is_found_beside_it_only() {
     let folder = place("needs")
     let away = place("away")
-    let build = fn(out: &Path, args: &[&str]) {
+    let build = fn(out: Path, args: &[&str]) {
         let made = Command::new("clang").arg("-shared").args(args).arg("-o").arg(out).output()
         let Ok(made) = made else {
             return false

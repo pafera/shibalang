@@ -24,7 +24,7 @@ pub(package) trait Runner: Send + Sync {
 
 pub(package) trait Engine {
     /// Load the model in `file`; `threads` is how many it may use.
-    fn open(&self, file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
+    fn open(&self, file: Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
         Box<dyn Runner>,
         Error,
     >
@@ -78,7 +78,7 @@ fn installed() -> &'static [&'static str] {
 
 impl Library {
     /// The library at `named`, else the one in the folder `beside`, else one that is installed.
-    pub(package) fn find(named: Option<&str>, beside: Option<&Path>) -> Result<Library, Error> {
+    pub(package) fn find(named: Option<&str>, beside: Option<Path>) -> Result<Library, Error> {
         let name = library_name()
         if let Some(named) = named.filter(fn(named) { !named.is_empty() }) {
             // As a whole path: the system looks for a bare name in other places.
@@ -120,7 +120,7 @@ impl Library {
             ),
         )
     }
-    fn open(path: &Path) -> Result<Library, Error> {
+    fn open(path: Path) -> Result<Library, Error> {
         let name = c_text(path)?
         let mut err = vec![0u8; ERR_CAP]
         let handle = unsafe {
@@ -134,7 +134,7 @@ impl Library {
 }
 
 impl Engine for Library {
-    fn open(&self, file: &Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
+    fn open(&self, file: Path, threads: Option<usize>, output: Option<OutputKey>) -> Result<
         Box<dyn Runner>,
         Error,
     > {
@@ -280,7 +280,7 @@ fn message(err: &[u8]) -> Error {
     Error::msg(text(err))
 }
 
-fn c_text(path: &Path) -> Result<CString, Error> {
+fn c_text(path: Path) -> Result<CString, Error> {
     let text = path.to_str().ok_or_else(fn() { Error::msg(format("{path:?} is not UTF-8")) })?
     Ok(CString::new(text)?)
 }

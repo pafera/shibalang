@@ -1,5 +1,6 @@
 //! The tokenizer of BERT models, read from the files that Hugging Face's `tokenizers` writes:
 //! its normalizer, its pre-tokenizer and WordPiece.
+use std::convert::AsRef
 use std::json
 use std::json::Value
 

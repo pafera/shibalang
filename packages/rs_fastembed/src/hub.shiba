@@ -31,7 +31,7 @@ struct About {
 }
 
 impl Repo {
-    pub(package) fn new(id: &str, cache: &Path, endpoint: &str, progress: bool) -> Repo {
+    pub(package) fn new(id: &str, cache: Path, endpoint: &str, progress: bool) -> Repo {
         Repo {
             id: id.to_string(),
             folder: cache.join(format("models--{}", id.replace("/", "--"))),
@@ -139,7 +139,7 @@ impl Repo {
         )
     }
     /// Download into a file beside `blob`, which gets that name only when it is whole.
-    fn fetch(&self, url: &str, file: &str, about: &About, blob: &Path) -> Result<(), Error> {
+    fn fetch(&self, url: &str, file: &str, about: &About, blob: Path) -> Result<(), Error> {
         let mut response = send(&Request::get(url))?
         if !response.ok() {
             return Err(Error::msg(format("{url} answers {}", response.status)))
@@ -181,12 +181,12 @@ struct Part {
 }
 
 impl Part {
-    fn new(of: &Path) -> Result<Part, Error> {
+    fn new(of: Path) -> Result<Part, Error> {
         let path = PathBuf::from(format("{}.partial", of.display()))
         let file = File::create(&path)?
         Ok(Part { path, file, done: false })
     }
-    fn finish(mut self, to: &Path) -> Result<(), Error> {
+    fn finish(mut self, to: Path) -> Result<(), Error> {
         self.file.sync_all()?
         fs::rename(&self.path, to)?
         self.done = true
@@ -265,7 +265,7 @@ fn send(request: &Request) -> Result<Response, Error> {
 
 /// Make `path`, for `file`, lead to `blob`. Where there are no links, on Windows without the
 /// right to make them, the blob itself goes there, as in the crate.
-fn point(path: &Path, blob: &Path, file: &str) -> Result<(), Error> {
+fn point(path: Path, blob: Path, file: &str) -> Result<(), Error> {
     let up = "../".repeat(2 + file.matches("/").count())
     let name = blob.file_name().map(fn(name) { name.to_string_lossy() }).unwrap_or_default()
     let mut target = format("{up}blobs/{name}")

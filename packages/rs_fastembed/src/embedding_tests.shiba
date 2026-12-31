@@ -58,7 +58,7 @@ fn cache(model: EmbeddingModel, tokenizer: &str) -> TempDir {
 }
 
 impl Engine for Fake {
-    fn open(&self, file: &Path, _: Option<usize>, _: Option<OutputKey>) -> Result<
+    fn open(&self, file: Path, _: Option<usize>, _: Option<OutputKey>) -> Result<
         Box<dyn Runner>,
         Error,
     > {
