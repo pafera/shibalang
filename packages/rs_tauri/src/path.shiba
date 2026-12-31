@@ -1,0 +1,87 @@
+//! Where the files are that came with the program.
+use std::env
+use std::path::AsPath
+use std::path::Component
+use std::path::Path
+use std::path::PathBuf
+
+use pkg::app::AppHandle
+use pkg::error::Error
+use pkg::error::Result
+
+/// What `PathResolver::resolve` starts at.
+#[derive(Debug, Clone, Copy)]
+pub enum BaseDirectory {
+    /// `PathResolver::resource_dir`.
+    Resource
+}
+
+/// What `Manager::path` gives.
+#[derive(Clone)]
+pub struct PathResolver { pub(package) app: AppHandle }
+
+impl PathResolver {
+    /// Where the files of `[resources]` are: beside the program, or where an installer puts
+    /// them, `Contents/Resources` of a macOS `.app` and `lib/<name>` on Linux.
+    pub fn resource_dir(&self) -> Result<PathBuf> {
+        let program = env::current_exe().map_err(fn(_) { Error::UnknownPath })?
+        Ok(
+            resources(
+                program.parent().ok_or(Error::UnknownPath)?,
+                &self.app.shared.context.package_info().name,
+            ),
+        )
+    }
+    /// The place of the resource `path`, as `tauri.conf.json` names it: `..` is a folder `_up_`.
+    pub fn resolve<P>(&self, path: P, base: BaseDirectory) -> Result<PathBuf> where P: AsPath {
+        match base {
+            BaseDirectory::Resource => Ok(below(self.resource_dir()?, path.as_path()))
+        }
+    }
+    /// The program `name` of `externalBin`, which is always beside this one.
+    pub fn resolve_external_bin<P>(&self, name: P) -> Result<PathBuf> where P: AsPath {
+        let program = env::current_exe().map_err(fn(_) { Error::UnknownPath })?
+        let path = program.parent().ok_or(Error::UnknownPath)?.join(name)
+        let is_exe = path.extension() == Some("exe")
+        if cfg(windows) && !is_exe {
+            let mut text = path.into_os_string()
+            text.push(".exe")
+            return Ok(PathBuf::from(text))
+        }
+        if !cfg(windows) && is_exe {
+            return Ok(path.with_extension(""))
+        }
+        Ok(path)
+    }
+}
+
+/// The folder of the resources of a program in `dir`.
+pub(package) fn resources(dir: Path, name: &str) -> PathBuf {
+    if cfg(target_os = "macos") && dir.ends_with("Contents/MacOS") {
+        if let Some(contents) = dir.parent() {
+            return contents.join("Resources")
+        }
+    }
+    if cfg(target_os = "linux") && dir.ends_with("bin") {
+        if let Some(installed) = dir.parent().map(fn(above) { above.join("lib").join(name) }) {
+            if installed.is_dir() {
+                return installed
+            }
+        }
+    }
+    dir.to_path_buf()
+}
+
+/// `path` in `dir`, which no name in it leaves.
+pub(package) fn below(dir: PathBuf, path: Path) -> PathBuf {
+    let mut place = dir
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::CurDir => {}
+            Component::RootDir => place.push("_root_")
+            Component::ParentDir => place.push("_up_")
+            Component::Normal(name) => place.push(name)
+        }
+    }
+    place
+}

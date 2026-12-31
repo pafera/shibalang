@@ -21,6 +21,8 @@ pub enum Error {
     Setup(String)
     /// The plugin's name and the reason.
     PluginInitialization(String, String)
+    /// The system does not tell where the program is.
+    UnknownPath
 }
 
 impl Display for Error {
@@ -38,6 +40,7 @@ impl Display for Error {
             Error::PluginInitialization(name, why) => f.write_str(
                 &format("failed to initialize plugin `{name}`: {why}"),
             )
+            Error::UnknownPath => f.write_str("unknown path")
         }
     }
 }
