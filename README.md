@@ -120,6 +120,7 @@ fn two_plus_two() {
 | `shibac init` | create a package in the current directory |
 | `shibac import <rust> <new>` | convert a Cargo project into a new shiba one |
 | `shibac build` | compile and link |
+| `shibac bundle` | make an app and a disk image for macOS, or an installer for Windows |
 | `shibac run [-- args]` | compile and run |
 | `shibac check` | check types and borrows without building |
 | `shibac test [filter…]` | build and run the tests |
