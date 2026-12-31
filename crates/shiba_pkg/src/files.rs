@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::physical;
 
 /// Which file a path leads to, whatever its name is: equal for two names of one file.
+/// Without file numbers it is the path on the disk, which tells hard links apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Identity(
     #[cfg(unix)] (u64, u64),
@@ -20,15 +21,16 @@ impl Identity {
         Identity::with(path, &meta)
     }
 
+    /// The same, if `meta` is of what is at `path`.
     #[cfg(unix)]
-    fn with(_path: &Path, meta: &Metadata) -> io::Result<Identity> {
+    pub fn with(_path: &Path, meta: &Metadata) -> io::Result<Identity> {
         use std::os::unix::fs::MetadataExt;
         Ok(Identity((meta.dev(), meta.ino())))
     }
 
     /// The system gives the name as it is on the disk.
     #[cfg(not(unix))]
-    fn with(path: &Path, _meta: &Metadata) -> io::Result<Identity> {
+    pub fn with(path: &Path, _meta: &Metadata) -> io::Result<Identity> {
         Ok(Identity(physical(path)?))
     }
 }
@@ -67,10 +69,46 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 pub fn open_real(real: &Path) -> io::Result<File> {
     let changed = || io::Error::other("it was replaced while it was copied");
     let file = open(real)?;
-    if physical(real)? != real || Identity::of(real)? != Identity::with(real, &file.metadata()?)? {
+    if physical(real)? != real || !is_at(&file, real)? {
         return Err(changed());
     }
     Ok(file)
+}
+
+#[cfg(not(windows))]
+fn is_at(file: &File, real: &Path) -> io::Result<bool> {
+    Ok(Identity::of(real)? == Identity::with(real, &file.metadata()?)?)
+}
+
+/// By the path of the open file: that of `real` may lead to another one by now.
+#[cfg(windows)]
+fn is_at(file: &File, real: &Path) -> io::Result<bool> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut std::ffi::c_void,
+            path: *mut u16,
+            size: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    // As long as a path can be.
+    let mut path = vec![0_u16; 32768];
+    // SAFETY: the handle is open, and `path` is writable and as long as said.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    };
+    match path.get(..length as usize) {
+        Some([]) | None => Err(io::Error::last_os_error()),
+        // `canonicalize` gives a path in the same form.
+        Some(path) => Ok(std::ffi::OsString::from_wide(path) == *real.canonicalize()?.as_os_str()),
+    }
 }
 
 #[cfg(all(test, unix))]
