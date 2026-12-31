@@ -22,6 +22,7 @@ old=$(whole "$old")
 new=$(whole "$new")
 work="$root/target/bench-compare"
 over=""
+broken=""
 for program in "$root"/bench/runtime/*/main.shiba; do
   name=$(basename "$(dirname "$program")")
   dir="$work/$name"
@@ -35,7 +36,8 @@ for program in "$root"/bench/runtime/*/main.shiba; do
   (cd "$dir" && SHIBA_DAEMON=0 "$old" bench --save old) > "$dir/old.log" 2>&1 || {
     cat "$dir/old.log" >&2
     echo "$name: the old compiler failed" >&2
-    exit 1
+    broken="$broken $name"
+    continue
   }
   code=0
   (cd "$dir" && SHIBA_DAEMON=0 "$new" bench --compare old --across-compilers \
@@ -43,9 +45,12 @@ for program in "$root"/bench/runtime/*/main.shiba; do
   row=$(grep "^  $name::whole: " "$dir/new.log") || {
     cat "$dir/new.log" >&2
     echo "$name: no comparison" >&2
-    exit 1
+    broken="$broken $name"
+    continue
   }
   echo "$row"
   [ "$code" = 0 ] || over="$over $name"
 done
-[ -z "$over" ] || { echo "above the limit:$over" >&2; exit 1; }
+[ -z "$over" ] || echo "above the limit or not wholly compared:$over" >&2
+[ -z "$broken" ] || echo "not compared:$broken" >&2
+[ -z "$over$broken" ]

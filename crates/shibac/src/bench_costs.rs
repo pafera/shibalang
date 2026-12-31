@@ -27,6 +27,12 @@ pub struct Cost {
     pub deviation: f64,
     pub instructions: Option<f64>,
     pub allocations: Option<f64>,
+    /// Other programs ran, and the system does not count their instructions here.
+    pub ran_programs: bool,
+    /// The system did not count the instructions all the time.
+    pub lost_count: bool,
+    /// It measured something else inside `iter`, which takes as long whatever that is.
+    pub nested: bool,
     /// Over how many iterations each call of `iter` counted instructions, and allocations. A
     /// list that grows allocates less often for each the more there are, so a later run makes
     /// as many.
@@ -47,6 +53,15 @@ impl Cost {
                 object.insert(name.into(), Value::from(count));
             }
         }
+        for (name, is_so) in [
+            ("ran_programs", self.ran_programs),
+            ("lost_count", self.lost_count),
+            ("nested", self.nested),
+        ] {
+            if is_so {
+                object.insert(name.into(), Value::from(true));
+            }
+        }
         object
     }
 
@@ -65,6 +80,10 @@ impl Cost {
                 .filter(|count| (0.0..1e18).contains(count))
                 .map(Some),
         };
+        let is_so = |key: &str| match &value[key] {
+            Value::Null => Some(false),
+            found => found.as_bool(),
+        };
         let rounds = |key: &str| -> Option<Vec<u64>> {
             (value[key].as_array()?.iter()).map(Value::as_u64).collect()
         };
@@ -73,6 +92,9 @@ impl Cost {
             deviation: count("deviation")??,
             instructions: count("instructions_per_iter")?,
             allocations: count("allocations_per_iter")?,
+            ran_programs: is_so("ran_programs")?,
+            lost_count: is_so("lost_count")?,
+            nested: is_so("nested")?,
             batches: rounds("batches")?,
             counted: rounds("counted")?,
         })
@@ -92,11 +114,16 @@ impl Cost {
             _ => a.or(b),
         };
         let first = if self.ns <= other.ns { &self } else { &other };
+        let ran_programs = self.ran_programs || other.ran_programs;
+        let instructions = lower(self.instructions, other.instructions).filter(|_| !ran_programs);
         Cost {
             ns: first.ns,
             deviation: first.deviation,
-            instructions: lower(self.instructions, other.instructions),
+            instructions,
             allocations: lower(self.allocations, other.allocations),
+            ran_programs,
+            lost_count: instructions.is_none() && (self.lost_count || other.lost_count),
+            nested: self.nested || other.nested,
             batches: self.batches,
             counted: self.counted,
         }
@@ -170,6 +197,54 @@ struct Machine {
     settings: String,
 }
 
+/// What maps hash with in a run that is saved or compared, unless `SHIBA_HASH_SEED` is set. A
+/// seed of its own for each process makes the same work cost up to a tenth more or less.
+const SEED: &str = "1";
+
+/// The seed the user set for the benchmarks.
+fn user_seed(ctx: &Context) -> Result<Option<String>, String> {
+    const NAME: &str = "SHIBA_HASH_SEED";
+    let seed = match &ctx.child {
+        Some(child) => (child.vars.iter().rev())
+            .find(|(name, _)| name == NAME)
+            .map(|(_, seed)| seed.clone()),
+        None => match std::env::var(NAME) {
+            Err(std::env::VarError::NotUnicode(_)) => return Err(format!("{NAME} is not text")),
+            seed => seed.ok(),
+        },
+    }
+    .filter(|seed| !seed.is_empty());
+    match &seed {
+        Some(seed) if seed.contains(char::is_control) => {
+            Err(format!("{NAME} holds a control character"))
+        }
+        _ => Ok(seed),
+    }
+}
+
+/// The seed for a run that is compared with `old` and saved `into` another: theirs, else the
+/// user's.
+pub fn seed(
+    ctx: &Context,
+    old: Option<&Baseline>,
+    into: Option<&Baseline>,
+) -> Result<String, String> {
+    let mut seed = user_seed(ctx)?.map(|seed| (seed, String::from("SHIBA_HASH_SEED")));
+    for baseline in [old, into].into_iter().flatten() {
+        let of = format!("that of the baseline `{}`", baseline.name);
+        match &seed {
+            Some((seed, whose)) if *seed != baseline.seed => {
+                return Err(format!(
+                    "the baseline `{}` was measured with the hash seed {}, but {whose} is {seed}",
+                    baseline.name, baseline.seed
+                ));
+            }
+            _ => seed = Some((baseline.seed.clone(), of)),
+        }
+    }
+    Ok(seed.map_or_else(|| SEED.to_string(), |(seed, _)| seed))
+}
+
 impl Machine {
     fn of(ctx: &Context) -> Machine {
         Machine {
@@ -222,6 +297,7 @@ fn settings(ctx: &Context) -> String {
 pub struct Baseline {
     name: String,
     machine: Machine,
+    seed: String,
     benches: BTreeMap<String, Cost>,
 }
 
@@ -231,6 +307,10 @@ fn path_of(ctx: &Context, name: &str) -> Result<PathBuf, String> {
         return Err(format!(
             "`{name}` cannot name a baseline: use letters, digits, `-`, `_` and `.`"
         ));
+    }
+    // With what is added to it, a file's name is 255 bytes at most.
+    if name.len() > 200 {
+        return Err(String::from("a baseline's name has at most 200 characters"));
     }
     // Packages may share a target folder.
     let package = &ctx.root_package().manifest.package.name;
@@ -257,6 +337,10 @@ pub fn load_to_extend(ctx: &Context, name: &str) -> Result<Option<Baseline>, Str
 /// The baseline `name`, if a run of this compiler here can be compared with it.
 pub fn load(ctx: &Context, name: &str, across_compilers: bool) -> Result<Baseline, String> {
     let path = path_of(ctx, name)?;
+    // Opening a pipe would wait for a writer.
+    if std::fs::metadata(&path).is_ok_and(|found| !found.is_file()) {
+        return Err(format!("{} is not a file", path.display()));
+    }
     let text = std::fs::read_to_string(&path).map_err(|why| {
         format!(
             "no baseline `{name}` ({}: {why}); `shibac bench --save {name}` makes one",
@@ -297,9 +381,18 @@ pub fn load(ctx: &Context, name: &str, across_compilers: bool) -> Result<Baselin
 
 fn parse(name: &str, text: &str) -> Option<Baseline> {
     let value: Value = serde_json::from_str(text).ok()?;
-    let word = |key: &str| value[key].as_str().map(str::to_string);
+    // Shown in the terminal later.
+    let is_shown = |text: &str| !text.contains(char::is_control);
+    let word = |key: &str| {
+        (value[key].as_str())
+            .filter(|text| is_shown(text))
+            .map(str::to_string)
+    };
     let mut benches = BTreeMap::new();
     for (bench, cost) in value["benches"].as_object()? {
+        if !is_shown(bench) {
+            return None;
+        }
         benches.insert(bench.clone(), Cost::read(cost)?);
     }
     Some(Baseline {
@@ -310,6 +403,7 @@ fn parse(name: &str, text: &str) -> Option<Baseline> {
             cpu: word("cpu")?,
             settings: word("settings")?,
         },
+        seed: word("hash_seed")?,
         benches,
     })
 }
@@ -320,6 +414,7 @@ pub fn save(
     name: &str,
     costs: &[(String, Cost)],
     into: bool,
+    seed: &str,
 ) -> Result<PathBuf, String> {
     let path = path_of(ctx, name)?;
     let failed = |why: std::io::Error| format!("cannot write {}: {why}", path.display());
@@ -333,6 +428,12 @@ pub fn save(
     } else {
         None
     };
+    if let Some(old) = old.as_ref().filter(|old| old.seed != seed) {
+        return Err(format!(
+            "`{name}` was saved with the hash seed {} meanwhile, this run had {seed}",
+            old.seed
+        ));
+    }
     let machine = Machine::of(ctx);
     let mut all = old.map(|old| old.benches).unwrap_or_default();
     all.extend(costs.iter().cloned());
@@ -344,6 +445,7 @@ pub fn save(
         "target": machine.target,
         "cpu": machine.cpu,
         "settings": machine.settings,
+        "hash_seed": seed,
         "benches": benches,
     });
     // Whole or not at all: a stopped run must not leave half of one.
@@ -366,6 +468,8 @@ pub struct Comparison {
     pub over: usize,
     /// What could not be compared, one line each.
     pub missing: Vec<String>,
+    /// What the numbers do not say.
+    pub notes: Vec<String>,
 }
 
 impl Baseline {
@@ -418,15 +522,50 @@ impl Baseline {
                     .push(serde_json::json!({ "name": bench, "missing": "old" }));
                 continue;
             };
+            if new.batches.is_empty() && new.counted.is_empty() {
+                (out.missing).push(format!(
+                    "{bench}: it never calls `iter`, so nothing is measured"
+                ));
+                (out.data).push(serde_json::json!({ "name": bench, "missing": "new" }));
+                continue;
+            }
+            if old.nested || new.nested {
+                out.missing.push(format!(
+                    "{bench}: it measures inside `iter`, which takes as long whatever it measures"
+                ));
+            }
             is_uncounted |= old.instructions.is_none()
                 && new.instructions.is_none()
-                && new.allocations.is_some();
+                && new.allocations.is_some()
+                && ![old, new]
+                    .iter()
+                    .any(|one| one.ran_programs || one.lost_count);
             let mut parts = Vec::new();
             let mut is_over = false;
             let mut fields = Map::new();
             fields.insert("name".into(), Value::String(bench.clone()));
+            let ran_programs = old.ran_programs || new.ran_programs;
+            let lost_count = old.lost_count || new.lost_count;
             for pair in pairs(target, old, new) {
                 let what = pair.what;
+                if what == "instructions" && (ran_programs || lost_count) {
+                    out.missing.push(if ran_programs {
+                        format!(
+                            "{bench}: it runs other programs, whose instructions this system \
+                             does not count"
+                        )
+                    } else {
+                        format!(
+                            "{bench}: the system stopped to count the instructions in {}",
+                            if new.lost_count {
+                                "this run"
+                            } else {
+                                "the baseline"
+                            }
+                        )
+                    });
+                    continue;
+                }
                 let (old, new) = match (pair.old, pair.new) {
                     (Some(old), Some(new)) => (old, new),
                     (None, None) => continue,
@@ -469,13 +608,22 @@ impl Baseline {
             }
         }
         if is_uncounted && has_counter(target) {
-            out.text.push_str("  no count of instructions here");
-            if target.contains("linux") {
-                out.text
-                    .push_str(" (see /proc/sys/kernel/perf_event_paranoid)");
-            }
-            out.text
-                .push_str(", so only allocations are held to the limit\n");
+            let why = if target.contains("linux") {
+                " (see /proc/sys/kernel/perf_event_paranoid)"
+            } else {
+                ""
+            };
+            out.notes.push(format!(
+                "no count of instructions here{why}, so only allocations are held to the limit"
+            ));
+        }
+        if out.over != 0 && !has_counter(target) {
+            out.notes.push(String::from(
+                "no count of instructions here, so time decides, and it varies by itself",
+            ));
+        }
+        for note in &out.notes {
+            let _ = writeln!(out.text, "  {note}");
         }
         if out.over != 0 {
             let _ = writeln!(
@@ -488,7 +636,7 @@ impl Baseline {
         if !out.missing.is_empty() {
             let _ = writeln!(
                 out.text,
-                "not compared (`--save {}` keeps what this run has):",
+                "not compared (`--save {}` helps only where the baseline lacks something):",
                 self.name
             );
             for line in &out.missing {
@@ -565,6 +713,9 @@ mod tests {
             deviation: 0.0,
             instructions,
             allocations,
+            ran_programs: false,
+            lost_count: false,
+            nested: false,
             batches: vec![8],
             counted: vec![8],
         }
@@ -579,6 +730,7 @@ mod tests {
                 cpu: "c".into(),
                 settings: "s".into(),
             },
+            seed: SEED.into(),
             benches: BTreeMap::from([("a".to_string(), old)]),
         };
         baseline.compare_from("1", target, &[("a".to_string(), new)], limit, |_| true)
@@ -638,6 +790,7 @@ mod tests {
                 cpu: "c".into(),
                 settings: "s".into(),
             },
+            seed: SEED.into(),
             benches: BTreeMap::from([
                 ("a".to_string(), old.clone()),
                 ("b".to_string(), old.clone()),
@@ -658,8 +811,30 @@ mod tests {
         new.batches = vec![4];
         let found = compared("aarch64-apple-darwin", old.clone(), new, 5.0);
         assert_eq!(found.missing.len(), 1, "{:?}", found.missing);
-        let lowest = old.lowest(cost(7.0, Some(11.0), None));
+        let lowest = old.clone().lowest(cost(7.0, Some(11.0), None));
         assert_eq!(lowest, cost(7.0, Some(9.0), Some(1.0)));
+
+        // One of the runs has no count, by chance or for good.
+        let target = "aarch64-apple-darwin";
+        let lost = Cost {
+            lost_count: true,
+            ..cost(7.0, None, Some(1.0))
+        };
+        assert!(!old.clone().lowest(lost.clone()).lost_count);
+        let programs = Cost {
+            ran_programs: true,
+            ..cost(7.0, None, Some(1.0))
+        };
+        let both = old.clone().lowest(programs.clone());
+        assert!(both.instructions.is_none() && both.ran_programs);
+        for (one, why) in [(lost, "stopped to count"), (programs, "other programs")] {
+            for (then, now) in [(&one, &one), (&old, &one), (&one, &old)] {
+                let found = compared(target, then.clone(), now.clone(), 5.0);
+                assert_eq!(found.missing.len(), 1, "{:?}", found.missing);
+                assert!(found.missing[0].contains(why), "{:?}", found.missing);
+                assert!(found.notes.is_empty(), "{:?}", found.notes);
+            }
+        }
     }
 
     #[test]
@@ -667,6 +842,7 @@ mod tests {
         let old = cost(1.5, None, Some(2.0));
         let text = serde_json::json!({
             "shibac": "1", "target": "t", "cpu": "c", "settings": "s",
+            "hash_seed": "1",
             "benches": { "a": old.kept() },
         })
         .to_string();
