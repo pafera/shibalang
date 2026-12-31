@@ -528,7 +528,7 @@ fn a_file_of_another_directory_has_the_true_reason() {
 fn what_is_from_outside_the_package_is_told() {
     let config = r#"{ "bundle": {
         "icon": ["../art/own.ico"], "externalBin": ["../tools/helper"],
-        "resources": { "../../Documents": "docs", "../note.txt": "", "data.txt": "", "../x.txt": "app" }
+        "resources": { "../../Documents": "docs", "../note.txt": "", "../../*.txt": "top", "data.txt": "", "../x.txt": "app" }
     } }"#;
     let dir = tree(&[
         ("rs/Cargo.toml", "[workspace]\nmembers = [\"work/app\"]\n"),
@@ -540,6 +540,7 @@ fn what_is_from_outside_the_package_is_told() {
         ("rs/work/art/own.ico", "own"),
         ("rs/work/note.txt", "note"),
         ("rs/work/x.txt", "x"),
+        ("rs/top.txt", "top"),
         ("rs/work/tools/helper-x86_64-pc-windows-msvc.exe", "helper"),
         ("rs/Documents/a.txt", "a"),
         ("rs/Documents/b/c.txt", "c"),
@@ -551,13 +552,14 @@ fn what_is_from_outside_the_package_is_told() {
         "`bundle.externalBin` names `work/tools/helper`",
         "`bundle.resources` names `Documents`, which is outside the folder of the package: 2 files",
         "`bundle.resources` names `work/note.txt`",
+        "`bundle.resources` names the project's own folder, which is outside",
     ] {
         has(&found, text);
     }
     let told = found
         .iter()
         .filter(|one| one.contains("is outside the folder"));
-    assert_eq!(told.count(), 4, "{found:#?}");
+    assert_eq!(told.count(), 5, "{found:#?}");
 }
 
 #[test]

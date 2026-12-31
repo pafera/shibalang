@@ -165,13 +165,16 @@ impl Bundle {
 }
 
 fn outside(setting: &str, path: &Path, count: usize) -> String {
-    let path = shown(&paths::slashed(path));
+    let path = match shown(&paths::slashed(path)) {
+        path if path.is_empty() => "the project's own folder".to_string(),
+        path => format!("`{path}`"),
+    };
     let what = match count {
         1 => "a file".to_string(),
         _ => format!("{count} files"),
     };
     format!(
-        "{setting} names `{path}`, which is outside the folder of the package: {what} from there \
+        "{setting} names {path}, which is outside the folder of the package: {what} from there \
          came into the new project, so read it before you share it"
     )
 }

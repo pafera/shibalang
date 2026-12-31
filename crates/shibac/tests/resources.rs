@@ -623,7 +623,10 @@ fn a_folder_with_what_is_no_file_is_an_error() {
     fs::create_dir(many.join("40")).expect("mkdir");
     write(&dir, "app/many/40/file", "x");
     let found = refused(&dir);
-    assert!(found.contains("can have 100000 files"), "{found}");
+    assert!(
+        found.contains("can have 20000 folders behind links"),
+        "{found}"
+    );
 }
 
 /// Many packages may have a link to the same one, as pnpm makes them.
@@ -644,6 +647,21 @@ fn many_links_can_lead_to_one_folder() {
     ok(&dir, &["build"]);
     let there = out(&dir).join("modules/.pnpm/p39/node_modules/p0/index.js");
     assert_eq!(fs::read_to_string(there).expect("read"), "0");
+
+    // One after the other: Linux and macOS open no path with 60 links.
+    let dir = app("\"row/0\" = \"row\"\n");
+    let row = dir.path().join("app/row");
+    for level in 0..60 {
+        fs::create_dir_all(row.join(level.to_string())).expect("mkdir");
+        symlink(format!("../{}", level + 1), row.join(format!("{level}/n"))).expect("link");
+    }
+    fs::create_dir(row.join("60")).expect("mkdir");
+    write(&dir, "app/row/60/file", "end");
+    for _ in 0..2 {
+        ok(&dir, &["build"]);
+    }
+    let there = out(&dir).join("row").join("n/".repeat(60)).join("file");
+    assert_eq!(fs::read_to_string(there).expect("read"), "end");
 }
 
 /// Tools that save space make one file of two that are alike.

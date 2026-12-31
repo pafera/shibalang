@@ -93,7 +93,8 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
     let mut search = Search {
         root: shiba_pkg::physical(&ctx.root).unwrap_or_else(|_| ctx.root.clone()),
         built: shiba_pkg::physical(&ctx.target_dir.join("shiba")).ok(),
-        count: 0,
+        files: 0,
+        linked: 0,
         found: Vec::new(),
     };
     let mut copies = Vec::new();
@@ -151,7 +152,7 @@ fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
         // As a file system that ignores case has it.
         let place = shown.to_lowercase();
         match taken.get(&place) {
-            Some(other) if is_same(&other.from, &one.from) => {}
+            Some(other) if other.real == one.real => {}
             Some(other) => {
                 let (a, b) = (other.from.display(), one.from.display());
                 let why = format!("both `{a}` and `{b}` would be `{shown}` beside the program");
@@ -296,10 +297,6 @@ fn start(place: &Path) -> &Path {
     place.ancestors().nth(above).unwrap_or(place)
 }
 
-fn is_same(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-}
-
 struct Found {
     path: PathBuf,
     real: PathBuf,
@@ -313,13 +310,18 @@ struct Search {
     root: PathBuf,
     /// Where builds go.
     built: Option<PathBuf>,
-    /// The files so far, and the folders behind links.
-    count: usize,
+    /// How many so far.
+    files: usize,
+    /// How many folders with a link on the way.
+    linked: usize,
     found: Vec<Found>,
 }
 
-/// Links that each lead to two folders with more such links make a tree without an end in sight.
 const MOST_FILES: usize = 100_000;
+/// Links that each lead to two folders with more such links make a tree without an end in sight.
+const MOST_LINKED: usize = 20_000;
+/// Longer than any real path, so only links get there.
+const MOST_DEEP: usize = 500;
 
 impl Search {
     /// Finds the files of `from`, a path or a pattern in the package. The error goes on after
@@ -353,18 +355,6 @@ impl Search {
         }
     }
 
-    fn count(&mut self, path: &Path) -> Result<(), String> {
-        self.count += 1;
-        if self.count > MOST_FILES {
-            return Err(format!(
-                "is too much: `[resources]` can have {MOST_FILES} files, with the folders behind \
-                 links, and `{}` is one more",
-                path.display()
-            ));
-        }
-        Ok(())
-    }
-
     fn is_built(&self, real: &Path) -> bool {
         (self.built.as_ref()).is_some_and(|built| real.starts_with(built))
     }
@@ -394,7 +384,8 @@ impl Search {
     }
 
     /// The files in `dir` that `pattern` matches. `reals` has the physical path of `dir` last,
-    /// and those of the folders on the way there before it.
+    /// and those of the folders on the way there before it. Only that path is opened: a system
+    /// takes no path with many links in it.
     fn below(
         &mut self,
         dir: &Path,
@@ -408,7 +399,8 @@ impl Search {
             self.below(dir, reals, below, rest)?;
         }
         let failed = |why: io::Error| format!("cannot be read: `{}`: {why}", dir.display());
-        for entry in fs::read_dir(dir).map_err(failed)? {
+        let own = reals.last().expect("a folder").clone();
+        for entry in fs::read_dir(&own).map_err(failed)? {
             let entry = entry.map_err(failed)?;
             let name = entry.file_name();
             if !is_deep && !matches(&name.to_string_lossy(), first) {
@@ -418,7 +410,7 @@ impl Search {
             let mut kind = entry.file_type().map_err(failed)?;
             let mut real = None;
             if kind.is_symlink() {
-                let to = self.real(&path)?;
+                let to = self.real(&own.join(&name))?;
                 kind = fs::metadata(&to).map_err(failed)?.file_type();
                 if kind.is_dir() && reals.iter().any(|above| above.starts_with(&to)) {
                     return Err(format!(
@@ -432,16 +424,23 @@ impl Search {
                 let real = if let Some(real) = real {
                     real
                 } else {
-                    let real = reals.last().expect("a folder").join(&name);
+                    let real = own.join(&name);
                     // A pattern may go over it; only its name is an error.
                     if self.is_built(&real) {
                         continue;
                     }
-                    self.real(&real)?
+                    real
                 };
                 // Whether a link is on the way: the path is not that of the folder itself.
                 if path != real {
-                    self.count(&path)?;
+                    self.linked += 1;
+                    if self.linked > MOST_LINKED || reals.len() > MOST_DEEP {
+                        return Err(format!(
+                            "is too much: `[resources]` can have {MOST_LINKED} folders behind \
+                             links, and {MOST_DEEP} in each other; one more is in `{}`",
+                            own.display()
+                        ));
+                    }
                 }
                 reals.push(real);
                 let pattern = if is_deep { pattern } else { rest };
@@ -461,12 +460,16 @@ impl Search {
                         name.escape_debug()
                     ));
                 }
-                let real = match real {
-                    Some(real) => real,
-                    None => reals.last().expect("a folder").join(&name),
-                };
+                let real = real.unwrap_or_else(|| own.join(&name));
                 let meta = fs::symlink_metadata(&real).map_err(failed)?;
-                self.count(&path)?;
+                self.files += 1;
+                if self.files > MOST_FILES {
+                    return Err(format!(
+                        "is too much: `[resources]` can have {MOST_FILES} files, and `{}` is one \
+                         more",
+                        path.display()
+                    ));
+                }
                 self.found.push(Found {
                     path,
                     real,
