@@ -53,6 +53,55 @@ fn a_package_without_a_table_has_no_bundle() {
     assert!(why.contains("has no `[bundle]`"), "{why}");
 }
 
+/// The version is in the names of the files, in `Info.plist` and in the script.
+#[test]
+fn a_version_is_never_a_path_or_a_command() {
+    let dir = app(BUNDLE, &[]);
+    let first = |version: &str| {
+        let version = toml::Value::String(version.to_string()).to_string();
+        let text = format!("{HEAD}{BUNDLE}").replace("\"1.2.3\"", &version);
+        fs::write(at(&dir, "shiba.toml"), text).expect("write");
+        let args = ["bundle", "--json", "--script-only"];
+        let (code, json, all) = shibac(&dir.path().join("app"), &args);
+        assert_eq!(code, 1, "{all}");
+        let first = &json["diagnostics"][0];
+        assert_eq!(first["spans"][0]["line"], 3, "{all}");
+        assert!(!at(&dir, "target/shiba")
+            .join("x86_64-pc-windows-msvc/bundle")
+            .exists());
+        first["code"].as_str().expect("a code").to_string()
+    };
+    for part in [
+        "a/b",
+        "../b",
+        "/../../b",
+        "a\\b",
+        "a\nb",
+        "a\r\n!system x",
+        "\u{1b}[2J",
+        "a\"b",
+        "$TEMP",
+        "${NSISDIR}",
+        "<b>",
+        "a b",
+    ] {
+        for mark in ["-", "-rc.", "+"] {
+            assert_eq!(
+                first(&format!("1.2.3{mark}{part}")),
+                "E1005",
+                "{mark}{part:?}"
+            );
+        }
+    }
+    assert_eq!(first(&format!("1.2.3-{}", "a".repeat(59))), "E1024");
+    // Of 64 letters, and what is behind the `+` is in no name.
+    let version = format!("1.2.3-{}+{}", "a".repeat(58), "b".repeat(99));
+    let text = format!("{HEAD}{BUNDLE}").replace("1.2.3", &version);
+    fs::write(at(&dir, "shiba.toml"), text).expect("write");
+    let (code, all) = bundle(&dir, &["--script-only"]);
+    assert_eq!(code, 0, "{all}");
+}
+
 #[test]
 fn the_command_line_names_what_there_is() {
     let dir = app(BUNDLE, &[]);

@@ -410,6 +410,8 @@ fn run_before(ctx: &Context, text: &str, dir: &Path) -> Result<(), String> {
     Err(format!("failed: {done}"))
 }
 
+const LONGEST_VERSION: usize = 64;
+
 /// The programs and files to install, checked before anything is compiled.
 fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
     let manifest = &ctx.root_package().manifest;
@@ -479,11 +481,21 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
             files.push(item);
         }
     }
+    // `Version::parse` refuses other letters too; here it becomes a part of paths and scripts.
+    let version = manifest.package.version.to_string();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    if version.len() > LONGEST_VERSION || !version.chars().all(is_plain) {
+        let why = format!(
+            "this version cannot be in the name of a file: it has at most {LONGEST_VERSION} \
+             letters, digits, `.` and `-`"
+        );
+        return Err(Failed::At(manifest.package.version_span, why));
+    }
     let shiba = ctx.out_dir.parent().unwrap_or(&ctx.out_dir);
     let plan = Plan {
         ctx,
         bundle,
-        version: manifest.package.version.to_string(),
+        version,
         main,
         helpers,
         resources: files,
