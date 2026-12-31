@@ -43,6 +43,17 @@ pub(super) fn item(item: &mut Item, span: Span) {
                 }
             }
         }
+        ItemKind::TypeAlias(alias) => {
+            alias.span = span;
+            ident(&mut alias.name, span);
+            generics(&mut alias.generics, span);
+            for bound in &mut alias.bounds {
+                trait_ref(bound, span);
+            }
+            if let Some(of) = &mut alias.ty {
+                ty(of, span);
+            }
+        }
         _ => {}
     }
 }
@@ -136,6 +147,11 @@ fn trait_ref(reference: &mut TraitRef, span: Span) {
     path(&mut reference.path, span);
     for arg in &mut reference.args {
         ty(arg, span);
+    }
+    for binding in &mut reference.bindings {
+        binding.span = span;
+        ident(&mut binding.name, span);
+        ty(&mut binding.ty, span);
     }
 }
 

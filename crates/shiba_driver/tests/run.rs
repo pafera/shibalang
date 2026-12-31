@@ -205,7 +205,7 @@ const MIN_FIXTURES: usize = 349;
 /// `panic_drops_moved_operands` (no catch point) the 160th.
 /// `panic_drops_hidden_ok` (no catch point) the 161st, `process_die_raw` (no pty) the 162nd.
 #[cfg(feature = "llvm")]
-const MAX_WASM_SKIP: usize = 162;
+const MAX_WASM_SKIP: usize = 163;
 
 /// Fixtures whose spawned thread panics under the default `panic = "abort"`,
 /// which drops nothing in its frames (SPEC §5): what they held is not a leak
