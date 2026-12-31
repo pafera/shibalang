@@ -1882,6 +1882,201 @@ fn an_impl_elsewhere_holds_what_it_names_by_a_rename() {
     }
 }
 
+/// After an error that leaves a type without a known size, only the build with it takes every
+/// type as maybe too big: the edits after it collect no instance to look for one, and mono starts
+/// from the last build.
+#[test]
+fn an_error_once_fixed_collects_nothing_more() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |at: i64, more: &str| {
+        format!(
+            "struct Pair<T> {{ a: T, b: T }}\n\
+             fn edited() -> i64 {{\n    {at}\n}}\n{more}\n\
+             fn main() {{\n    let pair = Pair {{ a: edited(), b: 2 }}\n    \
+             println(\"{{}}\", pair.a + pair.b)\n}}\n"
+        )
+    };
+    let errors = [
+        ("E0744", "fn needs<T>(t: T) where T: std::fmt::Debug {}\nstruct Bad(i64)\nfn bad() { needs(Bad(1)) }"),
+        ("E0805", "fn bad(s: &str) -> &'static str { s }"),
+        ("E0409", "struct Bad { a: NoSuch }"),
+        ("E0744", "trait Has { type Out }\nstruct Held<T> where T: Has { out: T::Out }\n\
+                   fn bad() { let v: Vec<Held<u8>> = Vec::new() }"),
+    ];
+    for (code, error) in errors {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (step, more) in ["", "", error, "", ""].into_iter().enumerate() {
+            let text = text(step as i64, more);
+            let (outcome, stats) = build(dir.path(), &text);
+            assert_eq!(outcome, clean(&text), "{code} {step}: {stats:?}");
+            assert_eq!(
+                outcome.run.is_none(),
+                step == 2,
+                "{code} {step}: {outcome:?}"
+            );
+            assert_eq!(outcome.diagnostics.contains(code), step == 2, "{outcome:?}");
+            assert_eq!(stats.sized, 0, "{code} {step}: {stats:?}");
+            assert_eq!(
+                stats.mono_partial,
+                step % 2 == 1 || step == 4,
+                "{code} {step}: {stats:?}"
+            );
+        }
+    }
+}
+
+/// What a build with an error found of the bodies it records clean, the next ones keep: here that
+/// `large`, which they skip, has a type so large that one made of it may be too big.
+#[test]
+fn a_large_type_is_known_after_an_error() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |at: i64, more: &str| {
+        format!(
+            "fn large() -> usize {{ size_of::<[[[u8; 65536]; 4096]; 4096]>() }}\n\
+             fn edited() -> i64 {{\n    {at}\n}}\n{more}\n\
+             fn main() {{\n    println(\"{{}}\", edited())\n}}\n"
+        )
+    };
+    let error = "fn needs<T>(t: T) where T: std::fmt::Debug {}\nstruct Bad(i64)\n\
+                 fn bad() { needs(Bad(1)) }";
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (step, more) in [error, "", "", error, ""].into_iter().enumerate() {
+        let text = text(step as i64, more);
+        let (outcome, stats) = build(dir.path(), &text);
+        assert_eq!(outcome, clean(&text), "{step}: {stats:?}");
+        assert_eq!(
+            stats.sized > 0,
+            more.is_empty(),
+            "{step}: {stats:?} {outcome:?}"
+        );
+        assert_eq!(stats.skipped > 0, step > 0, "{step}: {stats:?}");
+    }
+}
+
+/// The report of a `check` of `text` in `dir`.
+fn checked(dir: &Path, text: &str) -> (String, IncrementalStats) {
+    fs::create_dir_all(dir.join("src")).expect("create src");
+    fs::write(dir.join("src/main.shiba"), text).expect("write the program");
+    let std_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut package = PackageSource::load("app", dir).expect("load the package");
+    package.add_dependency("std", &std_path).expect("load std");
+    let mut session = Session::new(Options {
+        root: dir.to_path_buf(),
+        out_dir: dir.join("out"),
+        emit: Emit::Check,
+        incremental: true,
+        std_path: Some(std_path),
+        ..Options::default()
+    });
+    let _ = session.compile_package(&package);
+    let report = session.render_diagnostics();
+    let report = report.replace(&dir.display().to_string(), "<dir>");
+    (report, session.incremental_stats())
+}
+
+/// How large an array is whose lengths are const parameters is for the callers to say, and either
+/// may be the one that a build skips. By `check`: a program's mono finds it too.
+#[test]
+fn a_length_given_to_a_skipped_body_is_found_too_big() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |array: &str, len: u64, more: &str| {
+        format!(
+            "fn cube<const N: usize>() -> usize {{ size_of::<{array}>() }}\n\
+             fn call() -> usize {{ cube::<{len}>() }}\n{more}\n\
+             fn main() {{ println(\"{{}}\", call()) }}\n"
+        )
+    };
+    let (square, cube) = ("[[u8; N]; N]", "[[[u64; N]; N]; N]");
+    let error = "fn needs<T>(t: T) where T: std::fmt::Debug {}\nstruct Bad(i64)\n\
+                 fn bad() { needs(Bad(1)) }";
+    let big = text(cube, 700_000, "");
+    let short = |more| text(cube, 3, more);
+    let flat = |more| text(square, 700_000, more);
+    for steps in [
+        vec![short(""), big.clone()],
+        vec![short(error), big.clone()],
+        vec![short(""), short(error), big.clone()],
+        vec![flat(""), big.clone()],
+        vec![flat(""), flat(error), big.clone()],
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (step, text) in steps.iter().enumerate() {
+            let (found, stats) = checked(dir.path(), text);
+            let fresh = tempfile::tempdir().expect("tempdir");
+            let (want, _) = checked(fresh.path(), text);
+            assert_eq!(found, want, "{step}: {stats:?}\n{text}");
+            let is_last = step + 1 == steps.len();
+            assert_eq!(found.contains("E1021"), is_last, "{step}: {found}");
+            assert_eq!(stats.skipped > 0, step > 0, "{step}: {stats:?}");
+        }
+    }
+}
+
+/// A resident keeps the items' types, so a build that checks every body again must still look at
+/// an array that only an impl's associated type names.
+#[test]
+fn a_resident_finds_an_associated_type_too_big() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |given: &str, len: u64| {
+        format!(
+            "trait Holds {{ type A }}\n\
+             struct W<const N: usize> {{ k: u8 }}\n\
+             impl<const N: usize> Holds for W<N> {{ type A = {given} }}\n\
+             fn size<T>() -> usize where T: Holds {{ size_of::<(T::A, T::A)>() }}\n\
+             fn main() {{ println(\"{{}}\", size::<W<{len}>>()) }}\n"
+        )
+    };
+    let cube = "[[[u64; N]; N]; N]";
+    for given in [
+        cube.to_string(),
+        format!("({cube}, u8)"),
+        format!("[Option<{cube}>; 2]"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut resident = Some(Resident::new());
+        for len in [3, 4, 700_000] {
+            let text = text(&given, len);
+            // Another `size` too, so that no body is skipped.
+            let text = text.replace("T::A)>() }", &format!("T::A)>() + {len} }}"));
+            let files = [("main", text.as_str())];
+            let (outcome, _, stats) = build_kept_as(dir.path(), &files, &mut resident, Emit::Check);
+            let found = outcome.diagnostics;
+            assert_eq!(stats.skipped, 0, "{given} {len}: {stats:?}");
+            assert_eq!(
+                found.contains("E1021"),
+                len == 700_000,
+                "{given} {len}: {found}"
+            );
+        }
+    }
+}
+
+/// Two arrays that are small, one with more lengths not known and one with more elements, make
+/// no large one between them.
+#[test]
+fn small_open_arrays_collect_nothing() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text =
+        "fn grid<const R: usize, const C: usize>() -> usize { size_of::<[[f64; C]; R]>() }\n\
+                fn table<const N: usize>() -> usize { size_of::<[[u32; 512]; N]>() }\n\
+                fn main() {\n    let buffer = [0u8; 65536]\n    \
+                println(\"{} {} {}\", grid::<3, 4>(), table::<2>(), buffer.len())\n}\n";
+    let (found, stats) = checked(dir.path(), text);
+    assert!(!found.contains("error"), "{found}");
+    assert_eq!(stats.sized, 0, "{stats:?}");
+}
+
 /// How a value of `Held` gets to those of [`READERS`].
 const PATHS: &str = r#"use types::*
 pub struct Outer { pub inner: Held }

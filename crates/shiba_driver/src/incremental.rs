@@ -46,7 +46,9 @@ use crate::Options;
 /// 16: an instance has one lifetime, so the names of many changed.
 ///
 /// 17: an item does not answer to the names of its fields.
-pub const CACHE_FORMAT: u32 = 17;
+///
+/// 18: how large the types of the clean bodies may be, without an error's part.
+pub const CACHE_FORMAT: u32 = 18;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -3285,15 +3287,44 @@ pub struct Manifest {
     pub warned: Vec<(Key, u32, Arc<Vec<StoredDiagnostic>>)>,
     /// See [`Searches`].
     pub searches: Vec<(Key, Vec<Key>)>,
-    /// The largest length or const argument the last build met.
+    /// How large a type of the bodies recorded clean may be.
     #[serde(default)]
-    pub widest: u64,
+    pub widest: Widest,
     /// The bodies whose types were all found small enough ([`Keys::of_all`]).
     #[serde(default)]
     pub sizes: Option<Key>,
     /// In memory only, so a manifest read from disk has none.
     #[serde(skip)]
     pub verdicts: Verdicts,
+}
+
+/// How large a type of some bodies may be.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Widest {
+    /// The largest length or const argument, or the size of a type too large to tell.
+    pub size: u64,
+    /// For the arrays in generic functions, by how many of their lengths are not known there:
+    /// the most elements that the known ones make. How large such an array gets is for the
+    /// callers to say, which may be new when this body is not looked at.
+    pub open: Vec<u64>,
+}
+
+impl Widest {
+    /// Note an array with `open` lengths not known, whose others make `count` elements.
+    pub fn note_open(&mut self, open: usize, count: u64) {
+        if self.open.len() <= open {
+            self.open.resize(open + 1, 0);
+        }
+        self.open[open] = self.open[open].max(count);
+    }
+
+    /// The most elements of such an array when no length is more than `longest`.
+    pub fn elements(&self, longest: u64) -> u64 {
+        let of = |(open, count): (usize, &u64)| {
+            count.saturating_mul(longest.saturating_pow(u32::try_from(open).unwrap_or(u32::MAX)))
+        };
+        self.open.iter().enumerate().map(of).max().unwrap_or(0)
+    }
 }
 
 /// The build that made a manifest, for the next build of the same

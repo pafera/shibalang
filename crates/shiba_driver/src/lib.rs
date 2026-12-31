@@ -1284,6 +1284,8 @@ pub struct IncrementalStats {
     pub skipped: usize,
     /// std bodies never checked because nothing reached them.
     pub lazy: usize,
+    /// Instances collected only to find types too big for the target.
+    pub sized: usize,
     /// User bodies whose key the last build did not hold clean: every
     /// one without a usable manifest.
     pub invalidated: usize,
@@ -3431,11 +3433,7 @@ impl Session {
         memstats::print("bodies", ctxt.tcx().count(), &package, &self.sources);
         let mut bodies = Teardown::deferred(bodies, skip, graveyard);
         let failed = self.has_errors() && !self.options.tolerant;
-        self.note_wide(&ctxt, trusted);
-        if let Some(old) = self.manifest.as_ref().filter(|_| !self.skipped.is_empty()) {
-            // A skipped body may be the one with the large length.
-            ctxt.tcx().note_wide(old.widest);
-        }
+        let widest = self.note_wide(&ctxt, trusted);
         self.wide = wide(&ctxt);
         let sizes_key = self.keys.as_ref().map(incremental::Keys::of_all);
         let sized = sizes_key.is_some()
@@ -3445,13 +3443,15 @@ impl Session {
         let sizes = if self.has_errors() || unsized_ || sized {
             ErrorSink::new()
         } else {
-            self.size_errors(&ctxt, &package, &bodies)
+            let (sink, count) = self.size_errors(&ctxt, &package, &bodies);
+            self.stats.sized = count;
+            sink
         };
         if self.keys.is_some() {
             self.record_clean(&package, &sizes, trusted);
             let checked = sized || !self.has_errors() && !unsized_;
             if let Some(next) = &mut self.next {
-                next.widest = ctxt.tcx().widest();
+                next.widest = widest;
                 next.sizes = sizes_key.filter(|_| checked && sizes.is_empty());
             }
         }
@@ -5665,14 +5665,24 @@ impl Session {
     /// Note that a type may be too big though no one length shows it:
     /// when one the program names is large, when an array in a generic function
     /// is long or nests, or when the generic calls together grow one enough.
-    fn note_wide(&self, ctxt: &GlobalCtxt<'_>, are_items_clean: bool) {
+    ///
+    /// The result is for the next build, which skips the bodies this one records clean: how
+    /// large a type of those may be. An error is no part of it, or every build after one would
+    /// collect all to look for a type too big.
+    fn note_wide(&self, ctxt: &GlobalCtxt<'_>, are_items_clean: bool) -> incremental::Widest {
         const LARGE: u64 = 1 << 32;
         // What is left of 2^61 for the calls, past a type under `LARGE` and an
         // array under 2^10 in the last function.
         const GROWN: u32 = 61 - 32 - 10;
         let tcx = ctxt.tcx();
+        // A skipped body may be the one with the large length, or with an array that a length
+        // of this build makes large.
+        let old = self.manifest.as_ref().filter(|_| !self.skipped.is_empty());
+        let mut widest = old.map_or(incremental::Widest::default(), |old| old.widest.clone());
+        tcx.note_wide(widest.size);
+        widest.size = tcx.widest();
         if wide(ctxt) {
-            return;
+            return widest;
         }
         // A resident keeps the items' types, so interns them no more.
         let mut assoc = 0;
@@ -5683,7 +5693,9 @@ impl Session {
             }
             match data.kind {
                 DefKind::AssocType => {
-                    assoc += (ctxt.type_of(def)).map_or(0, |ty| shiba_mono::growth_of(ctxt, ty));
+                    let ty = ctxt.type_of(def);
+                    assoc += ty.map_or(0, |ty| shiba_mono::growth_of(ctxt, ty));
+                    items.extend(ty);
                 }
                 DefKind::Const | DefKind::Static | DefKind::AssocConst => {
                     items.extend(ctxt.type_of(def));
@@ -5695,18 +5707,29 @@ impl Session {
                 _ => {}
             }
         }
-        // An infinite type has no layout, nor has a field of no known type,
-        // nor one whose type an item with an error gives.
-        let lacks_layout = [codes::E0727, codes::E0744, codes::E0805];
-        if !are_items_clean
-            || self.growing.values().sum::<u32>() + assoc >= GROWN
-            || (self.diagnostics().iter()).any(|diag| lacks_layout.contains(&diag.code))
-            || items.iter().any(|ty| ty.has_error(tcx))
-        {
+        // An infinite type has no layout, nor has one whose type an item with an error gives.
+        let has_error = items.iter().any(|ty| ty.has_error(tcx));
+        if !are_items_clean || has_error {
+            // With an item not clean, no body checked now is recorded clean.
             tcx.note_wide(u64::MAX);
-            return;
+            if are_items_clean {
+                widest.size = u64::MAX;
+            }
+            return widest;
         }
-        for ty in items.into_iter().chain(tcx.types()) {
+        // Nor has a field of no known type, in a body with an error.
+        let lacks_layout = [codes::E0727, codes::E0744, codes::E0805];
+        let is_unsure = (self.diagnostics().iter()).any(|diag| lacks_layout.contains(&diag.code));
+        let mut known = FxHashSet::default();
+        // Bodies that grow a type are never recorded clean, so the next build sums them too.
+        let is_any = is_unsure || self.growing.values().sum::<u32>() + assoc >= GROWN;
+        let longest = tcx.widest();
+        // A resident has no array of these as a type of its own if no body names it.
+        let mut parts: FxHashSet<_> = items.iter().copied().collect();
+        while let Some(ty) = items.pop() {
+            items.extend(ty.walk(tcx).filter(|&part| parts.insert(part)));
+        }
+        for ty in parts.into_iter().chain(tcx.types()) {
             let flags = tcx.flags(ty);
             if flags.intersects(TyFlags::INFER | TyFlags::ERROR) {
                 continue;
@@ -5714,30 +5737,48 @@ impl Session {
             let open = flags.intersects(TyFlags::PARAM | TyFlags::PROJECTION);
             let size = match *tcx.kind_ref(ty) {
                 TyKind::Array(inner, len) if open => {
-                    // An unknown length is at most the largest there is.
-                    let (mut inner, mut len, mut count) = (inner, len, 1_u64);
+                    let (mut inner, mut len) = (inner, len);
+                    let (mut open, mut count) = (0, 1_u64);
                     loop {
-                        let long = tcx.const_value(len);
-                        if long.is_some_and(|long| long >= 1 << 10) {
-                            break u64::MAX;
+                        match tcx.const_value(len) {
+                            Some(long) if long >= 1 << 10 => break u64::MAX,
+                            Some(long) => count = count.saturating_mul(long),
+                            None => open += 1,
                         }
-                        count = count.saturating_mul(long.unwrap_or_else(|| tcx.widest()));
                         let TyKind::Array(next, below) = *tcx.kind_ref(inner) else {
-                            break count >> 8;
+                            widest.note_open(open, count);
+                            break 0;
                         };
                         (inner, len) = (next, below);
                     }
                 }
                 TyKind::Array(..) | TyKind::Tuple(_) | TyKind::Adt(..) if !open => {
-                    shiba_mono::layout_of(ctxt, ty).size
+                    let has_layout = if is_unsure {
+                        shiba_mono::has_layout(ctxt, ty, &mut known)
+                    } else {
+                        Some(true)
+                    };
+                    match has_layout {
+                        Some(true) => shiba_mono::layout_of(ctxt, ty).size,
+                        // Of a body with an error, which is checked again.
+                        Some(false) => continue,
+                        None => u64::MAX,
+                    }
                 }
                 _ => continue,
             };
             if size >= LARGE {
-                tcx.note_wide(size);
-                return;
+                // The builds are wide until one skips no body. No size or lengths, as which of the
+                // types comes first is for the threads to say.
+                widest.size = u64::MAX;
+                widest.open.clear();
+                break;
             }
         }
+        // An unknown length is at most the largest there is.
+        let is_any = is_any || widest.elements(longest) >> 8 >= LARGE;
+        tcx.note_wide(if is_any { u64::MAX } else { widest.size });
+        widest
     }
 
     /// `E1021` for each type too big for the target whose layout a build
@@ -5751,7 +5792,7 @@ impl Session {
         ctxt: &GlobalCtxt<'_>,
         package: &Package,
         bodies: &FxHashMap<DefId, Body>,
-    ) -> ErrorSink {
+    ) -> (ErrorSink, usize) {
         let mut sink = ErrorSink::new();
         let file = |def: DefId| package.def(def).span.file;
         let waits = |(def, data): (DefId, &shiba_hir::DefData)| {
@@ -5760,7 +5801,7 @@ impl Session {
                 && shiba_typeck::may_fail_at(ctxt, def)
         };
         if !wide(ctxt) && !package.iter_defs().any(waits) {
-            return sink;
+            return (sink, 0);
         }
         let _timing = Timing::start("sizes");
         for (def, data) in package.iter_defs() {
@@ -5815,7 +5856,7 @@ impl Session {
                 sink.emit(diag);
             }
         }
-        sink
+        (sink, found.instances.len())
     }
 
     /// The parsed files, printed in canonical form.

@@ -1,6 +1,6 @@
 //! Type layouts.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::DefId;
 use shiba_sir::{Body, Const, ConstKind, Operand, Rvalue, Stmt, Terminator};
 use shiba_typeck::{AdtDef, AdtKind, ConstValue, GlobalCtxt};
@@ -487,6 +487,37 @@ pub fn too_big(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<Ty> {
             .find_map(|field| too_big(ctxt, field)),
     };
     Some(part.unwrap_or(ty))
+}
+
+/// Whether [`layout_of`] can answer for `ty`: not where a part of it is a projection that stands
+/// for nothing, as after an error. `None` where it has too many parts to tell. `known` holds the
+/// types found to have one.
+pub fn has_layout(ctxt: &GlobalCtxt<'_>, ty: Ty, known: &mut FxHashSet<Ty>) -> Option<bool> {
+    const PARTS: usize = 1 << 16;
+    let tcx = ctxt.tcx();
+    let mut next = vec![ty];
+    let mut seen = FxHashSet::default();
+    while let Some(ty) = next.pop() {
+        if known.contains(&ty) || !seen.insert(ty) {
+            continue;
+        }
+        if seen.len() > PARTS {
+            return None;
+        }
+        match tcx.kind(ty) {
+            TyKind::Projection { .. } => return Some(false),
+            // `field_types` gives an empty array none, but its element is laid out.
+            TyKind::Array(inner, _) => next.push(inner),
+            TyKind::Closure(_, substs) => next.extend(substs.ty(0)),
+            TyKind::Opaque(..) => {
+                let revealed = crate::instance::normalize(ctxt, ty);
+                next.extend((revealed != ty).then_some(revealed));
+            }
+            _ => next.extend(crate::field_types(ctxt, ty)),
+        }
+    }
+    known.extend(seen);
+    Some(true)
 }
 
 /// Whether `ty` has a size known at compile time.
