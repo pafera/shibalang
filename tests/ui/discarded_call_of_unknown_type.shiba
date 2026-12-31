@@ -1,0 +1,38 @@
+// A call is not said to be discarded when another error hides its type; one of a known type is.
+
+struct P {
+    a: Vec<Nope>
+}
+//~ E0409 4:12
+
+impl P {
+    fn add(&mut self) {
+        self.a.reserve(1)
+    }
+
+    fn made() -> Vec<Nope> {
+        Vec::new()
+    }
+//~ E0409 13:22
+}
+
+fn unknown() {
+    gone()
+}
+//~ E0409 20:5
+
+fn list() {
+    P::made()
+}
+//~ W0007 25:5
+
+fn known() {
+    count(1)
+}
+//~ W0007 30:5
+
+fn count(n: i32) -> i32 {
+    n
+}
+
+fn main() {}
