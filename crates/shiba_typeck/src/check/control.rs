@@ -975,7 +975,7 @@ impl Checker<'_, '_> {
         let lent = TyKind::Ref(shiba_types::Region::Erased, Mutability::Not, ty);
         let lent = self.obligation("IntoIterator", self.tcx().intern(lent), &[]);
         if lent.is_some_and(|lent| self.solver().select(&lent, &self.param_env).is_ok()) {
-            message.push_str(" by value, only by reference: write `&` before it");
+            message.push_str(" by value, only by reference: write `&` or `&mut` before it, as in `&x` or `&(x + y)`");
         }
         self.emit(codes::E0715, span, message);
         self.error_ty()

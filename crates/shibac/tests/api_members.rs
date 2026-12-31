@@ -287,7 +287,7 @@ fn a_loop_by_value_says_to_borrow() {
     fs::write(dir.path().join("shiba.toml"), manifest).expect("manifest");
     fs::write(dir.path().join("src/main.shiba"), main).expect("main");
     let (_, text) = shibac(dir.path(), &["check"]);
-    let hint = "cannot be iterated by value, only by reference: write `&` before it";
+    let hint = "cannot be iterated by value, only by reference: write `&` or `&mut` before it";
     assert!(text.contains(&format!("`PVec` {hint}")), "{text}");
     assert_eq!(text.matches(hint).count(), 1, "{text}");
 }

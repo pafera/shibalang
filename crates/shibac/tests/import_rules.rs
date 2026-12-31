@@ -1914,6 +1914,17 @@ fn a_soa_vector_is_borrowed_by_into_iter() {
     let source = r#"
 mod shapes;
 use shapes::{P, PVec};
+use shapes::PVec as All;
+
+trait Room {
+    fn capacity(&self) -> usize;
+}
+
+impl Room for All {
+    fn capacity(&self) -> usize {
+        self.n.len()
+    }
+}
 
 struct Store {
     all: PVec,
@@ -2000,7 +2011,11 @@ pub fn perhaps(all: Vec<NameVec>) {
     let said = findings(&data);
     has(&said, "`Row` does not derive `Clone`");
     has(&said, "a `RowVec` that is dropped");
-    has(&said, "`soa_derive` gives `Name` a method `as_ref()`");
+    has(&said, "`PVec` a method of its own for each of `capacity()`");
+    has(
+        &said,
+        "`soa_derive` gives `Name` a method of its own for each of `as_ref()`",
+    );
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!(code, 0, "{all}");
     // What soa_derive 0.14 prints.
