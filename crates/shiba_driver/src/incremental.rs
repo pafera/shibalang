@@ -579,6 +579,9 @@ pub struct Scopes {
     exported: Bound,
     /// The hash of the path of the module each file is.
     homes: FxHashMap<FileId, Key>,
+    /// The path that a panic in each file prints, where a copy of the tree elsewhere prints
+    /// another: outside the package's folder.
+    printed: FxHashMap<FileId, String>,
     /// Per name, the hash of the paths of the modules called so.
     called: FxHashMap<u64, Key>,
     /// The dependencies that each package lists, and the names it has for them.
@@ -586,11 +589,12 @@ pub struct Scopes {
 }
 
 impl Scopes {
-    /// The scopes of `package`, whose user `files` are these modules.
+    /// The scopes of `package`, whose user `files` of `sources` are these modules.
     #[must_use]
     pub fn new(
         package: &Package,
         bound: &[shiba_resolve::Bound],
+        sources: &SourceMap,
         files: impl IntoIterator<Item = (FileId, DefId)>,
     ) -> Scopes {
         let mut scopes = Scopes::default();
@@ -598,6 +602,9 @@ impl Scopes {
         let mut own: FxHashMap<DefId, Vec<FileId>> = FxHashMap::default();
         for (file, module) in files {
             own.entry(module).or_default().push(file);
+            if sources.portable(file).starts_with("..") {
+                scopes.printed.insert(file, sources.panic_path(file));
+            }
         }
         for (&module, files) in &own {
             // Not a file that has only the path of another one's module, or of an inline one. The
@@ -2033,6 +2040,10 @@ impl Deps {
             return;
         }
         hasher.update(file.place.0);
+        // The code has it, and another checkout may take the object.
+        if let Some(path) = self.scopes.printed.get(&span.file) {
+            field(hasher, path.as_bytes());
+        }
         // In the text's order, each after a byte that says what it is: which word a key is for
         // counts as much as the key.
         let mut feed = |what: u8, key: &Key| {
