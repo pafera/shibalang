@@ -2730,17 +2730,19 @@ fn a_program_without_standard_streams_goes_on() {
     ));
     let built = shibac(dir.path(), &["build"]);
     assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    let out = dir.path().join("target/shiba/debug");
     let mut command = if cfg!(windows) {
-        // `start` hands no streams on, as Explorer does not.
+        // `start` hands no streams on, as Explorer does not. Its first quoted word is a title.
+        // By its path: `NoDefaultCurrentDirectoryInExePath` keeps `cmd` from looking here.
         let mut command = Command::new("cmd");
-        command.args(["/c", "start", "/wait", "app.exe"]);
+        command.args(["/c", "start", "", "/wait"]);
+        command.arg(out.join("app.exe"));
         command
     } else {
         let mut command = Command::new("sh");
         command.args(["-c", "exec ./app <&- >&- 2>&-"]);
         command
     };
-    let out = dir.path().join("target/shiba/debug");
     command.current_dir(&out).status().expect("start it");
     let said = fs::read_to_string(out.join("read.txt")).expect("it got to its end");
     assert_eq!(said, "read 0");
