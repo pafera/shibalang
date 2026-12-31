@@ -2473,10 +2473,9 @@ impl Session {
         deps: incremental::Deps,
         bodies: FxHashMap<DefId, incremental::BodyKey>,
     ) {
-        let files: Vec<&Path> = loaded
-            .iter()
-            .map(|item| self.sources.path(item.id))
-            .collect();
+        // A user's file is in the keys of what it holds.
+        let of_std = || loaded.iter().filter(|item| item.module.is_std());
+        let files: Vec<&Path> = of_std().map(|item| self.sources.path(item.id)).collect();
         let global = incremental::GlobalKey {
             options: &self.options,
             llvm: self.uses_llvm(),
@@ -2495,8 +2494,8 @@ impl Session {
             if let Some(why) = why {
                 if timing_on() {
                     let what = match why {
-                        "global" => "a file, an option or the compiler is another",
-                        _ => "the modules, an `import` or `std` changed",
+                        "global" => "a file of `std`, an option or the compiler is another",
+                        _ => "an inline module, an `import`, an impl or `std` changed",
                     };
                     eprintln!("  nothing of the last build is used: {what}");
                 }
@@ -2505,7 +2504,7 @@ impl Session {
             }
         }
         let shared = store::dir(self.options.shared_store).map(|_| {
-            let files = loaded.iter().map(|item| self.sources.portable(item.id));
+            let files = of_std().map(|item| self.sources.portable(item.id));
             incremental::shared_global(&self.options, self.uses_llvm(), files.collect())
         });
         let mut keys = incremental::Keys {

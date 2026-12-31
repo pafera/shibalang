@@ -120,7 +120,9 @@ fn build_in(
     let src = dir.join("src");
     fs::create_dir_all(&src).expect("create src");
     for (module, text) in files {
-        fs::write(src.join(format!("{module}.shiba")), text).expect("write a file");
+        let path = src.join(format!("{module}.shiba"));
+        fs::create_dir_all(path.parent().expect("a folder")).expect("create a folder");
+        fs::write(path, text).expect("write a file");
     }
     build_at(dir, debug_assertions, std_path, check_std, profile)
 }
@@ -2075,6 +2077,250 @@ fn small_open_arrays_collect_nothing() {
     let (found, stats) = checked(dir.path(), text);
     assert!(!found.contains("error"), "{found}");
     assert_eq!(stats.sized, 0, "{stats:?}");
+}
+
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+/// [`build_with`] of these `files` alone: those of the last build are gone.
+fn build_only(dir: &Path, files: Files) -> (Outcome, IncrementalStats) {
+    let src = dir.join("src");
+    if src.exists() {
+        fs::remove_dir_all(&src).expect("remove src");
+    }
+    build_with(dir, files, true)
+}
+
+/// A file with items is in the keys of what names them: one more, or one less, checks no body
+/// of another file again.
+#[test]
+fn a_new_file_checks_no_other_body() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "fn main() { println(\"{}\", a::f()) }\n";
+    // Its text is in the structure for the type in it, and its `c` is no module.
+    let a = "pub fn f() -> i64 { struct S { x: i64 }\n let c = S { x: 1 }\n c.x }\n";
+    let b = "pub struct T { pub x: i64 }\nimpl T { pub fn new() -> T { T { x: 6 } } }\n\
+             impl Clone for T { fn clone(&self) -> T { T { x: self.x } } }\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let two = [("main", main), ("a", a)];
+    let more = [
+        ("main", main),
+        ("a", a),
+        ("b", b),
+        ("c/mod", "pub fn g() -> i64 { 1 }\n"),
+    ];
+    let (first, _) = build_only(dir.path(), &two);
+    assert!(first.run.is_some(), "{first:?}");
+    // The bodies of the new files, then none.
+    for (files, checked) in [(&more[..], 3), (&two, 0), (&more, 3)] {
+        let (outcome, stats) = build_only(dir.path(), files);
+        assert_eq!(outcome, clean_with(files, true));
+        assert!(outcome.run.is_some(), "{outcome:?}");
+        assert_eq!(stats.dropped, None, "{stats:?}");
+        assert_eq!((stats.checked, stats.skipped), (checked, 2), "{stats:?}");
+    }
+    // As an editor makes one: empty first.
+    for (text, checked) in [("", 0), ("pub fn g() -> i64 { 1 }\n", 1), ("", 0)] {
+        let files = [("main", main), ("a", a), ("d", text)];
+        let (outcome, stats) = build_only(dir.path(), &files);
+        assert_eq!(outcome, clean_with(&files, true));
+        assert_eq!((stats.checked, stats.skipped), (checked, 2), "{stats:?}");
+    }
+}
+
+/// What a file that comes, goes or moves does to the others: each step is as a clean build.
+#[test]
+fn a_file_edit_reaches_what_it_changes() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let of = |name: &str, value: i64| format!("pub fn {name}() -> i64 {{ {value} }}\n");
+    let main = |uses: &str, value: &str| {
+        format!("{uses}fn help() -> i64 {{ {value} }}\nfn main() {{ println(\"{{}}\", help()) }}\n")
+    };
+    let globs = main("use a::*\nuse b::*\n", "f()");
+    let nested = main("use a::*\n", "c::f()");
+    let inner = "pub fn h() -> i64 { b::f() }\n";
+    let outer = main("", "x::h()");
+    let get =
+        |ty: &str| format!("impl crate::Get<{ty}> for i64 {{ fn get(&self) -> {ty} {{ 2 }} }}\n");
+    let gets = main(
+        "trait Get<T> { fn get(&self) -> T }\n",
+        "let v = 7i64.get()\n v as i64",
+    );
+    let (one, two) = (of("f", 1), of("f", 2));
+    let (other, small, byte) = (of("k", 3), get("i32"), get("u8"));
+    let used = main("", "a::f()");
+    let bounded = main("", "a::g(&a::I { i: 1 })");
+    let bound = "pub struct I { pub i: i64 }\nimpl b::Tr for I {}\n\
+                 pub fn g<X: b::Tr>(x: &X) -> i64 { x.tr() }\n";
+    let typed = "pub struct I { pub i: i64 }\nimpl b::Tr for I {}\n\
+                 pub fn g(x: &dyn b::Tr) -> i64 { x.tr() }\n";
+    let wide = "pub struct T { pub x: i64 }\n";
+    let narrow = "pub struct T { pub x: u8 }\n";
+    let in_block = "pub fn f() -> i64 { struct S(b::T)\n\
+                    impl S { fn v(&self) -> i64 { (self.0.x as u8) as i64 } }\n\
+                    S(b::T { x: 1 }).v() }\n";
+    let by_block = "pub fn f() -> i64 { struct S { t: u8 }\n\
+                    (size_of::<S>() + size_of::<b::T>()) as i64 }\n";
+    let impl_block = "pub fn f() -> i64 { struct S { t: u8 }\n\
+                      impl b::Tr for S { fn tr(&self) -> i64 { 2 } }\n\
+                      fn g<X: b::Tr>(x: X) -> i64 { x.tr() }\n g(S { t: 1 }) }\n";
+    let held = of("h", 1);
+    let empty = "pub fn k() {}\n";
+    let nests = "pub mod im { pub mod b { pub fn h() -> i64 { 1 } } }\n\
+                 pub fn f() -> i64 { im::b::h() }\n";
+    let by_root = "pub fn f() -> i64 { b::h() }\n";
+    let in_root = "pub fn f() -> i64 { struct S { n: i64 }\n S { n: b::h() }.n }\n";
+    let cloned =
+        "fn main() { println(\"{}\", g(1)) }\npub fn g<X: Clone>(x: X) -> X { x.clone() }\n";
+    let sized = "pub struct W { pub i: i64 }\nfn main() { println(\"{}\", g(&W { i: 1 })) }\n\
+                 pub fn g(w: &W) -> u8 { w.i as u8 }\n";
+    let of_b = "pub trait Tr { fn tr(&self) -> i64 { 1 } }\n";
+    let divides = "pub fn f() -> i64 { let n = std::env::args().count() as i64\n n / (n - 1) }\n";
+    let moved = main("", "b::f()");
+    let cases: &[(&str, Files, Files)] = &[
+        (
+            "a glob binds one more",
+            &[("main", &globs), ("a", &one), ("b", &other)],
+            &[("main", &globs), ("a", &one), ("b", &two)],
+        ),
+        (
+            "a module hides a glob's",
+            &[("main", &nested), ("a/mod", &other), ("a/c", &one)],
+            &[
+                ("main", &nested),
+                ("a/mod", &other),
+                ("a/c", &one),
+                ("c", &other),
+            ],
+        ),
+        (
+            "a child hides the root's",
+            &[("main", &outer), ("x/mod", inner), ("b", &one)],
+            &[
+                ("main", &outer),
+                ("x/mod", inner),
+                ("b", &one),
+                ("x/b", &other),
+            ],
+        ),
+        (
+            "a child hides the root's in a signature",
+            &[("main", &bounded), ("a/mod", bound), ("b", of_b)],
+            &[
+                ("main", &bounded),
+                ("a/mod", bound),
+                ("b", of_b),
+                ("a/b", &other),
+            ],
+        ),
+        (
+            "a child hides the root's in a block's type",
+            &[("main", &used), ("a/mod", in_block), ("b", wide)],
+            &[
+                ("main", &used),
+                ("a/mod", in_block),
+                ("b", wide),
+                ("a/b", &other),
+            ],
+        ),
+        (
+            "a child hides the root's beside a block's type",
+            &[("main", &used), ("a/mod", by_block), ("b", wide)],
+            &[
+                ("main", &used),
+                ("a/mod", by_block),
+                ("b", wide),
+                ("a/b", narrow),
+            ],
+        ),
+        (
+            "a child hides the root's in a block's impl",
+            &[("main", &used), ("a/mod", impl_block), ("b", of_b)],
+            &[
+                ("main", &used),
+                ("a/mod", impl_block),
+                ("b", of_b),
+                ("a/b", &other),
+            ],
+        ),
+        (
+            "a module without a parent takes the place of the root's",
+            &[("main", &used), ("a/mod", by_root), ("b", &held)],
+            &[
+                ("main", &used),
+                ("a/mod", by_root),
+                ("b", &held),
+                ("c/b", empty),
+            ],
+        ),
+        (
+            "a module without a parent takes it from a block's",
+            &[("main", &used), ("a/mod", in_root), ("b", &held)],
+            &[
+                ("main", &used),
+                ("a/mod", in_root),
+                ("b", &held),
+                ("c/b", empty),
+            ],
+        ),
+        (
+            "a file has the path of a nested inline module",
+            &[("main", &used), ("a/mod", nests)],
+            &[("main", &used), ("a/mod", nests), ("a/im/b", empty)],
+        ),
+        (
+            "a second file has the path of a module",
+            &[("main", &moved), ("b/mod", &one)],
+            &[("main", &moved), ("b/mod", &one), ("b", &other)],
+        ),
+        (
+            "a module hides a trait of the prelude",
+            &[("main", cloned)],
+            &[("main", cloned), ("Clone", &other)],
+        ),
+        (
+            "a module hides a type beside it",
+            &[("main", sized)],
+            &[("main", sized), ("W", &other)],
+        ),
+        (
+            "a child hides the root's in a type",
+            &[("main", &bounded), ("a/mod", typed), ("b", of_b)],
+            &[
+                ("main", &bounded),
+                ("a/mod", typed),
+                ("b", of_b),
+                ("a/b", &other),
+            ],
+        ),
+        (
+            "an impl makes a call ambiguous",
+            &[("main", &gets), ("a", &small)],
+            &[("main", &gets), ("a", &small), ("b", &byte)],
+        ),
+        (
+            "a file is gone",
+            &[("main", &used), ("a", &one)],
+            &[("main", &used), ("b", &one)],
+        ),
+        (
+            "a panic names the new file",
+            &[("main", &used), ("a", divides)],
+            &[("main", &moved), ("b", divides)],
+        ),
+    ];
+    for (name, before, after) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for files in [before, after, before] {
+            let (outcome, stats) = build_only(dir.path(), files);
+            assert_eq!(outcome, clean_with(files, true), "{name}: {stats:?}");
+        }
+        assert_ne!(clean_with(before, true), clean_with(after, true), "{name}");
+        assert!(clean_with(before, true).run.is_some(), "{name}");
+    }
 }
 
 /// How a value of `Held` gets to those of [`READERS`].

@@ -1342,10 +1342,10 @@ impl Session {
         }?;
         crate::mark("graph load");
         if graph.global != keys.global {
-            return whole("a file, an option or the compiler is another");
+            return whole("a file of `std`, an option or the compiler is another");
         }
         if graph.interface != keys.interface {
-            return whole("the modules, an `import` or `std` changed");
+            return whole("an inline module, an `import`, an impl or `std` changed");
         }
         if graph.program != program {
             return whole("a library became a program, or the other way");
