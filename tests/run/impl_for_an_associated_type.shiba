@@ -1,0 +1,315 @@
+//! stdout:
+//! 3 3 7
+//! 3
+//! -2
+//! 6
+//! abc
+//! 12
+//! 8
+//! 5
+//! 6
+//! 7
+//! 9 10 11
+// An impl for what an associated type names is one for that type, and only for that.
+
+trait Has {
+    type T
+}
+struct X {}
+struct P {
+    n: i32
+}
+impl Has for X {
+    type T = P
+}
+
+impl AsRef<i32> for <X as Has>::T {
+    fn as_ref(&self) -> &i32 {
+        &self.n
+    }
+}
+
+impl From<<X as Has>::T> for i32 {
+    fn from(p: P) -> i32 {
+        p.n
+    }
+}
+
+trait Say {
+    fn say(&self) -> i32
+    fn both(&self, other: &Self) -> i32
+}
+
+impl Say for <X as Has>::T {
+    fn say(&self) -> i32 {
+        self.n
+    }
+
+    fn both(&self, other: &Self) -> i32 {
+        self.n + other.n
+    }
+}
+
+// `Self` and the type itself in what the impl gives.
+struct W<A> {
+    a: A
+}
+
+impl std::ops::Neg for W<<X as Has>::T> {
+    type Output = Self
+    fn neg(self) -> Self {
+        W { a: P { n: -self.a.n } }
+    }
+}
+
+impl Iterator for <X as Has>::T {
+    type Item = <X as Has>::T
+    fn next(&mut self) -> Option<<X as Has>::T> {
+        self.n -= 1
+        if self.n > 0 { Some(P { n: self.n }) } else { None }
+    }
+}
+
+// Its lifetime is that of the header.
+struct Text<'a> {
+    s: &'a str
+}
+struct Y<'a> {
+    y: &'a str
+}
+impl<'a> Has for Y<'a> {
+    type T = Text<'a>
+}
+trait Make<A> {
+    fn make(self) -> A
+}
+impl<'a> Make<<Y<'a> as Has>::T> for W<&'a str> {
+    fn make(self) -> <Y<'a> as Has>::T {
+        Text { s: self.a }
+    }
+}
+
+// Of a parameter it stays open, and is still no impl for the types of std.
+struct Keep<A> where A: Has {
+    t: <A as Has>::T
+}
+impl<A> AsRef<<A as Has>::T> for Keep<A> where A: Has {
+    fn as_ref(&self) -> &<A as Has>::T {
+        &self.t
+    }
+}
+struct Two<A, B> {
+    a: A
+    b: B
+    n: i32
+}
+impl<A> AsRef<i32> for Two<A, <A as Has>::T> where A: Has {
+    fn as_ref(&self) -> &i32 {
+        &self.n
+    }
+}
+
+// Each header names what the one before gives.
+trait C0 {
+    type T
+}
+struct S0 {}
+trait C1 {
+    type T
+}
+struct S1 {}
+trait C2 {
+    type T
+}
+struct S2 {}
+trait C3 {
+    type T
+}
+struct S3 {}
+trait C4 {
+    type T
+}
+struct S4 {}
+trait C5 {
+    type T
+}
+struct S5 {}
+trait C6 {
+    type T
+}
+struct S6 {}
+trait C7 {
+    type T
+}
+struct S7 {}
+trait C8 {
+    type T
+}
+struct S8 {}
+trait C9 {
+    type T
+}
+struct S9 {}
+trait C10 {
+    type T
+}
+struct S10 {}
+trait C11 {
+    type T
+}
+struct S11 {}
+trait C12 {
+    type T
+}
+struct S12 {}
+impl C0 for S0 {
+    type T = S1
+}
+impl C1 for <S0 as C0>::T {
+    type T = S2
+}
+impl C2 for <<S0 as C0>::T as C1>::T {
+    type T = S3
+}
+impl C3 for <<<S0 as C0>::T as C1>::T as C2>::T {
+    type T = S4
+}
+impl C4 for <<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T {
+    type T = S5
+}
+impl C5 for <<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T {
+    type T = S6
+}
+impl C6 for <<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T {
+    type T = S7
+}
+impl C7 for <<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T {
+    type T = S8
+}
+impl C8 for <<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T {
+    type T = S9
+}
+impl C9 for <<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T {
+    type T = S10
+}
+impl C10 for <<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T {
+    type T = S11
+}
+impl C11 for <<<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T as C10>::T {
+    type T = S12
+}
+impl Say for <<<<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T as C10>::T as C11>::T {
+    fn say(&self) -> i32 {
+        12
+    }
+
+    fn both(&self, other: &Self) -> i32 {
+        24
+    }
+}
+
+// `Self` in a body, in a bound and in an inherent impl.
+trait More {
+    const A: i32
+    fn one() -> Self
+    fn all(&self) -> i32
+    fn turn<B>(self) -> B where B: From<Self>
+}
+impl More for <X as Has>::T {
+    const A: i32 = 3
+    fn one() -> Self {
+        P { n: 1 }
+    }
+
+    fn all(&self) -> i32 {
+        Self::A + Self::one().n + self.n
+    }
+
+    fn turn<B>(self) -> B where B: From<Self> {
+        B::from(self)
+    }
+}
+impl W<<X as Has>::T> {
+    const C: i32 = 4
+    fn new() -> Self {
+        Self { a: P { n: 3 } }
+    }
+
+    fn sum(&self) -> i32 {
+        Self::C + self.a.n
+    }
+}
+
+// A supertrait whose argument is one, written so or as the type.
+trait Handle<A> {
+    fn handle(&self, a: A) -> i32
+}
+trait Service: Has + Handle<<Self as Has>::T> {}
+struct Echo {}
+impl Has for Echo {
+    type T = P
+}
+impl Handle<<Echo as Has>::T> for Echo {
+    fn handle(&self, a: <Echo as Has>::T) -> i32 {
+        a.n
+    }
+}
+impl Service for Echo {}
+trait Fixed: Handle<<X as Has>::T> {}
+struct Other {}
+impl Handle<P> for Other {
+    fn handle(&self, a: P) -> i32 {
+        a.n
+    }
+}
+impl Fixed for Other {}
+
+// One that names a `dyn`.
+trait Id {
+    type T
+}
+impl<A> Id for Vec<A> {
+    type T = A
+}
+trait Size {
+    fn size(&self) -> i32
+}
+impl Size for <Vec<Box<dyn Say2>> as Id>::T {
+    fn size(&self) -> i32 {
+        self.say()
+    }
+}
+trait Say2 {
+    fn say(&self) -> i32
+}
+impl Say2 for i32 {
+    fn say(&self) -> i32 {
+        *self
+    }
+}
+
+fn main() {
+    let p = P { n: 3 }
+    let q = P { n: 4 }
+    let r: &i32 = p.as_ref()
+    println!("{} {} {}", r, p.say(), p.both(&q))
+    let n: i32 = p.into()
+    println!("{n}")
+    println!("{}", (-W { a: P { n: 2 } }).a.n)
+    let mut sum = 0
+    for one in (P { n: 4 }) {
+        sum += one.n
+    }
+    println!("{sum}")
+    let text: Text = W { a: "abc" }.make()
+    println!("{}", text.s)
+    println!("{}", S12 {}.say())
+    let kept = Keep::<X> { t: P { n: 8 } }
+    println!("{}", kept.as_ref().n)
+    println!("{}", P { n: 1 }.all())
+    let turned: i32 = P { n: 6 }.turn()
+    println!("{turned}")
+    println!("{}", W::<P>::new().sum())
+    let boxed: Box<dyn Say2> = Box::new(11i32)
+    println!("{} {} {}", Echo {}.handle(P { n: 9 }), Other {}.handle(P { n: 10 }), boxed.size())
+}

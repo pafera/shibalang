@@ -1,0 +1,44 @@
+// An impl for what an associated type names is one for that type; if nothing says which, for none.
+
+trait Has {
+    type T
+}
+struct X {}
+struct P {
+    n: i32
+}
+impl Has for X {
+    type T = P
+}
+
+trait Twice {}
+impl Twice for <X as Has>::T {}
+impl Twice for P {}
+//~ E0119 16:1
+
+trait Any {}
+impl Any for <u8 as Has>::T {}
+//~ E0744 20:1
+
+// Nothing decides `A`, so it would be for every type.
+impl<A> Any for <A as Has>::T where A: Has {}
+//~ E0119 24:1
+
+// What a parameter decides stays open.
+trait Take<I> {}
+impl<A, I> Take<I> for <A as Has>::T where I: Iterator<Item = A>, A: Has {}
+trait With<A> {}
+impl<A> With<A> for <A as Has>::T where A: Has {}
+
+// An inherent impl is for one type too.
+struct Wrap<A> {
+    a: A
+}
+impl Wrap<<X as Has>::T> {
+    fn get(&self) {}
+}
+impl Wrap<P> {
+    fn get(&self) {} //~ E0724 41:5
+}
+
+fn main() {}

@@ -10,7 +10,7 @@ use shiba_hir::{
 use shiba_span::Span;
 use shiba_types::{
     FloatTy as TyFloat, Folder, GenericArg, IntTy as TyInt, Region, Substs, TraitRef, Ty, TyCtxt,
-    TyKind, UintTy as TyUint,
+    TyFlags, TyKind, UintTy as TyUint,
 };
 
 use crate::binding::Binding;
@@ -1080,6 +1080,10 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     self.stack.push(id);
                     let ty = self.ty(id, &def.self_ty);
                     self.stack.pop();
+                    // Once the headers are read, an associated type there is what it names.
+                    if self.ctxt.tcx().flags(ty).intersects(TyFlags::PROJECTION) {
+                        return self.ctxt.type_of(id).or(Some(ty));
+                    }
                     return Some(ty);
                 }
                 Some(ItemKind::Trait(_)) => return Some(self.trait_self(id)),

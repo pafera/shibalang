@@ -1023,6 +1023,24 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 return self.select(&normalized, param_env);
             }
         }
+        // `K: Tr<<X as Has>::T>` is what an impl of `Tr<P>` gives.
+        if (obligation.substs.tys()).any(|ty| crate::impls::has_closed(tcx, ty)) {
+            let args = (obligation.substs.0.iter()).map(|arg| match *arg {
+                GenericArg::Ty(ty) if crate::impls::has_closed(tcx, ty) => {
+                    GenericArg::Ty(self.normalize(ty, param_env))
+                }
+                other => other,
+            });
+            let normalized = TraitRef {
+                trait_: obligation.trait_,
+                self_ty,
+                substs: Substs::new(args.collect()),
+            };
+            // One without an end is never done.
+            if !(normalized.substs.tys()).any(|ty| crate::impls::has_closed(tcx, ty)) {
+                return self.select(&normalized, param_env);
+            }
+        }
         // An opaque type implements what its `impl Trait` names.
         let opaque = self.opaque_env(self_ty);
         if self.param_env_bound(obligation, self_ty, &opaque).is_some() {
@@ -5042,31 +5060,19 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
 /// type, so what is refused here holds for none; the rest may hold.
 fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     let tcx = ctxt.tcx();
-    // `unify_pattern` reads these as types of their own.
-    struct Open(bool);
-    impl Folder for Open {
-        fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
-            self.0 |= matches!(
-                tcx.kind_ref(ty),
-                TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_)
-            );
-            shiba_types::fold_ty(self, tcx, ty)
-        }
-    }
-    let open = |reference: &TraitRef| {
-        let mut found = Open(false);
-        for ty in reference.substs.tys().chain([reference.self_ty]) {
-            found.fold_ty(tcx, ty);
-        }
-        found.0
-    };
     if depth == 0
         || BUILTIN_TRAITS.contains(&ctxt.lang_name(goal.trait_).unwrap_or(""))
         || matches!(
             tcx.kind_ref(goal.self_ty),
-            TyKind::Param(..) | TyKind::Dyn(..) | TyKind::Closure(..) | TyKind::FnDef(..)
+            TyKind::Param(..)
+                | TyKind::Dyn(..)
+                | TyKind::Closure(..)
+                | TyKind::FnDef(..)
+                | TyKind::Projection { .. }
+                | TyKind::Opaque(..)
+                | TyKind::Error
+                | TyKind::Infer(_)
         )
-        || open(goal)
     {
         return true;
     }
@@ -5077,9 +5083,6 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
         if reference.trait_ != goal.trait_ {
             return false;
         }
-        if open(reference) {
-            return true;
-        }
         let mut bindings = FxHashMap::default();
         meets(tcx, reference.self_ty, goal.self_ty, &mut bindings)
             && (reference.substs.tys().zip(goal.substs.tys()))
@@ -5089,7 +5092,8 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     })
 }
 
-/// Whether `pattern` and `ty` agree where neither is a parameter. `bindings`
+/// Whether `pattern` and `ty` agree where neither is a parameter or another type that is
+/// not known here, such as an associated one. `bindings`
 /// gets the first type each parameter of `pattern` stands for.
 fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty>) -> bool {
     let mut all = |xs: Vec<Ty>, ys: Vec<Ty>| {
@@ -5101,6 +5105,10 @@ fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty
             true
         }
         (_, TyKind::Param(..)) => true,
+        (TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_), _)
+        | (_, TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_)) => {
+            true
+        }
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
             x == y && all(xs.tys().collect(), ys.tys().collect())
         }

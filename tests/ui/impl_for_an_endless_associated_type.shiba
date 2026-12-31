@@ -1,0 +1,54 @@
+// An associated type that is made of itself twice has no end, and is not followed twice each time.
+
+trait Has {
+    type T
+}
+trait Say {
+    fn say(&self)
+}
+impl<A> Has for Vec<A> {
+    type T = (<Vec<Option<A>> as Has>::T, <Vec<Option<A>> as Has>::T)
+}
+//~ E0723 10:5
+impl Say for <Vec<i32> as Has>::T {
+    fn say(&self) {}
+}
+//~ E0723 13:1
+
+// Nor has one that is made of itself, also by way of another.
+struct Y {}
+struct Z {}
+impl Has for Y {
+    type T = (<Y as Has>::T, <Y as Has>::T)
+}
+impl Has for Z {
+    type T = <(i32, u8) as Has>::T
+}
+impl<A, B> Has for (A, B) {
+    type T = (<(B, A) as Has>::T, <(B, A) as Has>::T)
+}
+impl Say for <Y as Has>::T {
+    fn say(&self) {}
+}
+//~ E0723 30:1
+impl Say for <Z as Has>::T {
+    fn say(&self) {}
+}
+//~ E0723 34:1
+
+struct Wrap<A> {
+    a: A
+}
+impl Wrap<<(u8, i32) as Has>::T> {
+    fn get(&self) {}
+}
+//~ E0723 42:1
+
+// Nor is one followed without end in what a trait needs.
+trait With<A> {}
+impl With<i32> for Z {}
+trait Sub: With<<Y as Has>::T> {}
+impl Sub for Z {}
+//~ E0744 51:14
+
+fn main() {}

@@ -26,6 +26,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSin
     let mut endless = Vec::new();
     for &id in ctxt.impls().iter().filter(|&&id| scope.visits_impl(id)) {
         if let Some(reference) = ctxt.impl_trait_ref(id) {
+            check_decided(ctxt, id, reference, sink);
             check_impl(ctxt, id, reference, &mut endless, sink);
         } else {
             check_own_consts(ctxt, id, sink);
@@ -684,6 +685,7 @@ fn check_method(
                     ctxt,
                     solver: &solver,
                     env: &param_env,
+                    seen: FxHashMap::default(),
                 };
                 solver.normalize(named.fold_ty(tcx, h), &param_env)
             } else {
@@ -955,11 +957,32 @@ struct Named<'s, 'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
+    /// A type may have the same part many times over.
+    seen: FxHashMap<Ty, Ty>,
 }
 
 impl Folder for Named<'_, '_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        if let Some(&known) = self.seen.get(&ty) {
+            return known;
+        }
+        let found = self.name(tcx, ty);
+        self.seen.insert(ty, found);
+        found
+    }
+}
+
+impl Named<'_, '_, '_> {
+    fn name(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let ty = fold_ty(self, tcx, ty);
+        self.step(tcx, ty)
+    }
+
+    /// What `ty` itself names, if it is an associated type.
+    fn step(&self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let TyKind::Projection {
             trait_,
             substs,
@@ -979,6 +1002,221 @@ impl Folder for Named<'_, '_, '_> {
         };
         (self.solver.assoc_type_in(&reference, name, own, self.env)).unwrap_or(ty)
     }
+}
+
+/// `E0119`: an impl for the associated type of a parameter that nothing else names, which may be
+/// any type.
+fn check_decided(ctxt: &GlobalCtxt<'_>, id: DefId, reference: &TraitRef, sink: &mut ErrorSink) {
+    /// The parameters outside of an associated type, or all.
+    struct Params {
+        all: bool,
+        found: FxHashSet<u32>,
+    }
+    impl Folder for Params {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            match *tcx.kind_ref(ty) {
+                TyKind::Param(index, _) => {
+                    self.found.insert(index);
+                    ty
+                }
+                TyKind::Projection { .. } if !self.all => ty,
+                // Not the `Self` of its traits.
+                TyKind::Dyn(ref refs, ref bindings, _) => {
+                    let args = refs.iter().flat_map(|of| of.substs.tys());
+                    for part in args.chain(bindings.iter().map(|&(_, value)| value)) {
+                        self.fold_ty(tcx, part);
+                    }
+                    ty
+                }
+                _ => fold_ty(self, tcx, ty),
+            }
+        }
+    }
+    let tcx = ctxt.tcx();
+    if !matches!(tcx.kind_ref(reference.self_ty), TyKind::Projection { .. }) {
+        return;
+    }
+    let mut own = Params {
+        all: true,
+        found: FxHashSet::default(),
+    };
+    own.fold_ty(tcx, reference.self_ty);
+    let mut named = Params {
+        all: false,
+        found: FxHashSet::default(),
+    };
+    for ty in reference.substs.tys() {
+        named.fold_ty(tcx, ty);
+    }
+    // The value of `Item = A` may give `A`, and so may a closure's signature.
+    for binding in ctxt.bindings_of(id) {
+        named.fold_ty(tcx, binding.value);
+    }
+    for bound in ctxt.predicates_of(id) {
+        if matches!(
+            ctxt.lang_name(bound.trait_),
+            Some("Fn" | "FnMut" | "FnOnce")
+        ) {
+            for ty in bound.substs.tys() {
+                named.fold_ty(tcx, ty);
+            }
+        }
+    }
+    if own.found.is_empty() || own.found.is_subset(&named.found) {
+        return;
+    }
+    let message = format!(
+        "`{}` may be any type, so this impl could apply beside every other; name the type it is \
+         for",
+        reference.self_ty.display(tcx)
+    );
+    sink.emit(Diagnostic::error(
+        codes::E0119,
+        ctxt.pkg().def(id).span,
+        message,
+    ));
+}
+
+/// Whether a parameter is in `ty`, but for the `Self` that each trait of a `dyn` is of.
+fn names_param(tcx: &TyCtxt, ty: Ty) -> bool {
+    if !ty.has_params(tcx) {
+        return false;
+    }
+    match tcx.kind_ref(ty) {
+        TyKind::Param(..) => true,
+        TyKind::Dyn(refs, bindings, _) => {
+            let args = refs.iter().flat_map(|of| of.substs.tys());
+            (args.chain(bindings.iter().map(|&(_, value)| value))).any(|ty| names_param(tcx, ty))
+        }
+        _ => ty.walk(tcx).any(|part| names_param(tcx, part)),
+    }
+}
+
+/// Whether an associated type that no parameter decides is in `ty`.
+pub(crate) fn has_closed(tcx: &TyCtxt, ty: Ty) -> bool {
+    if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+        return false;
+    }
+    match tcx.kind_ref(ty) {
+        TyKind::Projection { .. } => !names_param(tcx, ty) && !ty.has_error(tcx),
+        _ => ty.walk(tcx).any(|part| has_closed(tcx, part)),
+    }
+}
+
+/// `types` as `owner` sees them, with what each associated type names that no parameter decides,
+/// lifetimes included. One that names nothing, a type that is not found or itself stays.
+pub(crate) fn closed_named(ctxt: &GlobalCtxt<'_>, owner: DefId, types: &[Ty]) -> Vec<Ty> {
+    struct Closed<'s, 'a, 'pkg> {
+        names: Named<'s, 'a, 'pkg>,
+        /// Each found by way of the one before it.
+        within: Vec<Ty>,
+        known: FxHashMap<Ty, Ty>,
+        /// One needs itself, or too many others: it has no end.
+        endless: bool,
+    }
+    impl Folder for Closed<'_, '_, '_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if self.endless || !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+                return ty;
+            }
+            if let Some(&known) = self.known.get(&ty) {
+                return known;
+            }
+            let is_projection = matches!(tcx.kind_ref(ty), TyKind::Projection { .. });
+            if is_projection && !has_closed(tcx, ty) {
+                return ty;
+            }
+            if self.within.contains(&ty) || self.within.len() > 128 {
+                self.endless = true;
+                return ty;
+            }
+            self.within.push(ty);
+            // The arguments first: they may name others.
+            let mut new = fold_ty(self, tcx, ty);
+            if is_projection && !self.endless {
+                let next = self.names.step(tcx, new);
+                new = if next == new {
+                    new
+                } else {
+                    self.fold_ty(tcx, next)
+                };
+            }
+            self.within.pop();
+            if is_projection && new.has_error(tcx) {
+                new = ty;
+            }
+            if !self.endless {
+                self.known.insert(ty, new);
+            }
+            new
+        }
+    }
+    let tcx = ctxt.tcx();
+    let infcx = InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures);
+    let env = crate::check::param_env(ctxt, owner);
+    let mut closed = Closed {
+        names: Named {
+            ctxt,
+            solver: &solver,
+            env: &env,
+            seen: FxHashMap::default(),
+        },
+        within: Vec::new(),
+        known: FxHashMap::default(),
+        endless: false,
+    };
+    let one = |&ty: &Ty| {
+        closed.endless = false;
+        closed.within.clear();
+        let new = closed.fold_ty(tcx, ty);
+        if closed.endless {
+            ty
+        } else {
+            new
+        }
+    };
+    types.iter().map(one).collect()
+}
+
+/// What is wrong with `ty` in the header of an impl, if an associated type that no
+/// parameter decides names no type there.
+pub(crate) fn names_nothing(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Option<(shiba_diag::Code, String)> {
+    let tcx = ctxt.tcx();
+    if !has_closed(tcx, ty) {
+        return None;
+    }
+    if !matches!(tcx.kind_ref(ty), TyKind::Projection { .. }) {
+        return ty.walk(tcx).find_map(|part| names_nothing(ctxt, part));
+    }
+    let infcx = InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures);
+    let names = Named {
+        ctxt,
+        solver: &solver,
+        env: &[],
+        seen: FxHashMap::default(),
+    };
+    let next = names.step(tcx, ty);
+    // A type that is not found has its own error.
+    if next.has_error(tcx) || solver.normalize(ty, &[]).has_error(tcx) {
+        return None;
+    }
+    // One that names something and is still here has no end.
+    if next != ty || solver.no_end(ty, &[]).is_some() {
+        let message = format!(
+            "`{}` names no type: what gives it one needs another such type, without an end",
+            ty.display(tcx)
+        );
+        return Some((codes::E0723, message));
+    }
+    let message = format!(
+        "`{}` names no type: this needs an impl that gives it one",
+        ty.display(tcx)
+    );
+    Some((codes::E0744, message))
 }
 
 /// Whether two types are one, the lifetimes of an associated type aside:

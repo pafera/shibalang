@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use shiba_ast::rehome::{Move, Rehome};
 use shiba_ast::{Attr, Symbol, Vis};
-use shiba_diag::ErrorSink;
+use shiba_diag::{Diagnostic, ErrorSink};
 use shiba_hir::{
     DefData, DefId, DefKind, EnumDef, Headers, HirExpr, HirType, ItemKind, Package, PkgId, PrimTy,
     StructDef, StructKind, VariantKind,
@@ -1094,6 +1094,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         crate::sized::sized_args(self, scope, sink);
         crate::lifetime::check(self, scope, sink);
         self.index_impls();
+        self.normalize_impls(scope, sink);
         // After `index_impls`, so a field's projection normalizes.
         crate::sized::interior_consts(self, scope, sink);
         // After `index_impls`, so an `impl` can meet a bound.
@@ -2379,10 +2380,152 @@ impl<'pkg> GlobalCtxt<'pkg> {
         self.tcx.intern(TyKind::Adt(id, identity))
     }
 
+    /// Writes what it names for each associated type in an impl's header that no parameter
+    /// decides: a projection there is one type for no other impl, so `impl Say for <X as Has>::T`
+    /// would be for no value. One of a parameter stays.
+    fn normalize_impls(&mut self, scope: Scope<'_>, sink: &mut ErrorSink) {
+        let mut left: Vec<DefId> = (self.impls.iter().copied())
+            .filter(|&id| scope.visits(id))
+            .filter(|&id| {
+                (self.header(id).iter()).any(|&ty| crate::impls::has_closed(&self.tcx, ty))
+            })
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        let mut all = FxHashSet::default();
+        // One header may name what the impl of another gives.
+        for _ in 0..64 {
+            let changed: Vec<(DefId, Vec<Ty>)> = (left.iter())
+                .map(|&id| (id, crate::impls::closed_named(self, id, &self.header(id))))
+                .filter(|(id, new)| *new != self.header(*id))
+                .collect();
+            if changed.is_empty() {
+                break;
+            }
+            for (id, new) in changed {
+                self.types.insert(id, new[0]);
+                if let Some(header) = self.impl_traits.get(&id) {
+                    let header = self.closed_bound(id, header);
+                    self.impl_traits.insert(id, header);
+                }
+                all.insert(id);
+            }
+            left.retain(|&id| {
+                (self.header(id).iter()).any(|&ty| crate::impls::has_closed(&self.tcx, ty))
+            });
+            self.headers_changed();
+        }
+        // What is in them has the same types, first of all `self`.
+        let mut sigs: Vec<(DefId, FnSig)> = Vec::new();
+        let mut types: Vec<(DefId, Ty)> = Vec::new();
+        for &child in all.iter().flat_map(|&id| self.pkg().children(id)) {
+            if let Some(old) = self.sigs.get(&child) {
+                let written: Vec<Ty> = old.inputs.iter().copied().chain([old.output]).collect();
+                let mut inputs = crate::impls::closed_named(self, child, &written);
+                let output = inputs.pop().unwrap_or(old.output);
+                let sig = FnSig {
+                    inputs,
+                    output,
+                    ..old.clone()
+                };
+                sigs.push((child, sig));
+            } else if let Some(&old) = self.types.get(&child) {
+                types.push((child, crate::impls::closed_named(self, child, &[old])[0]));
+            }
+        }
+        self.sigs.extend(sigs);
+        self.types.extend(types);
+        // Their bounds too: `B: From<Self>`.
+        for &id in &all {
+            for &owner in [id].iter().chain(self.pkg().children(id)) {
+                if let Some(old) = self.predicates.get(&owner) {
+                    let new = old
+                        .iter()
+                        .map(|bound| self.closed_bound(owner, bound))
+                        .collect();
+                    self.predicates.insert(owner, new);
+                }
+                if let Some(old) = self.bindings.get(&owner) {
+                    let new = (old.iter())
+                        .map(|old| Binding {
+                            bound: self.closed_bound(owner, &old.bound),
+                            assoc: old.assoc,
+                            value: crate::impls::closed_named(self, owner, &[old.value])[0],
+                        })
+                        .collect();
+                    self.bindings.insert(owner, new);
+                }
+            }
+        }
+        self.headers_changed();
+        let mut broken = Vec::new();
+        for id in left {
+            for ty in self.header(id) {
+                if let Some((code, message)) = crate::impls::names_nothing(self, ty) {
+                    let span = self.pkg().def(id).span;
+                    sink.emit(Diagnostic::error(code, span, message));
+                    broken.push(id);
+                    break;
+                }
+            }
+        }
+        if broken.is_empty() {
+            return;
+        }
+        // It is an impl for no other type, and clashes with none.
+        for id in broken {
+            let error = self.tcx.error();
+            self.types.insert(id, error);
+            if let Some(header) = self.impl_traits.get_mut(&id) {
+                header.self_ty = error;
+            }
+        }
+        self.headers_changed();
+    }
+
+    /// `bound` of `owner` with [`crate::impls::closed_named`] types.
+    fn closed_bound(&self, owner: DefId, bound: &TraitRef) -> TraitRef {
+        let types: Vec<Ty> = [bound.self_ty]
+            .into_iter()
+            .chain(bound.substs.tys())
+            .collect();
+        let new = crate::impls::closed_named(self, owner, &types);
+        let mut args = new[1..].iter();
+        let substs = (bound.substs.0.iter()).map(|arg| match arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(*args.next().unwrap_or(ty)),
+            region @ GenericArg::Region(_) => *region,
+        });
+        TraitRef {
+            trait_: bound.trait_,
+            self_ty: new[0],
+            substs: Substs::new(substs.collect()),
+        }
+    }
+
+    /// The types in the header of an impl: the one it is for, then the arguments of its trait.
+    fn header(&self, id: DefId) -> Vec<Ty> {
+        match self.impl_traits.get(&id) {
+            Some(header) => [header.self_ty]
+                .into_iter()
+                .chain(header.substs.tys())
+                .collect(),
+            None => self.types.get(&id).copied().into_iter().collect(),
+        }
+    }
+
+    /// Forget what was found with the old headers.
+    fn headers_changed(&mut self) {
+        self.memos = Memos::default();
+        self.autos = Default::default();
+        self.index_impls();
+    }
+
     fn index_impls(&mut self) {
         let pkg = self.tcx.pkg();
         let mut trait_impls: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
         let mut inherent_impls: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+        let mut adt_trait_impls: FxHashMap<(DefId, DefId), Vec<DefId>> = FxHashMap::default();
         for (id, data) in pkg.iter_defs() {
             if data.kind != DefKind::Impl {
                 continue;
@@ -2395,7 +2538,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
                 trait_impls.entry(reference.trait_).or_default().push(id);
                 if let TyKind::Adt(adt, _) = *self.tcx.kind_ref(reference.self_ty) {
                     let key = (reference.trait_, adt);
-                    self.adt_trait_impls.entry(key).or_default().push(id);
+                    adt_trait_impls.entry(key).or_default().push(id);
                 }
                 continue;
             }
@@ -2408,6 +2551,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         }
         self.trait_impls = trait_impls;
         self.inherent_impls = inherent_impls;
+        self.adt_trait_impls = adt_trait_impls;
         // `Drop` is found by name, `std`'s or not.
         if let Some(drop) = self.first_named("Drop", DefKind::Trait) {
             for (&(trait_, adt), impls) in &self.adt_trait_impls {
