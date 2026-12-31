@@ -1,0 +1,86 @@
+// A way back through more than 32 types is found, and a constant of such a type ends too.
+
+//~ E0727 4:1
+struct S0 { a: Option<S1> }
+
+struct S1 { a: Option<S2> }
+
+struct S2 { a: Option<S3> }
+
+struct S3 { a: Option<S4> }
+
+struct S4 { a: Option<S5> }
+
+struct S5 { a: Option<S6> }
+
+struct S6 { a: Option<S7> }
+
+struct S7 { a: Option<S8> }
+
+struct S8 { a: Option<S9> }
+
+struct S9 { a: Option<S10> }
+
+struct S10 { a: Option<S11> }
+
+struct S11 { a: Option<S12> }
+
+struct S12 { a: Option<S13> }
+
+struct S13 { a: Option<S14> }
+
+struct S14 { a: Option<S15> }
+
+struct S15 { a: Option<S16> }
+
+struct S16 { a: Option<S17> }
+
+struct S17 { a: Option<S18> }
+
+struct S18 { a: Option<S19> }
+
+struct S19 { a: Option<S20> }
+
+struct S20 { a: Option<S21> }
+
+struct S21 { a: Option<S22> }
+
+struct S22 { a: Option<S23> }
+
+struct S23 { a: Option<S24> }
+
+struct S24 { a: Option<S25> }
+
+struct S25 { a: Option<S26> }
+
+struct S26 { a: Option<S27> }
+
+struct S27 { a: Option<S28> }
+
+struct S28 { a: Option<S29> }
+
+struct S29 { a: Option<S30> }
+
+struct S30 { a: Option<S31> }
+
+struct S31 { a: Option<S32> }
+
+struct S32 { a: Option<S33> }
+
+struct S33 { a: Option<S34> }
+
+struct S34 { a: Option<S35> }
+
+struct S35 { a: Option<S36> }
+
+struct S36 { a: Option<S37> }
+
+struct S37 { a: Option<S38> }
+
+struct S38 { a: Option<S39> }
+
+struct S39 { a: Option<S0> }
+
+const C: Option<S0> = None
+
+fn main() {}

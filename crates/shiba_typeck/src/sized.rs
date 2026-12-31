@@ -4,7 +4,7 @@ use rustc_hash::FxHashSet;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind, HirTraitRef, ItemKind, Package, WhereBound};
 use shiba_span::Span;
-use shiba_types::{Ty, TyKind};
+use shiba_types::{GenericArg, Substs, Ty, TyKind};
 
 use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
@@ -32,27 +32,45 @@ pub fn grows(path: &[(DefId, usize)], def: DefId, size: usize, seen: usize) -> b
         || path.iter().filter(|&&(d, s)| d == def && s <= size).count() >= 32
 }
 
-/// Report every struct or enum that contains itself by value, once per cycle.
-pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
+/// Report every struct or enum that contains itself by value, once per cycle. Gives the fields
+/// by which each one does, with a type that does not: the error type stands for what repeats.
+pub(crate) fn check(
+    ctxt: &GlobalCtxt<'_>,
+    scope: Scope<'_>,
+    sink: &mut ErrorSink,
+) -> Vec<(DefId, DefId, Ty)> {
     let mut reported = FxHashSet::default();
+    let mut endless = Vec::new();
     for (id, data) in scope.defs(ctxt.pkg()) {
-        if !matches!(data.kind, DefKind::Struct | DefKind::Enum) || reported.contains(&id) {
+        if !matches!(data.kind, DefKind::Struct | DefKind::Enum) {
             continue;
         }
         let Some(ty) = ctxt.type_of(id) else {
             continue;
         };
-        let mut search = Search {
+        let mut found = Search {
             ctxt,
             target: id,
             path: Vec::new(),
             sizes: Vec::new(),
             seen: FxHashSet::default(),
         };
-        if !search.adt_holds(ty) {
+        let known = reported.contains(&id);
+        if !known && !found.adt_holds(ty) {
             continue;
         }
-        reported.extend(search.path);
+        let cycle = std::mem::take(&mut found.path);
+        found.seen.clear();
+        let fields = ctxt.adt_def(id).into_iter().flat_map(|adt| &adt.variants);
+        for field in fields.flat_map(|variant| &variant.fields) {
+            if found.reaches(field.ty) {
+                endless.push((id, field.def_id, found.cut(field.ty)));
+            }
+        }
+        if known {
+            continue;
+        }
+        reported.extend(cycle);
         let name = data.name;
         sink.emit(Diagnostic::error(
             codes::E0727,
@@ -62,6 +80,7 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSin
             ),
         ));
     }
+    endless
 }
 
 struct Search<'a, 'pkg> {
@@ -75,6 +94,56 @@ struct Search<'a, 'pkg> {
 }
 
 impl Search<'_, '_> {
+    /// [`Self::holds`] from the start. What did not lead to `target` is not looked at again.
+    fn reaches(&mut self, ty: Ty) -> bool {
+        self.path.clear();
+        self.sizes.clear();
+        let before = self.seen.clone();
+        let found = self.holds(ty);
+        if found {
+            self.seen = before;
+        }
+        found
+    }
+
+    /// `ty`, which holds `target`, with the error type for the smallest parts that do:
+    /// `Option<{error}>` for `Option<S>`, so that the rest of a body is still checked.
+    fn cut(&mut self, ty: Ty) -> Ty {
+        let (tcx, target) = (self.ctxt.tcx(), self.target);
+        let mut part = |ty: Ty| {
+            if self.reaches(ty) {
+                self.cut(ty)
+            } else {
+                ty
+            }
+        };
+        match tcx.kind(ty) {
+            TyKind::Tuple(items) => {
+                let items = items.iter().map(|&item| part(item)).collect();
+                tcx.intern(TyKind::Tuple(items))
+            }
+            TyKind::Array(item, len) => tcx.intern(TyKind::Array(part(item), len)),
+            TyKind::Adt(def, substs) if def != target => {
+                let mut any = false;
+                let args = substs.0.iter().map(|arg| match arg {
+                    GenericArg::Ty(ty) => {
+                        let new = part(*ty);
+                        any |= new != *ty;
+                        GenericArg::Ty(new)
+                    }
+                    region @ GenericArg::Region(_) => *region,
+                });
+                let args = args.collect();
+                if any {
+                    tcx.intern(TyKind::Adt(def, Substs::new(args)))
+                } else {
+                    tcx.error()
+                }
+            }
+            _ => tcx.error(),
+        }
+    }
+
     /// Whether `ty`, stored by value, contains `target`.
     fn holds(&mut self, ty: Ty) -> bool {
         let tcx = self.ctxt.tcx();
@@ -87,6 +156,16 @@ impl Search<'_, '_> {
         }
     }
 
+    /// As [`grows`], but a long way through types of one size is no growth yet: that of 40
+    /// structs, each with an `Option` of the next.
+    fn endless(&self, def: DefId, size: usize) -> bool {
+        let met = |wanted: fn(&usize, &usize) -> bool| {
+            let sizes = self.sizes.iter().filter(|(of, _)| *of == def);
+            sizes.filter(|(_, met)| wanted(met, &size)).count()
+        };
+        size > 100_000 || self.seen.len() > 10_000 || met(usize::lt) >= 32 || met(usize::eq) >= 512
+    }
+
     /// Whether a field of the ADT `ty` contains `target`.
     fn adt_holds(&mut self, ty: Ty) -> bool {
         let tcx = self.ctxt.tcx();
@@ -95,7 +174,7 @@ impl Search<'_, '_> {
         };
         // The infinite type is reported on its own, so this branch ends.
         let size = type_size(tcx, ty);
-        if grows(&self.sizes, def, size, self.seen.len()) || !self.seen.insert(ty) {
+        if self.endless(def, size) || !self.seen.insert(ty) {
             return false;
         }
         let Some(adt) = self.ctxt.adt_def(def) else {
@@ -406,6 +485,8 @@ fn frozen_for_w0010(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
         return true;
     }
     match ctxt.tcx().kind(ty) {
+        // Another error hides what it is.
+        TyKind::Error => true,
         TyKind::Tuple(items) => items.iter().all(|&ty| frozen_for_w0010(ctxt, ty)),
         TyKind::Array(ty, _) | TyKind::Slice(ty) => frozen_for_w0010(ctxt, ty),
         TyKind::Adt(def, substs) => {
