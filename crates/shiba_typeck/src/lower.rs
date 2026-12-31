@@ -489,11 +489,12 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             }),
             None => behind.unwrap_or(Region::Static),
         };
-        // `dyn Send + T` is `dyn T + Send`: the principal trait comes first.
+        // `dyn Send + T` is `dyn T + Send`: the principal trait comes first. The order of the
+        // others does not matter either.
         let auto = |trait_| {
             ["Send", "Sync"]
                 .iter()
-                .any(|name| self.ctxt.is_lang(trait_, name))
+                .position(|name| self.ctxt.is_lang(trait_, name))
         };
         lowered.sort_by_key(|reference| auto(reference.trait_));
         self.ctxt

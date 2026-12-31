@@ -2,7 +2,8 @@
 
 use rustc_hash::FxHashMap;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
-use shiba_hir::{DefId, ItemKind};
+use shiba_hir::visit::{walk, Visitor};
+use shiba_hir::{DefId, HirType, ItemKind, Res, TypeKind};
 use shiba_types::{Folder, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use super::put::{Named, ToImpl};
@@ -36,6 +37,7 @@ pub(in crate::impls) fn check(
 
     let mut unnamed = Unnamed { ctxt, next: 0 };
     let header = unnamed.fold_trait_ref(tcx, reference.clone());
+    let of_header = unnamed.next;
     let mut own = HeaderSelf {
         written: reference.self_ty,
         marked: header.self_ty,
@@ -59,6 +61,7 @@ pub(in crate::impls) fn check(
     let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&bindings);
     // `impl<I> Tr<I::Item> for S<I> where I: Iterator<Item = u8>`.
     let put = Named::put(ctxt, &solver, &env, put);
+    let declared = want;
     let want = own.fold_ty(tcx, put);
     let named = Named::put(ctxt, &solver, &env, own.fold_ty(tcx, have));
     let known = own.fold_ty(tcx, named);
@@ -82,14 +85,20 @@ pub(in crate::impls) fn check(
         return;
     }
 
+    // What `Self` is in a constant under `impl T for S<'_>` is not known well enough here, nor
+    // is a type that comes from another impl with such a header: the types are the same.
+    let of_self = header != *reference
+        && (names_self(ctxt, item) || of_impl(ctxt, reference.trait_, declared));
+    let (known, want_named) = (unnamed.fold_ty(tcx, known), unnamed.fold_ty(tcx, want));
+    if of_self || unnamed.next != of_header {
+        return;
+    }
     let mut regions = Regions::new(ctxt, &header, (wanted, item));
     for long in ctxt.declared_static(item) {
         regions.know(Region::Param(long), Region::Static);
     }
-    // One that is still left out is of another impl's header.
-    regions.gives(unnamed.fold_ty(tcx, known), unnamed.fold_ty(tcx, want));
+    regions.gives(known, want_named);
     if !regions.hold() {
-        // A const of an impl for `S<'_>` has it as `'static`, so `Cell<Self>` has another type.
         let help = if header == *reference {
             ""
         } else {
@@ -104,6 +113,36 @@ pub(in crate::impls) fn check(
                 .with_span(ctxt.pkg().def(wanted).span, "the trait declares it here"),
         );
     }
+}
+
+/// Whether the type of the impl's constant `item` is written with `Self`.
+fn names_self(ctxt: &GlobalCtxt<'_>, item: DefId) -> bool {
+    struct Find(bool);
+    impl<'hir> Visitor<'hir> for Find {
+        fn walk_type(&mut self, ty: &'hir HirType) {
+            self.0 |= matches!(ty.kind, TypeKind::Res(Res::SelfTy, _));
+            walk::ty(self, ty);
+        }
+    }
+    let mut find = Find(false);
+    if let Some(ItemKind::Const(constant)) = ctxt.pkg().item(item) {
+        find.walk_type(&constant.ty);
+    }
+    find.0
+}
+
+/// Whether a type of `trait_` has `Self` or an associated type, which the impl gives.
+fn of_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty) -> bool {
+    let params = ctxt.generics_of(trait_).params.len() as u32;
+    let mut stack = vec![ty];
+    while let Some(ty) = stack.pop() {
+        match *ctxt.tcx().kind_ref(ty) {
+            TyKind::Projection { .. } => return true,
+            TyKind::Param(index, _) if index >= params => return true,
+            _ => stack.extend(ty.walk(ctxt.tcx())),
+        }
+    }
+    false
 }
 
 /// Marks each lifetime left out, but for those that a `fn` type or an `Fn` bound binds.

@@ -1,5 +1,5 @@
 // A constant of an impl lives as long as the trait says (rustc E0308).
-use std::cell::Cell
+use std::cell::{Cell, RefCell}
 
 struct P {}
 
@@ -106,6 +106,62 @@ trait Whole: Sized {
 
 impl Whole for Q<'_> {
     const C: Option<Self> = None
+}
+
+struct Look<T> {
+    f: fn(&T) -> u8
+    g: fn(T) -> T
+}
+
+fn look(q: &Q<'_>) -> u8 {
+    1
+}
+
+fn same(q: Q<'_>) -> Q<'_> {
+    q
+}
+
+trait Inner: Sized {
+    const C: Cell<Option<Self>>
+    const V: RefCell<Vec<Self>>
+    const P: Option<*mut Self>
+    const L: Look<Self>
+}
+
+impl Inner for Q<'_> {
+    const C: Cell<Option<Self>> = Cell::new(None)
+//~ W0010 134:5
+    const V: RefCell<Vec<Self>> = RefCell::new(Vec::new())
+//~ W0010 132:5
+    const P: Option<*mut Self> = None
+    const L: Look<Self> = Look { f: look, g: same }
+}
+
+// Without a name in the header of another impl.
+trait Whose {
+    type X
+}
+
+impl Whose for Q<'_> {
+    type X = Self
+}
+
+trait Other: Whose {
+    const C: Cell<Option<Self::X>>
+}
+
+impl<'a> Other for Q<'a> {
+    const C: Cell<Option<Q<'a>>> = Cell::new(None)
+//~ W0010 154:5
+}
+
+// The order of `Send` and `Sync` does not matter.
+trait Auto {
+    const C: Option<Box<dyn Fn() + Send + Sync>>
+}
+
+impl Auto for u8 {
+    const C: Option<Box<dyn Fn() + Sync + Send>> = None
 }
 
 fn main() {}
