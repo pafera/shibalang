@@ -244,7 +244,7 @@ fn resources(config: &str, more: &[(&str, &str)]) -> (Vec<String>, Vec<String>, 
                 .display()
                 .to_string();
             let name = name.replace('\\', "/");
-            if path.is_dir() && name != "incremental" {
+            if path.is_dir() && name != ".incremental" {
                 left.push(path);
             } else if path.is_file()
                 && ![
@@ -474,7 +474,7 @@ fn dev_is_a_debug_build() {
 fn a_place_that_a_build_refuses_is_not_written() {
     let config = r#"{ "bundle": { "resources": {
         "read.me": "app", "data/one.txt": "bin/app", "data/in/two.txt": ".c/x.o",
-        "data/in/pic.png": "Same", "src/away.txt": "same", "data/": "build"
+        "data/in/pic.png": "Same", "src/away.txt": "same", "data/": ".build"
     }, "externalBin": ["tools/app"] } }"#;
     let (lines, found, beside) =
         resources(config, &[("rs/tools/app-x86_64-pc-windows-msvc.exe", "x")]);
@@ -482,14 +482,82 @@ fn a_place_that_a_build_refuses_is_not_written() {
     assert_eq!((lines.len(), beside.len()), (1, 1), "{lines:?} {beside:?}");
     for text in [
         "`read.me` of `bundle.resources` is not put beside the program: `app` would overwrite",
-        "`bin/app` is a name that the build itself uses",
-        "`.c/x.o` is a name that the build itself uses",
-        "is a name that the build itself uses beside the program",
+        "`bin/app` would overwrite the program `app`; choose another place, such as `files/app`",
+        "`.c/x.o` is in the way of `.c`, a folder that builds make beside the program",
+        "is in the way of `.build`, a folder that builds make beside the program",
         "would be in each other's place",
         "`tools/app` of `bundle.externalBin` is not put beside the program: `app` would overwrite",
     ] {
         has(&found, text);
     }
+}
+
+#[test]
+fn usual_folders_come_along() {
+    let config = r#"{ "bundle": { "resources": ["bin/*", "python/", "tests/a.txt", "build/b"] } }"#;
+    let more = [
+        ("rs/bin/tool", "tool"),
+        ("rs/python/x.py", "x"),
+        ("rs/tests/a.txt", "a"),
+        ("rs/build/b", "b"),
+    ];
+    let (lines, found, beside) = resources(config, &more);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    hasnt(&found, "bundle.resources");
+    assert_eq!(
+        beside,
+        ["bin/tool", "build/b", "python/x.py", "tests/a.txt"]
+    );
+}
+
+/// What the import may read, but not take along.
+#[test]
+fn a_file_of_another_directory_has_the_true_reason() {
+    let config = r#"{ "bundle": { "resources": ["../lib/data.txt"] } }"#;
+    let dir = project(BUILD, config, &[("lib/data.txt", "data")]);
+    let args = ["import", "rs", "out", "--with", "lib", "--json"];
+    let (code, json, all) = shibac(dir.path(), &args);
+    assert_eq!(code, 0, "{all}");
+    let found = findings(&json["data"]);
+    has(&found, "it is in a directory of `--with`");
+    hasnt(&found, "it is hidden");
+}
+
+/// A workspace may be as large as a home folder.
+#[test]
+fn what_is_from_outside_the_package_is_told() {
+    let config = r#"{ "bundle": {
+        "icon": ["../art/own.ico"], "externalBin": ["../tools/helper"],
+        "resources": { "../../Documents": "docs", "../note.txt": "", "data.txt": "", "../x.txt": "app" }
+    } }"#;
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"work/app\"]\n"),
+        ("rs/work/app/Cargo.toml", CARGO),
+        ("rs/work/app/build.rs", BUILD),
+        ("rs/work/app/src/main.rs", MAIN),
+        ("rs/work/app/tauri.conf.json", config),
+        ("rs/work/app/data.txt", "data"),
+        ("rs/work/art/own.ico", "own"),
+        ("rs/work/note.txt", "note"),
+        ("rs/work/x.txt", "x"),
+        ("rs/work/tools/helper-x86_64-pc-windows-msvc.exe", "helper"),
+        ("rs/Documents/a.txt", "a"),
+        ("rs/Documents/b/c.txt", "c"),
+    ]);
+    let (data, _) = import(&dir);
+    let found = findings(&data);
+    for text in [
+        "`bundle.icon` names `work/art/own.ico`, which is outside the folder of the package: a file",
+        "`bundle.externalBin` names `work/tools/helper`",
+        "`bundle.resources` names `Documents`, which is outside the folder of the package: 2 files",
+        "`bundle.resources` names `work/note.txt`",
+    ] {
+        has(&found, text);
+    }
+    let told = found
+        .iter()
+        .filter(|one| one.contains("is outside the folder"));
+    assert_eq!(told.count(), 4, "{found:#?}");
 }
 
 #[test]
@@ -573,6 +641,13 @@ fn a_manifest_becomes_utf_8() {
     let (data, files) = import(&dir);
     assert!(!files.contains_key("app.xml"));
     has(&findings(&data), "it is neither UTF-8 nor UTF-16");
+
+    let no_mark: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    fs::write(dir.path().join("rs/app.xml"), no_mark).expect("write");
+    fs::remove_dir_all(dir.path().join("out")).expect("remove");
+    let (data, files) = import(&dir);
+    assert!(!files["shiba.toml"].contains("manifest ="));
+    has(&findings(&data), "is left out: it has a zero byte");
 }
 
 /// What the package names outside itself comes along, as `[windows]` takes no other place.

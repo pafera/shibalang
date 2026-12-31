@@ -46,6 +46,8 @@ struct Entry {
     setting: &'static str,
     said: String,
     line: usize,
+    /// What it names in the project, if that is outside the package's folder.
+    outside: Option<PathBuf>,
     files: Vec<File>,
     /// Where the files go beside the program.
     places: Vec<String>,
@@ -67,7 +69,7 @@ pub struct Bundle {
 
 impl Bundle {
     /// Leaves out what a build of these programs would refuse: a place of its own, and one for
-    /// two files.
+    /// two files. Tells of the others that are from outside the package.
     pub fn settle(&mut self, programs: &[&str]) -> Vec<Finding> {
         let own = shiba_pkg::out::Own::new(programs.iter().copied());
         let mut found = Vec::new();
@@ -117,6 +119,10 @@ impl Bundle {
                 ));
                 continue;
             }
+            if let Some(path) = &entry.outside {
+                let text = outside(&format!("`{}`", entry.setting), path, entry.files.len());
+                found.push(Finding::new(Kind::Check, &self.config, entry.line, text));
+            }
             for (key, value) in new {
                 taken.entry(key).or_insert(value);
             }
@@ -156,6 +162,18 @@ impl Bundle {
         }
         text
     }
+}
+
+fn outside(setting: &str, path: &Path, count: usize) -> String {
+    let path = shown(&paths::slashed(path));
+    let what = match count {
+        1 => "a file".to_string(),
+        _ => format!("{count} files"),
+    };
+    format!(
+        "{setting} names `{path}`, which is outside the folder of the package: {what} from there \
+         came into the new project, so read it before you share it"
+    )
 }
 
 fn quoted(text: &str) -> String {
@@ -241,6 +259,10 @@ impl Work<'_> {
         let place = paths::known(&from.join(path))
             .filter(|place| place.is_relative())
             .ok_or("it is outside the project")?;
+        if place.starts_with("..") {
+            let why = "it is in a directory of `--with`, and only what is in the project is copied";
+            return Err(why.to_string());
+        }
         let mut whole = self.source.to_path_buf();
         for part in &place {
             whole.push(part);
@@ -289,6 +311,15 @@ impl Work<'_> {
         }
         files.sort();
         Ok((place, There::Folder(files, is_cut)))
+    }
+
+    /// Tells that `path`, which `by` names, is not in the package's folder.
+    fn tell_outside(&mut self, setting: &str, path: &Path, (file, line): (PathBuf, usize)) {
+        if !path.starts_with(&self.package.dir) {
+            let text = outside(setting, path, 1);
+            self.findings
+                .push(Finding::new(Kind::Check, &file, line, text));
+        }
     }
 
     /// Takes the one file `path` along, for a key of `[windows]`.
@@ -380,6 +411,7 @@ impl Work<'_> {
         let found = self.file(from, path).and_then(|(own, path)| {
             let bytes = shiba_pkg::files::read(self.source.join(&path));
             let text = recoded(&bytes.map_err(|why| why.to_string())?)?;
+            self.tell_outside("the build script", &path, (self.script.clone(), line));
             Ok((own, text.map_or(Content::Copy(path), Content::Text)))
         });
         match found {
@@ -498,6 +530,8 @@ impl Work<'_> {
                     Some(line) => (self.script.clone(), line),
                     None => (self.config.clone(), self.line(&icon)),
                 };
+                let setting = line.map_or("`bundle.icon`", |_| "the build script");
+                self.tell_outside(setting, &path, by.clone());
                 self.bundle.files.push(File {
                     content: Content::Copy(path),
                     place: PathBuf::from(&own),
@@ -607,7 +641,14 @@ impl Work<'_> {
                     };
                     let line = entry(&own, "", &place, false)?;
                     let places = vec![paths::slashed(&place)];
-                    self.push(SETTING, from, line, vec![(path, own)], places);
+                    self.push(
+                        SETTING,
+                        from,
+                        &path,
+                        line,
+                        vec![(path.clone(), own)],
+                        places,
+                    );
                     Ok(())
                 }
                 // Tauri skips one that is empty.
@@ -620,7 +661,7 @@ impl Work<'_> {
                     let places = files.iter().map(|file| paths::slashed(&place.join(file)));
                     let places = places.collect();
                     let files = files.iter().map(|file| (path.join(file), own.join(file)));
-                    self.push(SETTING, from, line, files.collect(), places);
+                    self.push(SETTING, from, &path, line, files.collect(), places);
                     self.cut(from, is_cut);
                     Ok(())
                 }
@@ -663,7 +704,8 @@ impl Work<'_> {
                 lines.push((entry(own, "", &place, false)?, paths::slashed(&place)));
             }
             for ((line, place), file) in lines.into_iter().zip(whole) {
-                self.push(SETTING, from, line, vec![file], vec![place]);
+                let path = file.0.clone();
+                self.push(SETTING, from, &path, line, vec![file], vec![place]);
             }
             let text = format!(
                 "`{}` of `bundle.resources` puts files of several folders into one: \
@@ -675,7 +717,7 @@ impl Work<'_> {
             let place = relpath(to.unwrap_or(&base));
             let line = entry(&own, &pattern.join("/"), &place, true)?;
             let places = files.iter().map(|file| paths::slashed(&place.join(file)));
-            self.push(SETTING, from, line, whole, places.collect());
+            self.push(SETTING, from, &path, line, whole, places.collect());
         }
         self.cut(from, is_cut);
         Ok(())
@@ -686,6 +728,7 @@ impl Work<'_> {
         &mut self,
         setting: &'static str,
         said: &str,
+        path: &Path,
         (from, to): (String, String),
         files: Vec<(PathBuf, PathBuf)>,
         places: Vec<String>,
@@ -703,6 +746,7 @@ impl Work<'_> {
             setting,
             said: said.to_string(),
             line,
+            outside: (!path.starts_with(&self.package.dir)).then(|| path.to_path_buf()),
             files,
             places,
         });
@@ -779,7 +823,9 @@ impl Work<'_> {
             .collect();
         // Both, as the target is not known.
         let places = vec![name.to_string(), format!("{name}.exe")];
-        self.push("bundle.externalBin", from, (from_text, to), files, places);
+        let path = path.join(name);
+        let line = (from_text, to);
+        self.push("bundle.externalBin", from, &path, line, files, places);
         Ok(())
     }
 
@@ -894,26 +940,48 @@ fn is_built(whole: &Path) -> bool {
 
 /// The text of a manifest file, if it is not UTF-8 as shiba takes it.
 fn recoded(bytes: &[u8]) -> Result<Option<String>, String> {
-    let units = |of: fn([u8; 2]) -> u16| -> Vec<u16> {
-        let pairs = bytes[2..].chunks_exact(2);
-        pairs.map(|pair| of([pair[0], pair[1]])).collect()
-    };
-    let units = match bytes {
-        [0xff, 0xfe, ..] => units(u16::from_le_bytes),
-        [0xfe, 0xff, ..] => units(u16::from_be_bytes),
+    let of: fn([u8; 2]) -> u16 = match bytes {
+        [0xff, 0xfe, 0, 0, ..] | [0, 0, 0xfe, 0xff, ..] => {
+            return Err("it is UTF-32, which Windows does not read".to_string())
+        }
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        // UTF-16 without a mark has these, and so does no XML.
+        _ if bytes.contains(&0) => {
+            return Err("it has a zero byte, as UTF-16 without a byte order mark".to_string())
+        }
         _ if std::str::from_utf8(bytes).is_ok() => return Ok(None),
         _ => return Err("it is neither UTF-8 nor UTF-16".to_string()),
     };
+    if !bytes.len().is_multiple_of(2) {
+        return Err("it is UTF-16 with half a character at the end".to_string());
+    }
+    let pairs = bytes[2..].chunks_exact(2);
+    let units: Vec<u16> = pairs.map(|pair| of([pair[0], pair[1]])).collect();
     let text = String::from_utf16(&units);
     let text = text.map_err(|_| "it is not right UTF-16".to_string())?;
+    if text.contains('\0') {
+        return Err("it has a zero character".to_string());
+    }
     // What it says of itself is no longer so.
-    let end = text.find("?>").filter(|_| text.starts_with("<?xml"));
-    let head = &text[..end.unwrap_or(0)];
-    let lower = head.to_ascii_lowercase();
-    Ok(Some(match lower.find("utf-16") {
-        Some(at) => format!("{}UTF-8{}", &text[..at], &text[at + "utf-16".len()..]),
-        None => text,
-    }))
+    let Some(end) = text.find("?>").filter(|_| text.starts_with("<?xml")) else {
+        return Ok(Some(text));
+    };
+    let Some(at) = text[..end].find("encoding") else {
+        return Ok(Some(text));
+    };
+    // `encoding = "utf-16"`: from the first quote to the next of its kind.
+    let from = at + "encoding".len();
+    let value = text[from..end].find(['"', '\'']).and_then(|gap| {
+        let value = from + gap;
+        let long = text[value + 1..end].find(&text[value..=value])?;
+        (text[from..value].trim() == "=").then_some((value, long))
+    });
+    let Some((value, long)) = value else {
+        return Err("its first line does not say its encoding as XML does".to_string());
+    };
+    let (before, after) = (&text[..=value], &text[value + 1 + long..]);
+    Ok(Some(format!("{before}UTF-8{after}")))
 }
 
 /// Whether `from` can be a key of `[resources]` for every target; it is a pattern or has
@@ -975,7 +1043,7 @@ fn is_name(name: &str, pattern: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, relpath};
+    use super::{matches, recoded, relpath};
     use std::path::PathBuf;
 
     #[test]
@@ -1007,6 +1075,59 @@ mod tests {
             let names: Vec<&str> = path.split('/').collect();
             let parts: Vec<&str> = pattern.split('/').collect();
             assert_eq!(matches(&names, &parts), is_it, "{path} {pattern}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_is_right_or_refused() {
+        let little = |text: &str| -> Vec<u8> {
+            let units = std::iter::once(0xfeff).chain(text.encode_utf16());
+            units.flat_map(u16::to_le_bytes).collect()
+        };
+        for (head, new) in [
+            (
+                "version=\"1.0\" encoding=\"utf-16le\"",
+                "version=\"1.0\" encoding=\"UTF-8\"",
+            ),
+            (
+                "encoding='ucs-2' standalone='yes'",
+                "encoding='UTF-8' standalone='yes'",
+            ),
+            ("encoding = \"\"", "encoding = \"UTF-8\""),
+            ("version='1.0'", "version='1.0'"),
+        ] {
+            let text = recoded(&little(&format!(
+                "<?xml {head}?><a b='UTF-16'>\u{1f600}</a>"
+            )));
+            let new = format!("<?xml {new}?><a b='UTF-16'>\u{1f600}</a>");
+            assert_eq!(text, Ok(Some(new)));
+        }
+        assert_eq!(recoded("<a>\u{e9}</a>".as_bytes()), Ok(None));
+
+        let whole = little("<a/>");
+        let cut = whole[..whole.len() - 1].to_vec();
+        let half = [&whole[..], &[0x3d, 0xd8]].concat();
+        let long: Vec<u8> = std::iter::once('\u{feff}')
+            .chain("<a/>".chars())
+            .flat_map(|ch| u32::from(ch).to_le_bytes())
+            .collect();
+        let long_big: Vec<u8> = long
+            .chunks(4)
+            .flat_map(|four| four.iter().rev().copied())
+            .collect();
+        let odd = little("<?xml encoding\u{e9}utf-16?><a/>");
+        for (bytes, why) in [
+            (whole[2..].to_vec(), "zero byte"),
+            (b"<a>\0</a>".to_vec(), "zero byte"),
+            (little("<a>\0</a>"), "zero character"),
+            (cut, "half a character"),
+            (half, "not right UTF-16"),
+            (long, "UTF-32"),
+            (long_big, "UTF-32"),
+            (odd, "as XML does"),
+        ] {
+            let found = recoded(&bytes).expect_err(why);
+            assert!(found.contains(why), "{found}");
         }
     }
 }
