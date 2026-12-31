@@ -1,0 +1,79 @@
+// What an impl's method may take as known: only what a caller through the trait has shown.
+struct R<'a> {
+    r: &'a u8
+}
+
+struct Whole<'a: 'static> {
+    r: &'a u8
+}
+
+struct Of<'a, T> where T: 'a {
+    r: &'a u8
+    t: T
+}
+
+// `Self::O<'x>` does not say that `'a` outlives `'x`.
+trait Item {
+    type O<'x>
+    fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'x u8
+}
+
+impl<'a> Item for R<'a> {
+    type O<'x> = &'x &'a u8
+
+    fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'a u8 { //~ E0805 24:5
+        self.r
+    }
+}
+
+// The trait's own type says it.
+trait Shown<'a> {
+    type O<'x>
+    fn m<'x>(&self, o: Option<Self::O<'x>>, y: &'x &'a u8) -> &'x u8
+}
+
+impl<'a> Shown<'a> for R<'a> {
+    type O<'x> = u8
+
+    fn m<'x>(&self, o: Option<Self::O<'x>>, y: &'x &'a u8) -> &'a u8 {
+        *y
+    }
+}
+
+// The elided lifetimes in a `fn` type are its own, and prove nothing of each other or others.
+trait Inside {
+    fn two<'a, 'b>(&self, f: fn(&&u8), a: &'a u8, b: &'b u8) -> &'a u8
+    fn whole<'a>(&self, f: fn(Whole<'_>), a: &'a u8) -> &'static u8
+    fn of(&self, f: fn(Of<'_, &u8>), g: fn(fn(&u8) -> &'static u8))
+    fn same(&self, f: fn(Of<'_, &u8>), g: fn(&&u8, &u8) -> u8)
+}
+
+impl Inside for R<'_> {
+    fn two<'a, 'b>(&self, f: fn(&&u8), a: &'a u8, b: &'b u8) -> &'b u8 { //~ E0805 52:5
+        b
+    }
+
+    fn whole<'a>(&self, f: fn(Whole<'_>), a: &'a u8) -> &'a u8 { //~ E0805 56:5
+        a
+    }
+
+    fn of(&self, f: fn(Of<'_, &u8>), g: fn(fn(&u8) -> &u8)) {} //~ E0805 60:5
+
+    fn same(&self, f: fn(Of<'_, &u8>), g: fn(&&u8, &u8) -> u8) {}
+}
+
+// The `'_` is the lifetime written for the item.
+trait Written: Sized {
+    type O<'x>
+    fn m<'x>(self, o: Self::O<'x>) -> &u8
+}
+
+impl Written for R<'_> {
+    type O<'x> = fn() -> &'x u8
+
+    fn m<'x>(self, o: Self::O<'x>) -> &u8 {
+        o()
+    }
+}
+
+fn main() {}

@@ -4,14 +4,15 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
-use shiba_hir::DefId;
+use shiba_hir::visit::{walk, Visitor};
+use shiba_hir::{DefId, DefKind, HirType, Res, TypeKind};
 use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use super::facts::Facts;
 use super::put::{Named, ToImpl};
 use super::regions::{bound_sig, calls, names_lifetimes};
 use super::variances::{regions_of, variances};
-use crate::global::GlobalCtxt;
+use crate::global::{FnSig, GlobalCtxt};
 use crate::infer::InferCtxt;
 use crate::solve::Solver;
 use crate::variances::{Guess, Var};
@@ -66,6 +67,12 @@ pub(in crate::impls) fn check(
         })
         .collect();
     let (theirs, ours) = (Own(theirs), Own(ours));
+    let items: Vec<(u32, Region)> = (item_sources(ctxt, method).into_iter())
+        .map(|region| match region {
+            Region::Param(index) => (index, ours.0[index as usize]),
+            _ => (u32::MAX, region),
+        })
+        .collect();
     relation.declare(wanted, &theirs);
     relation.declare(method, &ours);
 
@@ -81,20 +88,21 @@ pub(in crate::impls) fn check(
         .map(|&ty| Own::put(&ours, tcx, ty))
         .collect();
     let have_output = Own::put(&ours, tcx, have.output);
-    let shape = |self_, above, has_self| Shape::Item {
+    let shape = |self_, above, has_self, items| Shape::Item {
         self_,
         above,
         has_self,
+        items,
     };
     let trait_self = crate::lower::trait_self(ctxt, reference.trait_);
     let want_sig = relation.signature(
         (want_inputs, want_output),
-        shape(trait_self, 0, want.has_self),
+        shape(trait_self, 0, want.has_self, &[]),
         Kind::Fixed(0),
     );
     let have_sig = relation.signature(
         (have_inputs, have_output),
-        shape(reference.self_ty, own_from, have.has_self),
+        shape(reference.self_ty, own_from, have.has_self, &items),
         Kind::Free(0),
     );
 
@@ -140,8 +148,11 @@ pub(in crate::impls) fn check(
     }
 
     // A caller has shown that the trait's types are well-formed.
+    let lent = lent_types(ctxt, want);
+    let shown = pairs.iter().enumerate();
+    let shown = shown.filter(|(index, _)| !lent.contains(index));
     let mut known: Option<Vec<Ty>> = Some(
-        (pairs.iter().map(|pair| pair.0))
+        (shown.map(|(_, pair)| pair.0))
             .chain([reference.self_ty])
             .chain(reference.substs.tys())
             .collect(),
@@ -225,12 +236,14 @@ enum Kind {
 
 /// What an elided lifetime of a result may come from.
 #[derive(Clone, Copy, PartialEq)]
-enum Shape {
+enum Shape<'s> {
     Item {
         self_: Ty,
         /// The impl's lifetimes are the parameters before.
         above: u32,
         has_self: bool,
+        /// Those that `item_sources` gives, each with its index.
+        items: &'s [(u32, Region)],
     },
     /// A `fn` type or an `Fn` bound.
     Callable,
@@ -318,7 +331,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
     }
 
     /// Names the elided lifetimes of a signature (SPEC §4.2), as borrowck does for its body.
-    fn signature(&mut self, (inputs, output): Sig, shape: Shape, kind: Kind) -> Sig {
+    fn signature(&mut self, (inputs, output): Sig, shape: Shape<'_>, kind: Kind) -> Sig {
         let tcx = self.ctxt.tcx();
         let old = self.kinds.len() as u32;
         let inputs: Vec<Ty> = (inputs.iter())
@@ -339,6 +352,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                 self_,
                 above,
                 has_self,
+                items,
             } => {
                 let receiver = (inputs.first())
                     .filter(|&&ty| has_self && ty != self_)
@@ -351,6 +365,8 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                         regions_of(tcx, sources_in(self.ctxt, self_, above, ty), &mut found);
                     }
                     found.retain(|region| !matches!(*region, Region::Erased | Region::UNNAMED));
+                    let items = items.iter().filter(|(index, _)| *index >= above);
+                    found.extend(items.map(|(_, region)| *region));
                     (!found.is_empty()).then_some(found)
                 });
                 match (receiver, written) {
@@ -566,6 +582,77 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             true
         })
     }
+}
+
+/// Which types of a trait method's `sig` (the result comes last) name an associated type with
+/// its own lifetime. `Self::Item<'x>` may be a `&'x T` in an impl, and a caller that knows only
+/// the trait does not show `T: 'x`.
+#[must_use]
+pub fn lent_types(ctxt: &GlobalCtxt<'_>, sig: &FnSig) -> Vec<usize> {
+    let tcx = ctxt.tcx();
+    let lent = |ty: Ty| {
+        let mut seen = FxHashSet::default();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            match tcx.kind_ref(ty) {
+                TyKind::Projection { trait_, name, .. }
+                    if ctxt.item_lifetimes(*trait_, *name) > 0 =>
+                {
+                    return true;
+                }
+                _ if seen.insert(ty) => stack.extend(ty.walk(tcx)),
+                _ => {}
+            }
+        }
+        false
+    };
+    (sig.inputs.iter().chain([&sig.output]).enumerate())
+        .filter_map(|(index, &ty)| lent(ty).then_some(index))
+        .collect()
+}
+
+/// The lifetimes that the parameters of `method` write in the arguments of an associated type:
+/// `Self::X<'a>` has the `'a`, wherever the type that it is in the impl has it.
+#[must_use]
+pub fn item_sources(ctxt: &GlobalCtxt<'_>, method: DefId) -> Vec<Region> {
+    struct Find<'a, 'pkg> {
+        ctxt: &'a GlobalCtxt<'pkg>,
+        method: DefId,
+        found: Vec<Region>,
+    }
+    impl<'hir> Visitor<'hir> for Find<'_, '_> {
+        fn walk_type(&mut self, ty: &'hir HirType) {
+            match &ty.kind {
+                TypeKind::FnPtr(..) => return,
+                TypeKind::Res(Res::Def(def), args)
+                    if self.ctxt.pkg().def(*def).kind == DefKind::AssocType =>
+                {
+                    self.found.extend(args.iter().filter_map(|arg| {
+                        match arg.kind {
+                            TypeKind::Lifetime(name) if name.as_str() == "static" => {
+                                Some(Region::Static)
+                            }
+                            TypeKind::Lifetime(name) => (self.ctxt)
+                                .lifetime_index_above(self.method, name)
+                                .map(Region::Param),
+                            _ => None,
+                        }
+                    }));
+                }
+                _ => {}
+            }
+            walk::ty(self, ty);
+        }
+    }
+    let mut find = Find {
+        ctxt,
+        method,
+        found: Vec::new(),
+    };
+    for input in ctxt.pkg().fn_sig(method).map_or(&[][..], |sig| &sig.inputs) {
+        find.walk_type(input);
+    }
+    find.found
 }
 
 /// `ty`, a parameter's type, with `UNNAMED` for each lifetime that an elided result does not

@@ -10,7 +10,7 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use super::closure::{closure_build, local_ty};
 use super::ty::{capture, erase, map, vars_of, Site, Summaries};
-use super::{any_part, infer, opaque_regions, var};
+use super::{infer, opaque_regions, var};
 use super::{Build, Solved, STATIC};
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -549,11 +549,9 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
     }
 }
 
-/// Which types of the signature of `method` (the result comes last) are, in the trait that its
-/// impl is for, ones that name an associated type with its own lifetime. `Self::Item<'x>` may be
-/// a `&'x T` here, and a caller that knows only the trait does not show `T: 'x`.
+/// `shiba_typeck::lent_types` of the method that `method` is in the trait that its impl is for.
 fn lent_types(ctxt: &GlobalCtxt<'_>, method: DefId) -> Vec<usize> {
-    let (pkg, tcx) = (ctxt.pkg(), ctxt.tcx());
+    let pkg = ctxt.pkg();
     let data = pkg.def(method);
     let header = data.parent.and_then(|id| ctxt.impl_trait_ref(id));
     let wanted = header.and_then(|header| {
@@ -562,18 +560,8 @@ fn lent_types(ctxt: &GlobalCtxt<'_>, method: DefId) -> Vec<usize> {
             other.kind == DefKind::AssocFn && other.name == data.name
         })
     });
-    let Some(sig) = wanted.and_then(|&item| ctxt.fn_sig(item)) else {
-        return Vec::new();
-    };
-    let lent = |ty: Ty| {
-        any_part(tcx, ty, |part| match tcx.kind_ref(part) {
-            TyKind::Projection { trait_, name, .. } => ctxt.item_lifetimes(*trait_, *name) > 0,
-            _ => false,
-        })
-    };
-    (sig.inputs.iter().chain([&sig.output]).enumerate())
-        .filter_map(|(index, &ty)| lent(ty).then_some(index))
-        .collect()
+    let sig = wanted.and_then(|&item| ctxt.fn_sig(item));
+    sig.map_or_else(Vec::new, |sig| shiba_typeck::lent_types(ctxt, sig))
 }
 
 /// The regions of a `const` or `static` body, whose value is `'static`.

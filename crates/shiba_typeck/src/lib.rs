@@ -48,7 +48,7 @@ pub use global::{
     AdtDef, AdtKind, Detached, FieldDef, FnSig, GenericParam, Generics, GlobalCtxt, OpaqueBounds,
     Repr, StdGlobal, VariantDef,
 };
-pub use impls::sources_in;
+pub use impls::{item_sources, lent_types, sources_in};
 pub use infer::{
     CapturePlace, CaptureProj, ClosureKind, InferCtxt, MethodKind, MethodResolution, TypeckResults,
 };

@@ -1491,7 +1491,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
     }
 
     /// The same for a lifetime's name.
-    fn lifetime_index_above(&self, def: DefId, name: Symbol) -> Option<u32> {
+    pub(crate) fn lifetime_index_above(&self, def: DefId, name: Symbol) -> Option<u32> {
         std::iter::successors(Some(def), |&id| self.pkg().scope_parent(id)).find_map(|id| {
             let above = self.lifetimes_above(self.pkg().scope_parent(id));
             self.generics_of(id)

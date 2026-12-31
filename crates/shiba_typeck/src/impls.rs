@@ -20,7 +20,7 @@ use crate::solve::{ImplSource, SelectionError, Solver};
 
 mod clauses;
 
-pub use clauses::signature::sources_in;
+pub use clauses::signature::{item_sources, lent_types, sources_in};
 
 /// Check every impl of the package `scope` visits. The associated types without an end.
 pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) -> Vec<DefId> {

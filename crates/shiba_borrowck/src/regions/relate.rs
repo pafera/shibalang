@@ -418,6 +418,19 @@ impl Build<'_, '_> {
             all.extend(own);
             out.push(ty);
         }
+        if let (Some((_, above)), Some(owner)) = (self.impl_self, self.owner) {
+            for region in shiba_typeck::item_sources(self.ctxt, owner) {
+                for (written, above) in written.iter_mut().zip([above, 0]) {
+                    match region {
+                        Region::Param(index) if index < above => {}
+                        Region::Param(index) => {
+                            (written.get_or_insert_default()).push(var(name(index)));
+                        }
+                        _ => _ = written.get_or_insert_default(),
+                    }
+                }
+            }
+        }
         let sources = match first {
             Some(region) => vec![region],
             None => match written.into_iter().flatten().next() {

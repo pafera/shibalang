@@ -65,8 +65,11 @@ impl Facts {
             match tcx.kind(ty) {
                 TyKind::Ref(region, _, inner) => self.add(tcx, inner, region),
                 TyKind::Adt(def, substs) => {
-                    // Its declared `T: 'a` and `'a: 'b` hold where it is well-formed.
-                    let region = |index: u32| substs.region(index as usize);
+                    // Its declared `T: 'a` and `'a: 'b` hold where it is well-formed. One that a
+                    // `fn` type binds is nobody's.
+                    let region = |index: u32| {
+                        (substs.region(index as usize)).filter(|&region| region != Region::Erased)
+                    };
                     for (long, short) in ctxt.declared_outlives(def) {
                         if let (Some(long), Some(short)) = (region(long), region(short)) {
                             self.regions.insert((long, short));
