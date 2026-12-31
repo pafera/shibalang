@@ -364,30 +364,41 @@ pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
     })
 }
 
-/// Whether `said`, as `v3.13` or `v3.10-1`, is a version that has what the script uses.
-fn is_new(said: &str) -> bool {
-    let mut parts = said.trim().trim_start_matches('v').split(['.', '-']);
-    let mut next = || parts.next().and_then(|part| part.parse::<u32>().ok());
-    let (Some(major), Some(minor)) = (next(), next()) else {
-        // One that somebody built may have another name.
-        return true;
-    };
-    (major, minor) >= (3, 11)
+/// The version in what `makensis` says: `v3.13-1` is 3.13, `v3.0rc2` is 3.0. A build of the
+/// developers has a date and no version.
+fn numbered(said: &str) -> Option<(u32, u32)> {
+    let said = said.trim();
+    let (major, rest) = said.strip_prefix('v').unwrap_or(said).split_once('.')?;
+    let end = rest.find(|c: char| !c.is_ascii_digit());
+    let minor = &rest[..end.unwrap_or(rest.len())];
+    let is_number = major.bytes().all(|c| c.is_ascii_digit());
+    Some((
+        major.parse().ok().filter(|_| is_number)?,
+        minor.parse().ok()?,
+    ))
+}
+
+/// Runs `compiler` in `stage` and refuses one that is too old or does not tell its version.
+fn is_new(compiler: &Path, stage: &Path) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    let said = tool(command.arg("-VERSION").current_dir(stage))?;
+    let said = String::from_utf8_lossy(&said);
+    if numbered(&said).is_some_and(|version| version >= (3, 11)) {
+        return Ok(());
+    }
+    let line = said.trim().lines().next().unwrap_or_default();
+    let line: String = line.chars().take(80).collect();
+    Err(format!(
+        "`{}` says that its version is `{}`: NSIS 3.11 or later is needed, as installers of older \
+         ones can be used to get the rights of an administrator",
+        compiler.display(),
+        super::shown(&line)
+    ))
 }
 
 pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
     let stage = super::stage(&plan.out)?;
-    let mut version = Command::new(compiler);
-    let said = tool(version.arg("-VERSION").current_dir(stage.path())).map_err(Failed::Usage)?;
-    let said = String::from_utf8_lossy(&said).trim().to_string();
-    if !is_new(&said) {
-        let why = format!(
-            "`{}` is NSIS {said}: 3.11 or later is needed, as installers of older ones can be \
-             used to get the rights of an administrator",
-            compiler.display()
-        );
-        return Err(Failed::Usage(why));
-    }
+    is_new(compiler, stage.path()).map_err(Failed::Usage)?;
     let script = script(plan, named)?;
     let file = script.write(plan)?;
     let last = plan.out.join("nsis");
@@ -440,7 +451,7 @@ pub fn notes(plan: &Plan, notes: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, escaped, is_new, numbers, Script, SCRIPT};
+    use super::{compile, escaped, is_new, numbered, numbers, Script, SCRIPT};
     use shiba_pkg::semver::Version;
     use std::fs;
 
@@ -497,17 +508,66 @@ mod tests {
     }
 
     #[test]
-    fn old_compilers_are_known() {
-        for (said, is_it) in [
-            ("v3.13", true),
-            ("v3.11\n", true),
-            ("v3.11-1", true),
-            ("v3.10", false),
-            ("v3.05", false),
-            ("v2.51", false),
-            ("4 of my own", true),
+    fn a_compiler_tells_its_version() {
+        for (said, version) in [
+            ("v3.13", Some((3, 13))),
+            ("v3.11\n", Some((3, 11))),
+            ("v3.11-1", Some((3, 11))),
+            ("v3.10", Some((3, 10))),
+            ("v3.0rc2", Some((3, 0))),
+            ("v4.0", Some((4, 0))),
+            ("", None),
+            ("v", None),
+            ("v3", None),
+            ("v3.", None),
+            ("v+4.12", None),
+            ("4 of my own", None),
+            ("error 4.12", None),
+            ("15-Mar-2024.cvs", None),
+            ("99999999999.1", None),
         ] {
-            assert_eq!(is_new(said), is_it, "{said}");
+            assert_eq!(numbered(said), version, "{said}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_compiler_without_a_new_version_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("makensis");
+        let long = "x".repeat(200);
+        let cut = format!("`{}`:", "x".repeat(80));
+        for (says, code, why) in [
+            ("v3.13", 0, None),
+            ("v3.11", 0, None),
+            ("v3.11-1", 0, None),
+            ("v4.0", 0, None),
+            ("v3.10", 0, Some("`v3.10`: NSIS 3.11 or later is needed")),
+            (
+                "v3.0rc2",
+                0,
+                Some("`v3.0rc2`: NSIS 3.11 or later is needed"),
+            ),
+            ("", 0, Some("``: NSIS 3.11 or later is needed")),
+            (
+                "my\u{1b}[2J own\nv3.13",
+                0,
+                Some("`my\\u{1b}[2J own`: NSIS 3.11"),
+            ),
+            (&long, 0, Some(&cut)),
+            ("15-Mar-2024.cvs", 0, Some("`15-Mar-2024.cvs`: NSIS 3.11")),
+            ("v3.13", 1, Some("failed (exit status: 1)")),
+        ] {
+            let text = format!("#!/bin/sh\ncat <<'END'\n{says}\nEND\nexit {code}\n");
+            fs::write(&file, text).expect("write");
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
+            let found = is_new(&file, dir.path());
+            match why {
+                None => assert_eq!(found, Ok(()), "{says}"),
+                Some(why) => assert!(found.clone().is_err_and(|e| e.contains(why)), "{found:?}"),
+            }
         }
     }
 
