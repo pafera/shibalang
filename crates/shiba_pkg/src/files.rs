@@ -149,3 +149,39 @@ mod tests {
         assert!(read(&pipe).is_err());
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::{is_at, open, open_real};
+    use std::fs;
+    use std::path::Path;
+
+    /// A link to a folder that every account may make.
+    fn junction(link: &Path, to: &Path) {
+        let plain = |path: &Path| path.display().to_string().replace(r"\\?\", "");
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/c", "mklink", "/J", &plain(link), &plain(to)]);
+        assert!(command.output().expect("cmd").status.success());
+    }
+
+    #[test]
+    fn a_link_that_came_later_is_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = crate::physical(dir.path()).expect("physical");
+        for name in ["a", "b"] {
+            fs::create_dir(root.join(name)).expect("mkdir");
+            fs::write(root.join(name).join("x"), name).expect("write");
+        }
+        let real = root.join("a").join("x");
+        assert!(open_real(&real).is_ok());
+        fs::rename(root.join("a"), root.join("old")).expect("rename");
+        junction(&root.join("a"), &root.join("b"));
+        assert!(open_real(&real).is_err());
+        // Opened through the link, which is gone again before the path is looked at.
+        let file = open(&real).expect("open");
+        fs::remove_dir(root.join("a")).expect("remove");
+        fs::rename(root.join("old"), root.join("a")).expect("rename");
+        assert!(!is_at(&file, &real).expect("a path"));
+        assert!(open_real(&real).is_ok());
+    }
+}
