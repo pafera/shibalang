@@ -1,6 +1,6 @@
 # shibalang runtime exception
 
-Version 1.0
+Version 1.1
 
 This exception is an additional permission under section 7 of the GNU General
 Public License, version 3 ("GPLv3"). It applies to the "Runtime Library", which
@@ -12,12 +12,13 @@ is:
   bindings and shims.
 
 Work from another project keeps its own licence and copyright notice. The
-`NOTICE` files in `std/` and in each package list that work. Its licences allow use
+`NOTICE` files in `std/`, `runtime/nsis/` and each package list that work. Its licences allow use
 in programs under any terms, but most of them ask you to include the notice.
 
 ## Permission
 
-When you use `shibac` to compile a program or library, the result can contain
+When you use `shibac` to compile a program or library, or to make an installer
+or another bundle of a program with `shibac bundle`, the result can contain
 parts of the Runtime Library, in source or compiled form. The copyright holders
 of the Runtime Library give you permission to copy, link and convey that result
 under terms of your choice, even if the Runtime Library would otherwise require
@@ -25,7 +26,7 @@ the GPLv3 for it.
 
 This permission does not cover the Runtime Library on its own. If you convey the
 Runtime Library itself, changed or not, other than as part of a program or
-library that you compiled, the GPLv3 applies to it.
+library that you compiled or a bundle that you made, the GPLv3 applies to it.
 
 ## Your changes
 
