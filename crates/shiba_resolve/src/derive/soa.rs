@@ -186,12 +186,6 @@ impl Soa<'_> {
             |at| format!("std::slice::IterMut<'a, {TYPE}{at}>"),
             false,
         );
-        self.declare(
-            &format!("{name}IntoIter"),
-            &[],
-            |at| format!("std::vec::IntoIter<{TYPE}{at}>"),
-            false,
-        );
     }
 
     /// The methods that move no whole value.
@@ -389,15 +383,11 @@ impl Soa<'_> {
         for (iter, item) in [
             ("Iter<'a>", format!("{name}Ref<'a>")),
             ("IterMut<'a>", format!("{name}RefMut<'a>")),
-            ("IntoIter", name.to_string()),
         ] {
-            let params = if iter.ends_with('>') { "<'a>" } else { "" };
             let of = item.trim_end_matches("<'a>").to_string();
             let first = self.columns[0].clone();
             let hint = format!("std::iter::Iterator::size_hint(&self.{first})");
-            self.line(&format!(
-                "impl{params} std::iter::Iterator for {name}{iter} {{"
-            ));
+            self.line(&format!("impl<'a> std::iter::Iterator for {name}{iter} {{"));
             self.line(&format!("type Item = {item}"));
             self.line(&format!("fn next(&mut self) -> {OPTION}<{item}> {{"));
             self.row(&of, &hint, "std::iter::Iterator::next");
@@ -409,14 +399,14 @@ impl Soa<'_> {
             self.line("}");
             self.line("}");
             self.line(&format!(
-                "impl{params} std::iter::DoubleEndedIterator for {name}{iter} {{"
+                "impl<'a> std::iter::DoubleEndedIterator for {name}{iter} {{"
             ));
             self.line(&format!("fn next_back(&mut self) -> {OPTION}<{item}> {{"));
             self.row(&of, &hint, "std::iter::DoubleEndedIterator::next_back");
             self.line("}");
             self.line("}");
             self.line(&format!(
-                "impl{params} std::iter::ExactSizeIterator for {name}{iter} {{}}"
+                "impl<'a> std::iter::ExactSizeIterator for {name}{iter} {{}}"
             ));
         }
     }
@@ -437,6 +427,8 @@ impl Soa<'_> {
         self.line(&format!("{SOME}({row})"));
     }
 
+    /// No `IntoIterator` for the vector itself, as in the crate: there `all.into_iter()` borrows
+    /// it, and an imported program must not take it apart instead.
     fn conversions(&mut self) {
         let name = self.name;
         for (own, iter, item, call) in [
@@ -453,18 +445,6 @@ impl Soa<'_> {
             self.line("}");
             self.line("}");
         }
-        self.line(&format!("impl std::iter::IntoIterator for {name}Vec {{"));
-        self.line(&format!("type Item = {name}"));
-        self.line(&format!("type IntoIter = {name}IntoIter"));
-        self.line("#[track_caller]");
-        self.line(&format!("fn into_iter(self) -> {name}IntoIter {{"));
-        self.line("self.__rows()");
-        let row = self.each(&format!("{name}IntoIter"), |_, column| {
-            format!("std::iter::IntoIterator::into_iter(self.{column})")
-        });
-        self.line(&row);
-        self.line("}");
-        self.line("}");
         // A type parameter that is not the struct.
         let from = if name == "SoaFrom" {
             "SoaFrom2"

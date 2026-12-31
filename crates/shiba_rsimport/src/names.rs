@@ -337,6 +337,10 @@ pub struct Crate {
     /// The functions that a `serialize_with` or `deserialize_with` of the
     /// project names.
     pub wires: Shared<BTreeSet<String>>,
+    /// The structs of the project with the derive of `soa_derive`.
+    pub soas: Shared<crate::soa::Soas>,
+    /// Whether the project has a `to_owned`, when it has such a struct.
+    pub owned: bool,
     /// Whether it has a `serialize` or `deserialize` that is not of `serde`.
     pub serdes: bool,
     /// The functions and methods of its own.

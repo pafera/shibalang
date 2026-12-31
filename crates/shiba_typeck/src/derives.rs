@@ -70,6 +70,25 @@ pub(crate) fn check(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
     }
 }
 
+/// Whether `#[derive(SoA)]` made the struct `id`: its fields have the place of their types.
+/// Those are copied from a struct that has the errors of them already.
+pub(crate) fn made_by_soa(pkg: &shiba_hir::Package, id: DefId) -> bool {
+    let Some(shiba_hir::ItemKind::Struct(def)) = pkg.item(id) else {
+        return false;
+    };
+    def.kind == shiba_hir::StructKind::Named
+        && (def.fields.first()).is_some_and(|field| pkg.def(field.def_id).span == field.ty.span)
+}
+
+/// Where the struct `id` derives `SoA`.
+pub(crate) fn derives_soa(pkg: &shiba_hir::Package, id: DefId) -> Option<Span> {
+    (pkg.def(id).attrs.iter())
+        .filter(|attr| attr.name.name.as_str() == "derive")
+        .flat_map(|attr| &attr.args)
+        .find(|arg| arg.name.name.as_str() == "SoA")
+        .map(|arg| arg.span)
+}
+
 /// `E0505`: `Drop` for a struct with `#[derive(SoA)]`, whose fields are moved apart.
 pub(crate) fn check_soa(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
     let Some(drop) = ctxt.lang_item("Drop") else {
@@ -83,18 +102,14 @@ pub(crate) fn check_soa(ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSink) {
             continue;
         };
         let data = ctxt.pkg().def(def);
-        let derived = (data.attrs.iter())
-            .filter(|attr| attr.name.name.as_str() == "derive")
-            .flat_map(|attr| &attr.args)
-            .find(|arg| arg.name.name.as_str() == "SoA");
-        if let Some(arg) = derived {
+        if let Some(place) = derives_soa(ctxt.pkg(), def) {
             let message = format!(
                 "cannot derive `SoA` for `{}`: it implements `Drop`, so its fields cannot be moved \
                  apart",
                 data.name.as_str()
             );
             sink.emit(
-                Diagnostic::error(codes::E0505, arg.span, message)
+                Diagnostic::error(codes::E0505, place, message)
                     .with_span(ctxt.pkg().def(impl_).span, "`Drop` is implemented here"),
             );
         }

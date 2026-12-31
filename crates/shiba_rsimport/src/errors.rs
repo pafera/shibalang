@@ -85,7 +85,9 @@ pub fn replaced(text: &str, crates: &Crate) -> Vec<&'static str> {
             };
             let mut edits = Edits::default();
             rule(text, &file, crates, &mut edits, &mut Rewritten::default());
-            edits.apply(text).is_some_and(|new| !has(&new, name))
+            // `pub use soa_derive::StructOfArray as Soa` is no site.
+            let named = |new: &str| *name == soa::CRATE && new.contains(soa::CRATE);
+            (edits.apply(text)).is_some_and(|new| !has(&new, name) && !named(&new))
         })
         .map(|(name, _, _)| name)
         .collect()

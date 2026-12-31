@@ -122,6 +122,8 @@ impl Search<'_, '_> {
 /// field. A body's own types are checked where they are inferred
 /// (`Checker::check_sized_args`).
 pub(crate) fn sized_args(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) {
+    // Where a struct that `#[derive(SoA)]` made has said it: the others have the same types.
+    let mut said = Vec::new();
     for (id, data) in scope.defs(ctxt.pkg()) {
         if let Some(sig) = ctxt.fn_sig(id) {
             for input in &sig.inputs {
@@ -159,11 +161,19 @@ pub(crate) fn sized_args(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Err
         let Some(adt) = ctxt.adt_def(id) else {
             continue;
         };
+        let made = crate::derives::made_by_soa(ctxt.pkg(), id);
+        if made && said.contains(&data.span) {
+            continue;
+        }
+        let before = sink.len();
         for variant in &adt.variants {
             for field in &variant.fields {
                 let span = ctxt.pkg().def(field.def_id).span;
                 check_ty(ctxt, field.ty, span, sink);
             }
+        }
+        if made && sink.len() > before {
+            said.push(data.span);
         }
     }
 }
