@@ -1,0 +1,23 @@
+// An impl for a type that is not found is no impl for the types of std, whose own do not clash
+// because of it.
+
+use std::convert::AsRef
+
+impl AsRef<i32> for Nope {
+    fn as_ref(&self) -> &i32 {
+        loop {}
+    }
+}
+//~ E0409 6:21
+
+trait Has {
+    type T
+}
+impl<A> AsRef<i32> for <A as Has>::T where A: Has {
+    fn as_ref(&self) -> &i32 {
+        loop {}
+    }
+}
+//~ E0119 16:1
+
+fn main() {}

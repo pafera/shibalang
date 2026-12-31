@@ -909,6 +909,34 @@ impl Folder for Named<'_, '_, '_> {
     }
 }
 
+/// `types` as `owner` sees them, with what each associated type names, lifetimes included.
+pub(crate) fn named(ctxt: &GlobalCtxt<'_>, owner: DefId, types: &[Ty]) -> Vec<Ty> {
+    let tcx = ctxt.tcx();
+    let infcx = InferCtxt::new(tcx);
+    let closures = FxHashMap::default();
+    let bindings = crate::check::body_bindings(ctxt, owner);
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&bindings);
+    let env = crate::check::param_env(ctxt, owner);
+    let mut names = Named {
+        ctxt,
+        solver: &solver,
+        env: &env,
+    };
+    let one = |&ty: &Ty| {
+        let mut ty = ty;
+        // What one names may name another; one without an end is `normalize`'s to tell.
+        for _ in 0..16 {
+            let next = names.fold_ty(tcx, ty);
+            if next == ty {
+                return ty;
+            }
+            ty = next;
+        }
+        solver.normalize(ty, &env)
+    };
+    types.iter().map(one).collect()
+}
+
 /// Whether two types are one, the lifetimes of an associated type aside:
 /// borrowck compares those.
 pub(crate) fn alike(tcx: &TyCtxt, a: Ty, b: Ty) -> bool {

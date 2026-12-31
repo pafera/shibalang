@@ -4932,7 +4932,9 @@ fn fundamental_base(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
 fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
     let tcx = ctxt.tcx();
     probe::impls(ctxt).iter().any(|&candidate| {
-        let Some(reference) = ctxt.impl_trait_ref(candidate) else {
+        // An impl for an unresolved type has its own error, and is none for others.
+        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.is_broken(tcx));
+        let Some(reference) = reference else {
             return false;
         };
         let mut bindings = FxHashMap::default();
@@ -4991,7 +4993,8 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
         return true;
     }
     probe::impls(ctxt).iter().any(|&candidate| {
-        let Some(reference) = ctxt.impl_trait_ref(candidate) else {
+        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.is_broken(tcx));
+        let Some(reference) = reference else {
             return false;
         };
         if reference.trait_ != goal.trait_ {

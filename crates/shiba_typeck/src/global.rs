@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use shiba_ast::rehome::{Move, Rehome};
 use shiba_ast::{Attr, Symbol, Vis};
-use shiba_diag::ErrorSink;
+use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{
     DefData, DefId, DefKind, EnumDef, Headers, HirExpr, HirType, ItemKind, Package, PkgId, PrimTy,
     StructDef, StructKind, VariantKind,
@@ -1084,6 +1084,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         crate::sized::sized_args(self, scope, sink);
         crate::lifetime::check(self, scope, sink);
         self.index_impls();
+        self.normalize_impls(scope, sink);
         // After `index_impls`, so a field's projection normalizes.
         crate::sized::interior_consts(self, scope, sink);
         // After `index_impls`, so an `impl` can meet a bound.
@@ -2369,10 +2370,173 @@ impl<'pkg> GlobalCtxt<'pkg> {
         self.tcx.intern(TyKind::Adt(id, identity))
     }
 
+    /// Write what it names for each associated type in an impl's header: a projection there
+    /// unifies with any type, so `impl Say for <X as Has>::T` would be one more for all.
+    fn normalize_impls(&mut self, scope: Scope<'_>, sink: &mut ErrorSink) {
+        let open = |tcx: &TyCtxt, header: &TraitRef| {
+            let mut types = header.substs.tys().chain([header.self_ty]);
+            types.any(|ty| tcx.flags(ty).intersects(TyFlags::PROJECTION))
+        };
+        let mut left: Vec<DefId> = (self.impls.iter().copied())
+            .filter(|&id| scope.visits(id))
+            .filter(|id| (self.impl_traits.get(id)).is_some_and(|header| open(&self.tcx, header)))
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        let mut all = FxHashSet::default();
+        // One header may name what the impl of another gives.
+        for _ in 0..64 {
+            let mut changed: Vec<(DefId, TraitRef)> = Vec::new();
+            for &id in &left {
+                let old = &self.impl_traits[&id];
+                let types: Vec<Ty> = [old.self_ty].into_iter().chain(old.substs.tys()).collect();
+                let mut types = crate::impls::named(self, id, &types).into_iter();
+                let mut next = |ty| types.next().unwrap_or(ty);
+                let new = TraitRef {
+                    trait_: old.trait_,
+                    self_ty: next(old.self_ty),
+                    substs: Substs::new(
+                        (old.substs.0.iter())
+                            .map(|arg| match arg {
+                                GenericArg::Ty(ty) => GenericArg::Ty(next(*ty)),
+                                region @ GenericArg::Region(_) => *region,
+                            })
+                            .collect(),
+                    ),
+                };
+                if new != *old {
+                    changed.push((id, new));
+                }
+            }
+            if changed.is_empty() {
+                break;
+            }
+            for (id, new) in changed {
+                self.types.insert(id, new.self_ty);
+                self.impl_traits.insert(id, new);
+                all.insert(id);
+            }
+            left.retain(|id| open(&self.tcx, &self.impl_traits[id]));
+            self.headers_changed();
+        }
+        // What is in them has the same types, first of all `self`.
+        let mut sigs: Vec<(DefId, FnSig)> = Vec::new();
+        let mut types: Vec<(DefId, Ty)> = Vec::new();
+        for &child in all.iter().flat_map(|&id| self.pkg().children(id)) {
+            if let Some(old) = self.sigs.get(&child) {
+                let written: Vec<Ty> = old.inputs.iter().copied().chain([old.output]).collect();
+                let mut inputs = crate::impls::named(self, child, &written);
+                let output = inputs.pop().unwrap_or(old.output);
+                let sig = FnSig {
+                    inputs,
+                    output,
+                    ..old.clone()
+                };
+                sigs.push((child, sig));
+            } else if self.pkg().def(child).kind == DefKind::AssocType {
+                if let Some(&old) = self.types.get(&child) {
+                    types.push((child, crate::impls::named(self, child, &[old])[0]));
+                }
+            }
+        }
+        self.sigs.extend(sigs);
+        self.types.extend(types);
+        self.headers_changed();
+        self.unnamed_impls(&left, sink);
+    }
+
+    /// An error for each impl of `left` whose associated type names nothing, or any type.
+    fn unnamed_impls(&mut self, left: &[DefId], sink: &mut ErrorSink) {
+        /// The parameters outside of a projection, and a projection without one.
+        #[derive(Default)]
+        struct Parts {
+            params: FxHashSet<u32>,
+            closed: Option<Ty>,
+        }
+        impl Folder for Parts {
+            fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
+                match *tcx.kind_ref(ty) {
+                    TyKind::Param(index, _) => {
+                        self.params.insert(index);
+                        ty
+                    }
+                    TyKind::Projection { .. } => {
+                        if !ty.has_params(tcx) && !ty.has_error(tcx) {
+                            self.closed.get_or_insert(ty);
+                        }
+                        ty
+                    }
+                    _ => fold_ty(self, tcx, ty),
+                }
+            }
+        }
+        /// Every parameter.
+        struct Params(FxHashSet<u32>);
+        impl Folder for Params {
+            fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
+                if let TyKind::Param(index, _) = *tcx.kind_ref(ty) {
+                    self.0.insert(index);
+                }
+                fold_ty(self, tcx, ty)
+            }
+        }
+        let mut broken = Vec::new();
+        for &id in left {
+            let header = &self.impl_traits[&id];
+            let mut parts = Parts::default();
+            for ty in header.substs.tys() {
+                parts.fold_ty(&self.tcx, ty);
+            }
+            let given = std::mem::take(&mut parts.params);
+            parts.fold_ty(&self.tcx, header.self_ty);
+            let mut used = Params(FxHashSet::default());
+            used.fold_ty(&self.tcx, header.self_ty);
+            let span = self.pkg().def(id).span;
+            if let Some(ty) = parts.closed {
+                let message = format!(
+                    "`{}` names no type: this needs an impl that gives it one",
+                    ty.display(&self.tcx)
+                );
+                sink.emit(Diagnostic::error(codes::E0744, span, message));
+            } else if matches!(self.tcx.kind_ref(header.self_ty), TyKind::Projection { .. })
+                && !header.self_ty.has_error(&self.tcx)
+                && used.0.is_disjoint(&given)
+            {
+                let message = format!(
+                    "`{}` may be any type, so this impl could apply beside every other; name the \
+                     type it is for",
+                    header.self_ty.display(&self.tcx)
+                );
+                sink.emit(Diagnostic::error(codes::E0119, span, message));
+            } else {
+                continue;
+            }
+            broken.push(id);
+        }
+        if broken.is_empty() {
+            return;
+        }
+        for id in broken {
+            if let Some(header) = self.impl_traits.get_mut(&id) {
+                header.self_ty = self.tcx.error();
+            }
+        }
+        self.headers_changed();
+    }
+
+    /// Forget what was found with the old headers.
+    fn headers_changed(&mut self) {
+        self.memos = Memos::default();
+        self.autos = Default::default();
+        self.index_impls();
+    }
+
     fn index_impls(&mut self) {
         let pkg = self.tcx.pkg();
         let mut trait_impls: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
         let mut inherent_impls: FxHashMap<DefId, Vec<DefId>> = FxHashMap::default();
+        let mut adt_trait_impls: FxHashMap<(DefId, DefId), Vec<DefId>> = FxHashMap::default();
         for (id, data) in pkg.iter_defs() {
             if data.kind != DefKind::Impl {
                 continue;
@@ -2385,7 +2549,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
                 trait_impls.entry(reference.trait_).or_default().push(id);
                 if let TyKind::Adt(adt, _) = *self.tcx.kind_ref(reference.self_ty) {
                     let key = (reference.trait_, adt);
-                    self.adt_trait_impls.entry(key).or_default().push(id);
+                    adt_trait_impls.entry(key).or_default().push(id);
                 }
                 continue;
             }
@@ -2398,6 +2562,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         }
         self.trait_impls = trait_impls;
         self.inherent_impls = inherent_impls;
+        self.adt_trait_impls = adt_trait_impls;
         // `Drop` is found by name, `std`'s or not.
         if let Some(drop) = self.first_named("Drop", DefKind::Trait) {
             for (&(trait_, adt), impls) in &self.adt_trait_impls {

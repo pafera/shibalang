@@ -1,0 +1,34 @@
+// An impl for what an associated type names is one for that type; if nothing says which, for none.
+
+trait Has {
+    type T
+}
+struct X {}
+struct P {
+    n: i32
+}
+impl Has for X {
+    type T = P
+}
+
+trait Twice {}
+impl Twice for <X as Has>::T {}
+impl Twice for P {}
+//~ E0119 16:1
+
+trait Any {}
+impl<A> Any for <A as Has>::T where A: Has {}
+//~ E0119 20:1
+impl Any for i32 {}
+
+trait Two<B> {}
+impl<C, B> Two<B> for <C as Has>::T where C: Has {}
+//~ E0119 25:1
+
+impl Any for <u8 as Has>::T {}
+//~ E0744 28:1
+
+trait With<A> {}
+impl<A> With<A> for <A as Has>::T where A: Has {}
+
+fn main() {}

@@ -1,0 +1,217 @@
+//! stdout:
+//! 3 3 7
+//! 3
+//! -2
+//! 6
+//! abc
+//! 2
+//! 12
+// An impl for what an associated type names is one for that type, and only for that.
+
+trait Has {
+    type T
+}
+struct X {}
+struct P {
+    n: i32
+}
+impl Has for X {
+    type T = P
+}
+
+impl AsRef<i32> for <X as Has>::T {
+    fn as_ref(&self) -> &i32 {
+        &self.n
+    }
+}
+
+impl From<<X as Has>::T> for i32 {
+    fn from(p: P) -> i32 {
+        p.n
+    }
+}
+
+trait Say {
+    fn say(&self) -> i32
+    fn both(&self, other: &Self) -> i32
+}
+
+impl Say for <X as Has>::T {
+    fn say(&self) -> i32 {
+        self.n
+    }
+
+    fn both(&self, other: &Self) -> i32 {
+        self.n + other.n
+    }
+}
+
+// `Self` and the type itself in what the impl gives.
+struct W<A> {
+    a: A
+}
+
+impl std::ops::Neg for W<<X as Has>::T> {
+    type Output = Self
+    fn neg(self) -> Self {
+        W { a: P { n: -self.a.n } }
+    }
+}
+
+impl Iterator for <X as Has>::T {
+    type Item = <X as Has>::T
+    fn next(&mut self) -> Option<<X as Has>::T> {
+        self.n -= 1
+        if self.n > 0 { Some(P { n: self.n }) } else { None }
+    }
+}
+
+// Its lifetime is that of the header.
+struct Text<'a> {
+    s: &'a str
+}
+struct Y<'a> {
+    y: &'a str
+}
+impl<'a> Has for Y<'a> {
+    type T = Text<'a>
+}
+trait Make<A> {
+    fn make(self) -> A
+}
+impl<'a> Make<<Y<'a> as Has>::T> for W<&'a str> {
+    fn make(self) -> <Y<'a> as Has>::T {
+        Text { s: self.a }
+    }
+}
+
+// The bound of the impl is needed to know the type.
+impl<A: Clone> Has for W<A> {
+    type T = Vec<A>
+}
+trait Count {
+    fn count_all(&self) -> i32
+}
+impl<A: Clone> Count for (A, <W<A> as Has>::T) {
+    fn count_all(&self) -> i32 {
+        self.1.len() as i32 + 1
+    }
+}
+
+// Each header names what the one before gives.
+trait C0 {
+    type T
+}
+struct S0 {}
+trait C1 {
+    type T
+}
+struct S1 {}
+trait C2 {
+    type T
+}
+struct S2 {}
+trait C3 {
+    type T
+}
+struct S3 {}
+trait C4 {
+    type T
+}
+struct S4 {}
+trait C5 {
+    type T
+}
+struct S5 {}
+trait C6 {
+    type T
+}
+struct S6 {}
+trait C7 {
+    type T
+}
+struct S7 {}
+trait C8 {
+    type T
+}
+struct S8 {}
+trait C9 {
+    type T
+}
+struct S9 {}
+trait C10 {
+    type T
+}
+struct S10 {}
+trait C11 {
+    type T
+}
+struct S11 {}
+trait C12 {
+    type T
+}
+struct S12 {}
+impl C0 for S0 {
+    type T = S1
+}
+impl C1 for <S0 as C0>::T {
+    type T = S2
+}
+impl C2 for <<S0 as C0>::T as C1>::T {
+    type T = S3
+}
+impl C3 for <<<S0 as C0>::T as C1>::T as C2>::T {
+    type T = S4
+}
+impl C4 for <<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T {
+    type T = S5
+}
+impl C5 for <<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T {
+    type T = S6
+}
+impl C6 for <<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T {
+    type T = S7
+}
+impl C7 for <<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T {
+    type T = S8
+}
+impl C8 for <<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T {
+    type T = S9
+}
+impl C9 for <<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T {
+    type T = S10
+}
+impl C10 for <<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T {
+    type T = S11
+}
+impl C11 for <<<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T as C10>::T {
+    type T = S12
+}
+impl Say for <<<<<<<<<<<<S0 as C0>::T as C1>::T as C2>::T as C3>::T as C4>::T as C5>::T as C6>::T as C7>::T as C8>::T as C9>::T as C10>::T as C11>::T {
+    fn say(&self) -> i32 {
+        12
+    }
+
+    fn both(&self, other: &Self) -> i32 {
+        24
+    }
+}
+
+fn main() {
+    let p = P { n: 3 }
+    let q = P { n: 4 }
+    let r: &i32 = p.as_ref()
+    println!("{} {} {}", r, p.say(), p.both(&q))
+    let n: i32 = p.into()
+    println!("{n}")
+    println!("{}", (-W { a: P { n: 2 } }).a.n)
+    let mut sum = 0
+    for one in (P { n: 4 }) {
+        sum += one.n
+    }
+    println!("{sum}")
+    let text: Text = W { a: "abc" }.make()
+    println!("{}", text.s)
+    println!("{}", (1u8, vec![5u8]).count_all())
+    println!("{}", S12 {}.say())
+}
