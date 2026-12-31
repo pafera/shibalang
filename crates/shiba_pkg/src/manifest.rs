@@ -53,6 +53,7 @@ pub struct Manifest {
 pub struct PackageMeta {
     pub name: String,
     pub version: Version,
+    pub version_span: Span,
     pub edition: String,
     pub description: Option<String>,
     pub license: Option<String>,
@@ -386,13 +387,15 @@ impl Manifest {
                 ),
             ));
         }
-        let version = if let Some(version) = Version::parse(&raw.package.version) {
+        let at = raw.package.version.span();
+        let version_span = Span::new(id, at.start as u32, at.end as u32);
+        let version = if let Some(version) = Version::parse(raw.package.version.get_ref()) {
             version
         } else {
-            let version = raw.package.version.clone();
+            let version = raw.package.version.get_ref();
             sink.emit(Diagnostic::error(
                 codes::E1005,
-                find_quoted(text, id, &version),
+                version_span,
                 format!("`{version}` is not a valid semver version"),
             ));
             Version::new(0, 0, 0)
@@ -718,6 +721,7 @@ impl Manifest {
             package: PackageMeta {
                 name,
                 version,
+                version_span,
                 edition: raw.package.edition.unwrap_or_else(|| "2021".to_string()),
                 description: raw.package.description,
                 license: raw.package.license,
@@ -1407,7 +1411,7 @@ struct RawCDep {
 #[serde(deny_unknown_fields)]
 struct RawPackage {
     name: String,
-    version: String,
+    version: toml::Spanned<String>,
     #[serde(default)]
     edition: Option<String>,
     #[serde(default)]

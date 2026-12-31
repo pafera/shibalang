@@ -48,7 +48,13 @@ fn partial(text: &str) -> Option<(Version, u8)> {
     // Build metadata (`+sha`) says nothing about which version this is, and
     // may hold a `-`.
     let text = text.trim();
-    let text = text.split_once('+').map_or(text, |(rest, _)| rest);
+    let is_part = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let (text, build) = text.split_once('+').unwrap_or((text, "0"));
+    if !build.split('.').all(is_part) {
+        return None;
+    }
     let (rest, pre) = match text.split_once('-') {
         Some((rest, pre)) => (rest, pre.split('.').map(str::to_string).collect()),
         None => (text, Vec::new()),
@@ -60,7 +66,7 @@ fn partial(text: &str) -> Option<(Version, u8)> {
     if parts.next().is_some() {
         return None;
     }
-    if pre.iter().any(String::is_empty) {
+    if !pre.iter().all(|part| is_part(part)) {
         return None;
     }
     let given = 1 + u8::from(minor.is_some()) + u8::from(patch.is_some());
@@ -333,6 +339,35 @@ mod tests {
         assert!(Version::parse("one").is_none());
         assert!(Version::parse("").is_none());
         assert!(Version::parse("1..3").is_none());
+        // It becomes a part of paths, scripts and what a terminal shows.
+        for part in [
+            "",
+            ".",
+            "a..b",
+            "a/b",
+            "../a",
+            "a\\b",
+            "a\nb",
+            "\u{1b}[2J",
+            "a\"b",
+            "$a",
+            "a b",
+            "a_b",
+            "é",
+            "a+b",
+            "*",
+        ] {
+            for mark in ["-", "+", "-a.", "+a."] {
+                let text = format!("1.2.3{mark}{part}");
+                if !matches!((mark, part), ("-" | "-a.", "a+b")) {
+                    assert!(Version::parse(&text).is_none(), "{text:?}");
+                    assert!(VersionReq::parse(&text).is_none(), "{text:?}");
+                }
+            }
+        }
+        for text in ["1.2.3-rc.1", "1.2.3-x-y.0+Ab-1.02", "1.2.3+sha"] {
+            assert!(Version::parse(text).is_some(), "{text}");
+        }
     }
 
     #[test]
