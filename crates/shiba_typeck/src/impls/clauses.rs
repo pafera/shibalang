@@ -14,6 +14,7 @@ use crate::global::GlobalCtxt;
 use crate::infer::InferCtxt;
 use crate::solve::{ImplSource, SelectionError, Solver};
 
+pub(super) mod consts;
 mod facts;
 mod put;
 mod regions;

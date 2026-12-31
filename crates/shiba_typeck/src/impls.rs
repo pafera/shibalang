@@ -1,6 +1,6 @@
 //! Each trait impl against its trait: `E0740` for a missing item, `E0741`
-//! for an extra one, `E0742` for a method whose signature differs once `Self`
-//! is the implementing type.
+//! for an extra one, `E0742` for a method whose signature, or a constant whose
+//! type, differs once `Self` is the implementing type.
 
 use shiba_ast::Symbol;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
@@ -13,7 +13,7 @@ use shiba_types::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::binding::Binding;
-use crate::global::{GlobalCtxt, Scope};
+use crate::global::{GenericParam, GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
 use crate::lower::OwnLifetimes;
 use crate::method_regions::{Mark, Regions};
@@ -219,7 +219,14 @@ fn check_impl(
             sink.emit(Diagnostic::error(codes::E0740, data.span, message));
             continue;
         }
+        if data.kind == DefKind::AssocConst {
+            clauses::consts::check(ctxt, (id, wanted, item), reference, sink);
+        }
         if data.kind == DefKind::AssocType {
+            if let Some(message) = other_params(ctxt, wanted, item) {
+                sink.emit(Diagnostic::error(codes::E0742, data.span, message));
+                continue;
+            }
             if let Some(value) = ctxt.type_of(item) {
                 if !check_assoc_ends(ctxt, id, item, value, sink) {
                     endless.push(item);
@@ -275,6 +282,46 @@ fn check_impl(
         );
         sink.emit(Diagnostic::error(codes::E0740, pkg.def(id).span, message));
     }
+}
+
+/// What is wrong with the parameters of the impl's `type Name<T>`, if they are not the trait's.
+fn other_params(ctxt: &GlobalCtxt<'_>, wanted: DefId, item: DefId) -> Option<String> {
+    let want = ctxt.generics_of(wanted).params.len();
+    let have = ctxt.generics_of(item).params.len();
+    if want != have {
+        let name = ctxt.pkg().def(item).name;
+        return Some(format!(
+            "`{name}` has {have} generic parameter(s), but the trait declares {want}"
+        ));
+    }
+    other_param(ctxt, wanted, item)
+}
+
+/// The first parameter of the impl's item that takes another kind of argument, or a const of
+/// another type, than the trait's.
+fn other_param(ctxt: &GlobalCtxt<'_>, wanted: DefId, item: DefId) -> Option<String> {
+    let kind = |param: &GenericParam| {
+        (param.is_const).then(|| crate::lower::const_param_ty(ctxt, param.def_id))
+    };
+    let shown = |kind: Option<Ty>| {
+        kind.map_or_else(
+            || "a type".to_string(),
+            |ty| format!("a const `{}`", ty.display(ctxt.tcx())),
+        )
+    };
+    let (want, have) = (ctxt.generics_of(wanted), ctxt.generics_of(item));
+    (want.params.iter().zip(&have.params)).find_map(|(w, h)| {
+        let (want, have) = (kind(w), kind(h));
+        (want != have).then(|| {
+            format!(
+                "the parameter `{}` of `{}` is {}, but the trait declares {}",
+                h.name,
+                ctxt.pkg().def(item).name,
+                shown(have),
+                shown(want)
+            )
+        })
+    })
 }
 
 /// Whether a trait item has a default the impl may leave out.
@@ -538,6 +585,10 @@ fn check_method(
             "`{name}` has {} generic parameter(s), but the trait declares {want_own}",
             have_generics.params.len()
         ));
+        return;
+    }
+    if let Some(message) = other_param(ctxt, wanted, method) {
+        report(message);
         return;
     }
     if want.has_self != have.has_self || want.inputs.len() != have.inputs.len() {

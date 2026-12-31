@@ -2944,6 +2944,73 @@ fn an_impl_on_another_files_type_follows_what_it_names() {
     }
 }
 
+/// A trait, its impl and a reader of the constant are in three files: an edit of either of
+/// the first two reports a type that is no longer the trait's, and the next one takes it back.
+#[test]
+fn an_edit_of_an_impls_const_type_compares_it_again() {
+    if crate::pool::filtered() {
+        return;
+    }
+    const MAIN: &str = "fn main() {\n    println(\"{}\", user::get::<data::P>())\n}\n";
+    let trait_of = |ty: &str| format!("pub trait K {{\n    const C: {ty}\n}}\n");
+    let data_of = |given: &str| {
+        format!("use tr::K\n\npub struct P {{}}\n\nimpl K for P {{\n    const C: {given}\n}}\n")
+    };
+    let user_of =
+        |ty: &str| format!("use tr::K\n\npub fn get<T>() -> {ty} where T: K {{\n    T::C\n}}\n");
+    // The trait's type, the impl's and the reader's.
+    let steps = [
+        ("i32", "i32 = 1", "i32", "1\n"),
+        ("i32", "&'static str = \"abc\"", "i32", ""),
+        ("i32", "i32 = 2", "i32", "2\n"),
+        ("i64", "i32 = 2", "i64", ""),
+        ("i64", "i64 = 3", "i64", "3\n"),
+        ("&'static str", "i64 = 3", "&'static str", ""),
+        (
+            "&'static str",
+            "&'static str = \"abc\"",
+            "&'static str",
+            "abc\n",
+        ),
+    ];
+    for resident in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut kept = resident.then(Resident::new);
+        for (index, (ty, given, read, expected)) in steps.into_iter().enumerate() {
+            let (tr, data, user) = (trait_of(ty), data_of(given), user_of(read));
+            let files = [
+                ("main", MAIN),
+                ("data", data.as_str()),
+                ("tr", &tr),
+                ("user", &user),
+            ];
+            let outcome = if resident {
+                build_kept(dir.path(), &files, &mut kept).0
+            } else {
+                build_with(dir.path(), &files, true).0
+            };
+            assert_eq!(
+                outcome,
+                clean_with(&files, true),
+                "step {index}, resident {resident}"
+            );
+            assert_eq!(
+                printed(&outcome),
+                expected,
+                "step {index}: {}",
+                outcome.diagnostics
+            );
+            let refused = outcome.diagnostics.matches("error[E0742]").count();
+            assert_eq!(
+                refused,
+                usize::from(expected.is_empty()),
+                "{}",
+                outcome.diagnostics
+            );
+        }
+    }
+}
+
 /// The tree stamp covers the files the includes read, so
 /// an edit to one of them is never answered from the cache.
 #[test]
