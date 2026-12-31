@@ -15,6 +15,9 @@ extern "c" {
     fn shiba_rt_black_box(pointer: *mut u8)
     /// Serve forks when run as `binary --shiba-fork-server`.
     fn shiba_rt_fork_server()
+    fn shiba_rt_bench_allocations() -> i64
+    fn shiba_rt_bench_iterations(at: i64) -> i64
+    fn shiba_rt_bench_instructions() -> i64
 }
 
 /// How long one measurement runs for, in nanoseconds.
@@ -25,18 +28,35 @@ const BUDGET_NS: u64 = 1_000_000_000
 /// overflowed `batch` instead of reporting it.
 const MAX_BATCH: u64 = 4294967296
 
+/// Where a run gives up making as many iterations as the one it is compared with.
+const SLOW_NS: u64 = 5_000_000_000
+
+/// Where a run that counts allocations stops.
+const COUNT_BUDGET_NS: u64 = 100_000_000
+
+const COUNT_BATCH: u64 = 1024
+
 /// The timer a `#[bench]` function is handed.
 pub struct Bencher {
     ns: f64
     deviation: f64
+    instructions: Option<f64>
+    allocations: Option<f64>
+    rounds: Vec<u64>
 }
 
 impl Bencher {
     /// A bencher that has measured nothing yet.
     pub fn new() -> Bencher {
+        // Linux counts for the threads that start after the first time it is asked, so also for
+        // those the benchmark starts before `iter`.
+        let _ = instructions()
         Bencher {
             ns: 0.0,
             deviation: 0.0,
+            instructions: None,
+            allocations: None,
+            rounds: Vec::new(),
         }
     }
     /// The median nanoseconds one iteration took.
@@ -47,16 +67,45 @@ impl Bencher {
     pub fn deviation(&self) -> f64 {
         self.deviation
     }
+    /// The instructions one iteration ran, in all threads, where the system counts them.
+    pub fn instructions_per_iter(&self) -> Option<f64> {
+        self.instructions
+    }
+    /// The blocks one iteration allocated or grew, in a run that counts them instead of
+    /// the time (`shibac bench` makes one).
+    pub fn allocations_per_iter(&self) -> Option<f64> {
+        self.allocations
+    }
+    /// Over how many iterations each call of `iter` counted. Work that grows makes the counts
+    /// depend on it, so a run that is compared with another makes as many.
+    pub fn counted_iterations(&self) -> &Vec<u64> {
+        &self.rounds
+    }
     /// Time `f`: one warm-up call, then batches of doubling size until a
     /// second has been measured, keeping the median of the per-iteration
     /// times. The return value of `f` is dropped, so a benchmark of an
     /// allocating function measures the allocation too.
     pub fn iter<F, T>(&mut self, mut f: F) where F: FnMut() -> T {
         f()
+        if allocations().is_some() {
+            self.count(f)
+            return
+        }
+        // What asking costs.
+        let mut asking = f64::MAX
+        for _ in 0..8 {
+            asking = asking.min(ran_since(instructions()).unwrap_or(0.0))
+        }
         let mut samples: Vec<f64> = Vec::new()
         let mut batch: u64 = 1
         let mut spent: u64 = 0
-        while spent < BUDGET_NS && batch <= MAX_BATCH {
+        let wanted = self.wanted()
+        while if wanted != 0 {
+            batch <= wanted && spent < SLOW_NS
+        } else {
+            spent < BUDGET_NS && batch <= MAX_BATCH
+        } {
+            let before = instructions()
             let start = Instant::now()
             let mut done: u64 = 0
             while done < batch {
@@ -64,10 +113,15 @@ impl Bencher {
                 done = done + 1
             }
             let elapsed = start.elapsed().as_nanos_u64()
+            // The last batch is the largest, so the most exact.
+            self.instructions = ran_since(before).map(
+                fn(ran) { (ran - asking).max(0.0) / batch as f64 },
+            )
             spent = spent + elapsed
             samples.push(elapsed as f64 / batch as f64)
             batch = batch * 2
         }
+        self.rounds.push(batch / 2)
         self.ns = median(&mut samples)
         let mut gaps: Vec<f64> = Vec::new()
         for sample in &samples {
@@ -79,6 +133,55 @@ impl Bencher {
         }
         self.deviation = median(&mut gaps)
     }
+    /// How many iterations the run this one is compared with made here, or 0.
+    fn wanted(&self) -> u64 {
+        unsafe {
+            shiba_rt_bench_iterations(self.rounds.len() as i64) as u64
+        }
+    }
+    fn count<F, T>(&mut self, mut f: F) where F: FnMut() -> T {
+        let start = Instant::now()
+        let before = allocations().unwrap_or(0)
+        let wanted = self.wanted()
+        let mut done: u64 = 0
+        while if wanted != 0 {
+            done < wanted && (done == 0 || start.elapsed().as_nanos_u64() < SLOW_NS)
+        } else {
+            done < COUNT_BATCH && (done == 0 || start.elapsed().as_nanos_u64() < COUNT_BUDGET_NS)
+        } {
+            f()
+            done += 1
+        }
+        let after = allocations().unwrap_or(0)
+        self.allocations = Some((after - before) as f64 / done as f64)
+        self.rounds.push(done)
+    }
+}
+
+fn allocations() -> Option<i64> {
+    let count = unsafe {
+        shiba_rt_bench_allocations()
+    }
+    if count < 0 {
+        None
+    } else {
+        Some(count)
+    }
+}
+
+fn instructions() -> Option<i64> {
+    let count = unsafe {
+        shiba_rt_bench_instructions()
+    }
+    if count < 0 {
+        None
+    } else {
+        Some(count)
+    }
+}
+
+fn ran_since(before: Option<i64>) -> Option<f64> {
+    Some((instructions()? - before?) as f64)
 }
 
 /// The median of `values`, which is sorted in place.

@@ -11,6 +11,7 @@ macro_rules! eprintln {
 }
 
 mod baseline;
+mod bench_costs;
 mod cli;
 mod commands;
 mod context;
