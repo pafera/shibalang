@@ -3255,7 +3255,7 @@ impl Session {
                         let users = (loaded_ref.iter().zip(&modules))
                             .filter(|(item, _)| !item.module.is_std())
                             .filter_map(|(item, module)| Some((item.id, (*module)?)));
-                        let scopes = incremental::Scopes::new(package_ref, &bound, users);
+                        let scopes = incremental::Scopes::new(package_ref, &bound, sources, users);
                         let scopes = Arc::new(scopes);
                         let deps = match &mut cache {
                             Some(cache) => {
