@@ -73,13 +73,18 @@ install-mode = "currentUser"
 webview2 = "skip"
 ```
 
+Check first that nothing named "Shiba Bundle Trial" is in the list of programs, the start menu or on
+the desktop.
+
 1. Install with `/S`: `%LOCALAPPDATA%\Shiba Bundle Trial`, the entry in the list of programs, and the
-   shortcut in the start menu, which starts the program and has the identifier
-   (`Get-StartApps`).
+   shortcuts in the start menu and on the desktop, which start the program; the first has the
+   identifier (`Get-StartApps`).
 2. Raise the version, start the program and install again with `/S`: the program was closed, and the new
-   version is there. The old version with `/S` then: a message in the console if `allow-downgrades` is
-   `false`, else it is installed.
-3. Uninstall with `uninstall.exe /S`: the folder, the entry and the shortcuts are gone.
+   version is there. The old version with `/S` then: a message in the console if it was built with
+   `allow-downgrades = false`, else it is installed. `cmd /c start /wait` shows the message.
+3. Put a file of your own into the folder and uninstall with `uninstall.exe /S`, which returns before it
+   is done: after some seconds the program, the entry and the shortcuts are gone, and your file is still
+   there. The key `HKCU\Software\Shiba Bundle Trial Publisher` stays.
 4. The same with the windows, and once with `install-mode = "perMachine"` on a computer for tests: is the
    shortcut gone after uninstalling?
 
