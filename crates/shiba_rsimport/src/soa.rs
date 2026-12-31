@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use quote::ToTokens;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
 
@@ -204,8 +205,8 @@ fn only_frees(ty: &Type, crates: &Crate) -> bool {
             } else if PRIMITIVE.contains(&name) {
                 true
             } else {
-                PRELUDE.contains(&name) && !globs_outside(crates)
-                    || IMPORTED.contains(&name) && imports.is_some()
+                !globs_outside(crates)
+                    && (PRELUDE.contains(&name) || IMPORTED.contains(&name) && imports.is_some())
             };
             path.qself.is_none() && given && known && of_std && !crates.defined.contains(name)
         }
@@ -219,13 +220,21 @@ fn is_std(path: &[String]) -> bool {
 
 /// Whether a `use ..::*` may bring in any name, also one of the prelude.
 fn globs_outside(crates: &Crate) -> bool {
-    crates.globs.iter().any(|path| {
-        path.first().is_some_and(|head| {
-            !["alloc", "core", "crate", "self", "std", "super"].contains(&head.as_str())
-                && !crates.defined.contains(head)
-                && crates.package(head) != Some(CRATE)
-        })
+    crates.globs.iter().any(|path| is_outside(path, crates))
+}
+
+/// Whether `path` may lead to another crate that is not `std`.
+fn is_outside(path: &[String], crates: &Crate) -> bool {
+    path.first().is_some_and(|head| {
+        !["alloc", "core", "crate", "self", "std", "super"].contains(&head.as_str())
+            && !crates.defined.contains(head)
+            && crates.package(head) != Some(CRATE)
     })
+}
+
+/// The name without `r#`.
+fn plain(name: &syn::Ident) -> String {
+    name.unraw().to_string()
 }
 
 /// What the whole project has of the derive.
@@ -355,7 +364,7 @@ impl<'ast> Visit<'ast> for Soas {
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
         let methods = self.traits.entry(item.ident.to_string()).or_default();
         methods.extend(item.items.iter().filter_map(|item| match item {
-            syn::TraitItem::Fn(method) => Some(method.sig.ident.to_string()),
+            syn::TraitItem::Fn(method) => Some(plain(&method.sig.ident)),
             _ => None,
         }));
         syn::visit::visit_item_trait(self, item);
@@ -387,12 +396,14 @@ impl<'ast> Visit<'ast> for Impls<'_> {
         }
         let traits = &self.crates.soas.traits;
         let of_traits = words.iter().filter_map(|word| traits.get(word)).flatten();
-        let methods: BTreeSet<&String> = words.iter().chain(of_traits).collect();
+        let methods: BTreeSet<&str> = (words.iter().chain(of_traits))
+            .map(|word| word.trim_start_matches("r#"))
+            .collect();
         let named: Vec<String> = (Made::ALL.iter())
             .flat_map(|made| made.theirs().iter().chain(made.ours()))
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter(|name| methods.contains(&name.to_string()))
+            .filter(|name| methods.contains(**name))
             .map(|name| format!("`{name}()`"))
             .collect();
         if !named.is_empty() {
@@ -424,8 +435,14 @@ impl Impls<'_> {
         };
         let trait_ = trait_.ident.to_string();
         let on = (on.path.segments.last()).map_or(String::new(), |last| last.ident.to_string());
-        let mut types = soas.of(&on);
-        if item.generics.type_params().any(|param| param.ident == on) {
+        let mut names = BTreeSet::from([on]);
+        if names.iter().any(|on| soas.names.contains_key(on)) {
+            // `type Id<T> = T` is what it is given.
+            names::words(ty.to_token_stream(), &mut names);
+        }
+        let mut types: BTreeSet<_> = names.iter().flat_map(|name| soas.of(name)).collect();
+        let mut params = item.generics.type_params();
+        if params.any(|param| names.contains(&param.ident.to_string())) {
             // It is for every type.
             let all = soas.derives.keys();
             types = all
@@ -434,7 +451,7 @@ impl Impls<'_> {
         }
         let mut methods: BTreeSet<String> = (item.items.iter())
             .filter_map(|item| match item {
-                syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+                syn::ImplItem::Fn(method) => Some(plain(&method.sig.ident)),
                 _ => None,
             })
             .collect();
@@ -442,8 +459,10 @@ impl Impls<'_> {
         let written: Vec<_> = (meant.iter())
             .filter_map(|name| soas.traits.get(name))
             .collect();
+        let is = |name: &str| meant.contains(name);
         // One of another crate may have more methods than this writes.
-        let unknown = written.is_empty() && !self.is_of_std(of, &trait_);
+        let unknown = (written.is_empty() || self.may_be_outside(of, &trait_))
+            && !self.is_of_std(of, &trait_);
         methods.extend(written.into_iter().flatten().cloned());
         let mut said = Vec::new();
         for made in Made::ALL {
@@ -455,7 +474,7 @@ impl Impls<'_> {
                 continue;
             };
             let name = format!("{first}{}", made.end());
-            if made == Made::Own && trait_ == "Drop" {
+            if made == Made::Own && is("Drop") {
                 said.push(format!(
                     "`#[derive(SoA)]` refuses a struct with a `Drop`: move it to the type of a \
                      field of `{name}`"
@@ -478,7 +497,7 @@ impl Impls<'_> {
             let mut theirs = made.theirs().to_vec();
             theirs.extend(owned.then_some("to_owned"));
             let list = |all: &[&str]| {
-                let has = |one: &&&str| unknown || trait_ == "Deref" || methods.contains(**one);
+                let has = |one: &&&str| unknown || is("Deref") || methods.contains(**one);
                 let named = all.iter().filter(has).map(|one| format!("`{one}()`"));
                 named.collect::<Vec<_>>().join(", ")
             };
@@ -494,7 +513,7 @@ impl Impls<'_> {
                      `#[derive(SoA)]` does not: a call is now that of this `{trait_}`{may}"
                 ));
             }
-            if !ours.is_empty() && trait_ != "Deref" {
+            if !ours.is_empty() {
                 said.push(format!(
                     "`#[derive(SoA)]` gives `{name}` a method of its own for {ours}, and \
                      `soa_derive` does not: a call is no longer that of this `{trait_}`{may}"
@@ -502,6 +521,23 @@ impl Impls<'_> {
             }
         }
         said
+    }
+
+    /// Whether the trait `path`, whose last part is `name`, may be one of another crate, also when
+    /// the project has one of that name.
+    fn may_be_outside(&self, path: &syn::Path, name: &str) -> bool {
+        let parts: Vec<String> = path
+            .segments
+            .iter()
+            .map(|part| plain(&part.ident))
+            .collect();
+        let first = if parts.len() > 1 { &parts[0] } else { name };
+        let named = match self.crates.imported.get(first) {
+            Some(paths) => paths.iter().any(|path| is_outside(path, self.crates)),
+            None if parts.len() > 1 => is_outside(&parts, self.crates),
+            None => false,
+        };
+        named || globs_outside(self.crates)
     }
 
     /// Whether the trait `path`, whose last part is `name`, is one of `std`.
@@ -856,6 +892,47 @@ mod tests {
             ),
             ("use far::T; impl T for PVec {}", "is of another crate"),
             (
+                "mod o { pub trait T {} } use far::T; impl T for P {}",
+                "is of another crate",
+            ),
+            (
+                "mod o { pub trait T {} } impl far::T for P {}",
+                "is of another crate",
+            ),
+            (
+                "mod o { pub trait T {} } use far::*; impl T for P {}",
+                "is of another crate",
+            ),
+            (
+                "mod o { pub trait T {} } use o::T; impl T for P {} impl o::T for PVec {}",
+                "",
+            ),
+            // An alias of what it is given.
+            (
+                "type Id<X> = X; impl AsRef<str> for Id<rows::P> { fn as_ref(&self) {} }",
+                "`as_ref()`",
+            ),
+            (
+                "type L<'a, X> = &'a X; trait T { fn as_ref(self); } impl T for L<'_, P> {}",
+                "`as_ref()`",
+            ),
+            (
+                "type Id<X> = X; trait T { fn as_ref(&self) {} } impl<X> T for Id<X> {}",
+                "`as_ref()`",
+            ),
+            (
+                "use std::ops::Deref as Dr; impl Dr for P { fn deref(&self) {} }",
+                "`as_mut()`, `as_ref()`",
+            ),
+            (
+                "impl std::ops::Deref for PVec { fn deref(&self) {} }",
+                "a method of its own for `sort_by_key()`",
+            ),
+            (
+                "trait T { fn r#as_ref(&self) {} } impl T for P {}",
+                "`as_ref()`",
+            ),
+            (
                 "macro_rules! m { ($t:ty) => { impl T for $t { fn as_ref(&self) {} } } }",
                 "an `impl` in this macro",
             ),
@@ -900,6 +977,8 @@ mod tests {
             ("", "String", true),
             ("use loud::Dd as String;", "String", false),
             ("use loud::*;", "String", false),
+            ("use loud::*; use std::time::Instant;", "Instant", false),
+            ("use loud::*;", "std::time::Instant", true),
             ("use loud::*;", "u8", true),
             (
                 "use super::*; use soa_derive::*;",
