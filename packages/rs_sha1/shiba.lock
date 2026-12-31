@@ -2,13 +2,13 @@
 
 [[package]]
 name = "digest"
-version = "0.1.1"
+version = "0.1.2"
 source = "path+../digest"
-checksum = "sha256:fbb9735c21cdfb867f89c052ea88acdb33e2174ca035c0b895d2ce4cbf169c7b"
+checksum = "sha256:e1670e6534012fdba74d424a76f86097d9d84760e57c118f96315368df327f09"
 
 [[package]]
 name = "rs_sha2"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_sha2"
-checksum = "sha256:12a2ce52e67dca5d012ee90fba0ee3ad95214656f5bf4c04e953fdb2c06b3143"
+checksum = "sha256:d71943cde98155ca2a0f2a587e80017bd4d21a0c9a7680dd0a16cff5ec25dd31"
 dependencies = ["digest"]

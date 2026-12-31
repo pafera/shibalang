@@ -1,6 +1,6 @@
 [package]
 name = "image"
-version = "0.1.0"
+version = "0.1.1"
 description = "image decoding and resizing matching the Rust image crate: PNG, JPEG, GIF, BMP and WebP"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 

@@ -1,6 +1,6 @@
 [package]
 name = "rs_tower_http"
-version = "0.1.0"
+version = "0.1.1"
 description = "the API of the Rust crate tower-http 0.6 on threads, for programs made by `shibac import`"
 license = "GPL-3.0-or-later" # with the exception in RUNTIME-EXCEPTION.md
 

@@ -8,6 +8,6 @@ checksum = "sha256:f2f24cd5494cffcbdbae86e5a5efd586b85c99110de89e50a8ad8d66a40ab
 
 [[package]]
 name = "rs_zeroize"
-version = "0.1.0"
+version = "0.1.1"
 source = "path+../rs_zeroize"
-checksum = "sha256:c8c5da9deca084cfaebc8dae0bdac0d3aa7325be2849dcac0c951a42b8af71f5"
+checksum = "sha256:e2dee73282d2e62e04743523743d3548afbcfaf7b012fa51a91880e39d989d63"
