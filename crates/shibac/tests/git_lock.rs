@@ -126,6 +126,9 @@ fn commands_keep_the_commit(version: &str, daemon: bool) {
         &["check", "--offline"],
         &["build", "--release"],
     ] {
+        if args.contains(&"--release") && !cfg!(feature = "llvm") {
+            continue;
+        }
         f.ok(args);
         assert_eq!(f.lock(), first, "{args:?}");
     }
