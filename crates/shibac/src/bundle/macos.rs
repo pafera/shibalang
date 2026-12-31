@@ -8,7 +8,7 @@ use std::process::Command;
 
 use shiba_pkg::bundle::Bundle;
 
-use super::{distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
+use super::{clear, distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
 
 /// The first macOS for Apple's own processors.
 const OLDEST: &str = "11.0";
@@ -106,16 +106,6 @@ fn sign(plan: &Plan, command: &mut Command) -> Done<()> {
         Some(value) => Failed::At(value.span, format!("the application is not signed: {why}")),
         None => Failed::Work(why),
     })
-}
-
-/// Removes what an earlier run made; a link itself, not what it leads to.
-fn clear(path: &Path) -> Done<()> {
-    let done = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
-    };
-    done.map_err(|why| failed("cannot remove", path, &why))
 }
 
 /// The bytes only: `codesign` refuses some of the attributes that `fs::copy` takes along.

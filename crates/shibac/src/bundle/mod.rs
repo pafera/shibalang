@@ -1,6 +1,7 @@
 //! `shibac bundle`: an application and an installer from `[bundle]` (docs/design/bundle.md).
 
 mod macos;
+mod nsis;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -23,6 +24,9 @@ pub struct Options {
     pub targets: Vec<String>,
     pub run_before: bool,
     pub no_sign: bool,
+    pub makensis: Option<PathBuf>,
+    /// Write the installer's script, and neither build nor run anything.
+    pub script_only: bool,
 }
 
 /// Why there is no bundle.
@@ -102,6 +106,21 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     let mut notes = Vec::new();
     front_end(ctx, bundle, options, &mut notes)?;
     let plan = plan(ctx, bundle)?;
+    if options.script_only {
+        fs::create_dir_all(&plan.out).map_err(|why| failed("cannot make", &plan.out, &why))?;
+        let _alone = crate::target_lock::hold(&plan.out);
+        let file = nsis::script(&plan, &named)?.write()?;
+        let mut report = Report::new();
+        report.text = Some(format!("wrote {}\n", below(ctx, &file)));
+        report.artifacts.push(file.display().to_string());
+        return Ok(report);
+    }
+    // Both before the build, which takes longer.
+    let mut makensis = None;
+    if targets.contains(&Target::Nsis) {
+        nsis::script(&plan, &named)?;
+        makensis = Some(nsis::compiler(options.makensis.as_deref())?);
+    }
     if targets.contains(&Target::App) || targets.contains(&Target::Dmg) {
         macos::prepare(bundle);
     }
@@ -119,15 +138,17 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
             made.push((Target::Dmg, macos::dmg(&plan, &app, options.no_sign)?));
         }
     }
-    let shown = |path: &Path| {
-        path.strip_prefix(&ctx.root)
-            .unwrap_or(path)
-            .display()
-            .to_string()
-    };
+    if let Some(makensis) = makensis {
+        made.push((Target::Nsis, nsis::installer(&plan, &named, &makensis)?));
+        nsis::notes(&plan, &mut notes);
+    }
     let mut text = String::new();
     for (target, path) in &made {
-        text.push_str(&format!("bundled {} → {}\n", target.name(), shown(path)));
+        text.push_str(&format!(
+            "bundled {} → {}\n",
+            target.name(),
+            below(ctx, path)
+        ));
         report.artifacts.push(path.display().to_string());
     }
     report.text = Some(text);
@@ -146,6 +167,22 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     Ok(report)
 }
 
+/// `path` from the package on, if it is in there.
+fn below(ctx: &Context, path: &Path) -> String {
+    let path = path.strip_prefix(&ctx.root).unwrap_or(path);
+    path.display().to_string()
+}
+
+/// Removes what an earlier run made; a link itself, not what it leads to.
+fn clear(path: &Path) -> Done<()> {
+    let done = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(_) => return Ok(()),
+    };
+    done.map_err(|why| failed("cannot replace", path, &why))
+}
+
 fn failed(what: &str, path: &Path, why: &dyn std::fmt::Display) -> Failed {
     Failed::Work(format!("{what} `{}`: {why}", path.display()))
 }
@@ -156,9 +193,10 @@ fn targets(ctx: &Context, bundle: &Bundle, options: &Options) -> Done<Vec<Target
         ctx.target.operating_system,
         OperatingSystem::MacOSX(_) | OperatingSystem::Darwin(_)
     );
+    let is_windows = ctx.target.operating_system == OperatingSystem::Windows;
     let has = |target: Target| match target {
         Target::App | Target::Dmg => is_mac,
-        Target::Nsis => false,
+        Target::Nsis => is_windows,
     };
     let mut found = Vec::new();
     for name in &options.targets {
@@ -181,7 +219,7 @@ fn targets(ctx: &Context, bundle: &Bundle, options: &Options) -> Done<Vec<Target
     }
     if found.is_empty() {
         return Err(Failed::Usage(format!(
-            "there is nothing to make for `{}`: `app` and `dmg` are for macOS",
+            "there is nothing to make for `{}`: `app` and `dmg` are for macOS, `nsis` is for Windows",
             ctx.target
         )));
     }
@@ -200,6 +238,9 @@ struct Named {
     icon: Option<PathBuf>,
     entitlements: Option<PathBuf>,
     info_plist: Option<PathBuf>,
+    hooks: Option<PathBuf>,
+    installer_icon: Option<PathBuf>,
+    webview2: Option<PathBuf>,
 }
 
 impl Named {
@@ -214,6 +255,14 @@ impl Named {
             )?;
             named.entitlements = file(ctx, bundle.macos.entitlements.as_ref(), None)?;
             named.info_plist = file(ctx, bundle.macos.info_plist.as_ref(), None)?;
+        }
+        if targets.contains(&Target::Nsis) {
+            let table = &bundle.nsis;
+            let icon = Some((&b"\0\0\x01\0"[..], "an `.ico` file"));
+            let program = Some((&b"MZ"[..], "a program for Windows"));
+            named.hooks = file(ctx, table.installer_hooks.as_ref(), None)?;
+            named.installer_icon = file(ctx, table.installer_icon.as_ref(), icon)?;
+            named.webview2 = file(ctx, table.webview2_installer.as_ref(), program)?;
         }
         Ok(named)
     }
@@ -424,11 +473,21 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
             files.push(item);
         }
     }
+    // It is part of the names of files.
+    let version = manifest.package.version.to_string();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    if version.len() > 100 || !version.chars().all(is_plain) {
+        let why = format!(
+            "the version `{}` of the package has more than letters, digits, `.` and `-`",
+            shown(&version)
+        );
+        return Err(Failed::At(bundle.identifier.span, why));
+    }
     let shiba = ctx.out_dir.parent().unwrap_or(&ctx.out_dir);
     let plan = Plan {
         ctx,
         bundle,
-        version: manifest.package.version.to_string(),
+        version,
         main,
         helpers,
         resources: files,

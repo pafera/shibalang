@@ -67,3 +67,35 @@ A linker takes the version of the computer that it runs on, so a program would s
 one. `shibac bundle` sets `MACOSX_DEPLOYMENT_TARGET` to `minimum-system-version`; the default is that
 of the environment, else 11.0. It reads from the finished programs what they need, and writes the
 highest into `LSMinimumSystemVersion`, so the application never promises more than it can.
+
+## The installer for Windows
+
+`shibac` writes a script for NSIS, `installer.nsi`, and runs `makensis` on it. The part that is the
+same for all programs is `crates/shibac/src/bundle/nsis.nsi`. It is our own, under the licence of
+this repository, and not a copy of Tauri's template. What others rely on has Tauri's names and values:
+
+| | |
+|---|---|
+| Folder | `%LOCALAPPDATA%\<Product>`, `%ProgramFiles%\<Product>`; that of an installed version first, `/D=` before it |
+| `Software\Microsoft\Windows\CurrentVersion\Uninstall\<Product>` | `DisplayName`, `DisplayIcon`, `DisplayVersion`, `Publisher`, `InstallLocation`, `UninstallString`, `MainBinaryName`, `EstimatedSize`, `NoModify`, `NoRepair`, the addresses |
+| `Software\<Publisher>\<Product>` | the folder |
+| Files | `uninstall.exe`, `<Product>.lnk` |
+| Options | `/S`, `/P`, `/D=`, `/NS`, `/UPDATE`, `/R`, `/ARGS`; `/DELETEAPPDATA` of the uninstaller |
+| For hooks | the four macros and `NSIS_HOOK_PREFINISHPAGE`; `$INSTDIR`, `$UpdateMode`, `$PassiveMode`, `$NoShortcutMode`, `$DeleteAppDataCheckboxState`, `$AppStartMenuFolder`, `$OldMainBinaryName`; the defines from `PRODUCTNAME` to `UNINSTKEY`; `CheckIfAppIsRunning` |
+
+So an installer replaces the program of Tauri's installer and the other way round, if product name,
+publisher and install mode are the same.
+
+Different from Tauri:
+
+- Running programs are found and closed with Windows' Restart Manager, all of them and not only the
+  main one, as an open helper cannot be replaced either. No plugin is needed that NSIS does not have.
+- WebView2 is downloaded by Windows' own `urlmon`, since NSIS' plugin has no TLS.
+- The texts that are not NSIS' own are in English in every language.
+- Pinned shortcuts are not unpinned. There is no page for a licence, no choice of the language, and
+  no move from an `msi`.
+
+The compiler expands `${NAME}` and `$%NAME%` in every text, and `$$` before them does not stop it. So
+`$` before `{`, `%` or `\`, or at the end, is refused, and so are line ends and all characters that
+control something. All else is escaped (`$$`, `$\"`, `` $\` ``).
+A name of a file that Windows would change is refused too, as the uninstaller would not find it.

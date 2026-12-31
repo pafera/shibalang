@@ -60,7 +60,7 @@ shibac import --notes <path>        print what the import noted of a file or fol
 shibac build [--release] [--target <triple>] [--lib-type bin|lib|staticlib|cdylib] [--bin <name>]
 shibac run [--release] [--bin <name>] [-- args]
                                     a `.shiba` path runs that one file as a script
-shibac bundle [--targets app,dmg] [--run-before] [--no-sign]
+shibac bundle [--targets app,dmg,nsis] [--run-before] [--no-sign] [--makensis <file>] [--script-only]
                                     an application and an installer from `[bundle]` (§12.5)
 shibac check [<file.shiba>] [--no-tests]
                                     typecheck + borrowcheck, no codegen (fastest loop); `#[test]`/`#[cfg(test)]` code is checked too unless `--no-tests` (`--tests` is a no-op alias)
