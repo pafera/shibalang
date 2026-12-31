@@ -479,21 +479,11 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
             files.push(item);
         }
     }
-    // It is part of the names of files.
-    let version = manifest.package.version.to_string();
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
-    if version.len() > 100 || !version.chars().all(is_plain) {
-        let why = format!(
-            "the version `{}` of the package has more than letters, digits, `.` and `-`",
-            shown(&version)
-        );
-        return Err(Failed::At(bundle.identifier.span, why));
-    }
     let shiba = ctx.out_dir.parent().unwrap_or(&ctx.out_dir);
     let plan = Plan {
         ctx,
         bundle,
-        version,
+        version: manifest.package.version.to_string(),
         main,
         helpers,
         resources: files,
