@@ -889,7 +889,7 @@ fn node_of(
             ),
             Src::ClosureBody(def, key) => Source::ClosureBody(
                 defs.intern(ctxt, def),
-                owner_key(keys, package, def).object,
+                owner_key(keys, package, def).check,
                 key,
             ),
             Src::Item(def) => Source::Item(defs.intern(ctxt, def)),
@@ -1599,10 +1599,10 @@ impl Session {
                             (fresh, *again) = (true, Source::Closure(index, now, key));
                             Src::Closure(def, key)
                         }
-                        Source::ClosureBody(index, object, key) => {
+                        Source::ClosureBody(index, check, key) => {
                             let def = defs[index as usize];
-                            let now = owner_key(keys, package, def).object;
-                            if now == object {
+                            let now = owner_key(keys, package, def).check;
+                            if now == check {
                                 return Src::ClosureBody(def, key);
                             }
                             let key = closure_body_key(ctxt, def);

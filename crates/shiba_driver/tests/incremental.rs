@@ -1658,6 +1658,49 @@ fn main() {
     assert_eq!(stats.invalidated, 1, "{stats:?}");
 }
 
+/// Two functions of one name in a file have their line in their keys. When an edit above moves
+/// them, their closures still are what the last check found.
+#[test]
+fn closures_of_functions_with_one_name_keep_their_keys_when_moved() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+struct Left<V> { value: Option<V> }
+
+struct Right<V> { value: Option<V> }
+
+fn number() -> i64 { 1 }
+
+impl<V> Left<V> {
+    fn or(self, other: V) -> V {
+        self.value.unwrap_or_else(fn() { other })
+    }
+    fn names(&self, all: &Vec<i64>) -> Vec<String> {
+        all.iter().map(fn(one) { one.to_string() }).collect()
+    }
+}
+
+impl<V> Right<V> {
+    fn or(self, other: V) -> V {
+        self.value.unwrap_or_else(fn() { other })
+    }
+    fn names(&self, all: &Vec<i64>) -> Vec<String> {
+        all.iter().map(fn(one) { format(\"{one}!\") }).collect()
+    }
+}
+
+fn main() {
+    let left = Left { value: None }
+    let right = Right { value: Some(3) }
+    println(\"{:?} {:?} {}\", left.names(&vec![1]), right.names(&vec![2]), number())
+    println(\"{} {}\", left.or(\"a\".to_string()), right.or(4))
+}
+";
+    let after = before.replacen("{ 1 }", "{\n    let one = 1\n    one\n}", 1);
+    stays_partial(before, &after);
+}
+
 /// A body with warnings and no error is not checked again: a front-end
 /// warning is reported by every build anyway, and a body's own is kept
 /// with its key and reported from there, wherever the body has moved to.
