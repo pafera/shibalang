@@ -186,7 +186,10 @@ pub fn hash(ctxt: &GlobalCtxt<'_>, substs: &Substs) -> String {
 /// `{closure}`, and a fn item and an `Adt` print their bare names, so a type
 /// that holds any adds each one's path, and so does a `dyn`: stable across builds,
 /// unlike the interned index. Two packages may name a type or a trait `Error`.
+/// Only the lifetimes that `fix_regions` keeps apart tell two types apart: a `TypeId` is this
+/// text, and a `fn(&'static str)` that came back as a `fn(&str)` would keep any text for good.
 pub fn type_key(ctxt: &GlobalCtxt<'_>, ty: Ty) -> String {
+    let ty = shiba_types::fix_regions(ctxt.tcx(), ty);
     let mut shown = ty.display(ctxt.tcx()).to_string();
     if has_def(ctxt, ty) {
         def_keys(ctxt, ty, &mut shown);
@@ -206,9 +209,13 @@ fn def_keys(ctxt: &GlobalCtxt<'_>, ty: Ty, out: &mut String) {
         shiba_types::TyKind::Adt(def, _) => {
             out.push_str(&format!("#{}", path(ctxt, def)));
         }
-        shiba_types::TyKind::Dyn(traits, ..) => {
+        shiba_types::TyKind::Dyn(traits, _, region) => {
             for one in traits {
                 out.push_str(&format!("#{}", path(ctxt, one.trait_)));
+            }
+            // `fn(Box<dyn Tr + '_>)`, which is not shown.
+            if region == shiba_types::Region::Erased {
+                out.push_str("+'_");
             }
         }
         _ => {}

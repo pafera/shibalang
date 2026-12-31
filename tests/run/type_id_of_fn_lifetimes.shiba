@@ -1,0 +1,78 @@
+//! stdout:
+//! false true
+//! false true
+//! false
+//! false
+//! false
+//! false
+//! false
+//! false
+//! true
+//! &str fn(&str)
+//! 2 2
+// A `fn` that takes text of any lifetime is another type than one that needs `'static`: given back
+// as the first, the second would keep a text that is gone. Any other lifetime is in no name.
+use std::any::{Any, TypeId}
+
+trait Made {
+    type Out
+    fn out() -> Self::Out
+}
+
+struct Fixed<'a>(&'a str)
+
+struct Lent<'a>(&'a str)
+
+fn keep(_text: &'static str) {}
+
+fn any(_text: &str) {}
+
+impl Made for Fixed<'static> {
+    type Out = fn(&'static str)
+    fn out() -> fn(&'static str) {
+        keep
+    }
+}
+
+impl<'a> Made for Lent<'a> {
+    type Out = fn(&'a str)
+    fn out() -> fn(&'a str) {
+        any
+    }
+}
+
+fn boxed<T>() -> Box<dyn Any> where T: Made, T::Out: 'static {
+    Box::new(T::out())
+}
+
+fn id<T>() -> TypeId where T: ?Sized + 'static {
+    TypeId::of::<T>()
+}
+
+fn name_of<T>(_value: &T) -> &'static str {
+    std::any::type_name::<T>()
+}
+
+fn size<T>(items: &Vec<T>) -> usize {
+    items.len()
+}
+
+fn main() {
+    let fixed = boxed::<Fixed<'static>>()
+    println("{} {}", fixed.is::<fn(&str)>(), fixed.is::<fn(&'static str)>())
+    let lent = boxed::<Lent<'static>>()
+    println("{} {}", lent.is::<fn(&str)>(), lent.is::<fn(&'static str)>())
+    println("{}", id::<fn(Box<dyn Fn() + '_>)>() == id::<fn(Box<dyn Fn() + 'static>)>())
+    println("{}", id::<Box<dyn Fn(&str)>>() == id::<Box<dyn Fn(&'static str)>>())
+    println("{}", id::<fn(&u8) -> &u8>() == id::<fn(&'static u8) -> &'static u8>())
+    println("{}", id::<fn(Lent<'_>)>() == id::<fn(Lent<'static>)>())
+    println("{}", id::<Vec<fn(&str)>>() == id::<Vec<fn(&'static str)>>())
+    println("{}", id::<fn(fn(&str))>() == id::<fn(fn(&'static str))>())
+    println("{}", id::<Vec<&'static str>>() == id::<Vec<&'static str>>())
+    let word: &'static str = "a"
+    println("{} {}", name_of(&word), std::any::type_name::<fn(&'static str)>())
+    let text = "a b".to_string()
+    let words: Vec<&'static str> = vec!["c", "d"]
+    let parts: Vec<&str> = text.split(' ').collect()
+    println("{} {}", size(&words), size(&parts))
+}

@@ -128,6 +128,62 @@ pub fn erase_regions(tcx: &TyCtxt, ty: Ty) -> Ty {
     Erase.fold_ty(tcx, ty)
 }
 
+/// `ty` with one lifetime, `'static`, for all but those that a `fn` or `dyn` type takes any of.
+/// An erased one inside such a type stands for any, so no other becomes that: `fn(&'a str)`
+/// must not turn into `fn(&str)`.
+pub fn fix_regions(tcx: &TyCtxt, ty: Ty) -> Ty {
+    struct Fix {
+        /// Inside a `fn` or `dyn` type.
+        inside: bool,
+    }
+    impl Folder for Fix {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let outside = !self.inside;
+            let open = TyFlags::NAMED
+                | if outside {
+                    TyFlags::BARE
+                } else {
+                    TyFlags::EMPTY
+                };
+            if !tcx.flags(ty).intersects(open) {
+                return ty;
+            }
+            let ty = match *tcx.kind_ref(ty) {
+                // Its own lifetime is not inside it.
+                TyKind::Dyn(ref refs, ref bindings, region) if outside => {
+                    let region = self.fold_region(tcx, region);
+                    tcx.intern(TyKind::Dyn(refs.clone(), bindings.clone(), region))
+                }
+                _ => ty,
+            };
+            self.inside |= matches!(tcx.kind_ref(ty), TyKind::FnPtr(..) | TyKind::Dyn(..));
+            let folded = fold_ty(self, tcx, ty);
+            self.inside &= !outside;
+            folded
+        }
+
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            if self.inside && region == Region::Erased {
+                region
+            } else {
+                Region::Static
+            }
+        }
+    }
+    Fix { inside: false }.fold_ty(tcx, ty)
+}
+
+/// [`fix_regions`] of each argument.
+pub fn fix_args(tcx: &TyCtxt, mut substs: Substs) -> Substs {
+    for arg in &mut substs.0 {
+        *arg = match *arg {
+            GenericArg::Ty(ty) => GenericArg::Ty(fix_regions(tcx, ty)),
+            GenericArg::Region(_) => GenericArg::Region(Region::Static),
+        };
+    }
+    substs
+}
+
 /// Replaces each generic parameter with the argument written for it.
 pub(crate) struct SubstFolder<'a> {
     substs: &'a Substs,

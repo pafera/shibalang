@@ -18,7 +18,10 @@ use shiba_typeck::{
     in_std, object_methods, too_big_message, typeck_body, BuiltinImpl, ClosureKind, GlobalCtxt,
     ImplSource, InferCtxt, SelectionError, Solver,
 };
-use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+use shiba_types::{
+    fix_args, fix_regions, Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags,
+    TyKind,
+};
 
 use crate::layout::{layout_of, too_big, Abi};
 use crate::mangle;
@@ -656,6 +659,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
     }
 
     fn enqueue(&mut self, def: DefId, substs: Substs) {
+        let substs = fix_args(self.tcx(), substs);
         let chain = Chain::push(&self.chain, def);
         if chain.nested > INSTANTIATION_LIMIT {
             self.too_deep.push((def, TooDeep::Nested));
@@ -2164,6 +2168,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     /// The vtables of `source` for each of `refs`, and its drop glue.
     fn vtables_of(&mut self, source: Ty, refs: Vec<TraitRef>) {
+        let source = fix_regions(self.tcx(), source);
         // The type's size is a slot.
         if let (Some(message), Some((def, _))) =
             (sized_part(self.ctxt, source), self.visiting.clone())
@@ -2173,6 +2178,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         // The vtable's drop slot holds this glue.
         self.run_drop(source);
         for reference in refs {
+            let reference = fix_reference(self.tcx(), &reference);
             let key = vtable_key(self.ctxt, source, &reference);
             let item = Use::Vtable(key.clone());
             if self.record {
@@ -2223,6 +2229,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
 
     /// Record the drop glue of `ty`, and of the fields it drops in turn.
     fn drop_glue(&mut self, ty: Ty) {
+        let ty = fix_regions(self.tcx(), ty);
         if !needs_drop(self.ctxt, ty) {
             return;
         }
@@ -2485,8 +2492,18 @@ pub fn dyn_cast_slot(
     upcast_slot(ctxt, have, want).map(Some)
 }
 
+/// `reference` with the lifetimes of an instance.
+fn fix_reference(tcx: &TyCtxt<'_>, reference: &TraitRef) -> TraitRef {
+    TraitRef {
+        trait_: reference.trait_,
+        self_ty: fix_regions(tcx, reference.self_ty),
+        substs: fix_args(tcx, reference.substs.clone()),
+    }
+}
+
 /// What a vtable is told apart by: the type and the trait reference.
 fn vtable_key(ctxt: &GlobalCtxt<'_>, ty: Ty, reference: &TraitRef) -> String {
+    let reference = &fix_reference(ctxt.tcx(), reference);
     let mut key = format!(
         "{}|{}#{}",
         mangle::type_key(ctxt, ty),
@@ -2639,9 +2656,14 @@ fn select(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Result<ImplSource, Sel
     // `reference` names the types behind `-> impl Trait`; a closure's recorded
     // signature does not, and would match nothing.
     let reveal = |ty| normalize(ctxt, ty);
-    Solver::new(ctxt, &infcx, &closures)
+    let mut source = Solver::new(ctxt, &infcx, &closures)
         .revealing(&reveal)
-        .select(reference, &[])
+        .select(reference, &[])?;
+    // Its own lifetimes come erased, which in a `type Out = fn(&'a str)` would stand for any.
+    if let ImplSource::Impl(_, substs) = &mut source {
+        *substs = fix_args(ctxt.tcx(), std::mem::take(substs));
+    }
+    Ok(source)
 }
 
 /// The builtin operation a primitive performs for a comparison trait's method.
@@ -3247,14 +3269,13 @@ impl Folder for Substituter<'_, '_> {
         }
         let ty = self.substs.subst(tcx, ty);
         // The substitution may have made a projection's self type concrete.
-        normalize(self.ctxt, ty)
+        fix_regions(tcx, normalize(self.ctxt, ty))
     }
 
-    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
-        match region {
-            Region::Param(index) => self.substs.region(index as usize).unwrap_or(region),
-            _ => region,
-        }
+    /// Codegen treats every lifetime alike, so there is one instance for all of them. An
+    /// edit's build finds it again without knowing which lifetimes it was first made with.
+    fn fold_region(&mut self, _tcx: &TyCtxt, _region: Region) -> Region {
+        Region::Static
     }
 }
 
