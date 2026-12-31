@@ -156,9 +156,9 @@ FunctionEnd
 !macro WriteErrorToConsole message
   System::Call 'kernel32::AttachConsole(i -1)'
   Push $0
-  ClearErrors
-  FileOpen $0 "CONOUT$$" w
-  ${IfNot} ${Errors}
+  ; To read and write, shared for both, as Windows asks for a console of another program.
+  System::Call 'kernel32::CreateFileW(w "CONOUT$$", i 0xC0000000, i 3, p 0, i 3, i 0, p 0) p .r0'
+  ${If} $0 <> -1
     FileWrite $0 "${message}$\r$\n"
     FileClose $0
   ${EndIf}
@@ -214,20 +214,22 @@ Var Link      ; IShellLinkW
 Var LinkFile  ; IPersistFile of the same
 Var LinkPath
 
-; Reads the shortcut $LinkPath; both are 0 if there is none. The caller saves the registers.
-!macro OPEN_LINK
+; Reads the shortcut $LinkPath to use it as ${mode}: $0 is 0 (S_OK) if that went well. The caller
+; saves the registers, and CLOSE_LINK follows in every case.
+!macro OPEN_LINK mode
   StrCpy $Link 0
   StrCpy $LinkFile 0
+  StrCpy $0 1
   ${If} ${FileExists} $LinkPath
-    System::Call 'ole32::CoCreateInstance(g "{00021401-0000-0000-C000-000000000046}", p 0, i 1, g "{000214F9-0000-0000-C000-000000000046}", *p 0 r0)'
-    StrCpy $Link $0
-  ${EndIf}
-  ${If} $Link <> 0
-    System::Call '$Link->0(g "{0000010B-0000-0000-C000-000000000046}", *p 0 r0)'
-    StrCpy $LinkFile $0
-  ${EndIf}
-  ${If} $LinkFile <> 0
-    System::Call '$LinkFile->5(w "$LinkPath", i 2)' ; STGM_READWRITE
+    System::Call 'ole32::CoCreateInstance(g "{00021401-0000-0000-C000-000000000046}", p 0, i 1, g "{000214F9-0000-0000-C000-000000000046}", *p 0 r1) i .r0'
+    ${If} $0 = 0
+      StrCpy $Link $1
+      System::Call '$Link->0(g "{0000010B-0000-0000-C000-000000000046}", *p 0 r1) i .r0'
+      ${If} $0 = 0
+        StrCpy $LinkFile $1
+        System::Call '$LinkFile->5(w "$LinkPath", i ${mode}) i .r0'
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 !macroend
 
@@ -245,13 +247,14 @@ Var LinkPath
   StrCpy $LinkPath "${shortcut}"
   StrCpy $Matches "${target}"
   System::Store S
-  !insertmacro OPEN_LINK
+  !insertmacro OPEN_LINK 0 ; STGM_READ
   StrCpy $1 ""
-  ${If} $LinkFile <> 0
-    System::Call '$Link->3(w .r1, i 1024, p 0, i 4)' ; SLGP_RAWPATH
+  ${If} $0 = 0
+    System::Call '$Link->3(w .r1, i 1024, p 0, i 4) i .r0' ; SLGP_RAWPATH
   ${EndIf}
   !insertmacro CLOSE_LINK
-  ${If} $1 != ""
+  ${If} $0 = 0
+  ${AndIf} $1 != ""
   ${AndIf} $1 == $Matches
     StrCpy $Matches 1
   ${Else}
@@ -262,26 +265,39 @@ Var LinkPath
 !macroend
 
 ; Gives the shortcut the identifier of the program, by which Windows groups windows and shows
-; notifications: the property System.AppUserModel.ID, a text (VT_LPWSTR, 31).
+; notifications: the property System.AppUserModel.ID, a text (VT_LPWSTR, 31). The shortcut is
+; written only if all went well, else it stays as it is.
 !macro SetLnkAppUserModelId shortcut
   StrCpy $LinkPath "${shortcut}"
   System::Store S
-  !insertmacro OPEN_LINK
+  !insertmacro OPEN_LINK 2 ; STGM_READWRITE
   StrCpy $1 0
-  ${If} $LinkFile <> 0
-    System::Call '$Link->0(g "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}", *p 0 r1)' ; IPropertyStore
+  ${If} $0 = 0
+    System::Call '$Link->0(g "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}", *p 0 r1) i .r0' ; IPropertyStore
+    ${If} $0 <> 0
+      StrCpy $1 0
+    ${EndIf}
   ${EndIf}
   ${If} $1 <> 0
-    System::Call 'shlwapi::SHStrDupW(w "${BUNDLEID}", *p 0 r2)'
-    System::Call '*(&g16 "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}", i 5) p .r3'
-    System::Call '*(&i2 31, &i6 0, p r2, p 0) p .r4'
-    System::Call '$1->6(p r3, p r4)'
-    System::Call '$1->7()'
-    System::Call '$LinkFile->6(w "$LinkPath", i 1)'
+    System::Call 'shlwapi::SHStrDupW(w "${BUNDLEID}", *p 0 r2) i .r0'
+    ${If} $0 = 0
+      System::Call '*(&g16 "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}", i 5) p .r3'
+      System::Call '*(&i2 31, &i6 0, p r2, p 0) p .r4'
+      ${If} $3 <> 0
+      ${AndIf} $4 <> 0
+        System::Call '$1->6(p r3, p r4) i .r0'
+        ${If} $0 = 0
+          System::Call '$1->7() i .r0'
+        ${EndIf}
+        ${If} $0 = 0
+          System::Call '$LinkFile->6(w "$LinkPath", i 1) i .r0'
+        ${EndIf}
+      ${EndIf}
+      System::Free $4
+      System::Free $3
+      System::Call 'ole32::CoTaskMemFree(p r2)'
+    ${EndIf}
     System::Call '$1->2()'
-    System::Free $4
-    System::Free $3
-    System::Call 'ole32::CoTaskMemFree(p r2)'
   ${EndIf}
   !insertmacro CLOSE_LINK
   System::Store L
