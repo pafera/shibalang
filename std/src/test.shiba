@@ -17,7 +17,10 @@ extern "c" {
     fn shiba_rt_fork_server()
     fn shiba_rt_bench_allocations() -> i64
     fn shiba_rt_bench_iterations(at: i64) -> i64
-    fn shiba_rt_bench_instructions() -> i64
+    fn shiba_rt_bench_has_programs() -> i64
+    fn shiba_rt_bench_is_first() -> i64
+    fn shiba_rt_bench_measured(more: i64) -> i64
+    fn shiba_rt_bench_read(out: *mut i64) -> i64
 }
 
 /// How long one measurement runs for, in nanoseconds.
@@ -42,7 +45,12 @@ pub struct Bencher {
     deviation: f64
     instructions: Option<f64>
     allocations: Option<f64>
+    ran_programs: bool
+    lost_count: bool
+    nested: bool
     rounds: Vec<u64>
+    /// The first one of the process, which makes as many iterations as it is told.
+    is_first: bool
 }
 
 impl Bencher {
@@ -50,13 +58,19 @@ impl Bencher {
     pub fn new() -> Bencher {
         // Linux counts for the threads that start after the first time it is asked, so also for
         // those the benchmark starts before `iter`.
-        let _ = instructions()
+        let _ = counters()
         Bencher {
             ns: 0.0,
             deviation: 0.0,
             instructions: None,
             allocations: None,
+            ran_programs: false,
+            lost_count: false,
+            nested: false,
             rounds: Vec::new(),
+            is_first: unsafe {
+                shiba_rt_bench_is_first()
+            } != 0,
         }
     }
     /// The median nanoseconds one iteration took.
@@ -69,7 +83,26 @@ impl Bencher {
     }
     /// The instructions one iteration ran, in all threads, where the system counts them.
     pub fn instructions_per_iter(&self) -> Option<f64> {
-        self.instructions
+        if self.ran_programs {
+            None
+        } else {
+            self.instructions
+        }
+    }
+    /// Whether other programs that this one started ran beside `iter`, and the system does not
+    /// count their instructions, as on macOS; then there is no count of instructions.
+    pub fn ran_programs(&self) -> bool {
+        self.ran_programs
+    }
+    /// Whether the system stopped to count the instructions in the largest batch; then there
+    /// is no count of them either.
+    pub fn lost_count(&self) -> bool {
+        self.lost_count
+    }
+    /// Whether another `iter` started while this one ran, as with `bench` inside of it. That
+    /// one takes as long whatever it measures.
+    pub fn is_nested(&self) -> bool {
+        self.nested
     }
     /// The blocks one iteration allocated or grew, in a run that counts them instead of
     /// the time (`shibac bench` makes one).
@@ -84,8 +117,14 @@ impl Bencher {
     /// Time `f`: one warm-up call, then batches of doubling size until a
     /// second has been measured, keeping the median of the per-iteration
     /// times. The return value of `f` is dropped, so a benchmark of an
-    /// allocating function measures the allocation too.
-    pub fn iter<F, T>(&mut self, mut f: F) where F: FnMut() -> T {
+    /// allocating function measures the allocation too. The numbers of several
+    /// calls in one benchmark add up.
+    pub fn iter<F, T>(&mut self, f: F) where F: FnMut() -> T {
+        let times = measured(1)
+        self.measure(f)
+        self.nested |= measured(0) != times
+    }
+    fn measure<F, T>(&mut self, mut f: F) where F: FnMut() -> T {
         f()
         if allocations().is_some() {
             self.count(f)
@@ -94,18 +133,21 @@ impl Bencher {
         // What asking costs.
         let mut asking = f64::MAX
         for _ in 0..8 {
-            asking = asking.min(ran_since(instructions()).unwrap_or(0.0))
+            asking = asking.min(ran_since(counters()).0.unwrap_or(0.0))
         }
+        self.ran_programs |= has_programs()
+        let mut is_lost = false
         let mut samples: Vec<f64> = Vec::new()
         let mut batch: u64 = 1
         let mut spent: u64 = 0
+        let mut ran = None
         let wanted = self.wanted()
         while if wanted != 0 {
             batch <= wanted && spent < SLOW_NS
         } else {
             spent < BUDGET_NS && batch <= MAX_BATCH
         } {
-            let before = instructions()
+            let before = counters()
             let start = Instant::now()
             let mut done: u64 = 0
             while done < batch {
@@ -114,27 +156,42 @@ impl Bencher {
             }
             let elapsed = start.elapsed().as_nanos_u64()
             // The last batch is the largest, so the most exact.
-            self.instructions = ran_since(before).map(
-                fn(ran) { (ran - asking).max(0.0) / batch as f64 },
-            )
+            let (all, others) = ran_since(before)
+            ran = all.map(fn(all) { (all - asking).max(0.0) / batch as f64 })
+            self.ran_programs |= others
+            is_lost = all.is_none() && before.is_some()
             spent = spent + elapsed
             samples.push(elapsed as f64 / batch as f64)
             batch = batch * 2
         }
+        self.ran_programs |= has_programs()
+        self.lost_count |= is_lost && !self.ran_programs
+        self.instructions = self.sum(self.instructions, ran)
         self.rounds.push(batch / 2)
-        self.ns = median(&mut samples)
+        let middle = median(&mut samples)
+        self.ns += middle
         let mut gaps: Vec<f64> = Vec::new()
         for sample in &samples {
-            let mut gap = *sample - self.ns
+            let mut gap = *sample - middle
             if gap < 0.0 {
                 gap = -gap
             }
             gaps.push(gap)
         }
-        self.deviation = median(&mut gaps)
+        self.deviation += median(&mut gaps)
+    }
+    /// `sum` of the calls of `iter` so far and `more` of this one; none when one has none.
+    fn sum(&self, sum: Option<f64>, more: Option<f64>) -> Option<f64> {
+        if self.rounds.is_empty() {
+            return more
+        }
+        Some(sum? + more?)
     }
     /// How many iterations the run this one is compared with made here, or 0.
     fn wanted(&self) -> u64 {
+        if !self.is_first {
+            return 0
+        }
         unsafe {
             shiba_rt_bench_iterations(self.rounds.len() as i64) as u64
         }
@@ -153,7 +210,7 @@ impl Bencher {
             done += 1
         }
         let after = allocations().unwrap_or(0)
-        self.allocations = Some((after - before) as f64 / done as f64)
+        self.allocations = self.sum(self.allocations, Some((after - before) as f64 / done as f64))
         self.rounds.push(done)
     }
 }
@@ -169,19 +226,42 @@ fn allocations() -> Option<i64> {
     }
 }
 
-fn instructions() -> Option<i64> {
-    let count = unsafe {
-        shiba_rt_bench_instructions()
-    }
-    if count < 0 {
-        None
-    } else {
-        Some(count)
+fn measured(more: i64) -> i64 {
+    unsafe {
+        shiba_rt_bench_measured(more)
     }
 }
 
-fn ran_since(before: Option<i64>) -> Option<f64> {
-    Some((instructions()? - before?) as f64)
+fn has_programs() -> bool {
+    unsafe {
+        shiba_rt_bench_has_programs() != 0
+    }
+}
+
+/// Instructions, the time in which they were not counted, and the time of other programs.
+fn counters() -> Option<[i64; 3]> {
+    let mut read = [0i64; 3]
+    let failed = unsafe {
+        shiba_rt_bench_read(read.as_mut_ptr())
+    }
+    if failed < 0 {
+        None
+    } else {
+        Some(read)
+    }
+}
+
+/// The instructions since `before`, when all of them were counted, and whether other programs
+/// ran that were not.
+fn ran_since(before: Option<[i64; 3]>) -> (Option<f64>, bool) {
+    let (Some(now), Some(before)) = (counters(), before) else {
+        return (None, false)
+    }
+    let others = now[2] != before[2]
+    if others || now[1] != before[1] {
+        return (None, others)
+    }
+    (Some((now[0] - before[0]) as f64), false)
 }
 
 /// The median of `values`, which is sorted in place.

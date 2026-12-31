@@ -2179,6 +2179,131 @@ fn bench_says_what_it_could_not_compare() {
     assert!(said.contains("overflow checks"), "{said}");
 }
 
+/// A saved run and those compared with it hash with one seed, count every `iter`, and are
+/// measured again when the machine stood still.
+#[test]
+fn bench_measures_the_same_work_again() {
+    let dir = package("fn main() {}\n");
+    let root = dir.path();
+    let manifest = root.join("shiba.toml");
+    let mut text = std::fs::read_to_string(&manifest).expect("the manifest");
+    text.push_str("\n[profile.release]\nbackend = \"cranelift\"\n");
+    std::fs::write(&manifest, &text).expect("write");
+    let write = |text: &str| {
+        std::fs::write(
+            root.join("src/main.shiba"),
+            format!("{text}\nfn main() {{}}\n"),
+        )
+        .expect("write");
+    };
+    let bench = |args: &[&str], seed: &str, code: i32| {
+        let args = [&["bench"], args].concat();
+        let run = shibac_env(root, &args, &[("SHIBA_HASH_SEED", seed)]);
+        assert_eq!(run.code, code, "{args:?}: {}{}", run.stdout, run.stderr);
+        format!("{}{}", run.stdout, run.stderr)
+    };
+    let kept = |name: &str| root.join(format!("target/bench/app/{name}.json"));
+    let seeded = |seed: &str| {
+        format!(
+            "#[bench]\nfn seeded(b: &mut Bencher) {{\n    \
+             assert_eq(std::env::var(\"SHIBA_HASH_SEED\").unwrap(), \"{seed}\")\n    \
+             b.iter(fn() {{ Box::new(1) }})\n}}\n"
+        )
+    };
+    let twice = |first: usize| {
+        format!(
+            "#[bench]\nfn twice(b: &mut Bencher) {{\n    \
+             b.iter(fn() {{ for i in 0..{first} {{ black_box(Box::new(i)) }} }})\n    \
+             b.iter(fn() {{ Box::new(1) }})\n}}\n"
+        )
+    };
+    // Only the first iterations allocate, so a run that gives up early allocates more often.
+    let stalls = "#[bench]\nfn stalls(b: &mut Bencher) {\n    \
+         let stall = std::env::var(\"SHIBA_BENCH_ALLOCATIONS\").is_ok() \
+         && std::fs::remove_file(\"stall\").is_ok()\n    \
+         let mut done = 0\n    \
+         b.iter(fn() {\n        done += 1\n        \
+         if done < 4 { for i in 0..100 { black_box(Box::new(i)) } }\n        \
+         if stall && done == 6 { std::thread::sleep(Duration::from_secs(6)) }\n    })\n}\n";
+    let nothing = "#[bench]\nfn nothing(b: &mut Bencher) {\n}\n";
+    let runs = "#[cfg(unix)]\n#[bench]\nfn runs(b: &mut Bencher) {\n    \
+         b.iter(fn() { std::process::Command::new(\"true\").status().unwrap() })\n}\n\n\
+         #[cfg(unix)]\n#[bench]\nfn beside(b: &mut Bencher) {\n    \
+         let mut other = std::process::Command::new(\"sleep\").arg(\"60\").spawn().unwrap()\n    \
+         b.iter(fn() { Box::new(1) })\n    \
+         other.kill().unwrap()\n    other.wait().unwrap()\n}\n";
+    let inside = "#[bench]\nfn inside(b: &mut Bencher) {\n    \
+         b.iter(fn() { std::test::bench(fn() { 1 }) })\n}\n";
+    let rest = format!("{stalls}{nothing}{runs}{inside}{}", seeded("1"));
+
+    write(&format!("{}{rest}", twice(1)));
+    bench(&["--save", "old"], "", 0);
+    write(&format!("{}{rest}", twice(5)));
+    std::fs::write(root.join("stall"), "").expect("write");
+    // Time decides on Windows, so the limit is far off.
+    let args = ["bench", "--compare", "old", "--limit", "150", "--json"];
+    let run = shibac_env(root, &args, &[("SHIBA_HASH_SEED", "")]);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(!root.join("stall").exists());
+    let data = envelope(&run)["data"].clone();
+    let row = |name: &str| {
+        let name = format!("app::{name}");
+        (data["comparison"].as_array().expect("rows").iter())
+            .find(|row| row["name"] == name.as_str())
+            .cloned()
+            .expect("a row")
+    };
+    let counts = serde_json::json!({ "old": 2.0, "new": 6.0, "over": true });
+    assert_eq!(row("twice")["allocations"], counts);
+    assert_eq!(row("stalls")["allocations"]["over"], false, "{data}");
+    let missing = data["not_compared"].to_string();
+    assert!(
+        missing.contains("nothing: it never calls `iter`"),
+        "{missing}"
+    );
+    assert!(
+        missing.contains("inside: it measures inside `iter`"),
+        "{missing}"
+    );
+    for whole in ["twice", "stalls", "seeded"] {
+        assert!(!missing.contains(whole), "{missing}");
+    }
+    // A virtual machine may count nothing at all.
+    let saved = std::fs::read_to_string(kept("old")).expect("the baseline");
+    let is_uncounted = missing.contains("runs other programs");
+    assert_eq!(is_uncounted, saved.contains("ran_programs"), "{missing}");
+    for name in ["app::runs", "app::beside"] {
+        assert_eq!(is_uncounted, missing.contains(name), "{missing}");
+    }
+    assert!(cfg!(target_os = "macos") || !is_uncounted, "{missing}");
+
+    assert!(bench(&["--compare", "old"], "7", 2).contains("hash seed 1"));
+    assert!(bench(&["--compare", "old"], "\u{1}", 2).contains("control character"));
+    let lies = "#[bench]\nfn bad_lies(b: &mut Bencher) {\n    b.iter(fn() { 1 })\n    \
+                println(\"\\u{1}shiba-test-done-1 1.0 1.0 1.0 1.0 0 0 0 [1]\")\n    panic(\"later\")\n}\n";
+    let fails = "#[bench]\nfn bad_fails(b: &mut Bencher) -> Result<(), String> {\n    \
+                 b.iter(fn() { 1 })\n    Err(String::from(\"not good\"))\n}\n";
+    write(&format!("{}{lies}{fails}", seeded("7")));
+    let failed = bench(&["bad_"], "", 1);
+    assert!(failed.contains("later"), "{failed}");
+    assert!(failed.contains("not good"), "{failed}");
+    bench(&["seeded", "--save", "seven"], "7", 0);
+    bench(&["seeded", "--compare", "seven", "--limit", "900"], "", 0);
+    let both = bench(&["seeded", "--compare", "old", "--save", "seven"], "", 2);
+    assert!(both.contains("hash seed 7"), "{both}");
+
+    // Refused before anything is measured.
+    assert!(bench(&["--compare", "old", "--limit", "inf"], "", 2).contains("percentage"));
+    assert!(bench(&["--save", &"a".repeat(201)], "", 2).contains("200 characters"));
+    let saved = std::fs::read_to_string(kept("old")).expect("the baseline");
+    let shown = saved.replace("\"app::", "\"\\u001b[31mapp::");
+    assert_ne!(saved, shown);
+    std::fs::write(kept("shown"), shown).expect("write");
+    assert!(bench(&["--compare", "shown"], "", 2).contains("not a baseline"));
+    std::fs::create_dir(kept("folder")).expect("a folder");
+    assert!(bench(&["--compare", "folder"], "", 2).contains("not a file"));
+}
+
 /// What a shared library exports. A PE library lists its exports in the
 /// export table, which `nm` does not read.
 fn shared_exports(shared: &Path) -> String {

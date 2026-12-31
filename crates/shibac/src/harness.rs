@@ -144,7 +144,7 @@ pub fn run(
 
 /// `shibac bench`: run the benchmarks, then compare and save what they cost.
 pub fn bench(ctx: &Context, filter: &[String], options: &bench_costs::Options) -> Report {
-    if options.limit.is_nan() || options.limit < 0.0 {
+    if !options.limit.is_finite() || options.limit < 0.0 {
         return Report::usage("`--limit` is a percentage, 0 or more");
     }
     let mut old = None;
@@ -156,19 +156,29 @@ pub fn bench(ctx: &Context, filter: &[String], options: &bench_costs::Options) -
     }
     // A run of some of the benchmarks leaves the others of the baseline.
     let into = !filter.is_empty();
+    let mut extended = None;
     if let Some(name) = &options.save {
         let found = if into {
-            bench_costs::load_to_extend(ctx, name).map(|_| ())
+            bench_costs::load_to_extend(ctx, name)
         } else {
-            bench_costs::check_name(ctx, name)
+            bench_costs::check_name(ctx, name).map(|()| None)
         };
-        if let Err(why) = found {
-            return Report::usage(why);
+        match found {
+            Ok(found) => extended = found,
+            Err(why) => return Report::usage(why),
+        }
+    }
+    let mut seed = None;
+    if options.save.is_some() || options.compare.is_some() {
+        match bench_costs::seed(ctx, old.as_ref(), extended.as_ref()) {
+            Ok(found) => seed = Some(found),
+            Err(why) => return Report::usage(why),
         }
     }
     let mut benches = Benches {
         old: old.as_ref().map(|old| (old, options.limit)),
         saves: options.save.is_some(),
+        seed: seed.clone(),
         costs: Vec::new(),
     };
     let mut report = run_measured(
@@ -205,6 +215,7 @@ pub fn bench(ctx: &Context, filter: &[String], options: &bench_costs::Options) -
         if ctx.globals.json {
             report.data["comparison"] = Value::from(compared.data);
             report.data["not_compared"] = Value::from(compared.missing.clone());
+            report.data["notes"] = Value::from(compared.notes);
         }
         if compared.over != 0 || !compared.missing.is_empty() {
             report.status = Status::Errors;
@@ -221,7 +232,7 @@ pub fn bench(ctx: &Context, filter: &[String], options: &bench_costs::Options) -
                 "not saved as `{name}`, which it is compared with\n"
             ));
         } else {
-            match bench_costs::save(ctx, name, &costs, into) {
+            match bench_costs::save(ctx, name, &costs, into, &seed.unwrap_or_default()) {
                 Ok(path) => {
                     said.push_str(&format!("saved as `{name}` ({})\n", path.display()));
                     saved = Some(path.display().to_string());
@@ -250,6 +261,8 @@ struct Benches<'a> {
     old: Option<(&'a bench_costs::Baseline, f64)>,
     /// The numbers are kept for later runs.
     saves: bool,
+    /// What maps hash with, when it is not left to each process.
+    seed: Option<String>,
     costs: Vec<(String, Cost)>,
 }
 
@@ -1749,9 +1762,13 @@ fn outcome_of(
 }
 
 /// What the benchmark `index` printed last: nanoseconds, deviation, instructions and
-/// allocations, each below 0 when it was not measured, and over how many iterations each call
-/// of `iter` counted. `None` when it printed nothing.
-fn measured(output: &Output, index: usize) -> Option<([Option<f64>; 4], Vec<u64>)> {
+/// allocations, each below 0 when it was not measured; 1 when it ran programs that are not
+/// counted; 1 when the system stopped to count; 1 when it measured inside `iter`; and over how many iterations each call of `iter` counted. `None` when it printed
+/// nothing or failed later.
+fn measured(output: &Output, index: usize) -> Option<([Option<f64>; 7], Vec<u64>)> {
+    if !output.status.success() {
+        return None;
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (_, rest) = stdout.rsplit_once(&format!("{DONE}{index} "))?;
     let (numbers, rounds) = rest.lines().next()?.split_once('[')?;
@@ -1771,37 +1788,45 @@ fn measured(output: &Output, index: usize) -> Option<([Option<f64>; 4], Vec<u64>
 /// How often a benchmark is measured again.
 const AGAIN: usize = 2;
 
-/// Measure a benchmark. Other programs, the turns of threads and the seeds of maps change what
-/// a run counts, so the lowest of a few runs is what it costs: always for a baseline, and above
-/// the limit of one.
+/// Measure a benchmark. Other programs and the turns of threads change what a run counts, so
+/// the lowest of a few runs is what it costs: always for a baseline, and for one that would
+/// fail a comparison.
 fn run_bench(
     runner: &Runner,
     test: &Test,
     old: Option<(&bench_costs::Baseline, f64)>,
     saves: bool,
+    seed: Option<&str>,
 ) -> Outcome {
     let like = old.and_then(|(old, _)| old.cost(&test.name));
-    let mut cost = match measure(runner, test, like) {
+    let mut cost = match measure(runner, test, like, seed) {
         Ok(cost) => cost,
         Err(failed) => return failed,
     };
-    for _ in 0..AGAIN {
+    // Runs over as many iterations as `cost`, and those that gave up before `like`'s.
+    let (mut runs, mut gave_up) = (1, 0);
+    for _ in 0..3 * AGAIN {
         let is_over = old.is_some_and(|(old, limit)| old.is_over(&test.name, &cost, limit));
-        // A run that gave up is much slower, or the machine stood still.
         let is_whole = like.is_none_or(|like| like.has_rounds_of(&cost));
-        if !saves && is_over != is_whole {
+        gave_up += usize::from(!is_whole);
+        let passes = is_whole && !is_over && !cost.lost_count;
+        // The machine may have stood still once; twice, it is slower.
+        if runs > AGAIN || (!saves && (passes || gave_up > 1)) {
             break;
         }
-        // One that is slower for sure is not asked for as many iterations again.
-        let like = like.filter(|_| is_whole || !is_over).unwrap_or(&cost);
-        let next = match measure(runner, test, Some(like)) {
+        let like = like.filter(|_| gave_up < 2).unwrap_or(&cost);
+        let next = match measure(runner, test, Some(like), seed) {
             Ok(next) => next,
             Err(failed) => return failed,
         };
         if next.has_rounds_of(&cost) {
             cost = cost.lowest(next);
-        } else if !is_whole {
+            runs += 1;
+        } else if is_whole {
+            runs += 1;
+        } else {
             cost = next;
+            runs = 1;
         }
     }
     Outcome::Measured(cost)
@@ -1809,12 +1834,20 @@ fn run_bench(
 
 /// Run a benchmark twice and read the numbers it printed: for time and instructions, and for
 /// allocations, as counting makes each of those slower. Both make as many iterations as `like`.
-fn measure(runner: &Runner, test: &Test, like: Option<&Cost>) -> Result<Cost, Outcome> {
+fn measure(
+    runner: &Runner,
+    test: &Test,
+    like: Option<&Cost>,
+    seed: Option<&str>,
+) -> Result<Cost, Outcome> {
     let run = |set: &str, unset: &str, rounds: Option<&Vec<u64>>| {
         let rounds: Vec<String> = (rounds.into_iter().flatten()).map(u64::to_string).collect();
         let (output, timed_out) = runner
             .spawn(test, |command| {
                 command.env(set, rounds.join(",")).env_remove(unset);
+                if let Some(seed) = seed {
+                    command.env("SHIBA_HASH_SEED", seed);
+                }
             })
             .map_err(|why| Outcome::Failed(format!("{}: {why}", test.binary.display())))?;
         if timed_out {
@@ -1831,9 +1864,9 @@ fn measure(runner: &Runner, test: &Test, like: Option<&Cost>) -> Result<Cost, Ou
         Err(Outcome::Failed(why))
     };
     let (batches, counts) = ("SHIBA_BENCH_BATCHES", "SHIBA_BENCH_ALLOCATIONS");
-    let ([ns, deviation, instructions, _], batches) =
+    let ([ns, deviation, instructions, _, programs, lost, nested], batches) =
         run(batches, counts, like.map(|like| &like.batches))?;
-    let ([.., allocations], counted) = run(
+    let ([.., allocations, _, _, _], counted) = run(
         counts,
         "SHIBA_BENCH_BATCHES",
         like.map(|like| &like.counted),
@@ -1847,6 +1880,9 @@ fn measure(runner: &Runner, test: &Test, like: Option<&Cost>) -> Result<Cost, Ou
         deviation: deviation.unwrap_or(0.0),
         instructions,
         allocations,
+        ran_programs: programs == Some(1.0),
+        lost_count: lost == Some(1.0),
+        nested: nested == Some(1.0),
         batches,
         counted,
     })
@@ -1880,7 +1916,7 @@ fn run_binary(
     benches: &mut Benches,
 ) -> (Report, Vec<Option<bool>>) {
     let skipped = |index: usize| skip.get(index).is_some_and(|skip| *skip != Skip::No);
-    let (old, saves) = (benches.old, benches.saves);
+    let (old, saves, seed) = (benches.old, benches.saves, benches.seed.clone());
     let next = AtomicUsize::new(0);
     let order = run_order(tests);
     let outcomes: Vec<OutcomeSlot> = tests.iter().map(|_| Mutex::new(None)).collect();
@@ -1909,9 +1945,10 @@ fn run_binary(
                             let started = std::time::Instant::now();
                             let outcome = match mode {
                                 Mode::Test => run_one(&mut runner, test),
-                                Mode::Bench => {
-                                    (run_bench(&runner, test, old, saves), String::new())
-                                }
+                                Mode::Bench => (
+                                    run_bench(&runner, test, old, saves, seed.as_deref()),
+                                    String::new(),
+                                ),
                             };
                             let spent = started.elapsed().as_secs_f64() * 1000.0;
                             *outcomes[index]
@@ -2229,9 +2266,14 @@ fn with_entry(mut text: String, tests: &[Test], mode: Mode, shadowed: &[&str]) -
                 }
                 Mode::Bench => {
                     text.push_str("        let mut __bench = std::test::Bencher::new()\n");
-                    text.push_str(&format!("        {}(&mut __bench)\n", call_of(test)));
+                    let call = format!("{}(&mut __bench)", call_of(test));
+                    if test.returns {
+                        text.push_str(&format!("        std::process::test_returned({call})\n"));
+                    } else {
+                        text.push_str(&format!("        {call}\n"));
+                    }
                     text.push_str(&format!(
-                        "        println(\"{SOURCE_DONE}{index} {{:.6}} {{:.6}} {{:.6}} {{:.6}} {{:?}}\", __bench.ns_per_iter(), __bench.deviation(), __bench.instructions_per_iter().unwrap_or(-1.0), __bench.allocations_per_iter().unwrap_or(-1.0), __bench.counted_iterations())\n"
+                        "        println(\"{SOURCE_DONE}{index} {{:.6}} {{:.6}} {{:.6}} {{:.6}} {{}} {{}} {{}} {{:?}}\", __bench.ns_per_iter(), __bench.deviation(), __bench.instructions_per_iter().unwrap_or(-1.0), __bench.allocations_per_iter().unwrap_or(-1.0), __bench.ran_programs() as i64, __bench.lost_count() as i64, __bench.is_nested() as i64, __bench.counted_iterations())\n"
                     ));
                 }
             }
