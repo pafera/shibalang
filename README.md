@@ -184,6 +184,7 @@ programs then need `backend = "cranelift"` under `[profile.release]`.
 ## Documentation
 
 - [Command line](docs/cli.md)
+- [Applications and installers](docs/bundle.md)
 - [Language specification](SPEC.md)
 - [How the compiler works](docs/architecture.md)
 - [Contributing](CONTRIBUTING.md)

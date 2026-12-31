@@ -223,6 +223,59 @@ Any other value of the first two is `E1014`.
 
 Every dependency's `build.shiba` runs too, before the consumer's link, and its `link-lib`/`link-search` directives join that link. It runs for cross builds too, so a script whose directive is only for some targets must check `SHIBA_TARGET` itself.
 
+### 12.5 Applications and installers
+
+`shibac bundle` makes a release build and from it an application or an installer, as `[bundle]` says. [Applications and installers](../bundle.md) is a guide, and [the design](../design/bundle.md) has the reasons.
+
+```toml
+[bundle]
+identifier = "org.example.app"                # the only key that has to be there
+targets = ["app", "dmg"]
+product-name = "My App"
+publisher = "Example"
+copyright = "© 2026 Example"
+homepage = "https://example.org"
+category = "Developer Tool"
+icon = "icons/icon.icns"
+
+[bundle.programs]
+my_tool = "my-tool"
+
+[bundle.front-end]
+dir = "../dist"
+command = "npm run build"
+command-dir = ".."
+
+[bundle.macos]
+minimum-system-version = "11.0"
+signing-identity = "-"
+hardened-runtime = true
+entitlements = "app.entitlements"
+info-plist = "Info.plist"
+```
+
+| Key | Meaning |
+|---|---|
+| `identifier` | letters, digits and `-` in two or more parts with `.` between them |
+| `targets` | what to make; all that the system has if it is not there. `--targets` goes first |
+| `product-name` | the name of the application and its files; that of `[windows]`, else of the package, if it is not there |
+| `publisher`, `copyright` | `company-name` and `copyright` of `[windows]` if they are not there; the publisher is the second part of the identifier otherwise |
+| `category` | a category of the App Store, by Apple's name (`public.app-category.utilities`) or Tauri's (`Utility`) |
+| `icon` | an `.icns` file |
+| `programs` | the names that programs of the package get once they are installed |
+| `front-end` | files that another tool makes and the program has in it. `dir` must be there and not empty. `command` is a shell command that makes it: it runs, in `command-dir`, only with `--run-before` |
+| `macos.minimum-system-version` | the oldest macOS that the program is built for; `MACOSX_DEPLOYMENT_TARGET`, else 11.0, if it is not there |
+| `macos.signing-identity` | the name of a certificate in the keychain, or `-` (the default) for an ad hoc signature |
+| `macos.hardened-runtime` | `true` by default |
+| `macos.entitlements` | the rights that the signature gives, a property list |
+| `macos.info-plist` | keys that are added to `Info.plist` or replace those there. `CFBundleExecutable`, `CFBundleIdentifier` and `CFBundlePackageType` cannot be in it |
+
+- `app` is `target/shiba/bundle/macos/<product name>.app`. `Contents/MacOS` has all programs of the package and those of `[resources]`, whose places end in `{exe}`. `Contents/Resources` has the rest of `[resources]` and the icon. The application starts `src/main.shiba`, or the only `[[bin]]`.
+- `dmg` is `target/shiba/bundle/dmg/<product name>_<version>_<processor>.dmg`, with the application and a link to `/Applications`. Both are made on macOS only.
+- The programs inside are signed first, then the application. `--no-sign` leaves it as the build made it. Nothing is notarized.
+- A value that cannot be used is `E1024`, whatever command reads the manifest. A file that is not in the package, and two files for one place, are `E1024` from `shibac bundle`, before anything is compiled.
+- Only the table of the package that is built counts.
+
 ## 13. Testing
 
 ```
