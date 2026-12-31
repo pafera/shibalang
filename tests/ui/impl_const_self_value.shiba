@@ -1,0 +1,38 @@
+// The value of a constant holds for any lifetime that the impl's header leaves out.
+struct Table<T> {
+    take: fn(T) -> &'static str
+}
+
+struct Q<'a> {
+    s: &'a str
+}
+
+fn keep(q: Q<'static>) -> &'static str {
+    q.s
+}
+
+fn drop_it(q: Q<'_>) -> &'static str {
+    "x"
+}
+
+trait Taken: Sized {
+    const T: Table<Self>
+}
+
+impl Taken for Q<'_> {
+    const T: Table<Self> = Table { take: keep } //~ E0805 23:42
+}
+
+trait Two: Sized {
+    const T: Table<Self>
+}
+
+impl Two for Q<'_> {
+    const T: Table<Self> = Table { take: drop_it }
+}
+
+impl Q<'_> {
+    const N: Table<Self> = Table { take: keep } //~ E0805 35:42
+}
+
+fn main() {}

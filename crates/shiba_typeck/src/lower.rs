@@ -489,11 +489,12 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             }),
             None => behind.unwrap_or(Region::Static),
         };
-        // `dyn Send + T` is `dyn T + Send`: the principal trait comes first.
+        // `dyn Send + T` is `dyn T + Send`: the principal trait comes first. The order of the
+        // others does not matter either.
         let auto = |trait_| {
             ["Send", "Sync"]
                 .iter()
-                .any(|name| self.ctxt.is_lang(trait_, name))
+                .position(|name| self.ctxt.is_lang(trait_, name))
         };
         lowered.sort_by_key(|reference| auto(reference.trait_));
         self.ctxt
@@ -1077,7 +1078,10 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                         return None;
                     }
                     self.stack.push(id);
+                    // `Self` in a constant's type has the header's lifetimes, not `'static`.
+                    let elide = std::mem::replace(&mut self.elide_static, false);
                     let ty = self.ty(id, &def.self_ty);
+                    self.elide_static = elide;
                     self.stack.pop();
                     return Some(ty);
                 }

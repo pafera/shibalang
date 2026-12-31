@@ -10,7 +10,7 @@ use super::regions::{calls, Mark, Regions};
 use super::Erase;
 use crate::global::GlobalCtxt;
 use crate::infer::InferCtxt;
-use crate::solve::Solver;
+use crate::solve::{HeaderSelf, Solver};
 
 /// The marks of the lifetimes that the impl's header leaves out, apart from those of `Mark`
 /// and `Regions`.
@@ -89,7 +89,6 @@ pub(in crate::impls) fn check(
     // One that is still left out is of another impl's header.
     regions.gives(unnamed.fold_ty(tcx, known), unnamed.fold_ty(tcx, want));
     if !regions.hold() {
-        // A const of an impl for `S<'_>` has it as `'static`, so `Cell<Self>` has another type.
         let help = if header == *reference {
             ""
         } else {
@@ -135,23 +134,5 @@ impl Folder for Unnamed<'_, '_> {
         }
         self.next += 1;
         Region::Infer(RegionVar(HEADER_MARKS + self.next))
-    }
-}
-
-/// Puts the marked type of the impl's header in place of `Self`.
-struct HeaderSelf {
-    written: Ty,
-    marked: Ty,
-}
-
-impl Folder for HeaderSelf {
-    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        if ty == self.written {
-            return self.marked;
-        }
-        if self.written == self.marked || !tcx.flags(ty).intersects(TyFlags::ERASED) {
-            return ty;
-        }
-        shiba_types::fold_ty(self, tcx, ty)
     }
 }

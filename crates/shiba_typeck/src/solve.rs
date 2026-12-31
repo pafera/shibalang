@@ -2161,7 +2161,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
-        self.ctxt.impl_assoc_value(id, name, &substs, own)
+        let value = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
+        // `type X = Self` of an `impl T for S<'_>`: `S` with the lifetime it has here.
+        let mut own = HeaderSelf {
+            written: substs.subst(self.tcx(), header.self_ty),
+            marked: reference.self_ty,
+        };
+        Some(own.fold_ty(self.tcx(), value))
     }
 
     /// `Output` of an operator on an open number literal and its own type:
@@ -5464,4 +5470,22 @@ pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId, name: Symbol
 /// Whether `trait_` is `#[not_prelude]`: its methods need it in scope.
 pub(crate) fn is_not_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
     (ctxt.pkg().def(trait_).attrs.iter()).any(|attr| attr.name.name.as_str() == "not_prelude")
+}
+
+/// Puts another type in place of the `Self` of an impl whose header leaves out a lifetime.
+pub(crate) struct HeaderSelf {
+    pub(crate) written: Ty,
+    pub(crate) marked: Ty,
+}
+
+impl Folder for HeaderSelf {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if self.written == self.marked || !tcx.flags(ty).intersects(TyFlags::ERASED) {
+            return ty;
+        }
+        if ty == self.written {
+            return self.marked;
+        }
+        shiba_types::fold_ty(self, tcx, ty)
+    }
 }

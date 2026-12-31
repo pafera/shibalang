@@ -1,5 +1,6 @@
 // A constant of an impl lives as long as the trait says (rustc E0308).
 use std::cell::Cell
+use std::fmt::Debug
 
 struct P {}
 
@@ -16,7 +17,7 @@ impl<'a> Named<'a> for P {
 }
 
 impl<'a, 'b> Named<'a> for Q<'b> {
-    const C: &'b str = "x" //~ E0805 19:14
+    const C: &'b str = "x" //~ E0805 20:14
 }
 
 trait Longer<'a> {
@@ -36,7 +37,7 @@ impl Static for P {
 }
 
 impl<'a> Static for Q<'a> {
-    const C: &'a str = "x" //~ E0805 39:14
+    const C: &'a str = "x" //~ E0805 40:14
 }
 
 trait Item {
@@ -55,7 +56,7 @@ struct R<'a> {
 
 impl<'a> Item for R<'a> {
     type X = &'static str
-    const C: Option<&'a str> = None //~ E0805 58:14
+    const C: Option<&'a str> = None //~ E0805 59:14
 }
 
 // A cell's lifetime is exact.
@@ -65,12 +66,12 @@ trait Exact<'a> {
 
 impl<'a> Exact<'a> for Q<'a> {
     const C: Cell<Option<&'a str>> = Cell::new(None)
-//~ W0010 67:5
+//~ W0010 68:5
 }
 
 impl<'a> Exact<'a> for P {
-    const C: Cell<Option<&'static str>> = Cell::new(None) //~ E0805 72:14
-//~ W0010 72:5
+    const C: Cell<Option<&'static str>> = Cell::new(None) //~ E0805 73:14
+//~ W0010 73:5
 }
 
 fn any(s: &str) -> i32 {
@@ -87,7 +88,7 @@ trait Pointer {
 }
 
 impl Pointer for P {
-    const ANY: fn(&'static str) -> i32 = long //~ E0805 90:16
+    const ANY: fn(&'static str) -> i32 = long //~ E0805 91:16
     const LONG: fn(&str) -> i32 = any
 }
 
@@ -96,7 +97,7 @@ trait Object {
 }
 
 impl<'a> Object for Q<'a> {
-    const C: Option<Box<dyn Fn() + 'a>> = None //~ E0805 99:14
+    const C: Option<Box<dyn Fn() + 'a>> = None //~ E0805 100:14
 }
 
 // Without a name in the header.
@@ -106,6 +107,64 @@ trait Whole: Sized {
 
 impl Whole for Q<'_> {
     const C: Option<Self> = None
+}
+
+// `Self` is with the lifetime that the header leaves out.
+struct Table<T> {
+    take: fn(T) -> &'static str
+    look: fn(&T) -> i32
+}
+
+fn drop_it(q: Q<'_>) -> &'static str {
+    "x"
+}
+
+fn look(q: &Q<'_>) -> i32 {
+    1
+}
+
+trait Inner: Sized {
+    const C: Cell<Option<Self>>
+    const T: Table<Self>
+}
+
+impl Inner for Q<'_> {
+    const C: Cell<Option<Self>> = Cell::new(None)
+//~ W0010 132:5
+    const T: Table<Self> = Table { take: drop_it, look: look }
+}
+
+impl Inner for R<'_> {
+    const C: Cell<Option<R<'static>>> = Cell::new(None) //~ E0805 138:14
+//~ W0010 138:5
+    const T: Table<Self> = todo()
+}
+
+// What another impl says of its `Self`.
+trait Whose {
+    type X
+}
+
+impl Whose for Q<'_> {
+    type X = Self
+}
+
+trait Other: Whose {
+    const C: Cell<Option<Self::X>>
+}
+
+impl<'a> Other for Q<'a> {
+    const C: Cell<Option<Q<'a>>> = Cell::new(None)
+//~ W0010 157:5
+}
+
+// The order of `Send` and `Sync` does not matter.
+trait Auto {
+    const C: Option<&'static (dyn Debug + Send + Sync)>
+}
+
+impl Auto for P {
+    const C: Option<&'static (dyn Debug + Sync + Send)> = None
 }
 
 fn main() {}

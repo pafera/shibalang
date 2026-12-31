@@ -432,20 +432,17 @@ fn is_value(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
     )
 }
 
-/// The declared type `ty` of the constant `owner`: an elided lifetime is `'static`, one of
-/// its impl or trait is itself.
-fn value_ty(build: &Build<'_, '_>, owner: DefId, ty: Ty) -> Ty {
-    let ty = build.ctxt.type_of(owner).unwrap_or(ty);
-    map(
-        build.ctxt,
-        ty,
-        Site::Plain,
-        false,
-        &mut |region| match region {
-            Region::Param(index) if index < build.named => infer(1 + index),
-            _ => infer(STATIC),
-        },
-    )
+/// The declared type `ty` of the constant `owner`: a lifetime of its impl or trait is itself.
+/// One without a name is of the `Self` of an `impl T for S<'_>`, which may be any.
+fn value_ty(build: &mut Build<'_, '_>, owner: DefId, ty: Ty) -> Ty {
+    let ctxt = build.ctxt;
+    let ty = ctxt.type_of(owner).unwrap_or(ty);
+    let assoc = ctxt.pkg().def(owner).kind == DefKind::AssocConst;
+    map(ctxt, ty, Site::Plain, false, &mut |region| match region {
+        Region::Param(index) if index < build.named => infer(1 + index),
+        Region::Erased if assoc => infer(build.fresh()),
+        _ => infer(STATIC),
+    })
 }
 
 /// What `owner` may assume of the lifetimes it and the impl it is in name.
@@ -580,11 +577,12 @@ pub fn check_valued(
     sink: &mut shiba_diag::ErrorSink,
 ) {
     let mut build = Build::new(ctxt, body, &facts.summaries, Some(owner));
+    let value = value_ty(&mut build, owner, body.local(Local::RETURN).ty);
     // With the variables of the type parameters.
     build.universals = build.next;
-    for (index, decl) in body.locals.iter().enumerate() {
+    for (index, _) in body.locals.iter().enumerate() {
         let ty = if index == 0 {
-            value_ty(&build, owner, decl.ty)
+            value
         } else {
             local_ty(&mut build, Local(index as u32))
         };
