@@ -51,9 +51,18 @@ fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// Import `rs` into `out`; the source must not change.
 pub fn import(dir: &TempDir) -> (Value, BTreeMap<String, String>) {
+    import_with(dir, &[])
+}
+
+/// [`import`] of a project with Tauri, whose `build.shiba` the check runs.
+pub fn import_tauri(dir: &TempDir) -> (Value, BTreeMap<String, String>) {
+    import_with(dir, crate::build_script_flag())
+}
+
+fn import_with(dir: &TempDir, more: &[&str]) -> (Value, BTreeMap<String, String>) {
     let before = contents(&dir.path().join("rs"));
     // The importer's own text.
-    let args = ["import", "rs", "out", "--no-fix", "--json"];
+    let args = [&["import", "rs", "out", "--no-fix", "--json"], more].concat();
     let (code, json, all) = shibac(dir.path(), &args);
     assert_eq!(code, 0, "{all}");
     assert_eq!(before, contents(&dir.path().join("rs")), "the source moved");

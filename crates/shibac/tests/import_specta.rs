@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::import::{findings, has, import, shibac, tree};
+use crate::import::{findings, has, import, import_tauri, shibac, tree};
 
 const TAURI: &str = "serde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n\
      tauri = \"2\"\nspecta = { version = \"=2.0.0-rc.22\", features = [\"derive\", \"function\"] }\n\
@@ -464,7 +464,7 @@ fn what_is_made_has_a_file_of_its_own() {
         "(serde::Serialize, serde::Deserialize,",
     );
     fs::write(dir.path().join("rs/src/main.rs"), rust).expect("main.rs");
-    let (data, files) = import(&dir);
+    let (data, files) = import_tauri(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
     for (module, rust) in [("main", "main"), ("notes", "notes"), ("bare", "bare")] {
         let text = &files[&format!("src/{module}.shiba")];
@@ -522,7 +522,7 @@ fn the_file_for_what_is_made_takes_no_name_of_the_project() {
         ),
         ("rs/src/bindings.rs", "pub const ONE: u8 = 1;\n"),
     ]);
-    let (data, files) = import(&dir);
+    let (data, files) = import_tauri(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
     let made = &files["src/generated_bindings.shiba"];
     assert!(made.contains("fn get__command()"), "{made}");

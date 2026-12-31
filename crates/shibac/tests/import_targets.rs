@@ -3,7 +3,7 @@
 
 use tempfile::TempDir;
 
-use crate::import::{every_finding, has, import, shibac, tree};
+use crate::import::{every_finding, has, import, import_tauri, shibac, tree};
 
 fn manifest(name: &str, rest: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{rest}")
@@ -717,7 +717,7 @@ fn the_bindings_of_a_bench_go_with_it() {
             ("rs/benches/b1.rs", bench),
             ("rs/benches/data/mod.rs", &data),
         ]);
-        let (data, files) = import(&dir);
+        let (data, files) = import_tauri(&dir);
         assert_eq!(data["errors"], 0, "{data:#}");
         let of = |end: &str| files.keys().filter(|name| name.ends_with(end)).count();
         assert_eq!(
@@ -757,7 +757,7 @@ fn the_bindings_of_one_of_two_programs_stay_in_it() {
         ),
         ("rs/src/tool.rs", "fn main() {}\n"),
     ]);
-    let (data, files) = import(&dir);
+    let (data, files) = import_tauri(&dir);
     assert_eq!(data["errors"], 0, "{data:#}");
     assert!(
         !files.contains_key("src/bindings.shiba"),
