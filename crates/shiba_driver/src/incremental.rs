@@ -3923,6 +3923,9 @@ pub(crate) fn tree_stamp(
     .key();
     field(&mut hasher, global.0.as_slice());
     field(&mut hasher, format!("{emit:?}").as_bytes());
+    // As the stamp of the link: a program names the macOS that it is built for.
+    let oldest = std::env::var_os("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+    field(&mut hasher, oldest.as_encoded_bytes());
     for path in files {
         let stamp = Stamp::of(path)?.settled(started)?;
         field(&mut hasher, path.to_string_lossy().as_bytes());
