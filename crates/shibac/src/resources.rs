@@ -20,8 +20,8 @@ pub struct Copy {
     real: PathBuf,
     meta: Metadata,
     /// From the output folder.
-    place: PathBuf,
-    span: Span,
+    pub(crate) place: PathBuf,
+    pub(crate) span: Span,
 }
 
 /// Why there is none, and where in `shiba.toml`.

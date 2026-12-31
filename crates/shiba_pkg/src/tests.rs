@@ -3496,3 +3496,109 @@ fn resources_keep_their_text_and_place() {
     let span = found[1].from_span;
     assert_eq!(&text[span.lo as usize..span.hi as usize], "\"b/**\"");
 }
+
+/// The faults of `[bundle]`, by the text that the error is at.
+fn bundle_faults(rest: &str) -> Vec<String> {
+    let text = format!("{HEADER}\n[bundle]\nidentifier = \"org.example.app\"\n{rest}\n");
+    let mut sources = shiba_span::SourceMap::new();
+    let id = sources.add_file("shiba.toml", text.clone());
+    let (_, sink) = crate::Manifest::parse(&text, id);
+    let found = sink.diagnostics().iter().map(|one| {
+        assert_eq!(one.code.to_string(), "E1024", "{one:?}");
+        let span = one.primary_span();
+        text[span.lo as usize..span.hi as usize].to_string()
+    });
+    found.collect()
+}
+
+#[test]
+fn a_bundle_takes_only_what_can_be_installed() {
+    let all = r#"targets = ["app", "nsis"]
+product-name = "B&B's `x` $HOME é"
+homepage = "https://example.org/a?b=1&c"
+copyright = '"c" $(x) $[y] !system "z" ; #'
+category = "public.app-category.action-games"
+icon = "a/b.icns"
+programs = { app = "my app.1" }
+front-end = { dir = "../../dist", command = "a && b" }
+[bundle.macos]
+minimum-system-version = "10.13"
+[bundle.nsis]
+install-mode = "perMachine"
+languages = ["German"]
+webview2 = "embed"
+webview2-installer = "w.exe""#;
+    assert_eq!(bundle_faults(all), Vec::<String>::new());
+    for (rest, at) in [
+        ("targets = [\"app\", \"msi\"]", "\"msi\""),
+        ("product-name = \"a/b\"", "\"a/b\""),
+        ("product-name = \"..\"", "\"..\""),
+        ("product-name = \"-a\"", "\"-a\""),
+        ("product-name = \"nul.x\"", "\"nul.x\""),
+        ("product-name = 'a\"b'", "'a\"b'"),
+        ("product-name = \"a\\nb\"", "\"a\\nb\""),
+        ("product-name = \"\"", "\"\""),
+        ("product-name = \"a${X}\"", "\"a${X}\""),
+        ("publisher = \"$%PATH%\"", "\"$%PATH%\""),
+        ("copyright = 'a$\\n'", "'a$\\n'"),
+        ("copyright = \"5$\"", "\"5$\""),
+        ("copyright = \"a\\u202Eb\"", "\"a\\u202Eb\""),
+        ("homepage = \"file:///x\"", "\"file:///x\""),
+        ("category = \"Nothing\"", "\"Nothing\""),
+        ("icon = \"../a.icns\"", "\"../a.icns\""),
+        ("icon = \"*.icns\"", "\"*.icns\""),
+        ("programs = { none = \"a\" }", "none"),
+        ("programs = { app = \"a.exe\" }", "\"a.exe\""),
+        ("programs = { app = \"a'b\" }", "\"a'b\""),
+        ("front-end = { dir = \"/dist\" }", "\"/dist\""),
+        ("macos.minimum-system-version = \"11.x\"", "\"11.x\""),
+        ("macos.entitlements = \"/a\"", "\"/a\""),
+        ("nsis.languages = [\"..\\\\x\"]", "\"..\\\\x\""),
+        ("nsis.start-menu-folder = \"a\\\\b\"", "\"a\\\\b\""),
+        ("nsis.webview2-installer = \"w.exe\"", "\"w.exe\""),
+        ("nsis.webview2 = \"embed\"", "\"org.example.app\""),
+    ] {
+        assert_eq!(bundle_faults(rest), [at], "{rest}");
+    }
+    let of = |identifier: &str| crate::bundle::identifier_fault(identifier).is_some();
+    for bad in ["app", "..", "a..b", ".a", "a.", "a.b/c", "a.b c", "a.$x"] {
+        assert!(of(bad), "{bad}");
+    }
+    assert!(!of("org.example-2.App"));
+}
+
+#[test]
+fn a_bundle_takes_names_from_the_table_for_windows() {
+    let table = "[windows]\nproduct-name = \"P\"\ncompany-name = \"C\"\ncopyright = \"R\"\n";
+    let head = "[bundle]\nidentifier = \"org.example.app\"\n";
+    let of = |text: &str| {
+        let (manifest, codes) = parsed(&format!("{HEADER}\n{text}"));
+        let bundle = manifest.unwrap_or_else(|| panic!("{codes:?}")).bundle;
+        let bundle = bundle.expect("a bundle");
+        let copyright = bundle.copyright.map(|text| text.text);
+        (bundle.product_name.text, bundle.publisher.text, copyright)
+    };
+    let of_windows = ("P".to_string(), "C".to_string(), Some("R".to_string()));
+    assert_eq!(of(&format!("{table}{head}")), of_windows);
+    let own = format!("{table}{head}product-name = \"Q\"\npublisher = \"D\"\n");
+    assert_eq!(of(&own).0, "Q");
+    assert_eq!(of(&own).1, "D");
+    assert_eq!(of(head), ("app".to_string(), "example".to_string(), None));
+}
+
+#[test]
+fn categories_have_the_names_of_tauri_too() {
+    for (name, wanted) in [
+        ("DeveloperTool", "developer-tools"),
+        ("public.app-category.developer-tools", "developer-tools"),
+        ("Utility", "utilities"),
+        ("Game", "games"),
+        ("Role-Playing Game", "role-playing-games"),
+        ("GraphicsAndDesign", "graphics-design"),
+        ("Healthcare and Fitness", "healthcare-fitness"),
+        ("Word Game", "word-games"),
+        ("News", "news"),
+    ] {
+        assert_eq!(crate::bundle::category(name).as_deref(), Some(wanted));
+    }
+}

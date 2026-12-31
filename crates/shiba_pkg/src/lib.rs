@@ -4,6 +4,7 @@
 //! dependencies, [`Lockfile`] records the result and [`BuildPlan`] turns it
 //! into the units a build compiles.
 
+pub mod bundle;
 mod edit;
 pub mod files;
 pub mod git;

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::bundle::{self, Bundle};
 use crate::resources::{self, Resource};
 use crate::semver::{Version, VersionReq};
 use serde::Deserialize;
@@ -43,6 +44,8 @@ pub struct Manifest {
     pub rust_deps: Vec<RustDep>,
     /// `[resources]`: what a build puts beside the program.
     pub resources: Vec<Resource>,
+    /// `[bundle]`: what `shibac bundle` makes.
+    pub bundle: Option<Bundle>,
 }
 
 /// The `[package]` table.
@@ -694,6 +697,23 @@ impl Manifest {
                 inferred,
             });
         }
+        let windows = raw.windows.as_ref();
+        let of_windows = |value: Option<&String>| {
+            value.map(|value| bundle::Text {
+                text: value.clone(),
+                span: find_quoted(text, id, value),
+            })
+        };
+        let rest = bundle::Rest {
+            package: &name,
+            programs: (bins.iter().map(|bin| &*bin.name))
+                .chain([&*name])
+                .collect(),
+            product_name: of_windows(windows.and_then(|table| table.product_name.as_ref())),
+            company_name: of_windows(windows.and_then(|table| table.company_name.as_ref())),
+            copyright: of_windows(windows.and_then(|table| table.copyright.as_ref())),
+        };
+        let bundle = raw.bundle.map(|raw| bundle::read(raw, rest, id, &mut sink));
         let manifest = Manifest {
             package: PackageMeta {
                 name,
@@ -715,6 +735,7 @@ impl Manifest {
             zig_deps,
             rust_deps,
             resources: resources::read(raw.resources, id, &mut sink),
+            bundle,
         };
         if sink.has_errors() {
             return (None, sink);
@@ -1294,8 +1315,10 @@ struct RawManifest {
     bin: Vec<RawBin>,
     #[serde(default)]
     resources: resources::Raw,
-    #[serde(default, rename = "windows")]
-    _windows: Option<RawWindows>,
+    #[serde(default)]
+    windows: Option<RawWindows>,
+    #[serde(default)]
+    bundle: Option<bundle::Raw>,
 }
 
 /// `[windows]`. Only its keys and their types are checked so far.

@@ -3,6 +3,7 @@ mod affected_cache;
 mod affected_rust;
 mod api_item;
 mod api_members;
+mod bundle;
 mod c_objects;
 mod check_quiet_unchanged;
 mod check_share;

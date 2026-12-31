@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use shiba_driver::{DiagFormat, Emit};
 
 use crate::bench_costs;
+use crate::bundle;
 use crate::commands;
 use crate::context::{self, Context};
 use crate::daemon;
@@ -152,7 +153,10 @@ pub(crate) fn progress_wanted(command: &Command, globals: &Globals) -> Option<bo
     if !check
         && !matches!(
             command,
-            Command::Build { .. } | Command::Test { .. } | Command::Run { .. }
+            Command::Build { .. }
+                | Command::Test { .. }
+                | Command::Run { .. }
+                | Command::Bundle { .. }
         )
     {
         return None;
@@ -351,6 +355,19 @@ pub enum Command {
         /// Report the largest functions and generics by bytes.
         #[arg(long)]
         sizes: bool,
+    },
+    /// Make an application and an installer from `[bundle]`, as `tauri build` does.
+    Bundle {
+        /// What to make, in place of the manifest's `targets`: `app`, `dmg`, `nsis`.
+        #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+        targets: Vec<String>,
+        /// First run the command that makes the front end. It is a shell command of the
+        /// project: read it before.
+        #[arg(long = "run-before")]
+        run_before: bool,
+        /// Do not sign the application.
+        #[arg(long = "no-sign")]
+        no_sign: bool,
     },
     /// Compile and run the package.
     Run {
@@ -876,6 +893,20 @@ pub fn run(cli: Cli) -> u8 {
                     harness::bench(ctx, filter.as_slice(), &baseline)
                 }),
             )
+        }
+        Command::Bundle {
+            targets,
+            run_before,
+            no_sign,
+        } => {
+            let mut optimized = globals.clone();
+            optimized.release = true;
+            let options = bundle::Options {
+                targets: targets.clone(),
+                run_before: *run_before,
+                no_sign: *no_sign,
+            };
+            ("bundle", load(&optimized, |ctx| bundle::run(ctx, &options)))
         }
         Command::Fmt {
             check,

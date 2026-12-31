@@ -1,0 +1,69 @@
+# Applications and installers: `shibac bundle`
+
+`shibac bundle` makes from a program what `tauri build` makes: an application and a disk image
+for macOS, and an installer for Windows. It is for every package, and it knows nothing of Tauri
+but its conventions. An installer of `shibac` must replace a program that Tauri's installer
+installed, so names, folders and registry keys are those of Tauri v2 (`tauri-bundler` 2.11).
+
+| Target | Made on | With | Result, below `target/shiba/bundle/` |
+|---|---|---|---|
+| `app` | macOS | `codesign`, `plutil` | `macos/<Product>.app` |
+| `dmg` | macOS | `hdiutil`, `ditto` | `dmg/<Product>_<version>_<aarch64\|x64>.dmg` |
+| `nsis` | Windows | `makensis` | `nsis/<Product>_<version>_<x64\|arm64\|x86>-setup.exe` |
+
+Not made: `msi`, `deb`, `rpm`, `AppImage`. Not done: notarizing, updates.
+
+## The table
+
+`[bundle]` in `shiba.toml`. The keys have Tauri's names, with `-`; the values too.
+
+- Everything but `identifier` has a default. `product-name`, `publisher` and `copyright` come from
+  `[windows]` if they are not set, so a package names them once.
+- The files come from `[resources]`. A place that ends in `{exe}` is a program, so it goes beside
+  the main program (`Contents/MacOS`); all others are data (`Contents/Resources`). On Windows both
+  are in one folder. `resource_dir` and `resolve_external_bin` of `rs_tauri` look there.
+- All programs of the package are installed. The one that starts is that of `src/main.shiba`.
+- `[bundle.programs]` gives a program another name once it is installed. A package's name has no
+  `-`, while a Rust program has one often; the new one must have the old name, as scripts, hooks and
+  shortcuts have it.
+
+The build is always a release build. `target/shiba/bundle` is outside of the folder of the build, so
+no resource can have a place there.
+
+## Errors
+
+- What the text tells is checked whenever the manifest is read, on every system: `E1024` at the
+  value.
+- That the files are there, and that no two go to one place, is checked by `shibac bundle` before it
+  compiles: `E1024` or, for `[resources]`, `E1022`.
+- The command line and a missing tool are exit code 2. A tool that fails is exit code 3, or `E1024`
+  if one value is behind it, as a signing identity is.
+
+## Text of a project is not trusted
+
+An imported project gives names, texts and files.
+
+- No shell runs for a bundle. Tools of macOS are called by their whole path.
+- A name of a product, a publisher or a folder is a plain file name on every system, without `$` where
+  NSIS reads it as more than a character.
+- The property list has all values escaped. A file of the project (`info-plist`) goes over it, but
+  cannot name another program or identifier.
+- Files that the table names are in the package, also after links are followed.
+- `command` in `[bundle.front-end]` is code of the project. It runs with `--run-before` only.
+  Otherwise the front end has to be there, and the command is told.
+
+## Signing
+
+The table has the name of an identity, never a key or a password: there is no key for one, and an
+unknown key is an error. `codesign` finds the certificate in the user's keychain. Without an
+identity the signature is ad hoc (`-`), as macOS on Apple's processors refuses a downloaded program
+without any. Tauri does not sign then. The programs inside are signed first, then the whole. As in
+Tauri, all get the hardened runtime and the entitlements, and an image is signed only with a real
+identity.
+
+## The oldest macOS
+
+A linker takes the version of the computer that it runs on, so a program would start on no older
+one. `shibac bundle` sets `MACOSX_DEPLOYMENT_TARGET` to `minimum-system-version`; the default is that
+of the environment, else 11.0. It reads from the finished programs what they need, and writes the
+highest into `LSMinimumSystemVersion`, so the application never promises more than it can.
