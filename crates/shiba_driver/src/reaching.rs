@@ -184,12 +184,22 @@ fn reach(
         let named = targets.iter().filter_map(|def| mentions.users.get(def));
         hits.extend(named.flatten().map(|user| user.0));
         let names: FxHashSet<Symbol> = targets.iter().map(|&def| package.def(def).name).collect();
+        // What a constant or a static holds is a use without a word for it in the body.
+        let namesakes = (package.iter_defs())
+            .filter(|(_, data)| matches!(data.kind, DefKind::Fn | DefKind::AssocFn))
+            .filter(|(_, data)| names.contains(&data.name))
+            .map(|(def, _)| def)
+            .collect();
+        let (_, holding) = mentions.holding(&namesakes);
         let lacks = |at: usize| {
             let Some(words) = codes[at].and_then(|code| mentions.calls.get(&code)) else {
                 return false;
             };
             names.iter().any(|name| {
                 let written = words.get(name).copied().unwrap_or_default();
+                if written > 0 && fns[at].is_some_and(|def| holding.contains(&def)) {
+                    return true;
+                }
                 let used: FxHashSet<DefId> = (graph.nodes[at].uses.iter())
                     .filter_map(|&to| *codes.get(to as usize)?)
                     .filter(|&def| package.def(def).name == *name)
@@ -455,8 +465,17 @@ impl<'pkg> Mentions<'pkg> {
     /// `targets` and the functions whose code or types may hold a value that they computed while
     /// compiling: only a `const fn` runs then.
     fn evaluating(&self, targets: &FxHashSet<DefId>) -> FxHashSet<DefId> {
+        let (mut hits, through) = self.holding(targets);
+        hits.extend(through);
+        hits.extend(targets);
+        hits
+    }
+
+    /// The functions that name one of `targets`, and those that name an item, a `const fn` or a
+    /// type whose value may come from one.
+    fn holding(&self, targets: &FxHashSet<DefId>) -> (FxHashSet<DefId>, FxHashSet<DefId>) {
         let package = self.package;
-        let mut hits = targets.clone();
+        let (mut direct, mut through) = (FxHashSet::default(), FxHashSet::default());
         let mut seen = targets.clone();
         let mut next: Vec<DefId> = targets.iter().copied().collect();
         while let Some(at) = next.pop() {
@@ -481,14 +500,18 @@ impl<'pkg> Mentions<'pkg> {
             }
             for (user, runs) in users {
                 if matches!(package.def(user).kind, DefKind::Fn | DefKind::AssocFn) {
-                    hits.insert(user);
+                    if targets.contains(&at) {
+                        direct.insert(user);
+                    } else {
+                        through.insert(user);
+                    }
                 }
                 if !runs && seen.insert(user) {
                     next.push(user);
                 }
             }
         }
-        hits
+        (direct, through)
     }
 
     /// The functions that name foreign code other than `std`'s own.

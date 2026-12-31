@@ -849,3 +849,161 @@ fn control_characters_of_the_name_are_not_printed() {
     assert!(all.contains("no function `no?[31mpe`"), "{all}");
     assert!(!all.contains('\u{1b}'), "{all}");
 }
+
+/// A function that a constant or a static holds has no word in the body that uses it.
+const HELD: &str = r"struct It {
+    n: i64
+}
+
+impl Iterator for It {
+    type Item = i64
+
+    fn next(&mut self) -> Option<i64> {
+        None
+    }
+}
+
+#[derive(PartialEq)]
+struct Log {
+    n: i64
+}
+
+struct Table {
+    step: fn(&mut It) -> Option<i64>
+}
+
+static TABLE: Table = Table { step: It::next }
+static PLAIN: fn(&mut It) -> Option<i64> = It::next
+const NX: fn(&mut It) -> Option<i64> = It::next
+const AGAIN: Table = Table { step: NX }
+const SAME: fn(&Log, &Log) -> bool = Log::eq
+
+const fn pick() -> fn(&mut It) -> Option<i64> {
+    It::next
+}
+
+const PICKED: fn(&mut It) -> Option<i64> = pick()
+
+trait Step {
+    const STEP: fn(&mut It) -> Option<i64>
+}
+
+impl Step for It {
+    const STEP: fn(&mut It) -> Option<i64> = It::next
+}
+
+impl It {
+    const OWN: fn(&mut It) -> Option<i64> = It::next
+}
+
+fn main() {}
+
+#[test]
+fn by_table() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = (TABLE.step)(&mut it)
+    }
+}
+
+#[test]
+fn by_static() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = PLAIN(&mut it)
+    }
+}
+
+#[test]
+fn by_const() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = NX(&mut it)
+    }
+}
+
+#[test]
+fn by_const_of_const() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = (AGAIN.step)(&mut it)
+    }
+}
+
+#[test]
+fn by_const_fn() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = PICKED(&mut it)
+    }
+}
+
+#[test]
+fn by_own_const() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = (It::OWN)(&mut it)
+    }
+}
+
+#[test]
+fn by_impl_const() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = (It::STEP)(&mut it)
+    }
+}
+
+#[test]
+fn in_closure() {
+    let mut it = It { n: 0 }
+    let mut f = || {
+        for _ in 0..3 {
+            let _ = NX(&mut it)
+        }
+    }
+    f()
+}
+
+#[test]
+fn by_operator() {
+    let l = Log { n: 1 }
+    let a = 1
+    if !SAME(&l, &l) || !(a == a) {
+        std::process::exit(1)
+    }
+}
+
+#[test]
+fn no_word() {
+    let mut it = It { n: 0 }
+    let _ = NX(&mut it)
+}
+
+#[test]
+fn nothing() {}
+";
+
+#[test]
+fn a_function_held_by_a_constant_hides_no_expanded_one() {
+    let dir = package("", &[("main.shiba", HELD)]);
+    let unknown = |args: &[&str]| json(dir.path(), args)["reaches"]["unknown"].clone();
+    let held = [
+        "app::by_table",
+        "app::by_static",
+        "app::by_const",
+        "app::by_const_of_const",
+        "app::by_const_fn",
+        "app::by_own_const",
+        "app::by_impl_const",
+        "app::in_closure",
+    ];
+    let next = ["--reaches", "<Range as Iterator>::next"];
+    assert_eq!(unknown(&next), serde_json::json!(held));
+    assert_eq!(
+        unknown(&[next[0], next[1], "--release"]),
+        serde_json::json!(held)
+    );
+    let eq = ["--reaches", "std::cmp::<i64 as PartialEq>::eq"];
+    assert_eq!(unknown(&eq), serde_json::json!(["app::by_operator"]));
+}
