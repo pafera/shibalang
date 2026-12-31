@@ -214,7 +214,7 @@ pub struct Options {
     /// The `[profile.<name>]` table for the profile in use, whose `backend`
     /// and `lto` say which code generator to run and how to optimize it.
     pub profile_spec: Option<shiba_pkg::ProfileSpec>,
-    /// Keep the cache in `<out_dir>/incremental` (docs/architecture.md, Incremental builds). Off by
+    /// Keep the cache in `<out_dir>/.incremental` (docs/architecture.md, Incremental builds). Off by
     /// default, so a test with a relative `out_dir` never writes one.
     pub incremental: bool,
     /// With `incremental`, a build that reads the bytes the last one

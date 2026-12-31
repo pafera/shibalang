@@ -3238,7 +3238,7 @@ pub fn lines_key(global: Key, bases: &[(String, u32)]) -> Key {
     finish(hasher)
 }
 
-/// What the last incremental build recorded, in `<out>/incremental/manifest.json`.
+/// What the last incremental build recorded, in `<out>/.incremental/manifest.json`.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub format: u32,

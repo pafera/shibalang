@@ -80,7 +80,7 @@ fn a_build_while_the_tests_run() {
     fs::write(dir.path().join("go"), "").expect("go");
     let text = passes(first, "first");
     assert!(text.contains("1 passed"), "{text}");
-    let left: Vec<_> = fs::read_dir(dir.path().join("target/shiba/debug/tests"))
+    let left: Vec<_> = fs::read_dir(dir.path().join("target/shiba/debug/.tests"))
         .expect("tests")
         .map(|entry| entry.expect("entry").file_name())
         .filter(|name| name.to_string_lossy().contains("run-"))

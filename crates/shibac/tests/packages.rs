@@ -485,7 +485,7 @@ fn a_gated_dep_build_script_contributes_nothing_off_target() {
         .path()
         .join("target/shiba")
         .join(target)
-        .join("debug/build");
+        .join("debug/.build");
     let mut directives = String::new();
     for entry in std::fs::read_dir(&build).expect("build dir") {
         let entry = entry.expect("entry");

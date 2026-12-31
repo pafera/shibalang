@@ -211,7 +211,7 @@ fn a_dependency_that_is_off_is_not_built() {
          fn main() {\n    println(\"n={}\", n())\n}\n\n\
          #[test]\nfn is_known() {\n    assert(n() == 0 || n() == 3)\n}\n",
     );
-    let scripts = dir.path().join("app/target/shiba/debug/build");
+    let scripts = dir.path().join("app/target/shiba/debug/.build");
     // Broken code, which only a build with the feature sees.
     write(dir.path(), "b/src/bad.shiba", "fn bad( {\n");
     assert!(ok(&dir, &["run"]).starts_with("n=0\n"));

@@ -839,7 +839,7 @@ fn write_report(
 
 /// How many body keys the last build into `out` reached.
 fn reachable(out: &Path) -> usize {
-    let text = fs::read(out.join("incremental/manifest.json")).expect("a manifest");
+    let text = fs::read(out.join(".incremental/manifest.json")).expect("a manifest");
     let manifest: serde_json::Value = serde_json::from_slice(&text).expect("json");
     // Instances, not keys: two bodies can share a key (a closure and its
     // owner already do) and a key set would undercount them.

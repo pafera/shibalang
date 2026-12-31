@@ -128,7 +128,7 @@ fn doc_check_and_run_use_the_dir() {
     ok(pkg.path(), &["doc", "--target-dir", "out"], &[]);
     assert!(out.join("doc/app.md").is_file());
     ok(pkg.path(), &["check", "--target-dir", "out"], &[]);
-    assert!(out.join("shiba/debug/incremental").is_dir());
+    assert!(out.join("shiba/debug/.incremental").is_dir());
     let ran = ok(pkg.path(), &["run", "--target-dir", "out"], &[]);
     assert!(ran.contains("hi"), "{ran}");
     assert!(!pkg.path().join("target").exists());
@@ -199,7 +199,7 @@ fn concurrent_builds_into_two_dirs_are_independent() {
 fn the_test_binary_is_reused_per_dir() {
     let pkg = package();
     let (a, b) = (pkg.path().join("a"), pkg.path().join("b"));
-    let binary = |dir: &Path| dir.join("shiba/debug/tests").join(crate::exe_name("app"));
+    let binary = |dir: &Path| dir.join("shiba/debug/.tests").join(crate::exe_name("app"));
     ok(pkg.path(), &["test", "a", "--target-dir", "a"], &[]);
     let stamp = fs::metadata(binary(&a))
         .expect("bin")
@@ -326,8 +326,8 @@ mod daemon {
         let value: serde_json::Value = serde_json::from_slice(&status.stdout).expect("json");
         let roots = value["data"]["roots"].as_array().expect("roots");
         assert_eq!(roots.len(), 2, "{value}");
-        assert!(root.join("one/shiba/debug/incremental").is_dir());
-        assert!(root.join("two/shiba/debug/incremental").is_dir());
+        assert!(root.join("one/shiba/debug/.incremental").is_dir());
+        assert!(root.join("two/shiba/debug/.incremental").is_dir());
         assert!(!root.join("target").exists());
     }
 

@@ -227,7 +227,7 @@ A large program with `lto = "thin"` (the default, §12.2) is cut into partitions
 
 #### 11.6.4 Storage
 
-The cache is in `target/shiba/<profile>/incremental/` (per target triple for a cross build). Each file is written under a temporary name and renamed into place. It holds:
+The cache is in `target/shiba/<profile>/.incremental/` (per target triple for a cross build). Each file is written under a temporary name and renamed into place. It holds:
 
 - a manifest, with the warnings of each body that will not be checked again;
 - one object per codegen unit. For a release build that is one per partition, or one for a module that is not partitioned, named by a hash of what it was built from;
@@ -235,7 +235,7 @@ The cache is in `target/shiba/<profile>/incremental/` (per target triple for a c
 
 A debug rebuild instantiates again only what a changed body reaches and what the units it rebuilds hold. When the stored instances cannot name those (a changed generic body, new drop glue or a new vtable), it instantiates the whole program, as a clean build does. Objects that the manifest no longer names are deleted at the end of a build.
 
-The bindings of each `import c` are kept beside the cache, in `cimport/`, with the hash of every file clang read for them, and made again when one of those changes. `shibac clean` removes the cache. The format is private and versioned, and a compiler never reads another format.
+The bindings of each `import c` are kept beside the cache, in `.cimport/`, with the hash of every file clang read for them, and made again when one of those changes. `shibac clean` removes the cache. The format is private and versioned, and a compiler never reads another format.
 
 #### 11.6.5 Measuring
 

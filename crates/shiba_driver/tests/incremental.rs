@@ -233,7 +233,7 @@ fn clean_with(files: &[(&str, &str)], debug_assertions: bool) -> Outcome {
 
 /// How many body keys the last build in `dir` reached.
 fn reachable(dir: &Path) -> usize {
-    let text = fs::read(dir.join("out/incremental/manifest.json")).expect("a manifest");
+    let text = fs::read(dir.join("out/.incremental/manifest.json")).expect("a manifest");
     let manifest: serde_json::Value = serde_json::from_slice(&text).expect("json");
     // Instances, not keys: two bodies can share a key (a closure and its
     // owner already do) and a key set would undercount them.
@@ -290,7 +290,7 @@ fn a_body_edit_rebuilds_one_unit_and_no_change_none() {
     assert_eq!(stats.cgus_built, 1, "{stats:?}");
     assert!(stats.cgus_reused > 0, "{stats:?}");
     assert_eq!(outcome, clean(&text));
-    let objects = fs::read_dir(dir.path().join("out/incremental/cgu"))
+    let objects = fs::read_dir(dir.path().join("out/.incremental/cgu"))
         .expect("the cgu dir")
         .count();
     assert_eq!(
@@ -916,7 +916,7 @@ fn a_truncated_manifest_rebuilds_clean() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (first, stats) = build(dir.path(), BASE);
     let built = stats.cgus_built;
-    let manifest = dir.path().join("out/incremental/manifest.json");
+    let manifest = dir.path().join("out/.incremental/manifest.json");
     let text = fs::read(&manifest).expect("a manifest");
     fs::write(&manifest, &text[..text.len() / 2]).expect("truncate the manifest");
     let (outcome, stats) = build(dir.path(), BASE);
@@ -2371,7 +2371,7 @@ fn main() {
 
 /// Each codegen unit's key in the last build's manifest.
 fn units(dir: &Path) -> std::collections::BTreeMap<String, String> {
-    let text = fs::read(dir.join("out/incremental/manifest.json")).expect("a manifest");
+    let text = fs::read(dir.join("out/.incremental/manifest.json")).expect("a manifest");
     let manifest: serde_json::Value = serde_json::from_slice(&text).expect("json");
     manifest["cgus"]
         .as_object()
@@ -3158,7 +3158,7 @@ fn a_release_edit_keeps_the_graph_and_collects_partially_behind_the_flag() {
     let std = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
     let (_, stats) = build_release(dir.path(), BASE);
     assert!(!stats.mono_partial, "{stats:?}");
-    assert!(dir.path().join("out/incremental/mono.bin").is_file());
+    assert!(dir.path().join("out/.incremental/mono.bin").is_file());
     let main = dir.path().join("src/main.shiba");
     let text = BASE.replace("x + 1", "x + 2");
     fs::write(&main, &text).expect("edit");
@@ -4693,7 +4693,7 @@ fn pieces_child() {
         build_verified(&dir, true, &std, false, Profile::Release, None, false)
     };
     let pieces = || {
-        fs::read_dir(dir.join("out/incremental/llvm"))
+        fs::read_dir(dir.join("out/.incremental/llvm"))
             .expect("the partition cache")
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains(".s"))
