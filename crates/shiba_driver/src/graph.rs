@@ -23,8 +23,8 @@ pub enum Source {
     /// A closure in a type, its owner's check key then, and its
     /// `partial::closure_key` then (`None`: the owner's check key stood in).
     Closure(u32, Key, Option<Key>),
-    /// A closure's body, its owner's object key then, and its
-    /// `partial::closure_body_key` then (`None`: the owner's object key).
+    /// A closure's body, its owner's check key then, and its
+    /// `partial::closure_body_key` then (`None`: the owner's object key stands in).
     ClosureBody(u32, Key, Option<Key>),
     /// An item's deep key, when it has one.
     Item(u32),
