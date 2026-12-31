@@ -102,6 +102,7 @@ fn files_folders_and_patterns_go_beside_the_program() {
     let dir = app(concat!(
         "\"read.me\" = \"\"\n",
         "\"./data/one.txt\" = \"named-{target}{exe}\"\n",
+        "\"data/two.csv\" = \"a/in-{target}-side/\"\n",
         "\"data\" = \"all\"\n",
         "\"data/*.txt\" = \"texts/\"\n",
         "\"data/**\" = \"./deep\"\n",
@@ -118,10 +119,15 @@ fn files_folders_and_patterns_go_beside_the_program() {
         .collect();
     assert_eq!(named.len(), 1, "{host:?}");
     assert!(!named[0].contains('{') && named[0].ends_with(std::env::consts::EXE_SUFFIX));
+    let triple = named[0]
+        .trim_start_matches("named-")
+        .trim_end_matches(std::env::consts::EXE_SUFFIX);
+    let side = format!("a/in-{triple}-side/two.csv");
+    assert!(host.contains(&side), "{host:?}");
     let rest: Vec<&str> = host
         .iter()
         .map(String::as_str)
-        .filter(|name| name != named[0])
+        .filter(|name| name != named[0] && **name != side)
         .collect();
     assert_eq!(
         rest,
@@ -213,6 +219,47 @@ fn an_entry_that_cannot_be_copied_is_an_error_in_the_manifest() {
             "\"read.me\" = \"/tmp/read.me\"\n",
             "leaves the folder of the program",
         ),
+        // What the names in braces leave counts, on every system alike.
+        (
+            "\"read.me\" = \".{exe}./x\"\n",
+            "6: `.{exe}./x` leaves the folder of the program",
+        ),
+        (
+            "\"read.me\" = \"{exe}/x\"\n",
+            "6: `{exe}/x` leaves the folder of the program",
+        ),
+        (
+            "\"read.me\" = \"a/.{exe}./../x\"\n",
+            "leaves the folder of the program",
+        ),
+        (
+            "\"read.me\" = \"a/{exe}/x\"\n",
+            "is no name that every system has",
+        ),
+        (
+            "\"read.me\" = \"{exe}\"\n",
+            "leaves the folder of the program",
+        ),
+        (
+            "\"read.me\" = \"a//x\"\n",
+            "is no name that every system has",
+        ),
+        (
+            "\"read.me\" = \"app.exe.\"\n",
+            "is no name that every system has",
+        ),
+        ("\"read.me\" = \"C:x\"\n", "without `\\` and `:`"),
+        (
+            "\"read.me\" = \"{ex{target}e}\"\n",
+            "only `{target}` and `{exe}`",
+        ),
+        (
+            "\".{exe}./other/away.txt\" = \"\"\n",
+            "6: `.{exe}./other/away.txt` leaves the package",
+        ),
+        ("\"{exe}/etc/hosts\" = \"\"\n", "leaves the package"),
+        ("\"data/.{exe}./../other\" = \"\"\n", "leaves the package"),
+        ("\"data/*{exe}*\" = \"\"\n", "`**` stands for folders"),
         ("\"read.me\" = \"*\"\n", "a place has no `*`"),
         ("\"read.me\" = \"app{exe}\"\n", "6: `app"),
         (

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use shiba_diag::{codes, Diagnostic};
 use shiba_pkg::Resource;
@@ -59,7 +59,7 @@ pub fn copy(ctx: &Context, plan: &[Copy]) -> Result<(), Report> {
     for one in plan {
         let place = ctx.out_dir.join(&one.place);
         folder(&ctx.out_dir, &one.place, &mut folders)
-            .and_then(|()| put(one, &place))
+            .and_then(|()| put(one, &ctx.out_dir))
             .map_err(|why| {
                 let (from, to) = (one.from.display(), place.display());
                 error(
@@ -106,13 +106,14 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
     };
     let mut copies = Vec::new();
     for one in resources {
-        let from = Resource::fill(&one.from, &target, exe);
-        let to = Resource::fill(&one.to, &target, exe);
+        // Checked with the names of this target: they, not the text, say where a file goes.
+        let from = Resource::source(&one.from, &target, exe).map_err(|why| (one.from_span, why))?;
+        let to = Resource::place(&one.to, &target, exe).map_err(|why| (one.to_span, why))?;
         search
             .all(&from)
-            .map_err(|why| (one.from_span, format!("`{from}` {why}")))?;
-        let folder: PathBuf = Resource::parts(&to).collect();
-        let is_folder = folder.as_os_str().is_empty() || to.ends_with('/') || to.ends_with("/.");
+            .map_err(|why| (one.from_span, format!("`{}` {why}", from.join("/"))))?;
+        let folder: PathBuf = to.iter().collect();
+        let is_folder = Resource::is_folder(&one.to);
         for file in search.found.drain(..) {
             // A file by its own name; what is in a folder has a path below that.
             let place = match file.below {
@@ -120,6 +121,7 @@ fn find(ctx: &Context, resources: &[Resource]) -> Result<Vec<Copy>, Refused> {
                 None if is_folder => folder.join(file.path.file_name().unwrap_or_default()),
                 None => folder.clone(),
             };
+            only_names(&place).map_err(|why| (one.to_span, why.to_string()))?;
             copies.push(Copy {
                 from: file.path,
                 meta: file.meta,
@@ -219,8 +221,8 @@ struct Search {
 impl Search {
     /// Finds the files of `from`, a path or a pattern in the package. The error goes on after
     /// that name.
-    fn all(&mut self, from: &str) -> Result<(), String> {
-        let parts: Vec<&str> = Resource::parts(from).collect();
+    fn all(&mut self, from: &[String]) -> Result<(), String> {
+        let parts: Vec<&str> = from.iter().map(String::as_str).collect();
         let fixed = parts.iter().take_while(|part| !part.contains('*')).count();
         let (base, pattern) = parts.split_at(fixed);
         let path = self.root.join(base.iter().collect::<PathBuf>());
@@ -347,9 +349,21 @@ fn matches(name: &str, pattern: &str) -> bool {
     name.ends_with(end)
 }
 
+/// Refuses a `place` that is not made of names alone, so that it cannot leave the folder it is
+/// joined to.
+fn only_names(place: &Path) -> io::Result<()> {
+    let mut parts = place.components().peekable();
+    if parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_))) {
+        return Ok(());
+    }
+    let why = format!("`{}` leaves the folder of the program", place.display());
+    Err(io::Error::other(why))
+}
+
 /// Makes the folders of `place` in `out`, none of them through a link: what is behind one is not
 /// the build's to write.
 fn folder(out: &Path, place: &Path, known: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+    only_names(place)?;
     let mut dir = out.to_path_buf();
     for part in place.parent().unwrap_or(Path::new("")) {
         dir.push(part);
@@ -390,7 +404,9 @@ fn is_current(from: &Metadata, there: &Metadata) -> bool {
         && matches!((from.modified(), there.modified()), (Ok(a), Ok(b)) if a == b)
 }
 
-fn put(one: &Copy, place: &Path) -> io::Result<()> {
+fn put(one: &Copy, out: &Path) -> io::Result<()> {
+    only_names(&one.place)?;
+    let place = &*out.join(&one.place);
     match fs::symlink_metadata(place) {
         Ok(there) if is_current(&one.meta, &there) => return Ok(()),
         Ok(there) if there.is_dir() => return Err(io::Error::other("a folder is there")),
@@ -431,7 +447,33 @@ fn write(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::{folder, matches, put, Copy};
+
+    /// The second check, for a place that the first let through.
+    #[test]
+    fn nothing_is_written_outside_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).expect("mkdir");
+        let from = dir.path().join("from");
+        std::fs::write(&from, "x").expect("write");
+        let whole = dir.path().join("whole/x");
+        for place in ["../x", "a/../../x", "", whole.to_str().expect("utf-8")] {
+            let one = Copy {
+                from: from.clone(),
+                meta: std::fs::metadata(&from).expect("meta"),
+                place: place.into(),
+                span: shiba_span::Span::dummy(),
+            };
+            assert!(folder(&out, Path::new(place), &mut BTreeSet::new()).is_err());
+            assert!(put(&one, &out).is_err(), "{place}");
+        }
+        let all = std::fs::read_dir(dir.path()).expect("read").count();
+        assert_eq!(all, 2);
+    }
 
     #[test]
     fn a_star_is_any_text() {

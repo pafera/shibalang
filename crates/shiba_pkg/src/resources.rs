@@ -50,55 +50,109 @@ pub(crate) fn read(raw: Raw, id: FileId, sink: &mut ErrorSink) -> Vec<Resource> 
     found
 }
 
+/// A path is refused on every system if it is wrong on one, so each is read as on both kinds.
+const ENDS: [&str; 2] = ["", ".exe"];
+/// Stands for any triple, which is a plain name.
+const TRIPLE: &str = "t";
+
 fn from_fault(path: &str) -> Option<String> {
-    if Resource::parts(path).next().is_none() {
-        return Some("this names no file or folder of the package".to_string());
-    }
-    if Resource::parts(path).any(|part| part.contains("**") && part != "**") {
-        return Some(format!(
-            "`{path}`: `**` stands for folders and has to be alone between two `/`"
-        ));
-    }
-    fault(path, "the package")
-}
-
-fn to_fault(path: &str) -> Option<String> {
-    if path.contains('*') {
-        return Some(format!(
-            "`{path}`: a place has no `*`; write the folder that the files go to"
-        ));
-    }
-    fault(path, "the folder of the program")
-}
-
-/// What is wrong with `path` on either side, on every system.
-fn fault(path: &str, inside: &str) -> Option<String> {
-    if path.contains(['\\', ':']) {
-        return Some(format!(
-            "`{path}`: write a relative path with `/`, without `\\` and `:`"
-        ));
-    }
-    if path.starts_with('/') || Resource::parts(path).any(|part| part == "..") {
-        return Some(format!("`{path}` leaves {inside}"));
-    }
-    let rest = path.replace("{target}", "").replace("{exe}", "");
-    if rest.contains(['{', '}']) {
-        return Some(format!(
-            "`{path}`: only `{{target}}` and `{{exe}}` can be in braces"
-        ));
+    for exe in ENDS {
+        match Resource::source(path, TRIPLE, exe) {
+            Ok(names) if names.is_empty() => {
+                return Some("this names no file or folder of the package".to_string())
+            }
+            Ok(_) => {}
+            Err(why) => return Some(why),
+        }
     }
     None
 }
 
+fn to_fault(path: &str) -> Option<String> {
+    ENDS.into_iter()
+        .find_map(|exe| Resource::place(path, TRIPLE, exe).err())
+}
+
+/// The names in `path`, after `{target}` and `{exe}` are replaced: that can make a `..`, or
+/// nothing, of what was a name. A `.` in the text itself and a `/` at its end say nothing.
+fn names(path: &str, target: &str, exe: &str, inside: &str) -> Result<Vec<String>, String> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    let mut names = Vec::new();
+    for (nth, part) in parts.into_iter().enumerate() {
+        if part == "." {
+            continue;
+        }
+        let name = fill(part, target, exe)
+            .ok_or_else(|| format!("`{path}`: only `{{target}}` and `{{exe}}` can be in braces"))?;
+        if name == ".." || name.is_empty() && nth == 0 {
+            return Err(format!("`{path}` leaves {inside}"));
+        }
+        if name.contains(['\\', ':', '/']) {
+            return Err(format!(
+                "`{path}`: write a relative path with `/`, without `\\` and `:`"
+            ));
+        }
+        // Windows drops a dot or a space at the end, so the name would be another.
+        if name.is_empty() || name.ends_with(['.', ' ']) {
+            return Err(format!(
+                "`{path}`: `{name}` between two `/` is no name that every system has"
+            ));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// `part` with `{target}` and `{exe}` replaced, or `None` if it has another brace.
+fn fill(part: &str, target: &str, exe: &str) -> Option<String> {
+    let mut full = String::new();
+    let mut rest = part;
+    while let Some((before, after)) = rest.split_once('{') {
+        let (name, after) = after.split_once('}')?;
+        full.push_str(before);
+        full.push_str(match name {
+            "target" => target,
+            "exe" => exe,
+            _ => return None,
+        });
+        rest = after;
+    }
+    full.push_str(rest);
+    (!full.contains('}')).then_some(full)
+}
+
 impl Resource {
-    /// The names in `path`.
-    pub fn parts(path: &str) -> impl Iterator<Item = &str> {
-        path.split('/').filter(|part| !matches!(*part, "" | "."))
+    /// The names in `from` for a target, each plain or a pattern; none for the package itself.
+    pub fn source(from: &str, target: &str, exe: &str) -> Result<Vec<String>, String> {
+        let names = names(from, target, exe, "the package")?;
+        let is_deep = |name: &String| name.contains("**");
+        let written = from.split('/').filter(|part| *part == "**").count();
+        if names.iter().any(|name| is_deep(name) && name != "**")
+            || names.iter().filter(|name| is_deep(name)).count() != written
+        {
+            return Err(format!(
+                "`{from}`: `**` stands for folders and has to be alone between two `/`"
+            ));
+        }
+        Ok(names)
     }
 
-    /// `path` with `{target}` and `{exe}` replaced.
+    /// The names in `to` for a target, each plain; none for the program's folder.
+    pub fn place(to: &str, target: &str, exe: &str) -> Result<Vec<String>, String> {
+        if to.contains('*') {
+            return Err(format!(
+                "`{to}`: a place has no `*`; write the folder that the files go to"
+            ));
+        }
+        names(to, target, exe, "the folder of the program")
+    }
+
+    /// Whether `to` is the folder for a file, not its new name.
     #[must_use]
-    pub fn fill(path: &str, target: &str, exe: &str) -> String {
-        path.replace("{target}", target).replace("{exe}", exe)
+    pub fn is_folder(to: &str) -> bool {
+        matches!(to, "" | ".") || to.ends_with('/') || to.ends_with("/.")
     }
 }
