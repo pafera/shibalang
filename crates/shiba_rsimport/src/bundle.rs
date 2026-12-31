@@ -1,6 +1,7 @@
 //! What `tauri-build` puts into and beside a program: `[windows]` and `[resources]` of the new
 //! `shiba.toml`, from the build script and `tauri.conf.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -37,12 +38,27 @@ pub struct File {
     pub by: (PathBuf, usize),
 }
 
+/// A line of `[resources]`.
+struct Entry {
+    from: String,
+    to: String,
+    /// The setting that it is from, and what that names.
+    setting: &'static str,
+    said: String,
+    line: usize,
+    files: Vec<File>,
+    /// Where the files go beside the program.
+    places: Vec<String>,
+}
+
 /// What the new packages of a Cargo package get.
 #[derive(Default)]
 pub struct Bundle {
     names: Vec<(&'static str, String)>,
     manifest: Option<String>,
-    resources: Vec<(String, String)>,
+    resources: Vec<Entry>,
+    /// The configuration that they are from.
+    config: PathBuf,
     /// For the programs only.
     pub files: Vec<File>,
     /// For the library too, whose tests are programs.
@@ -50,6 +66,70 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    /// Leaves out what a build of these programs would refuse: a place of its own, and one for
+    /// two files.
+    pub fn settle(&mut self, programs: &[&str]) -> Vec<Finding> {
+        let mut found = Vec::new();
+        // By place, the file; and whether it is a folder of one.
+        let mut taken: BTreeMap<String, (Option<PathBuf>, String)> = BTreeMap::new();
+        for entry in std::mem::take(&mut self.resources) {
+            // For one of `externalBin` any of its files stands for all.
+            let source = |at: usize| match &(entry.files.get(at)).or(entry.files.first())?.content {
+                Content::Copy(path) => Some(path.clone()),
+                Content::Text(_) => None,
+            };
+            let mut why = None;
+            let mut new = Vec::new();
+            for (at, place) in entry.places.iter().enumerate() {
+                why =
+                    why.or_else(|| shiba_pkg::out::fault(&shown(place), programs.iter().copied()));
+                let key = place.to_lowercase();
+                let mut above: Vec<&str> =
+                    key.match_indices('/').map(|(at, _)| &key[..at]).collect();
+                above.push(&key);
+                for (nth, part) in above.iter().enumerate() {
+                    let is_file = nth + 1 == above.len();
+                    let own = source(at).filter(|_| is_file);
+                    let other = taken.get(*part).filter(|(old, _)| *old != own);
+                    if let Some((_, name)) = other {
+                        why = why.or_else(|| {
+                            let (one, two) = (shown(place), shown(name));
+                            Some(format!(
+                                "`{one}` and `{two}` would be in each other's place"
+                            ))
+                        });
+                    }
+                    new.push(((*part).to_string(), (own, place.clone())));
+                }
+            }
+            if let Some(why) = why {
+                let text = format!(
+                    "`{}` of `{}` is not put beside the program: {}",
+                    shown(&entry.said),
+                    entry.setting,
+                    why
+                );
+                found.push(Finding::new(
+                    Kind::NotConverted,
+                    &self.config,
+                    entry.line,
+                    text,
+                ));
+                continue;
+            }
+            for (key, value) in new {
+                taken.entry(key).or_insert(value);
+            }
+            self.resources.push(entry);
+        }
+        found
+    }
+
+    /// The files that go with `[resources]`.
+    pub fn brought(&self) -> impl Iterator<Item = &File> {
+        self.resources.iter().flat_map(|entry| &entry.files)
+    }
+
     /// The tables for the package of the programs, or for another with programs of its own.
     pub fn tables(&self, is_main: bool) -> String {
         let line = |key: &str, value: &str| format!("{key} = {}\n", quoted(value));
@@ -71,8 +151,8 @@ impl Bundle {
         if !self.resources.is_empty() {
             text.push_str("\n[resources]\n");
         }
-        for (from, to) in &self.resources {
-            text.push_str(&line(&quoted(from), to));
+        for entry in &self.resources {
+            text.push_str(&line(&quoted(&entry.from), &entry.to));
         }
         text
     }
@@ -161,9 +241,6 @@ impl Work<'_> {
         let place = paths::known(&from.join(path))
             .filter(|place| place.is_relative())
             .ok_or("it is outside the project")?;
-        if place.starts_with(self.package.dir.join("target")) {
-            return Err("a build makes it".to_string());
-        }
         let mut whole = self.source.to_path_buf();
         for part in &place {
             whole.push(part);
@@ -172,12 +249,18 @@ impl Work<'_> {
             }
             match std::fs::symlink_metadata(&whole) {
                 Ok(kind) if kind.is_symlink() => return Err("it is behind a link".to_string()),
+                Ok(kind) if kind.is_dir() && is_built(&whole) => {
+                    return Err("a build makes it".to_string());
+                }
                 Ok(_) => {}
                 Err(_) => return Err("it is not in the project".to_string()),
             }
         }
         if whole.is_file() {
             return Ok((place, There::File));
+        }
+        if !whole.is_dir() {
+            return Err("it is no regular file".to_string());
         }
         let (mut files, mut is_cut) = (Vec::new(), false);
         let mut pending = vec![whole.clone()];
@@ -186,7 +269,13 @@ impl Work<'_> {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let kind = entry.file_type().map_err(|why| why.to_string())?;
-                if entry.file_name().to_string_lossy().starts_with('.') || kind.is_symlink() {
+                let name = entry.file_name();
+                let is_name = name.to_str().is_some_and(Resource::is_name);
+                if name.to_string_lossy().starts_with('.')
+                    || !(kind.is_dir() || kind.is_file())
+                    || !is_name
+                    || kind.is_dir() && is_built(&path)
+                {
                     is_cut = true;
                 } else if kind.is_dir() {
                     pending.push(path);
@@ -288,10 +377,15 @@ impl Work<'_> {
     }
 
     fn manifest_file(&mut self, line: usize, from: &Path, path: &str) {
-        match self.file(from, path) {
-            Ok((own, path)) => {
+        let found = self.file(from, path).and_then(|(own, path)| {
+            let bytes = shiba_pkg::files::read(self.source.join(&path));
+            let text = recoded(&bytes.map_err(|why| why.to_string())?)?;
+            Ok((own, text.map_or(Content::Copy(path), Content::Text)))
+        });
+        match found {
+            Ok((own, content)) => {
                 self.bundle.shared.push(File {
-                    content: Content::Copy(path),
+                    content,
                     place: PathBuf::from(&own),
                     by: (self.script.clone(), line),
                 });
@@ -327,7 +421,7 @@ impl Work<'_> {
         let place = paths::known(&self.package.dir.join(&config))
             .filter(|place| paths::inside(self.source, place))
             .unwrap_or_default();
-        let text = std::fs::read_to_string(self.source.join(&place));
+        let text = shiba_pkg::files::read_to_string(self.source.join(&place));
         let json = text
             .as_ref()
             .ok()
@@ -341,6 +435,25 @@ impl Work<'_> {
             self.in_script(Kind::NotConverted, 0, text);
             return false;
         };
+        let dir = place.parent().unwrap_or(Path::new("")).to_path_buf();
+        for system in ["windows", "macos", "linux"] {
+            for name in [
+                format!("tauri.{system}.conf.json"),
+                format!("tauri.{system}.conf.json5"),
+                format!("Tauri.{system}.toml"),
+            ] {
+                let file = dir.join(&name);
+                if std::fs::symlink_metadata(self.source.join(&file)).is_ok() {
+                    let text = format!(
+                        "`{name}` is not read: what it changes in `bundle`, the names and the \
+                         version is not in `[windows]` and `[resources]`"
+                    );
+                    self.findings
+                        .push(Finding::new(Kind::NotConverted, &file, 0, text));
+                }
+            }
+        }
+        self.bundle.config.clone_from(&place);
         (self.config, self.text, self.json) = (place, text, json);
         true
     }
@@ -418,6 +531,20 @@ impl Work<'_> {
         let copyright = self.string("/bundle/copyright");
         (self.bundle.names).extend(copyright.map(|text| ("copyright", text)));
 
+        let numbers = self.package.version.split(['.', '-', '+']).take(3);
+        if numbers
+            .filter_map(|one| one.parse::<u64>().ok())
+            .any(|one| one > 65535)
+        {
+            let manifest = self.package.dir.join("Cargo.toml");
+            let text = format!(
+                "a number in the version `{}` is above 65535, the most that a Windows program \
+                 can have in its version",
+                shown(&self.package.version)
+            );
+            self.findings
+                .push(Finding::new(Kind::Check, &manifest, 0, text));
+        }
         let Some(said) = self.string("/version") else {
             return;
         };
@@ -426,7 +553,7 @@ impl Work<'_> {
             let place = paths::known(&from.join(&said));
             let place = place.filter(|place| paths::inside(self.source, place));
             place
-                .and_then(|place| std::fs::read_to_string(self.source.join(place)).ok())
+                .and_then(|place| shiba_pkg::files::read_to_string(self.source.join(place)).ok())
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .and_then(|json| Some(json.get("version")?.as_str()?.to_string()))
         } else {
@@ -465,6 +592,7 @@ impl Work<'_> {
     }
 
     fn resource(&mut self, from: &str, to: Option<&str>) -> Result<(), String> {
+        const SETTING: &str = "bundle.resources";
         let dir = self.package.dir.clone();
         if !from.contains('*') {
             let (path, there) = self.find(&dir, from)?;
@@ -477,16 +605,22 @@ impl Work<'_> {
                     } else {
                         place
                     };
-                    self.entry(&own, "", &place, false)?;
-                    self.take(from, vec![(path, own)]);
+                    let line = entry(&own, "", &place, false)?;
+                    let places = vec![paths::slashed(&place)];
+                    self.push(SETTING, from, line, vec![(path, own)], places);
                     Ok(())
                 }
                 // Tauri skips one that is empty.
-                There::Folder(files, _) if files.is_empty() => Ok(()),
+                There::Folder(files, is_cut) if files.is_empty() => {
+                    self.cut(from, is_cut);
+                    Ok(())
+                }
                 There::Folder(files, is_cut) => {
-                    self.entry(&own, "", &place, false)?;
+                    let line = entry(&own, "", &place, false)?;
+                    let places = files.iter().map(|file| paths::slashed(&place.join(file)));
+                    let places = places.collect();
                     let files = files.iter().map(|file| (path.join(file), own.join(file)));
-                    self.take(from, files.collect());
+                    self.push(SETTING, from, line, files.collect(), places);
                     self.cut(from, is_cut);
                     Ok(())
                 }
@@ -521,78 +655,64 @@ impl Work<'_> {
         let whole: Vec<(PathBuf, PathBuf)> = (files.iter())
             .map(|file| (path.join(file), own.join(file)))
             .collect();
-        match to {
-            None => self.entry(&own, &pattern.join("/"), &relpath(&base), true)?,
-            Some(to) if pattern.len() == 1 => {
-                self.entry(&own, pattern[0], &relpath(to), true)?;
+        // All of a map's go into one folder, whatever folder they are in.
+        if let Some(to) = to.filter(|_| pattern.len() > 1) {
+            let mut lines = Vec::new();
+            for (_, own) in &whole {
+                let place = relpath(to).join(own.file_name().unwrap_or_default());
+                lines.push((entry(own, "", &place, false)?, paths::slashed(&place)));
             }
-            // All go into one folder, whatever folder they are in.
-            Some(to) => {
-                let before = self.bundle.resources.len();
-                for (_, own) in &whole {
-                    let place = relpath(to).join(own.file_name().unwrap_or_default());
-                    if let Err(why) = self.entry(own, "", &place, false) {
-                        self.bundle.resources.truncate(before);
-                        return Err(why);
-                    }
-                }
-                let text = format!(
-                    "`{}` of `bundle.resources` puts files of several folders into one: \
-                     `[resources]` names each that is there now, so name a new one too",
-                    shown(from)
-                );
-                self.in_config(Kind::Check, from, text);
+            for ((line, place), file) in lines.into_iter().zip(whole) {
+                self.push(SETTING, from, line, vec![file], vec![place]);
             }
+            let text = format!(
+                "`{}` of `bundle.resources` puts files of several folders into one: \
+                 `[resources]` names each that is there now, so name a new one too",
+                shown(from)
+            );
+            self.in_config(Kind::Check, from, text);
+        } else {
+            let place = relpath(to.unwrap_or(&base));
+            let line = entry(&own, &pattern.join("/"), &place, true)?;
+            let places = files.iter().map(|file| paths::slashed(&place.join(file)));
+            self.push(SETTING, from, line, whole, places.collect());
         }
-        self.take(from, whole);
         self.cut(from, is_cut);
         Ok(())
     }
 
-    /// Adds a line to `[resources]`, whose names have to be plain on every system.
-    fn entry(
+    /// Adds a line to `[resources]` with its files, which are of the project and of the package.
+    fn push(
         &mut self,
-        own: &Path,
-        pattern: &str,
-        place: &Path,
-        is_folder: bool,
-    ) -> Result<(), String> {
-        let mut from = paths::slashed(own);
-        source(&from, false)?;
-        if !pattern.is_empty() {
-            if !from.is_empty() {
-                from.push('/');
-            }
-            from.push_str(pattern);
-        }
-        let mut to = paths::slashed(place);
-        if to.contains(['{', '}']) {
-            return Err(BRACES.to_string());
-        }
-        if is_folder && !to.is_empty() {
-            to.push('/');
-        }
-        source(&from, !pattern.is_empty())?;
-        target(&to)?;
-        self.bundle.resources.push((from, to));
-        Ok(())
-    }
-
-    fn take(&mut self, by: &str, files: Vec<(PathBuf, PathBuf)>) {
-        let line = self.line(by);
-        for (path, place) in files {
-            self.bundle.files.push(File {
-                content: Content::Copy(path),
-                place,
-                by: (self.config.clone(), line),
-            });
-        }
+        setting: &'static str,
+        said: &str,
+        (from, to): (String, String),
+        files: Vec<(PathBuf, PathBuf)>,
+        places: Vec<String>,
+    ) {
+        let line = self.line(said);
+        let files = files.into_iter().map(|(path, place)| File {
+            content: Content::Copy(path),
+            place,
+            by: (self.config.clone(), line),
+        });
+        let files = files.collect();
+        self.bundle.resources.push(Entry {
+            from,
+            to,
+            setting,
+            said: said.to_string(),
+            line,
+            files,
+            places,
+        });
     }
 
     fn cut(&mut self, from: &str, is_cut: bool) {
         if is_cut {
             let text = format!(
-                "hidden files and links in `{}` of `bundle.resources` were not copied",
+                "not copied from `{}` of `bundle.resources`: what is hidden, a link, no regular \
+                 file or made by a build, or has a name that not every system can have",
                 shown(from)
             );
             self.in_config(Kind::NotConverted, from, text);
@@ -654,9 +774,12 @@ impl Work<'_> {
         );
         source(&from_text, true)?;
         target(&to)?;
-        self.bundle.resources.push((from_text, to));
-        let files = files.iter().map(|file| (path.join(file), own.join(file)));
-        self.take(from, files.collect());
+        let files: Vec<_> = (files.iter())
+            .map(|file| (path.join(file), own.join(file)))
+            .collect();
+        // Both, as the target is not known.
+        let places = vec![name.to_string(), format!("{name}.exe")];
+        self.push("bundle.externalBin", from, (from_text, to), files, places);
         Ok(())
     }
 
@@ -733,6 +856,65 @@ fn ends(path: &str, end: &str) -> bool {
 }
 
 const BRACES: &str = "`[resources]` keeps no name with braces";
+
+/// The key and the value of a line of `[resources]`, whose names have to be plain on every
+/// system.
+fn entry(
+    own: &Path,
+    pattern: &str,
+    place: &Path,
+    is_folder: bool,
+) -> Result<(String, String), String> {
+    let mut from = paths::slashed(own);
+    source(&from, false)?;
+    if !pattern.is_empty() {
+        if !from.is_empty() {
+            from.push('/');
+        }
+        from.push_str(pattern);
+    }
+    let mut to = paths::slashed(place);
+    if to.contains(['{', '}']) {
+        return Err(BRACES.to_string());
+    }
+    if is_folder && !to.is_empty() {
+        to.push('/');
+    }
+    source(&from, !pattern.is_empty())?;
+    target(&to)?;
+    Ok((from, to))
+}
+
+/// Whether what is in the folder `whole` is made by a build of cargo.
+fn is_built(whole: &Path) -> bool {
+    whole.join(".rustc_info.json").exists()
+        || whole.file_name().is_some_and(|name| name == "target")
+            && whole.with_file_name("Cargo.toml").exists()
+}
+
+/// The text of a manifest file, if it is not UTF-8 as shiba takes it.
+fn recoded(bytes: &[u8]) -> Result<Option<String>, String> {
+    let units = |of: fn([u8; 2]) -> u16| -> Vec<u16> {
+        let pairs = bytes[2..].chunks_exact(2);
+        pairs.map(|pair| of([pair[0], pair[1]])).collect()
+    };
+    let units = match bytes {
+        [0xff, 0xfe, ..] => units(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => units(u16::from_be_bytes),
+        _ if std::str::from_utf8(bytes).is_ok() => return Ok(None),
+        _ => return Err("it is neither UTF-8 nor UTF-16".to_string()),
+    };
+    let text = String::from_utf16(&units);
+    let text = text.map_err(|_| "it is not right UTF-16".to_string())?;
+    // What it says of itself is no longer so.
+    let end = text.find("?>").filter(|_| text.starts_with("<?xml"));
+    let head = &text[..end.unwrap_or(0)];
+    let lower = head.to_ascii_lowercase();
+    Ok(Some(match lower.find("utf-16") {
+        Some(at) => format!("{}UTF-8{}", &text[..at], &text[at + "utf-16".len()..]),
+        None => text,
+    }))
+}
 
 /// Whether `from` can be a key of `[resources]` for every target; it is a pattern or has
 /// `{target}` only if `is_pattern`.

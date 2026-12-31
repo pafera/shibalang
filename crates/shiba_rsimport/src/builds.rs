@@ -470,7 +470,7 @@ fn module_file(
 /// Whether `file` has modules in files that a `#[path]` to it would lead away from:
 /// those of `gen/x.rs` would be looked for in `gen`, not `gen/x`.
 fn has_below(file: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(file) else {
+    let Ok(text) = shiba_pkg::files::read_to_string(file) else {
         return true;
     };
     let Ok(file) = tree::parse(&text, syn::parse_file) else {

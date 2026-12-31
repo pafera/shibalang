@@ -95,7 +95,7 @@ pub fn run(
         }
         // Nothing is left to be replaced.
         let named = |file: &PathBuf| {
-            let text = std::fs::read_to_string(source.join(file)).unwrap_or_default();
+            let text = shiba_pkg::files::read_to_string(source.join(file)).unwrap_or_default();
             !done.contains(file) && words(&code_only(&text)).contains(CRATE)
         };
         if !done.is_empty() && !files_of(source, &package.dir).iter().any(named) {

@@ -469,3 +469,226 @@ fn dev_is_a_debug_build() {
     let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
     assert_eq!((code, all.starts_with("dev\nfalse\n")), (0, true), "{all}");
 }
+
+#[test]
+fn a_place_that_a_build_refuses_is_not_written() {
+    let config = r#"{ "bundle": { "resources": {
+        "read.me": "app", "data/one.txt": "bin/app", "data/in/two.txt": ".c/x.o",
+        "data/in/pic.png": "Same", "src/away.txt": "same", "data/": "build"
+    }, "externalBin": ["tools/app"] } }"#;
+    let (lines, found, beside) =
+        resources(config, &[("rs/tools/app-x86_64-pc-windows-msvc.exe", "x")]);
+    // One of the two that differ in case.
+    assert_eq!((lines.len(), beside.len()), (1, 1), "{lines:?} {beside:?}");
+    for text in [
+        "`read.me` of `bundle.resources` is not put beside the program: `app` would overwrite",
+        "`bin/app` is a name that the build itself uses",
+        "`.c/x.o` is a name that the build itself uses",
+        "is a name that the build itself uses beside the program",
+        "would be in each other's place",
+        "`tools/app` of `bundle.externalBin` is not put beside the program: `app` would overwrite",
+    ] {
+        has(&found, text);
+    }
+}
+
+#[test]
+fn what_cargo_builds_stays_behind() {
+    let cargo = "[workspace]\nmembers = [\"app\"]\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", cargo),
+        ("rs/app/Cargo.toml", CARGO),
+        ("rs/app/build.rs", BUILD),
+        ("rs/app/src/main.rs", MAIN),
+        ("rs/app/icons/icon.ico", "icon"),
+        ("rs/target/release/helper", "built"),
+        ("rs/other/.rustc_info.json", "{}"),
+        ("rs/other/helper", "built"),
+        ("rs/shared/a.txt", "a"),
+        (
+            "rs/app/tauri.conf.json",
+            r#"{ "bundle": { "resources": { "../target/release/helper": "h", "../other": "o", "..": "all" } } }"#,
+        ),
+    ]);
+    let (data, files) = import(&dir);
+    let found = findings(&data);
+    let built = found.iter().filter(|one| one.contains("a build makes it"));
+    assert_eq!(built.count(), 2, "{found:#?}");
+    has(&found, "not copied from `..` of `bundle.resources`");
+    assert!(
+        files.keys().any(|name| name.ends_with("_up_/shared/a.txt")),
+        "{:?}",
+        files.keys()
+    );
+    assert!(
+        !files.keys().any(|name| name.ends_with("helper")),
+        "{:?}",
+        files.keys()
+    );
+}
+
+#[test]
+fn a_file_for_one_system_is_told() {
+    let more = [(
+        "rs/tauri.windows.conf.json",
+        "{ \"productName\": \"Other\" }",
+    )];
+    let (data, files) = import(&project(BUILD, "{}", &more));
+    assert!(tables(&files["shiba.toml"]).contains("product-name = \"app\""));
+    has(
+        &findings(&data),
+        "tauri.windows.conf.json:0 `tauri.windows.conf.json` is not read",
+    );
+}
+
+#[test]
+fn a_windows_program_takes_no_larger_version() {
+    let dir = project(BUILD, "{}", &[]);
+    let cargo = CARGO.replace("1.2.3", "1.70000.3");
+    fs::write(dir.path().join("rs/Cargo.toml"), cargo).expect("write");
+    let (data, _) = import(&dir);
+    has(
+        &findings(&data),
+        "Cargo.toml:0 a number in the version `1.70000.3` is above 65535",
+    );
+}
+
+#[test]
+fn a_manifest_becomes_utf_8() {
+    let script = "fn main() {\n    println!(\"cargo:rustc-link-arg=/MANIFESTINPUT:app.xml\");\n    tauri_build::build()\n}\n";
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<a>\u{e9}</a>";
+    let little: Vec<u8> = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let big: Vec<u8> = little.chunks(2).flat_map(|two| [two[1], two[0]]).collect();
+    for bytes in [little, big] {
+        let dir = project(script, "{}", &[]);
+        fs::write(dir.path().join("rs/app.xml"), bytes).expect("write");
+        let (_, files) = import(&dir);
+        assert_eq!(files["app.xml"], text.replace("UTF-16", "UTF-8"));
+    }
+    let dir = project(script, "{}", &[]);
+    fs::write(dir.path().join("rs/app.xml"), b"<a>\xe9</a>").expect("write");
+    let (data, files) = import(&dir);
+    assert!(!files.contains_key("app.xml"));
+    has(&findings(&data), "it is neither UTF-8 nor UTF-16");
+}
+
+/// What the package names outside itself comes along, as `[windows]` takes no other place.
+#[test]
+fn an_icon_and_a_manifest_outside_the_package_are_copied_in() {
+    let script = "fn main() {\n    let windows = tauri_build::WindowsAttributes::new()\n        \
+                  .window_icon_path(\"../art/own.ico\")\n        .app_manifest(include_str!(\"../art/app.xml\"));\n    \
+                  tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).unwrap();\n}\n";
+    let dir = tree(&[
+        ("rs/Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
+        ("rs/app/Cargo.toml", CARGO),
+        ("rs/app/build.rs", script),
+        ("rs/app/src/main.rs", MAIN),
+        ("rs/app/tauri.conf.json", "{}"),
+        ("rs/art/own.ico", "own"),
+        ("rs/art/app.xml", "<xml/>"),
+    ]);
+    let (data, files) = import(&dir);
+    let table = tables(&files["app/shiba.toml"]);
+    assert!(
+        table.contains("manifest = \"_up_/art/app.xml\"\nicon = \"_up_/art/own.ico\""),
+        "{table} {:#?}",
+        findings(&data)
+    );
+    assert_eq!(files["app/_up_/art/own.ico"], "own");
+    assert_eq!(files["app/_up_/art/app.xml"], "<xml/>");
+}
+
+#[cfg(unix)]
+fn pipe(path: &std::path::Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("mkfifo").success());
+}
+
+/// Nothing that a link leads to is copied or read.
+#[cfg(unix)]
+#[test]
+fn links_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let config = r#"{ "bundle": { "resources": ["data", "link/secret.txt", "one.txt"] } }"#;
+    let more = [("rs/data/a.txt", "a"), ("away/secret.txt", "secret")];
+    let dir = project(BUILD, config, &more);
+    let at = |path: &str| dir.path().join(path);
+    // On the way, at the end, and in a folder that is copied; in the project and out of it.
+    symlink(at("away"), at("rs/link")).expect("link");
+    symlink(at("away/secret.txt"), at("rs/one.txt")).expect("link");
+    symlink(at("away/secret.txt"), at("rs/data/b.txt")).expect("link");
+    symlink(at("away"), at("rs/data/more")).expect("link");
+    let (data, files) = import(&dir);
+    assert!(
+        !files.values().any(|text| text == "secret"),
+        "{:?}",
+        files.keys()
+    );
+    assert_eq!(files["data/a.txt"], "a");
+    let found = findings(&data);
+    let behind = found
+        .iter()
+        .filter(|one| one.contains("it is behind a link"));
+    assert_eq!(behind.count(), 2, "{found:#?}");
+    has(&found, "not copied from `data` of `bundle.resources`");
+
+    // The configuration itself.
+    let dir = project(
+        BUILD,
+        "{}",
+        &[("away/tauri.conf.json", "{ \"productName\": \"Secret\" }")],
+    );
+    let own = dir.path().join("rs/tauri.conf.json");
+    fs::remove_file(&own).expect("remove");
+    symlink(dir.path().join("away/tauri.conf.json"), &own).expect("link");
+    let (data, files) = import(&dir);
+    assert!(!files["shiba.toml"].contains("Secret"));
+    has(
+        &findings(&data),
+        "there is no `tauri.conf.json` of plain JSON",
+    );
+}
+
+/// An import does not wait for what never ends.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_no_file() {
+    let config = r#"{ "bundle": { "resources": ["data", "pipe"] } }"#;
+    let dir = project(BUILD, config, &[("rs/data/a.txt", "a")]);
+    pipe(&dir.path().join("rs/pipe"));
+    pipe(&dir.path().join("rs/data/pipe"));
+    // Not by the helper, which reads all that is in the project.
+    let run = |dir: &TempDir| shibac(dir.path(), &["import", "rs", "out", "--json"]);
+    let (code, json, all) = run(&dir);
+    assert_eq!(code, 0, "{all}");
+    assert!(dir.path().join("out/data/a.txt").is_file());
+    assert!(!dir.path().join("out/data/pipe").exists());
+    let found = findings(&json["data"]);
+    has(
+        &found,
+        "`pipe` of `bundle.resources` is not put beside the program: it is no regular file",
+    );
+    has(&found, "not copied from `data` of `bundle.resources`");
+
+    for name in ["tauri.conf.json", "icons/icon.ico", "src/other.rs"] {
+        let dir = project(BUILD, "{}", &[]);
+        fs::write(
+            dir.path().join("rs/src/main.rs"),
+            format!("mod other;\n{MAIN}"),
+        )
+        .expect("write");
+        fs::write(dir.path().join("rs/src/other.rs"), "").expect("write");
+        fs::remove_file(dir.path().join("rs").join(name)).expect("remove");
+        pipe(&dir.path().join("rs").join(name));
+        let (code, json, all) = run(&dir);
+        assert!(code >= 0 && !json.is_null(), "{name} {all}");
+    }
+    let dir = project(BUILD, "{}", &[]);
+    fs::remove_file(dir.path().join("rs/Cargo.toml")).expect("remove");
+    pipe(&dir.path().join("rs/Cargo.toml"));
+    let (code, _, all) = run(&dir);
+    assert!(code > 0, "{all}");
+}
