@@ -1,5 +1,5 @@
 //! R57: the `cfg`s that `tauri-build` sets. Shiba has no target that is a phone, so `desktop`
-//! holds and `mobile` does not.
+//! holds and `mobile` does not. `dev` is a debug build.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,6 +16,11 @@ use crate::rules::range;
 use crate::scripts::{line_of, walk};
 use crate::{edits::Edits, features, tree, Finding, Kind};
 
+/// What stands for `dev`.
+const DEV: &str = "debug_assertions";
+const SAID: &str = "`cfg(dev)` is `cfg(debug_assertions)` here: Tauri sets it for a build without \
+                    the feature `custom-protocol`, which `tauri build` turns on";
+
 /// The most `cfg_attr`s in each other.
 const DEPTH: usize = 8;
 
@@ -24,6 +29,8 @@ pub fn run(
     packages: &[CargoPackage],
     files: &mut HashMap<PathBuf, Arc<Expanded>>,
     findings: &mut Vec<Finding>,
+    // Those with a line of the file as it was.
+    lined: &mut Vec<Finding>,
 ) {
     let mut first = None;
     for package in packages {
@@ -32,6 +39,7 @@ pub fn run(
         if package.script.is_none() || !package.build.iter().any(|dep| sets(&dep.package)) {
             continue;
         }
+        let has_dev = package.build.iter().any(|dep| dep.package == "tauri-build");
         for file in files_of(source, &package.dir) {
             if package.script.as_ref() == Some(&file) {
                 continue;
@@ -40,9 +48,15 @@ pub fn run(
             let Some(mut text) = features::read(source, &whole, files) else {
                 continue;
             };
-            let mut changed = false;
+            let (mut changed, mut is_phone) = (false, false);
             for _ in 0..DEPTH {
-                let spans = places(&text.text);
+                let spans = places(&text.text, has_dev);
+                for (at, _) in spans.iter().filter(|(_, new)| new == DEV) {
+                    let line = text.text[..at.start].matches('\n').count();
+                    let line = text.lines.get(line).copied().unwrap_or(0);
+                    lined.push(Finding::new(Kind::Check, &file, line, SAID.to_string()));
+                }
+                is_phone |= spans.iter().any(|(_, new)| new != DEV);
                 let mut edits = Edits::default();
                 for (at, new) in &spans {
                     edits.replace(at.clone(), new.clone());
@@ -56,6 +70,8 @@ pub fn run(
             }
             if changed {
                 files.insert(whole, Arc::new(text));
+            }
+            if is_phone {
                 first.get_or_insert_with(|| package.dir.join("Cargo.toml"));
             }
         }
@@ -69,9 +85,10 @@ pub fn run(
 }
 
 /// What to change in `text`; a second call finds what is in the attributes this gives.
-fn places(text: &str) -> Spans {
+fn places(text: &str, has_dev: bool) -> Spans {
     let mut spans = Vec::new();
-    if !text.contains("desktop") && !text.contains("mobile") {
+    let has = |word: &str| text.contains(word);
+    if !(has("desktop") || has("mobile") || has_dev && has("dev")) {
         return spans;
     }
     let tokens = tree::parse(text, str::parse::<TokenStream>).unwrap_or_default();
@@ -95,6 +112,9 @@ fn places(text: &str) -> Spans {
             }
         }
     });
+    if !has_dev {
+        spans.retain(|(_, new)| new != DEV);
+    }
     spans
 }
 
@@ -185,6 +205,7 @@ fn conditions(tokens: TokenStream, spans: &mut Spans) {
                 let new = match word.to_string().as_str() {
                     "desktop" => "all()",
                     "mobile" => "any()",
+                    "dev" => DEV,
                     _ => continue,
                 };
                 let is_end = match all.get(at + 1) {
@@ -209,7 +230,7 @@ mod tests {
     fn changed(text: &str) -> String {
         let mut text = text.to_string();
         loop {
-            let spans = places(&text);
+            let spans = places(&text, true);
             if spans.is_empty() {
                 return text;
             }
@@ -232,6 +253,14 @@ mod tests {
             (
                 "#[cfg(any(mobile, all(desktop, unix)))] fn a() {}",
                 "#[cfg(any(any(), all(all(), unix)))] fn a() {}",
+            ),
+            (
+                "#[cfg(all(not(dev), desktop))] fn a() { f(cfg!(dev)) }",
+                "#[cfg(all(not(debug_assertions), all()))] fn a() { f(cfg!(debug_assertions)) }",
+            ),
+            (
+                "#![cfg_attr(not(dev), a)]",
+                "#![cfg_attr(not(debug_assertions), a)]",
             ),
             ("fn a() { f(cfg!(mobile)) }", "fn a() { f(cfg!(any())) }"),
             (

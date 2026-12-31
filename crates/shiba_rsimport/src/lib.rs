@@ -13,6 +13,7 @@ mod blocks;
 mod bound;
 mod bounds;
 mod builds;
+mod bundle;
 mod calls;
 mod cargo;
 mod comments;
@@ -522,7 +523,13 @@ pub fn import(source: &Path, options: &Options) -> Result<Imported, Error> {
     );
     let has_made = !project.made.is_empty();
     known.extend(built.iter().map(|finding| finding.text.clone()));
-    desktop::run(source, &project.packages, &mut expanded, &mut findings);
+    desktop::run(
+        source,
+        &project.packages,
+        &mut expanded,
+        &mut findings,
+        &mut built,
+    );
     conditions::run(source, &project.packages, &mut expanded, &mut findings);
     let own_macros = derives::run(
         source,

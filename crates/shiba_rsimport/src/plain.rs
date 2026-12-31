@@ -6,6 +6,8 @@ use std::ops::Range;
 use std::path::{Component, Path};
 
 use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens as _;
+use syn::punctuated::Punctuated;
 use syn::{BinOp, Expr, Lit, Pat, Stmt, UnOp, UseTree};
 
 use crate::rules::{arguments, range};
@@ -42,6 +44,15 @@ enum Value {
     Any,
     /// Of `tauri-build`.
     Crate,
+    /// `include_str!` in what goes, with its path from the script.
+    Included(String),
+}
+
+/// A path that a script gives: from the package's directory, or from where the linker runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Package(String),
+    Linker(String),
 }
 
 /// A `println!("cargo:key=value")`.
@@ -55,8 +66,13 @@ pub struct Say {
     pub text: String,
     pub key: String,
     pub value: String,
+    /// The value with the paths that its holes stand for, if it ends in one: what is before it,
+    /// and the path.
+    pub path: Option<(String, Place)>,
     /// Whether `main` always gets here.
     pub is_sure: bool,
+    /// Whether a condition for this is on more than the system.
+    pub is_odd: bool,
 }
 
 /// `env::var("NAME")`.
@@ -76,11 +92,35 @@ pub struct Own {
     pub is_value: bool,
 }
 
+/// What the script gives `tauri-build`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    Text(String),
+    /// A path from the package's directory.
+    Home(String),
+    /// A file whose text it is, by its path from the script.
+    Included(String),
+    /// A value of `tauri-build` itself.
+    Own,
+    Other,
+}
+
+/// A function or method of `tauri-build` that is called.
+#[derive(Debug, Clone)]
+pub struct Setting {
+    pub at: usize,
+    pub name: String,
+    pub first: Option<What>,
+    /// As for [`Say`].
+    pub is_odd: bool,
+}
+
 #[derive(Default)]
 pub struct Plain {
     pub says: Vec<Say>,
     pub reads: Vec<Read>,
     pub own: Vec<Own>,
+    pub settings: Vec<Setting>,
     /// The `use` of it.
     pub imports: Vec<Range<usize>>,
     /// The files that it reads, from the package's directory.
@@ -127,6 +167,9 @@ pub fn read(script: &Script<'_>, file: &syn::File) -> Result<Plain, No> {
         names: Vec::new(),
         depth: 0,
         is_lost: false,
+        is_given: false,
+        odd: Vec::new(),
+        is_odd: false,
         found: Plain::default(),
     };
     check.attributes()?;
@@ -199,6 +242,12 @@ struct Check<'a> {
     depth: usize,
     /// Whether this is in what may go, so that nothing may be done here.
     is_lost: bool,
+    /// Whether this is given to `tauri-build`, which may take the text of a file.
+    is_given: bool,
+    /// The names whose values are about more than the system.
+    odd: Vec<String>,
+    /// Whether a condition around this is.
+    is_odd: bool,
     found: Plain,
 }
 
@@ -274,6 +323,9 @@ impl Check<'_> {
                         return no(stmt, why);
                     }
                     let value = self.value(&init.expr)?;
+                    if self.asks_more(&init.expr) {
+                        self.odd.push(name.clone());
+                    }
                     self.names.push((name, value.clone()));
                     value
                 }
@@ -324,6 +376,8 @@ impl Check<'_> {
             );
         }
         self.depth += 1;
+        let before = self.is_odd;
+        self.is_odd |= self.asks_more(&one.cond);
         self.block(&one.then_branch)?;
         match one.else_branch.as_ref().map(|(_, other)| &**other) {
             None => {}
@@ -332,7 +386,38 @@ impl Check<'_> {
             Some(other) => return no(other, "it has an `else` that is no block"),
         }
         self.depth -= 1;
+        self.is_odd = before;
         Ok(())
+    }
+
+    /// Whether `expr` asks for more than the system that the build is for.
+    fn asks_more(&self, expr: &Expr) -> bool {
+        const WORDS: [&str; 4] = ["feature", "target_arch", "PROFILE", "CARGO_CFG_TARGET_ARCH"];
+        let mut found = false;
+        walk(expr.to_token_stream(), &mut |all, at| {
+            let word = string(&all[at]).unwrap_or_else(|| all[at].to_string());
+            found |= WORDS.contains(&&*word)
+                || word.starts_with("CARGO_FEATURE_")
+                || self.odd.contains(&word);
+        });
+        found
+    }
+
+    /// Notes the call of `name` in `tauri-build` with the values `given`.
+    fn setting(&mut self, at: usize, name: &str, given: &[Value]) {
+        let first = given.first().map(|value| match value {
+            Value::Text(text) => What::Text(text.clone()),
+            Value::Home(path) => What::Home(path.clone()),
+            Value::Included(path) => What::Included(path.clone()),
+            Value::Crate => What::Own,
+            _ => What::Other,
+        });
+        self.found.settings.push(Setting {
+            at,
+            name: name.to_string(),
+            first,
+            is_odd: self.is_odd,
+        });
     }
 
     /// The value of what goes: nothing is done to get it.
@@ -341,6 +426,14 @@ impl Check<'_> {
         let value = self.value(expr);
         self.is_lost = before;
         value
+    }
+
+    /// The values that a call of `tauri-build` gets.
+    fn given(&mut self, args: &Punctuated<Expr, syn::Token![,]>) -> Result<Vec<Value>, No> {
+        let before = std::mem::replace(&mut self.is_given, true);
+        let values = args.iter().map(|one| self.lost(one)).collect();
+        self.is_given = before;
+        values
     }
 
     fn value(&mut self, expr: &Expr) -> Result<Value, No> {
@@ -403,6 +496,16 @@ impl Check<'_> {
                 }
                 Value::Truth
             }
+            Expr::Macro(call) if self.is_given && call.mac.path.is_ident("include_str") => {
+                let given = arguments(&call.mac);
+                match &given[..] {
+                    [Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(path),
+                        ..
+                    })] => Value::Included(path.value()),
+                    _ => return Err(unknown(&call.mac)),
+                }
+            }
             Expr::Macro(call) => return Err(unknown(&call.mac)),
             Expr::Unary(one) if matches!(one.op, UnOp::Not(_)) => {
                 if self.value(&one.expr)? != Value::Truth {
@@ -455,9 +558,9 @@ impl Check<'_> {
         let name = name.join("::");
         let head = name.split("::").next().unwrap_or_default();
         if self.script.crates.iter().any(|name| name == head) {
-            for one in &call.args {
-                self.lost(one)?;
-            }
+            let given = self.given(&call.args)?;
+            let last = name.rsplit("::").next().unwrap_or_default();
+            self.setting(range(call).start, last, &given);
             return Ok(Value::Crate);
         }
         let given: Vec<&Expr> = call.args.iter().collect();
@@ -554,9 +657,8 @@ impl Check<'_> {
         let whole = range(call);
         let name = call.method.to_string();
         if let Value::Crate = of {
-            for one in &call.args {
-                self.lost(one)?;
-            }
+            let given = self.given(&call.args)?;
+            self.setting(range(&call.method).start, &name, &given);
             return Ok(of);
         }
         let mut given = Vec::new();
@@ -647,6 +749,15 @@ impl Check<'_> {
             }
             return Ok(());
         };
+        let mut given = values.clone().into_iter();
+        let filling: Vec<Option<Value>> = (holes.iter())
+            .map(|hole| match hole.as_str() {
+                "" => given.next(),
+                name => (self.names.iter())
+                    .find(|(known, _)| known == name)
+                    .map(|(_, value)| value.clone()),
+            })
+            .collect();
         for hole in holes.iter().filter(|hole| !hole.is_empty()) {
             let known = self.names.iter().find(|(name, _)| name == hole);
             values.push(known.map_or(Value::Any, |(_, value)| value.clone()));
@@ -675,10 +786,42 @@ impl Check<'_> {
             text: line.to_string(),
             key: key.to_string(),
             value: value.to_string(),
+            path: ending(value, &filling),
             is_sure: self.depth == 0,
+            is_odd: self.is_odd,
         });
         Ok(())
     }
+}
+
+/// The path that `value` ends with after a `:`, where `filling` is what its holes stand for.
+fn ending(value: &str, filling: &[Option<Value>]) -> Option<(String, Place)> {
+    let (before, end) = value.split_once(':')?;
+    if before.contains('{') || value.contains("{{") {
+        return None;
+    }
+    let mut left = filling.iter();
+    let mut parts = end.split('{');
+    let mut path = parts.next()?.to_string();
+    let mut is_home = false;
+    for part in parts {
+        let (_, text) = part.split_once('}')?;
+        match left.next()?.as_ref()? {
+            Value::Home(home) if path.is_empty() => {
+                is_home = true;
+                path.push_str(home);
+            }
+            Value::Text(text) => path.push_str(text),
+            _ => return None,
+        }
+        path.push_str(text);
+    }
+    let place = if is_home {
+        Place::Package(path.trim_start_matches('/').to_string())
+    } else {
+        Place::Linker(path)
+    };
+    Some((before.to_string(), place))
 }
 
 const OUTSIDE: &str = "it writes to what is not known to be a name in `OUT_DIR`, the only place \

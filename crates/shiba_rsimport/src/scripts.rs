@@ -9,6 +9,7 @@ use std::sync::Arc;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
 
+use crate::bundle::Asked;
 use crate::cargo::{CargoPackage, Dep};
 use crate::edits::Edits;
 use crate::expand::{files_of, Expanded};
@@ -94,6 +95,7 @@ pub fn run(
                     let mut found = Finding::new(Kind::NotConverted, script, line, text);
                     found.is_apart = taken.contains(script);
                     findings.push(found);
+                    done.asked.is_tauri = package.build.iter().any(is_tauri);
                 }
             }
             let given = std::mem::take(&mut done.given_at);
@@ -143,6 +145,8 @@ pub fn run(
             }
         }
         package.left = done.left;
+        let is_asked = done.asked.is_tauri || !done.asked.inputs.is_empty();
+        package.asked = is_asked.then_some(done.asked);
         if let Some(text) = done.text {
             let deps = package.build.iter().filter(|dep| is_std(dep)).cloned();
             let mut new = package.for_script(deps.collect());
@@ -363,7 +367,8 @@ fn advice(package: &str) -> &'static str {
         "cc" | "cmake" | "autotools" => "; name the C files or the library in `[dependencies.c]`",
         "bindgen" => "; `import c` reads a header by itself",
         "winres" | "winresource" | "embed-resource" | "tauri-winres" => {
-            "; shiba puts no resources into a Windows program"
+            "; write the icon, the manifest and the names of the program in `[windows]` of \
+             `shiba.toml`"
         }
         _ => "",
     }
@@ -384,6 +389,8 @@ struct Done {
     links: BTreeSet<String>,
     /// The files that it needs, and the line that names each.
     left: Vec<(usize, String)>,
+    /// What it says of the program's own resources.
+    asked: Asked,
 }
 
 struct Work<'a> {
@@ -542,45 +549,45 @@ impl Work<'_> {
 
     /// `tauri_build::build()` and what is only for it.
     fn tauri(&mut self) {
-        let Some(at) = self.drop() else {
+        if self.drop().is_none() {
             return;
-        };
-        let mut text = String::from(
-            "`tauri_build` is not needed: the configuration, the front end and the capabilities \
-             are in the code, where `generate_context!` was. A Windows program gets no icon, \
-             version or manifest; `bundle.resources` and `externalBin` are not put beside the \
-             program; the `cfg` `dev` is not set",
-        );
-        for (name, what) in [
-            ("windows_attributes", "nor are the `WindowsAttributes` used"),
-            (
-                "app_manifest",
-                "nor is the `AppManifest`: a page may call each command of the program that its \
-                 capabilities do not deny",
-            ),
-            (
-                "plugin",
-                "nor are the permissions of the plugins that are declared here",
-            ),
-            (
-                "capabilities_path_pattern",
-                "and the capabilities are those in `capabilities`, whatever the pattern here",
-            ),
-            ("codegen", "nor is the `CodegenContext` made"),
-        ] {
-            if self.old.text.contains(&format!(".{name}(")) {
-                text.push_str(", ");
-                text.push_str(what);
-            }
         }
-        let line = self.line(at);
-        self.done.found.push((Kind::NotConverted, line, text));
+        self.done.asked.is_tauri = true;
+        self.done.asked.is_read = true;
+        for setting in std::mem::take(&mut self.plain.settings) {
+            let line = self.line(setting.at);
+            let is_own = setting.first == Some(plain::What::Own);
+            let text = match setting.name.as_str() {
+                "app_manifest" if is_own => {
+                    "the `AppManifest` is not used: a page may call each command of the program \
+                     that its capabilities do not deny"
+                }
+                "plugin" | "plugins" => {
+                    "the permissions of the plugins that are declared here are not used"
+                }
+                "capabilities_path_pattern" => {
+                    "the capabilities are those in `capabilities`, whatever the pattern here"
+                }
+                "codegen" => "the `CodegenContext` is not made",
+                "append_rc_content" => {
+                    "this has no counterpart: `[windows]` has the icon, the manifest and the names"
+                }
+                "static_vc_runtime" => "this has no counterpart",
+                _ => {
+                    self.done.asked.settings.push((line, setting));
+                    continue;
+                }
+            };
+            let text = format!("`{}`: {text}", setting.name);
+            self.done.found.push((Kind::NotConverted, line, text));
+        }
     }
 
     /// `println!("cargo:..")`.
     fn directives(&mut self) {
         let mut again: Vec<Again> = Vec::new();
         let mut always = None;
+        let has_input = self.plain.says.iter().any(|say| input(say).is_some());
         for one in std::mem::take(&mut self.plain.says) {
             let line = self.line(one.place.start);
             let value = one.value.as_str();
@@ -645,6 +652,11 @@ impl Work<'_> {
                     self.edits.replace(one.name, "panic");
                     self.acts = true;
                     continue;
+                }
+                key if key.starts_with("rustc-link-arg") && has_input && is_embed(value) => {}
+                key if key.starts_with("rustc-link-arg") && input(&one).is_some() => {
+                    let place = input(&one).expect("a path").clone();
+                    self.done.asked.inputs.push((line, place, one.is_odd));
                 }
                 key if key.starts_with("rustc-") => lost("it has no counterpart: shiba passes no other flags to the compiler or the linker"),
                 _ => lost("it is for the build scripts of packages that use this one, which cannot read it in shiba"),
@@ -739,6 +751,21 @@ impl Work<'_> {
             self.edits.replace(place, new);
         }
     }
+}
+
+/// The file that the linker is to take as the program's manifest.
+fn input(say: &plain::Say) -> Option<&plain::Place> {
+    let (before, place) = say.path.as_ref()?;
+    let is_it = |start: &str| before.eq_ignore_ascii_case(start);
+    let is_link = say.key == "rustc-link-arg" || say.key == "rustc-link-arg-bins";
+    (is_link && (is_it("/MANIFESTINPUT") || is_it("-MANIFESTINPUT"))).then_some(place)
+}
+
+/// Whether the linker's argument only says that there is a manifest.
+fn is_embed(value: &str) -> bool {
+    value
+        .trim_start_matches(['/', '-'])
+        .eq_ignore_ascii_case("MANIFEST:EMBED")
 }
 
 /// `None` for a variable that is not cargo's, or that nothing gives here.

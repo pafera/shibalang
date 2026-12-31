@@ -55,6 +55,8 @@ pub struct CargoPackage {
     pub build: Vec<Dep>,
     /// The files that the new script needs, from `dir`, and the line that names each.
     pub left: Vec<(usize, String)>,
+    /// What that script says of the program's own resources.
+    pub asked: Option<crate::bundle::Asked>,
     /// Whether this stands for the script of the package of the same directory.
     pub is_script: bool,
     pub deps: Vec<Dep>,
@@ -161,6 +163,7 @@ impl CargoPackage {
             script: self.script.clone(),
             build: Vec::new(),
             left: Vec::new(),
+            asked: None,
             is_script: true,
             deps,
             features: self.features.clone(),
@@ -760,6 +763,7 @@ impl Reader<'_> {
             script,
             build: self.build_dependencies(dir, &table, &place),
             left: Vec::new(),
+            asked: None,
             is_script: false,
             deps,
             features,

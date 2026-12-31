@@ -158,14 +158,11 @@ fn a_build_script_for_cargo_alone_goes() {
         if needs.is_empty() {
             assert_eq!(found, Vec::<String>::new());
         } else {
-            has(&found, "`tauri_build` is not needed");
+            has(&found, "there is no `tauri.conf.json`");
         }
         if script == attributes {
-            has(&found, "nor are the `WindowsAttributes` used");
-            has(
-                &found,
-                "build.rs:7 `cargo:rustc-link-arg=..`: it has no counterpart",
-            );
+            has(&found, "build.rs:7 the manifest `app.xml` is left out");
+            hasnt(&found, "rustc-link-arg");
         }
     }
 

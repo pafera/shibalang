@@ -295,6 +295,11 @@ fn failure(path: &Path, why: impl std::fmt::Display) -> Failure {
     format!("`{}`: {why}", path.display())
 }
 
+/// Whether `path` is made of names alone, so that it stays in what it is joined to.
+fn is_plain(path: &Path) -> bool {
+    (path.components()).all(|part| matches!(part, Component::Normal(_)))
+}
+
 /// A new directory beside `dest`, to be renamed to it: others may read it as they may `dest`.
 fn staging(dest: &Path) -> Result<tempfile::TempDir, Failure> {
     let parent = dest.parent().unwrap_or(Path::new("."));
@@ -316,11 +321,7 @@ fn write(
     let (rest, first): (Vec<_>, Vec<_>) = (imported.files.iter()).partition(|file| file.copied);
     let mut same = Vec::new();
     for file in first.into_iter().chain(rest) {
-        let plain = file
-            .path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-        if !plain {
+        if !is_plain(&file.path) {
             return Err(failure(&file.path, "leads out of the new project"));
         }
         let path = staging.join(&file.path);
@@ -338,6 +339,9 @@ fn write(
     }
     let mut unread = Vec::new();
     for (from, place) in &imported.copies {
+        if !is_plain(place) {
+            return Err(failure(place, "leads out of the new project"));
+        }
         let path = staging.join(place);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
@@ -352,7 +356,18 @@ fn write(
         match fs::File::create_new(&path) {
             Err(why) if why.kind() == ErrorKind::AlreadyExists => same.push(place.clone()),
             made => {
-                let copied = made.and_then(|mut new| std::io::copy(&mut old, &mut new));
+                let copied = made.and_then(|mut new| {
+                    std::io::copy(&mut old, &mut new)?;
+                    // A program that the new one starts has to stay one.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if old.metadata()?.permissions().mode() & 0o100 != 0 {
+                            new.set_permissions(fs::Permissions::from_mode(0o755))?;
+                        }
+                    }
+                    Ok(())
+                });
                 copied.map_err(|why| failure(&path, why))?;
             }
         }
