@@ -411,3 +411,286 @@ fn main() {
         assert!(run(text(&program), &[]).starts_with("a true\n"));
     }
 }
+
+mod nsis {
+    use std::process::Command;
+
+    use super::*;
+
+    const WINDOWS: &str = "target/shiba/x86_64-pc-windows-msvc";
+
+    /// The script of the installer, which every system can write.
+    fn script(dir: &TempDir) -> String {
+        let target = ["--script-only", "--target", "x86_64-pc-windows-msvc"];
+        let (code, all) = bundle(dir, &target);
+        assert_eq!(code, 0, "{all}");
+        assert!(all.contains("installer.nsi"), "{all}");
+        let file = at(dir, WINDOWS).join("bundle/nsis/x64/installer.nsi");
+        fs::read_to_string(file).expect("a script")
+    }
+
+    fn makensis() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        for folder in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            r"C:\Program Files (x86)\NSIS",
+        ] {
+            folders.push(folder.into());
+        }
+        let name = format!("makensis{}", std::env::consts::EXE_SUFFIX);
+        let named = std::env::var_os("SHIBA_MAKENSIS").map(PathBuf::from);
+        let all = named.into_iter();
+        all.chain(folders.iter().map(|folder| folder.join(&name)))
+            .find(|path| path.is_file())
+    }
+
+    /// Runs the compiler of NSIS on `script` with files that are no real programs.
+    fn compile(dir: &TempDir, script: &str) {
+        let Some(makensis) = makensis() else {
+            eprintln!("skipped: this computer has no `makensis`");
+            return;
+        };
+        for line in script.lines() {
+            let Some(rest) = line.trim().strip_prefix("File \"/oname=") else {
+                continue;
+            };
+            let from = rest.split("\" \"").nth(1).expect("a file");
+            let from = PathBuf::from(from.trim_end_matches('"'));
+            if from.is_absolute() {
+                fs::create_dir_all(from.parent().expect("parent")).expect("mkdir");
+                fs::write(&from, "MZ").expect("write");
+            }
+        }
+        let place = at(dir, WINDOWS).join("bundle/nsis/x64");
+        let output = Command::new(makensis)
+            .args(["-V2", "-WX", "-INPUTCHARSET", "UTF8", "installer.nsi"])
+            .current_dir(&place)
+            .output()
+            .expect("run makensis");
+        let said = String::from_utf8_lossy(&output.stdout);
+        let more = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}{more}");
+        assert!(place.join("bundle.exe").is_file());
+    }
+
+    const ALL: &str = r#"[[bin]]
+name = "more"
+
+[resources]
+"data" = "data"
+"tool-{target}{exe}" = "tool{exe}"
+
+[bundle]
+identifier = "org.example.app"
+product-name = "My & App"
+publisher = "Example"
+copyright = "(c) me"
+homepage = "https://example.org"
+programs = { app = "my-app" }
+
+[bundle.nsis]
+install-mode = "both"
+installer-hooks = "hooks.nsh"
+installer-icon = "app.ico"
+start-menu-folder = "Example"
+languages = ["English", "German", "Japanese"]
+webview2 = "embed"
+webview2-installer = "w.exe"
+minimum-webview2-version = "120.0.1"
+allow-downgrades = false
+"#;
+
+    /// All that Tauri's template offers to a file of hooks.
+    const HOOKS: &str = r#"!macro NSIS_HOOK_PREINSTALL
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\old.exe" "Old"
+  DetailPrint "${PRODUCTNAME} ${VERSION} ${BUNDLEID} ${MANUFACTURER} ${ARCH} ${TAURIDIR}"
+!macroend
+!macro NSIS_HOOK_POSTINSTALL
+  nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --set-up'
+  Pop $0
+  ${If} $PassiveMode = 1
+  ${OrIf} $NoShortcutMode = 1
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "x" "$AppStartMenuFolder"
+  ${EndIf}
+!macroend
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    nsExec::ExecToLog '"$INSTDIR\tool.exe" --clean'
+    Pop $0
+  ${EndIf}
+!macroend
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+    DeleteRegKey SHCTX "${UNINSTKEY}\x"
+  ${EndIf}
+!macroend
+"#;
+
+    fn whole(rest: &str) -> TempDir {
+        let dir = app(
+            rest,
+            &[
+                ("app/src/bin/more.shiba", MAIN),
+                ("app/hooks.nsh", HOOKS),
+                ("app/w.exe", "MZ"),
+                ("app/tool-x86_64-pc-windows-msvc.exe", "MZ"),
+            ],
+        );
+        // One pixel, as an icon of an old kind.
+        let mut icon = vec![
+            0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0,
+        ];
+        icon.extend([40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0, 0, 0]);
+        icon.resize(22 + 48, 0);
+        fs::write(at(&dir, "app.ico"), icon).expect("write");
+        dir
+    }
+
+    #[test]
+    fn a_script_has_what_the_table_names() {
+        let dir = whole(ALL);
+        let text = script(&dir);
+        for line in [
+            "!define PRODUCTNAME \"My & App\"",
+            "!define PRODUCTNAME_AMP \"My && App\"",
+            "!define MANUFACTURER \"Example\"",
+            "!define BUNDLEID \"org.example.app\"",
+            "!define VERSION \"1.2.3\"",
+            "!define VERSIONWITHBUILD \"1.2.3.0\"",
+            "!define ARCH \"x64\"",
+            "!define INSTALLMODE \"both\"",
+            "!define MAINBINARYNAME \"my-app\"",
+            // Where Tauri's installer looks for the program that it replaces, and this one too.
+            "!define UNINSTKEY \"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\
+             ${PRODUCTNAME}\"",
+            "!define MANUKEY \"Software\\${MANUFACTURER}\"",
+            "!define MANUPRODUCTKEY \"${MANUKEY}\\${PRODUCTNAME}\"",
+            "!define STARTMENUFOLDER \"Example\"",
+            "!define ALLOWDOWNGRADES \"false\"",
+            "!define INSTALLWEBVIEW2MODE \"embed\"",
+            "!define MINIMUMWEBVIEW2VERSION \"120.0.1\"",
+            "  !insertmacro ${do} \"German\"",
+            "  !insertmacro CheckIfAppIsRunning \"$INSTDIR\\my-app.exe\" \"${PRODUCTNAME}\"",
+            "  !insertmacro CheckIfAppIsRunning \"$INSTDIR\\more.exe\" \"more.exe\"",
+            "  !insertmacro CheckIfAppIsRunning \"$INSTDIR\\tool.exe\" \"tool.exe\"",
+            "  CreateDirectory \"$INSTDIR\\data\"",
+            "  Delete \"$INSTDIR\\data\\a.txt\"",
+            "  RMDir \"$INSTDIR\\data\"",
+        ] {
+            assert!(text.lines().any(|one| one == line), "no `{line}`:\n{text}");
+        }
+        compile(&dir, &text);
+    }
+
+    #[test]
+    fn a_script_needs_only_the_identifier() {
+        for rest in [
+            "",
+            "[bundle.nsis]\ninstall-mode = \"perMachine\"\n",
+            "[bundle.nsis]\nwebview2 = \"skip\"\nallow-downgrades = false\n",
+        ] {
+            let dir = app(&format!("{BUNDLE}{rest}"), &[]);
+            compile(&dir, &script(&dir));
+        }
+    }
+
+    /// Text that is a command, a variable or the end of a string elsewhere.
+    #[test]
+    fn a_name_is_never_a_command() {
+        let rest = r#"[resources]
+"data/a.txt" = "$INSTDIR `$x`; #.txt"
+"data" = "$`$$(x) !system 'touch made'"
+
+[bundle]
+identifier = "org.example.app"
+product-name = "A' `!system 'touch made'` $TEMP $(^Name) $$ # ; &1"
+publisher = "!system `touch made` $0"
+copyright = '" !system "touch made" "$EXEDIR" $(x) $ {VERSION} \'
+homepage = "https://example.org/?a=$TEMP&b=1"
+
+[bundle.nsis]
+start-menu-folder = "$SMPROGRAMS `x` ; !error 'no'"
+"#;
+        let dir = app(rest, &[]);
+        let text = script(&dir);
+        for line in [
+            "!define PRODUCTNAME \"A' $\\`!system 'touch made'$\\` $$TEMP $$(^Name) $$$$ # ; &1\"",
+            "!define MANUFACTURER \"!system $\\`touch made$\\` $$0\"",
+            "!define COPYRIGHT \"$\\\" !system $\\\"touch made$\\\" $\\\"$$EXEDIR$\\\" $$(x) $$ \
+             {VERSION} \\\"",
+            "  Delete \"$INSTDIR\\$$INSTDIR $\\`$$x$\\`; #.txt\"",
+        ] {
+            assert!(text.lines().any(|one| one == line), "no `{line}`:\n{text}");
+        }
+        compile(&dir, &text);
+        let place = at(&dir, WINDOWS).join("bundle/nsis/x64");
+        for folder in [&place, &at(&dir, ""), &dir.path().to_path_buf()] {
+            assert!(!folder.join("made").exists(), "{}", folder.display());
+        }
+    }
+
+    #[test]
+    fn what_windows_cannot_have_is_an_error() {
+        let refused_for = |rest: &str| {
+            let dir = whole(rest);
+            fs::write(at(&dir, "pipe.ico"), "PNG").expect("write");
+            refused(&dir, &["--script-only"])
+        };
+        let nsis = format!("{BUNDLE}[bundle.nsis]\n");
+        for (rest, why) in [
+            (
+                format!("{nsis}installer-hooks = \"none.nsh\"\n"),
+                "`none.nsh` cannot be read",
+            ),
+            (
+                format!("{nsis}installer-icon = \"pipe.ico\"\n"),
+                "`pipe.ico` is not an `.ico` file",
+            ),
+            (
+                format!("{nsis}webview2 = \"embed\"\nwebview2-installer = \"pipe.ico\"\n"),
+                "`pipe.ico` is not a program for Windows",
+            ),
+            (
+                format!("[resources]\n\"data/a.txt\" = \"Uninstall.exe\"\n\n{BUNDLE}"),
+                "would be installed as `Uninstall.exe`",
+            ),
+        ] {
+            let found = refused_for(&rest);
+            assert!(found.contains(why), "{rest}: {found}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installer_has_the_name_that_tauri_gives_it() {
+        let Some(makensis) = makensis() else {
+            eprintln!("skipped: this computer has no `makensis`");
+            return;
+        };
+        let dir = app(
+            &format!("[resources]\n\"data\" = \"data\"\n\n{BUNDLE}"),
+            &[],
+        );
+        let makensis = makensis.to_str().expect("utf-8").to_string();
+        let (code, all) = bundle(&dir, &["--makensis", &makensis]);
+        assert_eq!(code, 0, "{all}");
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            _ => "x64",
+        };
+        let made = format!("target/shiba/bundle/nsis/app_1.2.3_{arch}-setup.exe");
+        assert!(at(&dir, &made).is_file(), "{all}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_compiler_is_told_before_the_build() {
+        let dir = app(BUNDLE, &[]);
+        let (code, all) = bundle(&dir, &["--makensis", "none.exe"]);
+        assert_eq!(code, 2, "{all}");
+        assert!(all.contains("which is no file"), "{all}");
+        assert!(!at(&dir, "target/shiba/release/app.exe").exists());
+    }
+}

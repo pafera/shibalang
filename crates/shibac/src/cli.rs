@@ -368,6 +368,14 @@ pub enum Command {
         /// Do not sign the application.
         #[arg(long = "no-sign")]
         no_sign: bool,
+        /// The compiler of NSIS. Else that of the variable `SHIBA_MAKENSIS`, of `PATH`, or of
+        /// the usual folders.
+        #[arg(long, value_name = "FILE")]
+        makensis: Option<PathBuf>,
+        /// Only write the script of the installer for Windows. Neither builds nor installs
+        /// anything, and works on every system.
+        #[arg(long = "script-only", conflicts_with_all = ["targets", "run_before", "makensis"])]
+        script_only: bool,
     },
     /// Compile and run the package.
     Run {
@@ -898,13 +906,23 @@ pub fn run(cli: Cli) -> u8 {
             targets,
             run_before,
             no_sign,
+            makensis,
+            script_only,
         } => {
             let mut optimized = globals.clone();
             optimized.release = true;
+            if *script_only && !cfg!(windows) && optimized.target.is_none() {
+                optimized.target = Some("x86_64-pc-windows-msvc".to_string());
+            }
             let options = bundle::Options {
-                targets: targets.clone(),
+                targets: match script_only {
+                    true => vec!["nsis".to_string()],
+                    false => targets.clone(),
+                },
                 run_before: *run_before,
                 no_sign: *no_sign,
+                makensis: makensis.clone(),
+                script_only: *script_only,
             };
             ("bundle", load(&optimized, |ctx| bundle::run(ctx, &options)))
         }

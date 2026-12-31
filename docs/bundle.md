@@ -1,7 +1,7 @@
 # Applications and installers
 
 `shibac bundle` makes something that you can give to people: an application and a disk image for
-macOS. It reads `[bundle]` in `shiba.toml`:
+macOS, and an installer for Windows. It reads `[bundle]` in `shiba.toml`:
 
 ```toml
 [bundle]
@@ -30,7 +30,8 @@ Files that the program needs go into `[resources]`:
 
 An application has them in `Contents/Resources`, but programs, whose places end in `{exe}`, beside
 its own program in `Contents/MacOS`. `resource_dir` and `resolve_external_bin` of `rs_tauri` find
-both. A program that looks beside itself does not find `Contents/Resources`.
+both. A program that looks beside itself does not find `Contents/Resources`. On Windows all files are
+in the folder of the program.
 
 ## A front end
 
@@ -63,6 +64,24 @@ entitlements = "app.entitlements"
 
 `shiba.toml` never has a key or a password. `shibac` does not notarize: do that with
 `xcrun notarytool submit <image> --wait` and `xcrun stapler staple <image>`.
+
+## Windows
+
+The installer is made on Windows. It needs [NSIS](https://nsis.sourceforge.io) 3.08 or later:
+`winget install NSIS.NSIS`. If `tauri build` ran on the computer before, its copy of NSIS is used.
+
+```toml
+[bundle.nsis]
+install-mode = "currentUser"
+installer-hooks = "windows/hooks.nsh"
+```
+
+The hooks are code that runs on the computers of your users: read those of a project that is not
+yours. They can use what NSIS has with it. Tauri's plugin `nsis_tauri_utils` is not part of it.
+
+`shibac bundle --script-only` writes the script of the installer on any system, to look at.
+
+An installer is not signed, so Windows shows a warning before it runs. To sign it, use `signtool`.
 
 ## Coming from Tauri
 
