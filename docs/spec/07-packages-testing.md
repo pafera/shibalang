@@ -54,6 +54,10 @@ tls = []
 [[bin]]
 name = "tool"                                 # src/bin/tool.shiba unless `path` names it
 
+[resources]                                   # copied beside the program by build and run
+"assets/**" = "assets/"
+"binaries/tool-{target}{exe}" = "tool{exe}"
+
 [profile.debug]
 opt = 0
 backend = "cranelift"
@@ -146,6 +150,21 @@ A `[dependencies.c]` entry has these keys:
 | `pkg-config` | a `pkg-config` package whose flags are added |
 
 A dependency's `[dependencies.c]` entries (under its features, with paths relative to its own manifest) are compiled, linked and bound like the root's. So a library's C shim reaches the program that depends on it. `shibac publish` includes the files they name.
+
+`[resources]` names files that the program needs beside it. After `shibac build` and `shibac run` have built a program, they copy those that are new or changed to the folder the program is in. `check`, `test` and `bench` copy nothing.
+
+| Key, from the package's directory | What its value, from the program's folder, is |
+|---|---|
+| a file | its new place, or the folder that it goes to if the value is empty or ends in `/` |
+| a folder | the folder that all in it goes to |
+| a pattern | the folder that the files go to, each with its path below the part of the pattern before the first `*` |
+
+- In a pattern, `*` is any text in a name, and `**` between two `/` or at the end is any folders. It matches files only, hidden ones too.
+- `{target}` is the target's triple. `{exe}` is `.exe` for Windows and nothing elsewhere.
+- Paths have `/` on every system. An absolute path, `..`, `\` or `:` is `E1022`, on either side.
+- These are `E1022` too, before anything is compiled: a file that is not there, a pattern without a match, a symbolic link that leads out of the package, two files for one place, and a place that is the program's or the build's own. Places that differ only in case are one place on every system. A link inside the package is followed, and the copy is a file.
+- A copy has the time of its file. The next build copies it again if the time, the size or the right to run it differ. A copy that no entry names any more stays until `shibac clean`.
+- Only the table of the package that is built counts. That of a dependency is checked for its form and copies nothing: a library cannot know where its files would go in a program, so the program names what it needs.
 
 ### 12.3 Resolution
 

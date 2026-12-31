@@ -3482,3 +3482,17 @@ fn a_windows_table_has_its_own_keys() {
     assert_eq!(with("icons = \"a.ico\"\n"), ["E1003"]);
     assert_eq!(with("icon = [\"a.ico\"]\n"), ["E1001"]);
 }
+
+#[test]
+fn resources_keep_their_text_and_place() {
+    let text = format!("{HEADER}\n[resources]\n\"b/**\" = \"c/\"\n\"a\" = \"\"\n");
+    let (manifest, codes) = parsed(&text);
+    assert_eq!(codes, Vec::<String>::new());
+    let found = manifest.expect("a manifest").resources;
+    let all: Vec<(&str, &str)> = (found.iter())
+        .map(|one| (one.from.as_str(), one.to.as_str()))
+        .collect();
+    assert_eq!(all, [("a", ""), ("b/**", "c/")]);
+    let span = found[1].from_span;
+    assert_eq!(&text[span.lo as usize..span.hi as usize], "\"b/**\"");
+}
