@@ -156,7 +156,7 @@ impl Library {
             return None;
         }
         self.left.set(left);
-        String::from_utf8(std::fs::read(at).ok()?).ok()
+        String::from_utf8(shiba_pkg::files::read(at).ok()?).ok()
     }
 
     /// What the module at `path` declares; `None` if there is none.
@@ -2012,7 +2012,7 @@ fn table(file: &Path) -> Option<toml::Table> {
     if !about.is_file() || about.len() > FILE {
         return None;
     }
-    std::fs::read_to_string(file).ok()?.parse().ok()
+    shiba_pkg::files::read_to_string(file).ok()?.parse().ok()
 }
 
 /// The host of a registry's address, as Cargo names its directory.

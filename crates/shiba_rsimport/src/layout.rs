@@ -540,7 +540,7 @@ fn convert<'env>(
 ) -> Result<Imported, Error> {
     let profiles = manifest::profiles(&project.profiles, &mut findings);
     let tests = manifest::library_profiles(&project.profiles);
-    let bundles: Vec<Option<Bundle>> = (project.packages.iter())
+    let mut bundles: Vec<Option<Bundle>> = (project.packages.iter())
         .map(|package| bundle::read(source, package, &mut findings))
         .collect();
     let mut out = Imported::default();
@@ -745,7 +745,7 @@ fn convert<'env>(
             }
         }
         let features = features(package, &deps, &needed, files.findings);
-        let bundle = match &bundles[plan.cargo] {
+        let bundle = match &mut bundles[plan.cargo] {
             Some(bundle) => files.bundle(plan, bundle),
             None => String::new(),
         };
@@ -1137,7 +1137,7 @@ impl Passed {
                 return None;
             } else if path.extension().is_some_and(|end| end == "rs") {
                 let text = (kind.is_file())
-                    .then(|| std::fs::read_to_string(&path).ok())
+                    .then(|| shiba_pkg::files::read_to_string(&path).ok())
                     .flatten()?;
                 let word = |c: char| c == '_' || c.is_alphanumeric();
                 // `include!` brings in a file from elsewhere.
@@ -2001,6 +2001,11 @@ fn is_key(file: &Path) -> bool {
     ends.iter().any(|end| name.ends_with(end)) || (name.starts_with("id_") && !name.contains('.'))
 }
 
+fn gone(path: &Path) -> String {
+    let path = shown(&paths::slashed(path));
+    format!("`{path}` was not copied: it is no longer in the project")
+}
+
 const TABLES: [&str; 4] = ["c", "go", "zig", "rust"];
 
 /// What `module_path!()` gives in Rust.
@@ -2067,7 +2072,7 @@ fn beside(name: &str, bundled: &[PathBuf]) -> Option<(String, PathBuf)> {
 
 /// The features of the bundled package in `dir`.
 fn offered(dir: &Path) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(dir.join(shiba_pkg::MANIFEST)).unwrap_or_default();
+    let text = shiba_pkg::files::read_to_string(dir.join(shiba_pkg::MANIFEST)).unwrap_or_default();
     let table: toml::Table = text.parse().unwrap_or_default();
     let features = table.get("features").and_then(toml::Value::as_table);
     features
@@ -2705,7 +2710,7 @@ impl<'a> Files<'a> {
     fn configured(&mut self) -> bool {
         let named = [".cargo/config.toml", ".cargo/config"].map(PathBuf::from);
         let found = named.into_iter().find(|file| {
-            let text = std::fs::read_to_string(self.source.join(file)).unwrap_or_default();
+            let text = shiba_pkg::files::read_to_string(self.source.join(file)).unwrap_or_default();
             text.contains("profile")
         });
         if let Some(file) = &found {
@@ -3056,7 +3061,7 @@ impl<'a> Files<'a> {
         };
         // As it is on the disk: an expanded one is the same for every test.
         let macros = |rust: &Path| {
-            let text = std::fs::read(self.source.join(rust)).unwrap_or_default();
+            let text = shiba_pkg::files::read(self.source.join(rust)).unwrap_or_default();
             let text = String::from_utf8_lossy(&text);
             (["macro_rules", "macro_use", "#![cfg"].iter()).any(|word| text.contains(word))
         };
@@ -3137,16 +3142,24 @@ impl<'a> Files<'a> {
     }
 
     /// Copy what `bundle` names into the package, and give the tables that name it there.
-    fn bundle(&mut self, plan: &Plan, bundle: &Bundle) -> String {
+    fn bundle(&mut self, plan: &Plan, bundle: &mut Bundle) -> String {
         let is_main = !plan.library && !plan.examples;
-        let own = bundle.files.iter().filter(|_| is_main);
+        if is_main {
+            let bins = plan.bins.iter().map(String::as_str);
+            let programs: Vec<&str> = std::iter::once(plan.name.as_str()).chain(bins).collect();
+            for finding in bundle.settle(&programs) {
+                self.findings.push(finding);
+            }
+        }
+        let own = (bundle.files.iter().chain(bundle.brought())).filter(|_| is_main);
         for file in bundle.shared.iter().chain(own) {
             let place = plan.dir.join(&file.place);
             let (by, line) = &file.by;
             // What code names may be there already.
             let is_there = self.copied.contains(&place)
                 || matches!(&file.content, bundle::Content::Copy(from)
-                    if self.copies.iter().any(|(old, to)| *to == place && old.ends_with(from)));
+                    if self.copies.iter().any(|(old, to)| *to == place
+                        && self.real(from).as_ref() == Some(old)));
             if is_there {
                 continue;
             }
@@ -3169,7 +3182,10 @@ impl<'a> Files<'a> {
                         );
                         self.finding(by, *line, text);
                     }
-                    self.copies.push((self.source.join(from), place));
+                    match self.real(from) {
+                        Some(real) => self.copies.push((real, place)),
+                        None => self.finding(by, *line, gone(from)),
+                    }
                 }
             }
         }
@@ -3210,6 +3226,13 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// The physical path of the project's file `path`, for a copy that follows no link later.
+    fn real(&self, path: &Path) -> Option<PathBuf> {
+        let root = shiba_pkg::physical(&paths::real_root(self.source, path)).ok()?;
+        let real = shiba_pkg::physical(&self.source.join(path)).ok()?;
+        real.starts_with(root).then_some(real)
+    }
+
     /// Copy what is in a directory that is large, however much; whether that can be done.
     fn copy_large(&mut self, large: &Large) -> bool {
         let whole = self.source.join(&large.path);
@@ -3236,7 +3259,10 @@ impl<'a> Files<'a> {
                 );
                 self.finding(&large.rust, large.line, text);
             }
-            self.copies.push((file.clone(), place));
+            match self.real(&path) {
+                Some(real) => self.copies.push((real, place)),
+                None => self.finding(&large.rust, large.line, gone(&path)),
+            }
         }
         all
     }
@@ -3488,7 +3514,7 @@ impl<'a> Files<'a> {
             } else {
                 // Already reported by the walk.
                 let rust = self.source.join(&placed.module.rust);
-                let bytes = std::fs::read(rust).unwrap_or_default();
+                let bytes = shiba_pkg::files::read(rust).unwrap_or_default();
                 self.add(plan.dir.join(&placed.module.out), bytes);
                 None
             };
@@ -3788,7 +3814,7 @@ impl<'a> Files<'a> {
         if let Some(place) = self.assets.get(&file) {
             return Some(place.clone());
         }
-        let Ok(contents) = std::fs::read(self.source.join(&file)) else {
+        let Ok(contents) = shiba_pkg::files::read(self.source.join(&file)) else {
             self.finding(
                 rust,
                 line,
@@ -3892,7 +3918,7 @@ impl<'a> Files<'a> {
                 self.no_script(rust, line, &file, &place);
                 continue;
             }
-            if let Ok(contents) = std::fs::read(self.source.join(&file)) {
+            if let Ok(contents) = shiba_pkg::files::read(self.source.join(&file)) {
                 if is_key(&file) {
                     let text = format!(
                         "`{}` may hold a private key: it was copied because `{}` names it",

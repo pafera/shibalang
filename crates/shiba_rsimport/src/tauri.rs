@@ -475,7 +475,7 @@ impl Read<'_> {
                     shown(config)
                 )
             })?;
-        let text = std::fs::read_to_string(self.source.join(&place))
+        let text = shiba_pkg::files::read_to_string(self.source.join(&place))
             .map_err(|error| format!("`{}`: {error}", shown(config)))?;
         let json: serde_json::Value = serde_json::from_str(&text)
             .map_err(|error| format!("`{}` is not plain JSON: {error}", shown(config)))?;

@@ -433,7 +433,7 @@ fn shiba(source: &Path, base: &Path, text: &str, key: &str) -> Option<Result<Shi
     if dir == Path::new("") || !readable(source, &file) {
         return None;
     }
-    let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
+    let text = shiba_pkg::files::read_to_string(source.join(&file)).unwrap_or_default();
     let id = shiba_span::SourceMap::new().add_file(MANIFEST, text.clone());
     let (parsed, mut sink) = shiba_pkg::Manifest::parse(&text, id);
     let Some(parsed) = parsed else {
@@ -482,7 +482,7 @@ fn needs(
         };
         let file = dir.join(MANIFEST);
         if readable(source, &file) && seen.insert(dir.clone()) {
-            let text = std::fs::read_to_string(source.join(&file)).unwrap_or_default();
+            let text = shiba_pkg::files::read_to_string(source.join(&file)).unwrap_or_default();
             let id = shiba_span::SourceMap::new().add_file(MANIFEST, text.clone());
             if let (Some(package), _) = shiba_pkg::Manifest::parse(&text, id) {
                 needs(source, &dir, &package, seen, names);
@@ -539,7 +539,7 @@ fn manifest(source: &Path, dir: &Path) -> Result<Table, String> {
     if !paths::inside(source, &path) {
         return Err(format!("`{}` is not a file of the project", path.display()));
     }
-    let text = std::fs::read_to_string(source.join(&path))
+    let text = shiba_pkg::files::read_to_string(source.join(&path))
         .map_err(|why| format!("`{}`: {why}", path.display()))?;
     text.parse::<Table>()
         .map_err(|why| format!("`{}`: {why}", path.display()))
@@ -1027,7 +1027,9 @@ impl Reader<'_> {
         // What the crate it stands for calls itself.
         let library = (stand_in.as_ref().and(of("path")).and_then(Value::as_str))
             .and_then(|text| reach(self.source, base, text))
-            .and_then(|dir| std::fs::read_to_string(self.source.join(dir).join(CARGO)).ok())
+            .and_then(|dir| {
+                shiba_pkg::files::read_to_string(self.source.join(dir).join(CARGO)).ok()
+            })
             .and_then(|text| text.parse::<Table>().ok())
             .and_then(|table| Some(table.get("lib")?.get("name")?.as_str()?.to_string()));
         let mut given = None;
