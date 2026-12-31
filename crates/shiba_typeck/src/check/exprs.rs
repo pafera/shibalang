@@ -212,6 +212,8 @@ impl Checker<'_, '_> {
                         self.open_units.push(natural);
                         warned = true;
                     }
+                    // Another error hides the type: it may well be `()`.
+                    warned |= matches!(self.tcx().kind_ref(resolved), TyKind::Error);
                     if fn_body && !warned && !self.routinely_ignored(tail, resolved) {
                         self.warn(
                             codes::W0007,
