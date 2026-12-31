@@ -713,7 +713,7 @@ fn encode_args(ctxt: &GlobalCtxt<'_>, defs: &mut Defs, substs: &Substs) -> Optio
         .map(|arg| match arg {
             GenericArg::Ty(ty) => encode(ctxt, defs, *ty).map(Arg::Ty),
             GenericArg::Region(Region::Erased) => Some(Arg::Erased),
-            GenericArg::Region(Region::Static) => Some(Arg::Static),
+            GenericArg::Region(Region::Erased) => Some(Arg::Static),
             GenericArg::Region(_) => None,
         })
         .collect()
@@ -791,7 +791,7 @@ fn decode_args(ctxt: &GlobalCtxt<'_>, defs: &[DefId], args: &[Arg]) -> Option<Su
         .map(|arg| match arg {
             Arg::Ty(code) => decode(ctxt, defs, code).map(GenericArg::Ty),
             Arg::Erased => Some(GenericArg::Region(Region::Erased)),
-            Arg::Static => Some(GenericArg::Region(Region::Static)),
+            Arg::Static => Some(GenericArg::Region(Region::Erased)),
         })
         .collect();
     args.map(Substs::new)
@@ -1288,8 +1288,6 @@ impl Session {
         if opaque {
             return None;
         }
-        let tcx = ctxt.tcx();
-        let plain = |def: DefId| ctxt.generics_of(def).identity(tcx).tys().next().is_none();
         // What an instance uses comes from the types it names too: their fields, and whether they
         // have a `Drop`. A std body at a user's type never changes itself, and glue has no body.
         let retyped: FxHashSet<u32> = (graph.items.iter())
@@ -1338,29 +1336,19 @@ impl Session {
             }
             let node = &graph.nodes[index];
             if edited(node) && node.def.is_none() {
-                // A closure comes back with the function that holds it,
-                // whose instance its own name must say.
-                let owner = defs[node.owner? as usize];
-                if !plain(owner) {
-                    return None;
-                }
+                // A closure comes back with the function that holds it, each instance of which
+                // was edited too.
                 continue;
+            }
+            // Its users hold the type its body decides.
+            if edited(node) && (node.def).is_some_and(|def| ctxt.returns_opaque(defs[def as usize]))
+            {
+                return None;
             }
             // A generic instance comes back from the arguments the graph
             // wrote down, when it could write them.
             if let Some((def, substs)) = fn_of(ctxt, &defs, name, node) {
-                if edited(node) && ctxt.returns_opaque(def) {
-                    return None;
-                }
                 seeds.insert(index, Seed::Fn(def, substs));
-            } else if edited(node) {
-                if crate::timing_on() {
-                    eprintln!(
-                        "  mono: the whole collection, `{}` cannot be read back",
-                        node.symbol
-                    );
-                }
-                return None;
             } else if let Some(instance) = glue_of(ctxt, &defs, name, node) {
                 seeds.insert(index, Seed::Type(Box::new(instance)));
             } else {
