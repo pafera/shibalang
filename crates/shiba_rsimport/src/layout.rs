@@ -11,6 +11,7 @@ use shiba_diag::progress;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
+use crate::bundle::{self, Bundle};
 use crate::cargo::{CargoPackage, Dep, Project, Target, Turn, Unmapped};
 use crate::consts::{Items, Outcome};
 use crate::decimals;
@@ -539,6 +540,9 @@ fn convert<'env>(
 ) -> Result<Imported, Error> {
     let profiles = manifest::profiles(&project.profiles, &mut findings);
     let tests = manifest::library_profiles(&project.profiles);
+    let bundles: Vec<Option<Bundle>> = (project.packages.iter())
+        .map(|package| bundle::read(source, package, &mut findings))
+        .collect();
     let mut out = Imported::default();
     let mut files = Files::new(
         source,
@@ -741,6 +745,10 @@ fn convert<'env>(
             }
         }
         let features = features(package, &deps, &needed, files.findings);
+        let bundle = match &bundles[plan.cargo] {
+            Some(bundle) => files.bundle(plan, bundle),
+            None => String::new(),
+        };
         let text = manifest::write(&ManifestOut {
             name: &plan.name,
             version: &package.version,
@@ -750,6 +758,7 @@ fn convert<'env>(
             deps,
             features,
             bins: plan.bins.clone(),
+            bundle,
             profiles: if plan.library { &tests } else { &profiles },
         })
         .map_err(Error::Internal)?;
@@ -3125,6 +3134,46 @@ impl<'a> Files<'a> {
         for (line, file) in &package.left {
             self.named(plan, package, script, *line, file);
         }
+    }
+
+    /// Copy what `bundle` names into the package, and give the tables that name it there.
+    fn bundle(&mut self, plan: &Plan, bundle: &Bundle) -> String {
+        let is_main = !plan.library && !plan.examples;
+        let own = bundle.files.iter().filter(|_| is_main);
+        for file in bundle.shared.iter().chain(own) {
+            let place = plan.dir.join(&file.place);
+            let (by, line) = &file.by;
+            // What code names may be there already.
+            let is_there = self.copied.contains(&place)
+                || matches!(&file.content, bundle::Content::Copy(from)
+                    if self.copies.iter().any(|(old, to)| *to == place && old.ends_with(from)));
+            if is_there {
+                continue;
+            }
+            if !self.taken.insert(lower(&place)) || self.out.contains_key(&place) {
+                let text = format!(
+                    "`{}` was not copied: another file of the new project has that name",
+                    shown(&paths::slashed(&file.place))
+                );
+                self.finding(by, *line, text);
+                continue;
+            }
+            match &file.content {
+                bundle::Content::Text(text) => self.add(place, text.clone().into_bytes()),
+                bundle::Content::Copy(from) => {
+                    if is_key(from) {
+                        let text = format!(
+                            "`{}` may hold a private key: it was copied as the program is to \
+                             have it",
+                            shown(&paths::slashed(from))
+                        );
+                        self.finding(by, *line, text);
+                    }
+                    self.copies.push((self.source.join(from), place));
+                }
+            }
+        }
+        bundle.tables(is_main)
     }
 
     /// Give a script to the other programs of its package that have no library to have it for

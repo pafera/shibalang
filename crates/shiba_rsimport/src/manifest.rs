@@ -21,6 +21,8 @@ pub struct ManifestOut<'a> {
     pub features: Vec<(String, Vec<String>)>,
     /// Extra programs in `src/bin/`.
     pub bins: Vec<String>,
+    /// `[windows]` and `[resources]`, already written.
+    pub bundle: String,
     /// The profile lines, already written.
     pub profiles: &'a str,
 }
@@ -104,6 +106,7 @@ pub fn write(manifest: &ManifestOut) -> Result<String, String> {
     for bin in &manifest.bins {
         let _ = write!(text, "\n[[bin]]\nname = {}\n", quoted(bin));
     }
+    text.push_str(&manifest.bundle);
     text.push_str(manifest.profiles);
 
     let mut sources = SourceMap::new();

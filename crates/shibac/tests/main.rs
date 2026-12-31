@@ -41,6 +41,7 @@ mod git_lock;
 mod import;
 mod import_behaviour;
 mod import_builds;
+mod import_bundle;
 mod import_crates;
 mod import_http;
 mod import_integers;
