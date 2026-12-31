@@ -15,6 +15,7 @@ use crate::binding::Binding;
 use crate::global::{GlobalCtxt, Scope};
 use crate::impls::alike;
 use crate::infer::{ClosureKind, InferCtxt, VarKind};
+use crate::overlap;
 use crate::probe;
 
 /// The depth at which selection gives up, reported as `E0723`: rustc's default
@@ -177,6 +178,8 @@ pub struct Solver<'a, 'pkg> {
     /// What a callable's signature is read through, for a caller whose types
     /// name what is behind each `-> impl Trait`.
     reveal: Option<&'a dyn Fn(Ty) -> Ty>,
+    /// See [`Self::with_rust_sizes`].
+    rust_sizes: bool,
 }
 
 static MEMO_AGE: AtomicU64 = AtomicU64::new(0);
@@ -233,6 +236,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             replaced_age: Cell::new(0),
             cycles: Cell::new(0),
             reveal: None,
+            rust_sizes: false,
         }
     }
 
@@ -336,6 +340,40 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
     }
 
+    /// A solver that takes a type for unsized where Rust does, also if only its last field is:
+    /// not for all checks, as impls of std leave out `?Sized` where rustc's have it.
+    pub(crate) fn with_rust_sizes(mut self) -> Self {
+        self.rust_sizes = true;
+        self
+    }
+
+    /// Whether `ty` is unsized in Rust, or may be: by its last field, and that of it in turn.
+    pub(crate) fn ends_unsized(&self, ty: Ty) -> bool {
+        let is_of = |id, names: &[&str]| names.iter().any(|name| self.ctxt.is_lang(id, name));
+        let mut ty = ty;
+        for _ in 0..64 {
+            ty = self.normalize(self.infcx.resolve(ty), &[]);
+            let last = match self.tcx().kind(ty) {
+                TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) | TyKind::Projection { .. } => {
+                    return true;
+                }
+                // Structs with a reference here.
+                TyKind::Adt(id, _) if is_of(id, &["Path", "OsStr", "CStr"]) => return true,
+                // The value is their last field there.
+                TyKind::Adt(id, substs) if is_of(id, &["RefCell", "BufReader", "BufWriter"]) => {
+                    substs.tys().next()
+                }
+                _ => Some(self.last_field(ty)).filter(|&last| last != ty),
+            };
+            let Some(last) = last else {
+                return false;
+            };
+            ty = last;
+        }
+        // Without an end, or too long to follow.
+        true
+    }
+
     /// Whether `ty` is, or may be, unsized: `str`, `[T]`, `dyn`, or
     /// [`Self::is_relaxed`].
     pub fn is_unsized(&self, ty: Ty, param_env: &[TraitRef]) -> bool {
@@ -344,6 +382,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             self.tcx().kind_ref(ty),
             TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..)
         ) || self.is_relaxed(ty, param_env)
+            || self.rust_sizes && self.ends_unsized(ty)
     }
 
     /// What decides whether `ty` is `Sized`: the last field of a struct or tuple, and of
@@ -352,18 +391,26 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let mut ty = self.infcx.resolve(ty);
         // Bounded: a struct may hold itself behind no pointer (an error of its own).
         for _ in 0..64 {
-            let last = match self.tcx().kind(ty) {
-                TyKind::Tuple(items) => items.last().copied(),
-                TyKind::Adt(id, substs) => (self.ctxt.adt_def(id))
-                    .filter(|_| self.ctxt.pkg().def(id).kind == DefKind::Struct)
-                    .and_then(|def| def.variants.first()?.fields.last())
-                    .map(|field| self.ctxt.field_ty(field, &substs)),
-                _ => None,
-            };
-            let Some(last) = last else { break };
+            let last = self.last_field(ty);
+            if last == ty {
+                break;
+            }
             ty = self.infcx.resolve(last);
         }
         ty
+    }
+
+    /// The type of the last field of a struct or tuple, or `ty` if it is none.
+    fn last_field(&self, ty: Ty) -> Ty {
+        let last = match self.tcx().kind(ty) {
+            TyKind::Tuple(items) => items.last().copied(),
+            TyKind::Adt(id, substs) => (self.ctxt.adt_def(id))
+                .filter(|_| self.ctxt.pkg().def(id).kind == DefKind::Struct)
+                .and_then(|def| def.variants.first()?.fields.last())
+                .map(|field| self.ctxt.field_ty(field, &substs)),
+            _ => None,
+        };
+        last.unwrap_or(ty)
     }
 
     /// A closure's kind: the body's own record, else the package's.
@@ -832,7 +879,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
     }
 
-    fn tcx(&self) -> &'a shiba_types::TyCtxt<'pkg> {
+    pub(crate) fn tcx(&self) -> &'a shiba_types::TyCtxt<'pkg> {
         self.ctxt.tcx()
     }
 
@@ -1045,6 +1092,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 !self.is_unsized(self_ty, param_env),
                 BuiltinImpl::Sized,
             )),
+            // `is_copy` asks its bounds without these sizes.
+            "Copy" | "Clone" if self.rust_sizes && matches!(kind, TyKind::Adt(..)) => None,
+            "Copy" | "Clone"
+                if self.rust_sizes && matches!(kind, TyKind::Tuple(_) | TyKind::Array(..)) =>
+            {
+                let holds = |ty: Ty| self.holds(obligation.trait_, ty, param_env);
+                let all = match kind {
+                    TyKind::Array(item, _) => holds(item),
+                    _ => self_ty.walk(tcx).all(holds),
+                };
+                Some(builtin_if(all, BuiltinImpl::Clone))
+            }
             "Copy" => Some(builtin_if(
                 self.is_copy(self_ty, param_env),
                 BuiltinImpl::Copy,
@@ -1373,8 +1432,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             }
         }
         let pair = (trait_, ty);
-        // What a body says of a type without parameters is only true there.
-        let shared = matches!(tcx.kind_ref(ty), TyKind::Adt(..))
+        // What a body says of a type without parameters is only true there, and what is
+        // found with other sizes only here.
+        let shared = !self.rust_sizes
+            && matches!(tcx.kind_ref(ty), TyKind::Adt(..))
             && param_env.iter().all(|bound| bound.self_ty.has_params(tcx))
             && is_settled(tcx, ty);
         if shared && self.ctxt.auto_holds(pair) {
@@ -1388,12 +1449,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             return Some(true);
         }
         if self.auto_known.borrow().contains(&pair) {
-            self.ctxt.replay("an auto trait", pair);
+            self.ctxt.replay("an auto trait", (pair, self.rust_sizes));
             return Some(true);
         }
         let before = self.auto_held.borrow().len();
         self.auto_stack.borrow_mut().push(pair);
-        let keeping = self.ctxt.keep("an auto trait", pair);
+        let keeping = self.ctxt.keep("an auto trait", (pair, self.rust_sizes));
         let holds = self.auto_structural(trait_, name, ty, param_env);
         drop(keeping);
         self.auto_stack.borrow_mut().pop();
@@ -4299,20 +4360,39 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
         };
         rights.dedup();
         let mut found = Vec::new();
+        let left_tys: Vec<Ty> = std::iter::once(a.self_ty).chain(a.substs.tys()).collect();
+        let left_resolved = overlap::Resolved::new();
+        let infcx = InferCtxt::new(ctxt.tcx());
+        let closures = FxHashMap::default();
+        let solver = Solver::new(ctxt, &infcx, &closures).with_rust_sizes();
         for right in rights {
             let Some(b) = whole(right) else {
                 continue;
             };
-            let Some(bindings) = overlaps(ctxt, a, b, &shifts[&right]) else {
-                continue;
+            let shift = &shifts[&right];
+            let is_one = if let Some(bindings) = overlaps(ctxt, a, b, shift) {
+                !(bound_excludes(ctxt, left, b.self_ty)
+                    || bound_excludes(ctxt, right, a.self_ty)
+                    || binding_excludes(ctxt, left, 0, &bindings)
+                    || binding_excludes(ctxt, right, RIGHT, &bindings)
+                    || settled_where_excludes(ctxt, left, 0, &bindings, b.self_ty)
+                    || settled_where_excludes(ctxt, right, RIGHT, &bindings, a.self_ty))
+            } else {
+                let left = overlap::Side {
+                    id: left,
+                    offset: 0,
+                    tys: &left_tys,
+                    resolved: &left_resolved,
+                };
+                let right = overlap::Side {
+                    id: right,
+                    offset: RIGHT,
+                    tys: &shift.tys,
+                    resolved: &shift.resolved,
+                };
+                overlap::has_example(ctxt, &solver, &left, &right)
             };
-            if bound_excludes(ctxt, left, b.self_ty)
-                || bound_excludes(ctxt, right, a.self_ty)
-                || binding_excludes(ctxt, left, 0, &bindings)
-                || binding_excludes(ctxt, right, RIGHT, &bindings)
-                || settled_where_excludes(ctxt, left, 0, &bindings, b.self_ty)
-                || settled_where_excludes(ctxt, right, RIGHT, &bindings, a.self_ty)
-            {
+            if !is_one {
                 continue;
             }
             let trait_name = ctxt.tcx().def_name(a.trait_);
@@ -5034,14 +5114,21 @@ fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty
 }
 
 /// The offset that keeps the right impl's parameters apart from the left's.
-const RIGHT: u32 = 1 << 20;
+pub(crate) const RIGHT: u32 = 1 << 20;
 
 /// A trait header's self type and arguments, shifted for the right of a pair.
-type Shift = (Ty, Vec<Ty>);
+struct Shift {
+    /// The self type first.
+    tys: Vec<Ty>,
+    resolved: overlap::Resolved,
+}
 
 fn shifted_header(ctxt: &GlobalCtxt<'_>, reference: &TraitRef) -> Shift {
     let tys = reference.substs.tys().map(|ty| shifted(ctxt, ty));
-    (shifted(ctxt, reference.self_ty), tys.collect())
+    Shift {
+        tys: (std::iter::once(shifted(ctxt, reference.self_ty)).chain(tys)).collect(),
+        resolved: overlap::Resolved::new(),
+    }
 }
 
 /// Two different ADTs at the head: no shift can make them unify.
@@ -5087,7 +5174,12 @@ fn normalized_head(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
 
 /// `ty` with every parameter moved past [`RIGHT`], for the right impl of a pair.
 fn shifted(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
-    struct Shift;
+    shifted_by(ctxt, ty, RIGHT)
+}
+
+/// `ty` with every parameter `by` further.
+pub(crate) fn shifted_by(ctxt: &GlobalCtxt<'_>, ty: Ty, by: u32) -> Ty {
+    struct Shift(u32);
     impl Folder for Shift {
         fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
             // A parameter-free subtree is unchanged: no re-interning.
@@ -5095,12 +5187,12 @@ fn shifted(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
                 return ty;
             }
             if let TyKind::Param(index, name) = *tcx.kind_ref(ty) {
-                return tcx.intern(TyKind::Param(RIGHT + index, name));
+                return tcx.intern(TyKind::Param(self.0 + index, name));
             }
             shiba_types::fold_ty(self, tcx, ty)
         }
     }
-    Shift.fold_ty(ctxt.tcx(), ty)
+    Shift(by).fold_ty(ctxt.tcx(), ty)
 }
 
 /// Whether the two impl headers can apply to one type.
@@ -5124,7 +5216,7 @@ fn overlaps(
     ) {
         shifted(ctxt, normalized_head(ctxt, right.self_ty))
     } else {
-        shift.0
+        shift.tys[0]
     };
     if heads_clash(ctxt, left_self, right_self) {
         return None;
@@ -5138,7 +5230,7 @@ fn overlaps(
         return None;
     }
     let declared: Vec<Ty> = left.substs.tys().collect();
-    let wanted = &shift.1;
+    let wanted = &shift.tys[1..];
     let all = declared.len() == wanted.len()
         && declared
             .into_iter()
@@ -5304,7 +5396,12 @@ fn subst_predicate(
 }
 
 /// Match two types, treating each side's parameters as variables.
-fn unify_pattern(ctxt: &GlobalCtxt<'_>, a: Ty, b: Ty, bindings: &mut FxHashMap<u32, Ty>) -> bool {
+pub(crate) fn unify_pattern(
+    ctxt: &GlobalCtxt<'_>,
+    a: Ty,
+    b: Ty,
+    bindings: &mut FxHashMap<u32, Ty>,
+) -> bool {
     let tcx = ctxt.tcx();
     if let TyKind::Param(index, _) = tcx.kind(a) {
         return bind(ctxt, bindings, index, b);
