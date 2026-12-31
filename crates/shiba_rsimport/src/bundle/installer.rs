@@ -237,7 +237,7 @@ impl Work<'_> {
             ("publisher", "company-name", name_fault),
             ("copyright", "copyright", line_fault),
         ] {
-            let all = &self.bundle.names;
+            let all = &self.bundle.texts;
             let Some((_, value)) = all.iter().find(|(one, _)| *one == name).cloned() else {
                 continue;
             };

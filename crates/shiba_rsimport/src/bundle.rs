@@ -61,6 +61,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Bundle {
     names: Vec<(&'static str, String)>,
+    /// The same as the project has them, also those that `[windows]` cannot have.
+    texts: Vec<(&'static str, String)>,
     manifest: Option<String>,
     resources: Vec<Entry>,
     /// The configuration that they are from.
@@ -608,6 +610,7 @@ impl Work<'_> {
             let Some(text) = text else {
                 continue;
             };
+            self.bundle.texts.push((key, text.clone()));
             match shiba_pkg::check_text(&text) {
                 Ok(()) => self.bundle.names.push((key, text)),
                 Err(why) => {
