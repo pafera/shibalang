@@ -104,6 +104,9 @@ pub(super) struct Build<'a, 'pkg> {
     own_bounds: FxHashSet<u32>,
     /// Whether such a bound is asked now.
     of_value: bool,
+    /// The `Self` of the trait impl whose method the body is, and how many lifetimes the impl
+    /// has, while the signature is read.
+    impl_self: Option<(Ty, u32)>,
     /// An item's early-bound lifetimes, chosen where it is named: no
     /// placeholder may reach one.
     early: FxHashSet<u32>,
@@ -436,7 +439,8 @@ impl Build<'_, '_> {
             return None;
         }
         let above = self.ctxt.lifetimes_above(self.ctxt.pkg().scope_parent(own));
-        let name = self.ctxt.lifetime_name(own, v - 1)?;
+        // A `'_` of the header cannot be written in a bound.
+        let name = (self.ctxt.lifetime_name(own, v - 1)).filter(|name| name.as_str() != "_")?;
         Some((format!("'{name}"), v > above))
     }
 

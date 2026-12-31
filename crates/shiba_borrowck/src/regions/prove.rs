@@ -61,10 +61,14 @@ impl Build<'_, '_> {
             substs.push(GenericArg::Ty(ty));
         }
         let substs = Substs(substs);
+        // The `self` of an `impl T for &S` is not a `&self`.
+        let by_value = (ctxt.pkg().def(def).parent)
+            .and_then(|parent| ctxt.impl_trait_ref(parent))
+            .is_some_and(|reference| sig.inputs.first() == Some(&reference.self_ty));
         let (inputs, mut output, sources) = self.instantiate_from(
             &sig.inputs,
             sig.output,
-            sig.has_self,
+            sig.has_self && !by_value,
             false,
             &lifetimes,
             true,

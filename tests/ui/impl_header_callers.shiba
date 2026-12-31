@@ -1,0 +1,71 @@
+// `type X = Self` under `impl T for S<'_>` keeps the lifetime for callers.
+use std::ops::Add
+
+struct S<'a> {
+    s: &'a str
+}
+
+impl Add for S<'_> {
+    type Output = Self
+
+    fn add(self, other: Self) -> Self {
+        other
+    }
+}
+
+fn sum<'a>(a: S<'a>, b: S<'a>) -> S<'a> {
+    a + b
+}
+
+fn longer<'a>(a: S<'a>, b: S<'a>) -> S<'static> {
+    a + b //~ E0805 21:5
+}
+
+trait A: Sized {
+    type X
+    fn conv(self) -> Self::X
+}
+
+impl A for S<'_> {
+    type X = Option<Self>
+
+    fn conv(self) -> Option<Self> {
+        Some(self)
+    }
+}
+
+fn conv<T>(t: T) -> T::X where T: A {
+    t.conv()
+}
+
+fn kept(s: &str) -> Option<S<'_>> {
+    conv(S { s })
+}
+
+fn lost(s: &str) -> Option<S<'static>> {
+    conv(S { s }) //~ E0805 46:5
+}
+
+fn need<T>(t: T) where T: A<X = Option<S<'static>>> {}
+
+fn fits() {
+    need(S { s: "x" })
+}
+
+fn asks(s: &str) {
+    need(S { s }) //~ E0805 56:5
+}
+
+trait Whole {}
+
+impl Whole for S<'static> {}
+
+trait Bound {
+    type X: Whole
+}
+
+impl Bound for S<'_> {
+    type X = Self //~ E0805 67:16
+}
+
+fn main() {}

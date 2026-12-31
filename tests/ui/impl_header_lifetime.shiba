@@ -1,0 +1,67 @@
+// `impl T for S<'_>` is `impl<'x> T for S<'x>`: `Self` has that lifetime in every item.
+use std::cell::Cell
+
+struct S<'a> {
+    s: &'a str
+}
+
+fn same<'a>(s: S<'a>) -> S<'a> {
+    s
+}
+
+fn text<'a>(s: &'a str) -> &'a str {
+    s
+}
+
+trait Table: Sized {
+    const F: fn(Self) -> S<'static>
+}
+
+impl Table for S<'_> {
+    const F: fn(Self) -> Self = same //~ E0805 21:14
+}
+
+trait ByType: Sized {
+    type X
+    const F: fn(Self::X) -> S<'static>
+}
+
+impl ByType for S<'_> {
+    type X = Self
+    const F: fn(Self::X) -> Self::X = same //~ E0805 31:14
+}
+
+trait Text: Sized {
+    const F: fn(Self) -> &'static str
+}
+
+impl Text for &str {
+    const F: fn(Self) -> Self = text //~ E0805 39:14
+}
+
+trait Exact: Sized {
+    const C: Cell<Option<Self>>
+}
+
+impl Exact for S<'_> {
+    const C: Cell<Option<S<'static>>> = Cell::new(None) //~ E0805 47:14
+//~ W0010 47:5
+}
+
+trait Own: Sized {
+    const F: fn(Self) -> Self
+    const G: fn(S<'static>) -> Self
+    const H: fn(&Self, &str) -> usize
+}
+
+fn sizes(a: &S<'_>, b: &str) -> usize {
+    a.s.len() + b.len()
+}
+
+impl Own for S<'_> {
+    const F: fn(Self) -> Self = same
+    const G: fn(Self) -> Self = same
+    const H: fn(&Self, &str) -> usize = sizes
+}
+
+fn main() {}

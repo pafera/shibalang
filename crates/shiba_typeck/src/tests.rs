@@ -464,7 +464,7 @@ fn first(data: &[u8]) -> &[u8] {
             shiba_ast::Mutability::Not,
             ctxt.tcx().intern(TyKind::Adt(
                 holder,
-                Substs::new(vec![GenericArg::Region(Region::Erased)])
+                Substs::new(vec![GenericArg::Region(Region::Param(0))])
             ))
         )
     );

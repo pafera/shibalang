@@ -1,0 +1,96 @@
+// What a lifetime that a signature leaves out is, for the trait's method and the impl's.
+use std::cell::RefCell
+use std::rc::Rc
+
+struct S {}
+
+struct Q<'a> {
+    s: &'a str
+    v: Vec<&'a str>
+    c: RefCell<Vec<&'a str>>
+}
+
+type Shared<'x> = Rc<RefCell<Vec<&'x str>>>
+
+// The parameter of the closure is any, not the receiver's: `f` would put a text of any
+// lifetime into the list.
+trait Pushes {
+    fn f(&self) -> (Box<dyn Fn(&mut dyn Iterator<Item = &str>) + '_>, Shared<'_>)
+}
+
+impl Pushes for S {
+    fn f<'x>(&'x self) -> (Box<dyn Fn(&mut dyn Iterator<Item = &'x str>) + 'x>, Shared<'x>) { //~ E0805 22:5
+        let c: Shared<'x> = Rc::new(RefCell::new(Vec::new()))
+        let d = c.clone()
+        (Box::new(move fn(it: &mut dyn Iterator<Item = &'x str>) {
+            d.borrow_mut().push(it.next().unwrap())
+        }), c)
+    }
+}
+
+trait List {
+    fn f(&mut self) -> &mut Vec<&str>
+}
+
+impl<'a> List for Q<'a> {
+    fn f(&mut self) -> &mut Vec<&'a str> { //~ E0805 36:5
+        &mut self.v
+    }
+}
+
+trait InCell {
+    fn f(&self) -> &RefCell<Vec<&str>>
+}
+
+impl<'a> InCell for Q<'a> {
+    fn f(&self) -> &RefCell<Vec<&'a str>> { //~ E0805 46:5
+        &self.c
+    }
+}
+
+trait Keep<T> {
+    fn f(&self, t: T) -> &'static str
+}
+
+impl Keep<&str> for S {
+    fn f(&self, t: &'static str) -> &'static str { //~ E0805 56:5
+        t
+    }
+}
+
+trait Given {
+    fn f(&self, x: &str) -> &str
+    fn g(self, x: &str) -> Option<&str>
+}
+
+impl<'a> Given for Q<'a> {
+    fn f<'x>(&'x self, x: &str) -> &'x str {
+        self.s
+    }
+
+    // The result borrows `x`, not what `self` does.
+    fn g(self, x: &str) -> Option<&str> {
+        Some(x)
+    }
+}
+
+// `Q<'_>` in the type of a callable is any, and `Self` is the impl's.
+trait Calls: Sized {
+    type T
+    fn f(&self, x: Box<dyn Fn(Q<'_>) + '_>) -> i32
+    fn g(&self, x: Vec<Self::T>) -> Box<dyn Fn(Self) + 'static>
+}
+
+impl Calls for Q<'_> {
+    type T = Box<dyn Fn(Self)>
+
+    fn f(&self, x: Box<dyn Fn(Q<'_>) + '_>) -> i32 {
+        1
+    }
+
+    fn g(&self, x: Vec<Self::T>) -> Box<dyn Fn(Self) + 'static> {
+        Box::new(fn(q) { () })
+    }
+}
+
+fn main() {}

@@ -1,0 +1,35 @@
+// The elided result of an impl's method borrows what is written, not what `self` holds.
+struct Q<'a> {
+    s: &'a str
+}
+
+trait Kept {
+    fn g(self, x: &str) -> Option<&str>
+}
+
+impl Kept for Q<'_> {
+    fn g(self, x: &str) -> Option<&str> {
+        Some(self.s) //~ E0805 12:9
+    }
+}
+
+impl Kept for &'static str {
+    fn g(self, x: &str) -> Option<&str> {
+        Some(x)
+    }
+}
+
+trait Short: Sized {
+    type X
+    fn g(self, x: &str, y: Option<Self::X>) -> Option<&str>
+}
+
+impl<'a> Short for &'a str {
+    type X = &'a str
+
+    fn g(self, x: &str, y: Option<Self::X>) -> Option<&str> {
+        y //~ E0805 31:9
+    }
+}
+
+fn main() {}

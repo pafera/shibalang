@@ -44,22 +44,10 @@ fn out_anon(out: &mut Vec<&'static str>, s: &str) {
     out.push(s) //~ E0805 44:5
 }
 
-trait Pick {
-    fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str
-}
-
-struct P {}
-
-impl Pick for P {
-    fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'b str { //~ E0805 54:5
-        b
-    }
-}
-
 static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new())
 
 fn keep(s: &str) {
-    NAMES.lock().push(s) //~ E0805 62:5
+    NAMES.lock().push(s) //~ E0805 50:5
 }
 
 fn main() {

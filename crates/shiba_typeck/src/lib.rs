@@ -48,12 +48,13 @@ pub use global::{
     AdtDef, AdtKind, Detached, FieldDef, FnSig, GenericParam, Generics, GlobalCtxt, OpaqueBounds,
     Repr, StdGlobal, VariantDef,
 };
+pub use impls::sources_in;
 pub use infer::{
     CapturePlace, CaptureProj, ClosureKind, InferCtxt, MethodKind, MethodResolution, TypeckResults,
 };
 pub use lower::{assoc_params, trait_self};
 pub use method_regions::{
-    chosen_result, invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
+    invariant as invariant_std, strengthens, INVARIANT_BY_NAME, OWNS_POINTEE,
 };
 pub use probe::match_ty;
 pub use shiba_hir::{reading, Read, Reader, Reading};

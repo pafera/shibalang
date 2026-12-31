@@ -1,0 +1,233 @@
+// A method of an impl takes what the trait's takes and gives what it gives, as in rustc
+// (E0053, E0308): exactly the same behind `&mut`, in a cell and in the arguments of a `dyn`.
+struct S {}
+
+trait Source<T> {
+    fn get(&self) -> T
+}
+
+trait Named<'n> {
+    fn name(&self) -> &'n str
+}
+
+trait RawLess {
+    fn f<'a>(&self, a: &'a str) -> *mut &'static str
+}
+
+impl RawLess for S {
+    fn f<'a>(&self, a: &'a str) -> *mut &'a str { //~ E0805 18:5
+        loop {}
+    }
+}
+
+trait RawMore {
+    fn f<'a>(&self, a: &'a str) -> *mut &'a str
+}
+
+impl RawMore for S {
+    fn f<'a>(&self, a: &'a str) -> *mut &'static str { //~ E0805 28:5
+        loop {}
+    }
+}
+
+trait TakesLonger {
+    fn f<'a>(&self, a: &'a str, x: fn(&'a str)) -> i32
+}
+
+impl TakesLonger for S {
+    fn f<'a>(&self, a: &'a str, x: fn(&'static str)) -> i32 {
+        1
+    }
+}
+
+trait TakesShorter {
+    fn f<'a>(&self, a: &'a str, x: fn(&'static str)) -> i32
+}
+
+impl TakesShorter for S {
+    fn f<'a>(&self, a: &'a str, x: fn(&'a str)) -> i32 { //~ E0805 48:5
+        1
+    }
+}
+
+trait TakesLess {
+    fn f<'a>(&self, a: &'a str) -> fn(&'static str)
+}
+
+impl TakesLess for S {
+    fn f<'a>(&self, a: &'a str) -> fn(&'a str) {
+        loop {}
+    }
+}
+
+trait TakesMore {
+    fn f<'a>(&self, a: &'a str) -> fn(&'a str)
+}
+
+impl TakesMore for S {
+    fn f<'a>(&self, a: &'a str) -> fn(&'static str) { //~ E0805 68:5
+        loop {}
+    }
+}
+
+trait GivesLonger {
+    fn f<'a>(&self, a: &'a str, x: fn() -> &'a str) -> i32
+}
+
+impl GivesLonger for S {
+    fn f<'a>(&self, a: &'a str, x: fn() -> &'static str) -> i32 { //~ E0805 78:5
+        1
+    }
+}
+
+trait GivesShorter {
+    fn f<'a>(&self, a: &'a str, x: fn() -> &'static str) -> i32
+}
+
+impl GivesShorter for S {
+    fn f<'a>(&self, a: &'a str, x: fn() -> &'a str) -> i32 {
+        1
+    }
+}
+
+trait GivesLess {
+    fn f<'a>(&self, a: &'a str) -> fn() -> &'static str
+}
+
+impl GivesLess for S {
+    fn f<'a>(&self, a: &'a str) -> fn() -> &'a str { //~ E0805 98:5
+        loop {}
+    }
+}
+
+trait GivesMore {
+    fn f<'a>(&self, a: &'a str) -> fn() -> &'a str
+}
+
+impl GivesMore for S {
+    fn f<'a>(&self, a: &'a str) -> fn() -> &'static str {
+        loop {}
+    }
+}
+
+trait ItemLonger {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Iterator<Item = &'a str>>) -> i32
+}
+
+impl ItemLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Iterator<Item = &'static str>>) -> i32 { //~ E0805 118:5
+        1
+    }
+}
+
+trait ItemShorter {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Iterator<Item = &'static str>>) -> i32
+}
+
+impl ItemShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Iterator<Item = &'a str>>) -> i32 { //~ E0805 128:5
+        1
+    }
+}
+
+trait ItemLess {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Iterator<Item = &'static str>>
+}
+
+impl ItemLess for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Iterator<Item = &'a str>> { //~ E0805 138:5
+        loop {}
+    }
+}
+
+trait ItemMore {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Iterator<Item = &'a str>>
+}
+
+impl ItemMore for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Iterator<Item = &'static str>> { //~ E0805 148:5
+        loop {}
+    }
+}
+
+trait ArgumentLonger {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Source<&'a str>>) -> i32
+}
+
+impl ArgumentLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Source<&'static str>>) -> i32 { //~ E0805 158:5
+        1
+    }
+}
+
+trait ArgumentShorter {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Source<&'static str>>) -> i32
+}
+
+impl ArgumentShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Source<&'a str>>) -> i32 { //~ E0805 168:5
+        1
+    }
+}
+
+trait ArgumentLess {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Source<&'static str>>
+}
+
+impl ArgumentLess for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Source<&'a str>> { //~ E0805 178:5
+        loop {}
+    }
+}
+
+trait ArgumentMore {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Source<&'a str>>
+}
+
+impl ArgumentMore for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Source<&'static str>> { //~ E0805 188:5
+        loop {}
+    }
+}
+
+trait OfDynLonger {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Named<'a>>) -> i32
+}
+
+impl OfDynLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Named<'static>>) -> i32 { //~ E0805 198:5
+        1
+    }
+}
+
+trait OfDynShorter {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Named<'static>>) -> i32
+}
+
+impl OfDynShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Named<'a>>) -> i32 { //~ E0805 208:5
+        1
+    }
+}
+
+trait OfDynLess {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Named<'static>>
+}
+
+impl OfDynLess for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Named<'a>> { //~ E0805 218:5
+        loop {}
+    }
+}
+
+trait OfDynMore {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Named<'a>>
+}
+
+impl OfDynMore for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Named<'static>> { //~ E0805 228:5
+        loop {}
+    }
+}
+
+fn main() {}

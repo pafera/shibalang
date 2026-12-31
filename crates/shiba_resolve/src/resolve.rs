@@ -1481,6 +1481,7 @@ impl Resolver<'_> {
         self.file_impl_heads_early(files, &order);
         let sigs = self.lower_files(files, None, &order);
         self.file_alias_impls();
+        self.name_headers();
         self.dependency_inherent();
         self.bodies = true;
         let first = first_of_module(files);
@@ -1553,6 +1554,7 @@ impl Resolver<'_> {
         self.file_impl_heads_early(files, &order);
         let sigs = self.lower_files(files, Some((old, before, edited)), &order);
         self.file_alias_impls();
+        self.name_headers();
         self.dependency_inherent();
         self.bodies = true;
         let first = first_of_module(files);

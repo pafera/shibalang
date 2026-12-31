@@ -33,22 +33,4 @@ impl Ok for Long {
     }
 }
 
-fn through(p: &dyn Ok) -> usize {
-    let x: String = "a"
-    let mut r: &str = ""
-    {
-        let y: String = "bb"
-        r = p.pick(&x, &y) //~ E0805 41:24
-    }
-    r.len()
-}
-
-fn main() {
-    let mut r: &str = ""
-    let x: String = "a"
-    {
-        let y: String = "bbb"
-        r = Pick::pick(&Long, &x, &y)
-    }
-    println("{r} {}", through(&Long))
-}
+fn main() {}

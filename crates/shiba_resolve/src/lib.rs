@@ -5,6 +5,7 @@ mod blocks;
 pub mod cfg;
 mod collect;
 mod derive;
+mod header;
 pub mod include;
 mod layout;
 mod resolve;

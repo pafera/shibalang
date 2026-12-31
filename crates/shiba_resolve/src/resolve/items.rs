@@ -721,6 +721,44 @@ impl Resolver<'_> {
         self.lower_members(&inner, id, &decl.members);
         def.items = self.item_children(id);
         self.set_item(id, hir::ItemKind::Impl(def));
+        // In a body: its block's items are known.
+        if self.bodies {
+            self.name_header(id);
+        }
+    }
+
+    /// Names the lifetimes that the headers leave out, once all types are known.
+    pub(super) fn name_headers(&mut self) {
+        let impls = self.package.iter_defs();
+        let impls = impls.filter(|(_, data)| data.kind == DefKind::Impl);
+        for id in impls.map(|(id, _)| id).collect::<Vec<_>>() {
+            self.name_header(id);
+        }
+    }
+
+    fn name_header(&mut self, id: DefId) {
+        let Some(hir::ItemKind::Impl(decl)) = self.package.item(id) else {
+            return;
+        };
+        let lifetimes = |def| {
+            let generics = match self.package.item(def) {
+                Some(hir::ItemKind::Struct(def)) => &def.generics,
+                Some(hir::ItemKind::Enum(def)) => &def.generics,
+                Some(hir::ItemKind::Trait(def)) => &def.generics,
+                Some(hir::ItemKind::TypeAlias(def)) => &def.generics,
+                _ => return 0,
+            };
+            generics.lifetimes.len()
+        };
+        let calls = |def| {
+            matches!(
+                self.package.def(def).name.as_str(),
+                "Fn" | "FnMut" | "FnOnce"
+            )
+        };
+        if let Some(named) = crate::header::named(decl, &lifetimes, &calls) {
+            self.package.set_item(id, hir::ItemKind::Impl(named));
+        }
     }
 
     pub(super) fn lower_const(&mut self, ctx: &Ctx, id: DefId, decl: &ast::ConstDecl) {

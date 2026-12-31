@@ -1582,14 +1582,17 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .collect()
     }
 
-    /// The name of the lifetime `Region::Param(index)` in `def`.
+    /// The name of the lifetime `Region::Param(index)` in `def`: `_` for one that an impl's
+    /// header leaves out.
     pub fn lifetime_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let mut current = Some(def);
         while let Some(id) = current {
             let parent = self.pkg().scope_parent(id);
             let above = self.lifetimes_above(parent);
             if let Some(own) = index.checked_sub(above) {
-                return self.generics_of(id).lifetimes.get(own as usize).copied();
+                let name = self.generics_of(id).lifetimes.get(own as usize)?;
+                let unnamed = shiba_hir::LifetimeParam::is_left_out(*name);
+                return Some(if unnamed { Symbol::intern("_") } else { *name });
             }
             current = parent;
         }
@@ -2434,7 +2437,7 @@ pub(crate) fn hir_generics(pkg: &Package, id: DefId) -> Option<&shiba_hir::Gener
 
 /// `ty` with each `[T; _]` given the length of the matching array in `init`;
 /// one that matches nothing stays `_` (`E0701`).
-fn with_array_lens(ty: &HirType, init: Option<&HirExpr>) -> HirType {
+pub(crate) fn with_array_lens(ty: &HirType, init: Option<&HirExpr>) -> HirType {
     use shiba_hir::{ExprKind, TypeKind};
     let Some(init) = init else {
         return ty.clone();

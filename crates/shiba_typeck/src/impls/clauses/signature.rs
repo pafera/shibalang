@@ -1,0 +1,736 @@
+//! The lifetimes of an impl's method against the trait's: the impl's signature must be a
+//! subtype of the trait's. Each lifetime has a name before the two are related. Those of the
+//! trait's are fixed, as a caller chooses them; the impl's own are free, to be chosen to fit.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use shiba_diag::{codes, Diagnostic, ErrorSink};
+use shiba_hir::DefId;
+use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+
+use super::facts::Facts;
+use super::put::{Named, ToImpl};
+use super::regions::{bound_sig, calls, names_lifetimes};
+use super::variances::{regions_of, variances};
+use crate::global::GlobalCtxt;
+use crate::infer::InferCtxt;
+use crate::solve::Solver;
+use crate::variances::{Guess, Var};
+
+/// `E0805` when the signature of `method`, of the impl `id` for `reference`, asks for longer
+/// lifetimes than the trait's `wanted` gives, or gives shorter ones. The types are the same.
+pub(in crate::impls) fn check(
+    ctxt: &GlobalCtxt<'_>,
+    (id, wanted, method): (DefId, DefId, DefId),
+    reference: &TraitRef,
+    sink: &mut ErrorSink,
+) {
+    let tcx = ctxt.tcx();
+    let (Some(want), Some(have)) = (ctxt.fn_sig(wanted), ctxt.fn_sig(method)) else {
+        return;
+    };
+    if stricter(ctxt, wanted, method) {
+        sink.emit(
+            Diagnostic::error(
+                codes::E0805,
+                ctxt.pkg().def(method).span,
+                "`impl` method has stricter lifetime bounds than the `trait` method",
+            )
+            .with_span(
+                ctxt.pkg().def(wanted).span,
+                "the trait method declares no such bound",
+            ),
+        );
+        return;
+    }
+    let any = |ty: Ty| names_lifetimes(tcx, ty) || tcx.flags(ty).intersects(TyFlags::PROJECTION);
+    if !(have.inputs.iter().chain([&have.output])).any(|&ty| any(ty)) {
+        return;
+    }
+
+    let mut relation = Relation::new(ctxt);
+    let above = ctxt.generics_of(reference.trait_).lifetimes.len() as u32;
+    let theirs = (0..ctxt.lifetimes_above(Some(wanted)))
+        .map(|index| match reference.substs.region(index as usize) {
+            Some(region) if index < above => region,
+            _ => relation.fresh(Kind::Fixed(0)),
+        })
+        .collect();
+    let own_from = ctxt.lifetimes_above(ctxt.pkg().scope_parent(method));
+    let ours = (0..ctxt.lifetimes_above(Some(method)))
+        .map(|index| {
+            if index < own_from {
+                Region::Param(index)
+            } else {
+                relation.fresh(Kind::Free(0))
+            }
+        })
+        .collect();
+    let (theirs, ours) = (Own(theirs), Own(ours));
+    relation.declare(wanted, &theirs);
+    relation.declare(method, &ours);
+
+    let want_inputs = want
+        .inputs
+        .iter()
+        .map(|&ty| Own::put(&theirs, tcx, ty))
+        .collect();
+    let want_output = Own::put(&theirs, tcx, want.output);
+    let have_inputs = have
+        .inputs
+        .iter()
+        .map(|&ty| Own::put(&ours, tcx, ty))
+        .collect();
+    let have_output = Own::put(&ours, tcx, have.output);
+    let shape = |self_, above, has_self| Shape::Item {
+        self_,
+        above,
+        has_self,
+    };
+    let trait_self = crate::lower::trait_self(ctxt, reference.trait_);
+    let want_sig = relation.signature(
+        (want_inputs, want_output),
+        shape(trait_self, 0, want.has_self),
+        Kind::Fixed(0),
+    );
+    let have_sig = relation.signature(
+        (have_inputs, have_output),
+        shape(reference.self_ty, own_from, have.has_self),
+        Kind::Free(0),
+    );
+
+    // The trait's types, as the impl sees them.
+    let (generics, own) = (ctxt.generics_of(wanted), ctxt.generics_of(method));
+    let impl_env = crate::check::param_env(ctxt, id);
+    let mut to_impl = ToImpl {
+        ctxt,
+        reference,
+        impl_id: id,
+        impl_env: &impl_env,
+        impl_bindings: crate::check::body_bindings(ctxt, id),
+        trait_own: ctxt.generics_of(reference.trait_).params.len() as u32,
+        want_own: (generics.params.iter().enumerate())
+            .map(|(index, param)| (generics.offset + index as u32, param.name))
+            .collect(),
+        own: (own.params.iter().enumerate())
+            .map(|(index, param)| tcx.intern(TyKind::Param(own.offset + index as u32, param.name)))
+            .collect(),
+    };
+    let env = crate::check::param_env(ctxt, method);
+    let bindings = crate::check::body_bindings(ctxt, method);
+    let (infcx, closures) = (InferCtxt::new(tcx), FxHashMap::default());
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&bindings);
+    let mut put = |want: Ty, have: Ty| {
+        let want = to_impl.fold_ty(tcx, want);
+        let want = Named::put(ctxt, &solver, &env, want);
+        (want, Named::put(ctxt, &solver, &env, have))
+    };
+    let mut pairs: Vec<(Ty, Ty)> = (want_sig.0.iter().zip(&have_sig.0))
+        .map(|(&want, &have)| put(want, have))
+        .collect();
+    let inputs = pairs.len();
+    // What a `-> impl B` returns is compared with `B`.
+    let hidden = |name| shiba_hir::opaque_assoc_method(name).is_some();
+    let opaque = match *tcx.kind_ref(want.output) {
+        TyKind::Opaque(..) => true,
+        TyKind::Projection { name, .. } | TyKind::Param(_, name) => hidden(name),
+        _ => false,
+    };
+    if !opaque {
+        pairs.push(put(want_sig.1, have_sig.1));
+    }
+
+    // A caller has shown that the trait's types are well-formed.
+    let mut known: Option<Vec<Ty>> = Some(
+        (pairs.iter().map(|pair| pair.0))
+            .chain([reference.self_ty])
+            .chain(reference.substs.tys())
+            .collect(),
+    );
+    for (index, &(given, taken)) in pairs.iter().enumerate() {
+        if given == taken || given.has_error(tcx) || taken.has_error(tcx) {
+            continue;
+        }
+        if index < inputs {
+            relation.gives(given, taken);
+        } else {
+            relation.gives(taken, given);
+        }
+        if relation.holds() {
+            continue;
+        }
+        if let Some(types) = known.take() {
+            relation.know(types, reference, &impl_env);
+            if relation.holds() {
+                continue;
+            }
+        }
+        let data = ctxt.pkg().def(method);
+        let written = ctxt.fn_sig(method).map_or(taken, |sig| {
+            sig.inputs.get(index).copied().unwrap_or(sig.output)
+        });
+        let of_trait = ctxt.pkg().def(reference.trait_).name;
+        let (what, wrong) = if index == inputs {
+            (
+                "the return type".to_string(),
+                format!("which may not live as long as the trait `{of_trait}` promises"),
+            )
+        } else {
+            let wrong = format!("whose lifetime the trait `{of_trait}` does not require");
+            match (want.has_self, index) {
+                (true, 0) => ("the receiver".to_string(), wrong),
+                (has_self, _) => (
+                    format!("parameter {}", index + usize::from(!has_self)),
+                    wrong,
+                ),
+            }
+        };
+        let message = format!(
+            "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, {wrong}",
+            written.display(tcx),
+        );
+        sink.emit(
+            Diagnostic::error(codes::E0805, data.span, message)
+                .with_span(ctxt.pkg().def(wanted).span, "the trait declares it here"),
+        );
+        return;
+    }
+}
+
+/// Whether the impl's `method` declares a lifetime bound that the trait's `wanted` lacks, by
+/// position: callers through the trait would not honour it. An impl's own bounds count as
+/// extra too (conservative).
+fn stricter(ctxt: &GlobalCtxt<'_>, wanted: DefId, method: DefId) -> bool {
+    let above = |id| ctxt.lifetimes_above(ctxt.pkg().scope_parent(id));
+    let (own, of_trait) = (above(method), above(wanted));
+    let theirs = ctxt.declared_outlives(wanted);
+    let to_trait = |index: u32| index.checked_sub(own).map(|index| index + of_trait);
+    (ctxt.declared_outlives(method).into_iter()).any(|(long, short)| {
+        match (to_trait(long), to_trait(short)) {
+            (Some(long), Some(short)) => long != short && !theirs.contains(&(long, short)),
+            _ => true,
+        }
+    })
+}
+
+/// A callable's parameters and result.
+type Sig = (Vec<Ty>, Ty);
+
+/// Who chooses a lifetime, and in how many `fn` types it is: one outside cannot be chosen to
+/// be one inside.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Fixed(u32),
+    Free(u32),
+}
+
+/// What an elided lifetime of a result may come from.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Item {
+        self_: Ty,
+        /// The impl's lifetimes are the parameters before.
+        above: u32,
+        has_self: bool,
+    },
+    /// A `fn` type or an `Fn` bound.
+    Callable,
+}
+
+/// (longer, shorter).
+type Edge = (Region, Region);
+
+pub(super) struct Relation<'a, 'pkg> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    /// Of each `Region::Infer`. One of the impl's is a `Region::Param`, and fixed.
+    kinds: Vec<Kind>,
+    given: FxHashSet<Edge>,
+    needs: Vec<Edge>,
+    variances: Guess,
+}
+
+impl<'a, 'pkg> Relation<'a, 'pkg> {
+    pub(super) fn new(ctxt: &'a GlobalCtxt<'pkg>) -> Relation<'a, 'pkg> {
+        Relation {
+            ctxt,
+            kinds: Vec::new(),
+            given: FxHashSet::default(),
+            needs: Vec::new(),
+            variances: Guess::default(),
+        }
+    }
+
+    fn fresh(&mut self, kind: Kind) -> Region {
+        self.kinds.push(kind);
+        Region::Infer(RegionVar(self.kinds.len() as u32 - 1))
+    }
+
+    fn kind(&self, region: Region) -> Kind {
+        match region {
+            Region::Infer(RegionVar(index)) => self.kinds[index as usize],
+            _ => Kind::Fixed(0),
+        }
+    }
+
+    /// Names each elided lifetime by a new one.
+    fn name(&mut self, kind: Kind) -> Name<'_, 'pkg, impl FnMut() -> Region + use<'_, 'a, 'pkg>> {
+        let ctxt = self.ctxt;
+        Name {
+            ctxt,
+            next: move || self.fresh(kind),
+            behind: None,
+        }
+    }
+
+    /// The bounds that `of` and the items around it declare on their lifetimes: known, but for
+    /// those of the impl's method, which a caller has not shown.
+    pub(super) fn declare(&mut self, of: DefId, own: &Own) {
+        let at = |index: u32| own.0[index as usize];
+        let edges = (self.ctxt.declared_outlives(of).into_iter())
+            .map(|(long, short)| (at(long), at(short)))
+            .chain(
+                (self.ctxt.declared_static(of).into_iter()).map(|long| (at(long), Region::Static)),
+            );
+        for (long, short) in edges.collect::<Vec<_>>() {
+            let free = |region| matches!(self.kind(region), Kind::Free(_));
+            if free(long) || free(short) {
+                self.need(long, short);
+            } else {
+                self.given.insert((long, short));
+            }
+        }
+    }
+
+    /// What an impl for `reference` may assume: `types` are well-formed, and what it says holds.
+    pub(super) fn know(&mut self, types: Vec<Ty>, reference: &TraitRef, env: &[TraitRef]) {
+        let mut facts = Facts::default();
+        facts.implied(self.ctxt, types);
+        facts.said(self.ctxt, std::slice::from_ref(reference));
+        facts.said(self.ctxt, env);
+        self.given.extend(facts.regions);
+    }
+
+    /// A `sub` is given for a `sup`. One still without a name is any.
+    pub(super) fn gives(&mut self, sub: Ty, sup: Ty) {
+        let tcx = self.ctxt.tcx();
+        let sub = self.name(Kind::Fixed(0)).fold_ty(tcx, sub);
+        let sup = self.name(Kind::Fixed(0)).fold_ty(tcx, sup);
+        self.relate(sub, sup, Var::Co, 0);
+    }
+
+    /// Names the elided lifetimes of a signature (SPEC §4.2), as borrowck does for its body.
+    fn signature(&mut self, (inputs, output): Sig, shape: Shape, kind: Kind) -> Sig {
+        let tcx = self.ctxt.tcx();
+        let old = self.kinds.len() as u32;
+        let inputs: Vec<Ty> = (inputs.iter())
+            .map(|&ty| self.name(kind).fold_ty(tcx, ty))
+            .collect();
+        if !tcx.flags(output).intersects(TyFlags::ERASED) {
+            return (inputs, output);
+        }
+        let regions = |ty: Ty| {
+            let mut found = Vec::new();
+            regions_of(tcx, ty, &mut found);
+            found.retain(|region| !matches!(region, Region::Erased | Region::Static));
+            found
+        };
+        let mut sources: Vec<Region> = match shape {
+            Shape::Callable => inputs.iter().flat_map(|&ty| regions(ty)).collect(),
+            Shape::Item {
+                self_,
+                above,
+                has_self,
+            } => {
+                let receiver = (inputs.first())
+                    .filter(|&&ty| has_self && ty != self_)
+                    .filter(|&&ty| matches!(tcx.kind_ref(ty), TyKind::Ref(..)))
+                    .and_then(|&ty| regions(ty).first().copied());
+                // With the impl's own when there is no other. A `'static` one counts too.
+                let written = [above, 0].into_iter().find_map(|above| {
+                    let mut found = Vec::new();
+                    for &ty in &inputs {
+                        regions_of(tcx, sources_in(self.ctxt, self_, above, ty), &mut found);
+                    }
+                    found.retain(|region| !matches!(*region, Region::Erased | Region::UNNAMED));
+                    (!found.is_empty()).then_some(found)
+                });
+                match (receiver, written) {
+                    (Some(region), _) => vec![region],
+                    (_, Some(mut written)) => {
+                        written.retain(|&region| region != Region::Static);
+                        written
+                    }
+                    (_, None) => inputs.iter().flat_map(|&ty| regions(ty)).collect(),
+                }
+            }
+        };
+        let elided = |region: &Region| matches!(region, Region::Infer(var) if var.0 >= old);
+        if shape == Shape::Callable && sources.iter().any(elided) {
+            sources.retain(elided);
+        }
+        let mut seen = FxHashSet::default();
+        sources.retain(|&region| seen.insert(region));
+        let lone = match sources[..] {
+            [] => Some(Region::Static),
+            [one] => Some(one),
+            _ if shape == Shape::Callable && !sources.iter().any(elided) => Some(Region::Static),
+            _ => None,
+        };
+        let mut name = Name {
+            ctxt: self.ctxt,
+            next: || {
+                lone.unwrap_or_else(|| {
+                    let region = self.fresh(kind);
+                    for &source in &sources {
+                        match kind {
+                            Kind::Free(_) => self.need(source, region),
+                            Kind::Fixed(_) => _ = self.given.insert((source, region)),
+                        }
+                    }
+                    region
+                })
+            },
+            behind: None,
+        };
+        let output = name.fold_ty(tcx, output);
+        (inputs, output)
+    }
+
+    /// `long` has to outlive `short`.
+    fn need(&mut self, long: Region, short: Region) {
+        if long != short && long != Region::Static {
+            self.needs.push((long, short));
+        }
+    }
+
+    fn region(&mut self, sub: Region, sup: Region, at: Var) {
+        // Without a name, a `fn` type around binds it: both are in the same place.
+        if sub == Region::Erased || sup == Region::Erased {
+            return;
+        }
+        if matches!(at, Var::Co | Var::Inv) {
+            self.need(sub, sup);
+        }
+        if matches!(at, Var::Contra | Var::Inv) {
+            self.need(sup, sub);
+        }
+    }
+
+    /// A `sub` is used as a `sup`, inside `level` `fn` types.
+    fn relate(&mut self, sub: Ty, sup: Ty, at: Var, level: u32) {
+        let tcx = self.ctxt.tcx();
+        // One without lifetimes, or whose lifetimes each have a name, fits itself.
+        if !names_lifetimes(tcx, sub) && !names_lifetimes(tcx, sup)
+            || sub == sup && !tcx.flags(sub).intersects(TyFlags::ERASED)
+        {
+            return;
+        }
+        let behind = |m: shiba_ast::Mutability| if m.is_mut() { Var::Inv } else { at };
+        match (tcx.kind(sub), tcx.kind(sup)) {
+            (TyKind::Ref(x, m, a), TyKind::Ref(y, _, b)) => {
+                self.region(x, y, at);
+                self.relate(a, b, behind(m), level);
+            }
+            (TyKind::Ptr(m, a), TyKind::Ptr(_, b)) => self.relate(a, b, behind(m), level),
+            (TyKind::Adt(id, xs), TyKind::Adt(other, ys)) if id == other => {
+                let (lifetimes, types) = variances(self.ctxt, &mut self.variances, id);
+                let (mut lifetimes, mut types) = (lifetimes.into_iter(), types.into_iter());
+                for (x, y) in xs.0.iter().zip(&ys.0) {
+                    let var = match x {
+                        GenericArg::Region(_) => lifetimes.next(),
+                        GenericArg::Ty(_) => types.next(),
+                    };
+                    self.argument(x, y, at.then(var.unwrap_or(Var::Inv)), level);
+                }
+            }
+            (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
+                for (x, y) in xs.into_iter().zip(ys) {
+                    self.relate(x, y, at, level);
+                }
+            }
+            (TyKind::Array(x, _), TyKind::Array(y, _)) | (TyKind::Slice(x), TyKind::Slice(y)) => {
+                self.relate(x, y, at, level);
+            }
+            (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y)) => {
+                self.callable(&(xs, x), &(ys, y), at, Var::Contra, level);
+            }
+            (TyKind::Dyn(xs, of_x, x), TyKind::Dyn(ys, of_y, y)) => {
+                self.region(x, y, at);
+                for (x, y) in xs.iter().zip(&ys) {
+                    if calls(self.ctxt, x) {
+                        if let (Some(x), Some(y)) =
+                            (bound_sig(self.ctxt, x), bound_sig(self.ctxt, y))
+                        {
+                            self.callable(&x, &y, at, Var::Inv, level);
+                        }
+                        continue;
+                    }
+                    self.exact(&x.substs.0, &y.substs.0, level);
+                }
+                for (&(_, x), &(_, y)) in of_x.iter().zip(&of_y) {
+                    self.relate(x, y, Var::Inv, level);
+                }
+            }
+            (TyKind::Projection { substs: xs, .. }, TyKind::Projection { substs: ys, .. })
+            | (TyKind::Opaque(_, _, xs), TyKind::Opaque(_, _, ys)) => {
+                self.exact(&xs.0, &ys.0, level);
+            }
+            _ => {}
+        }
+    }
+
+    fn argument(&mut self, sub: &GenericArg, sup: &GenericArg, at: Var, level: u32) {
+        match (sub, sup) {
+            (GenericArg::Region(x), GenericArg::Region(y)) => self.region(*x, *y, at),
+            (GenericArg::Ty(x), GenericArg::Ty(y)) if at != Var::Bi => {
+                self.relate(*x, *y, at, level);
+            }
+            _ => {}
+        }
+    }
+
+    fn exact(&mut self, sub: &[GenericArg], sup: &[GenericArg], level: u32) {
+        for (x, y) in sub.iter().zip(sup) {
+            self.argument(x, y, Var::Inv, level);
+        }
+    }
+
+    /// Two callables, whose elided lifetimes are their own: those of the one that is asked for
+    /// are any, those of the one that is given are chosen to fit.
+    fn callable(&mut self, sub: &Sig, sup: &Sig, at: Var, inputs: Var, level: u32) {
+        if sub.0.len() != sup.0.len() || at == Var::Bi {
+            return;
+        }
+        let level = level + 1;
+        for (used, one, other) in [(Var::Co, sub, sup), (Var::Contra, sup, sub)] {
+            if at != used && at != Var::Inv {
+                continue;
+            }
+            let other = self.signature(other.clone(), Shape::Callable, Kind::Fixed(level));
+            let one = self.signature(one.clone(), Shape::Callable, Kind::Free(level));
+            for (&x, &y) in one.0.iter().zip(&other.0) {
+                self.relate(x, y, inputs, level);
+            }
+            let output = if inputs == Var::Inv {
+                Var::Inv
+            } else {
+                Var::Co
+            };
+            self.relate(one.1, other.1, output, level);
+        }
+    }
+
+    /// Whether some choice of the free lifetimes meets all needs, for any fixed ones of which
+    /// only what is given is known.
+    pub(super) fn holds(&self) -> bool {
+        let by_long = |edges: &mut dyn Iterator<Item = &Edge>| {
+            let mut all: FxHashMap<Region, Vec<Region>> = FxHashMap::default();
+            for &(long, short) in edges {
+                all.entry(long).or_default().push(short);
+            }
+            all
+        };
+        let needs = by_long(&mut self.needs.iter());
+        let given = by_long(&mut self.given.iter());
+        needs.keys().all(|&long| {
+            if matches!(self.kind(long), Kind::Free(_)) {
+                return true;
+            }
+            let mut known = FxHashSet::from_iter([long]);
+            let mut stack = vec![long];
+            while let Some(at) = stack.pop() {
+                let next = given.get(&at).into_iter().flatten();
+                stack.extend(next.filter(|&&short| known.insert(short)));
+            }
+            if known.contains(&Region::Static) {
+                return true;
+            }
+            // Through free ones, with the outermost of them.
+            let mut seen = FxHashSet::default();
+            let mut stack = vec![(long, u32::MAX)];
+            while let Some((at, outermost)) = stack.pop() {
+                for &short in needs.get(&at).into_iter().flatten() {
+                    match self.kind(short) {
+                        Kind::Free(level) => {
+                            let next = (short, outermost.min(level));
+                            if seen.insert(next) {
+                                stack.push(next);
+                            }
+                        }
+                        // A free one that outlives any inside is `'static`.
+                        Kind::Fixed(level) if level > outermost => return false,
+                        Kind::Fixed(_) if !known.contains(&short) => return false,
+                        Kind::Fixed(_) => {}
+                    }
+                }
+            }
+            true
+        })
+    }
+}
+
+/// `ty`, a parameter's type, with `UNNAMED` for each lifetime that an elided result does not
+/// borrow from when another is written: one of `self_`, the `Self` of the trait or the impl,
+/// one of the first `above`, the impl's, which its associated types bring, and one inside a
+/// `fn` type, whose elided ones stay.
+#[must_use]
+pub fn sources_in(ctxt: &GlobalCtxt<'_>, self_: Ty, above: u32, ty: Ty) -> Ty {
+    struct Sources<'a, 'pkg> {
+        ctxt: &'a GlobalCtxt<'pkg>,
+        self_: Ty,
+        above: u32,
+        /// In a part whose lifetimes are none.
+        inside: bool,
+        bound: bool,
+        behind: bool,
+    }
+    impl Folder for Sources<'_, '_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            let behind = std::mem::take(&mut self.behind);
+            if !names_lifetimes(tcx, ty) {
+                return ty;
+            }
+            let outside = (self.inside, self.bound);
+            self.inside |= ty == self.self_;
+            let ty = match tcx.kind(ty) {
+                TyKind::Ref(region, m, inner) => {
+                    let region = self.fold_region(tcx, region);
+                    self.behind = true;
+                    let inner = self.fold_ty(tcx, inner);
+                    self.behind = false;
+                    tcx.intern(TyKind::Ref(region, m, inner))
+                }
+                TyKind::Dyn(refs, bindings, mut region) => {
+                    // One without a lifetime has the reference's.
+                    if region != Region::Erased || !behind {
+                        region = self.fold_region(tcx, region);
+                    }
+                    self.bound |= refs.iter().any(|bound| calls(self.ctxt, bound));
+                    let refs = (refs.into_iter())
+                        .map(|bound| self.fold_trait_ref(tcx, bound))
+                        .collect();
+                    let bindings = (bindings.into_iter())
+                        .map(|(item, ty)| (item, self.fold_ty(tcx, ty)))
+                        .collect();
+                    tcx.intern(TyKind::Dyn(refs, bindings, region))
+                }
+                TyKind::Projection {
+                    trait_,
+                    mut substs,
+                    name,
+                } if substs.ty(0) == Some(self.self_) => {
+                    // `Self::X<'b>` writes the `'b` alone.
+                    let written = self.ctxt.split_projection(trait_, name, &substs).1.len();
+                    let of_trait = substs.0.len() - written;
+                    for (index, arg) in substs.0.iter_mut().enumerate() {
+                        if let GenericArg::Region(region) = arg {
+                            let inside = std::mem::replace(&mut self.inside, index < of_trait);
+                            *region = self.fold_region(tcx, *region);
+                            self.inside = inside;
+                        }
+                    }
+                    tcx.intern(TyKind::Projection {
+                        trait_,
+                        substs,
+                        name,
+                    })
+                }
+                kind => {
+                    self.bound |= matches!(kind, TyKind::FnPtr(..));
+                    shiba_types::fold_ty(self, tcx, ty)
+                }
+            };
+            (self.inside, self.bound) = outside;
+            ty
+        }
+
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            match region {
+                Region::Erased if self.bound => region,
+                Region::Param(index) if index < self.above => Region::UNNAMED,
+                _ if self.inside || self.bound => Region::UNNAMED,
+                _ => region,
+            }
+        }
+    }
+    let mut sources = Sources {
+        ctxt,
+        self_,
+        above,
+        inside: false,
+        bound: false,
+        behind: false,
+    };
+    sources.fold_ty(ctxt.tcx(), ty)
+}
+
+/// Puts a region in place of each named lifetime, by its index.
+pub(super) struct Own(pub(super) Vec<Region>);
+
+impl Own {
+    pub(super) fn put(&self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        Own(self.0.clone()).fold_ty(tcx, ty)
+    }
+}
+
+impl Folder for Own {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !tcx.flags(ty).intersects(TyFlags::RE_PARAM) {
+            return ty;
+        }
+        shiba_types::fold_ty(self, tcx, ty)
+    }
+
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Param(index) => self.0.get(index as usize).copied().unwrap_or(region),
+            _ => region,
+        }
+    }
+}
+
+/// Names each elided lifetime, but for those that a `fn` type or an `Fn` bound binds.
+struct Name<'a, 'pkg, F> {
+    ctxt: &'a GlobalCtxt<'pkg>,
+    next: F,
+    /// The lifetime of the reference right around, which a `dyn` without one has too.
+    behind: Option<Region>,
+}
+
+impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
+    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let behind = self.behind.take();
+        if !tcx.flags(ty).intersects(TyFlags::ERASED) {
+            return ty;
+        }
+        match tcx.kind(ty) {
+            TyKind::FnPtr(..) => ty,
+            TyKind::Ref(region, m, inner) => {
+                let region = self.fold_region(tcx, region);
+                self.behind = Some(region);
+                let inner = self.fold_ty(tcx, inner);
+                self.behind = None;
+                tcx.intern(TyKind::Ref(region, m, inner))
+            }
+            TyKind::Dyn(refs, bindings, region) => {
+                let region = match (region, behind) {
+                    (Region::Erased, Some(behind)) => behind,
+                    _ => self.fold_region(tcx, region),
+                };
+                let binds = refs.iter().any(|bound| calls(self.ctxt, bound));
+                let object = tcx.intern(TyKind::Dyn(refs, bindings, region));
+                if binds {
+                    return object;
+                }
+                shiba_types::fold_ty(self, tcx, object)
+            }
+            _ => shiba_types::fold_ty(self, tcx, ty),
+        }
+    }
+
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Erased => (self.next)(),
+            _ => region,
+        }
+    }
+}

@@ -1,0 +1,227 @@
+// A method of an impl takes what the trait's takes and gives what it gives, as in rustc
+// (E0053, E0308): exactly the same behind `&mut`, in a cell and in the arguments of a `dyn`.
+use std::cell::{Cell, RefCell}
+
+struct S {}
+
+trait SharedLonger {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z &'a str) -> i32
+}
+
+impl SharedLonger for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z &'static str) -> i32 { //~ E0805 12:5
+        1
+    }
+}
+
+trait SharedShorter {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z &'static str) -> i32
+}
+
+impl SharedShorter for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z &'a str) -> i32 {
+        1
+    }
+}
+
+trait SharedLess {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z &'static str
+}
+
+impl SharedLess for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z &'a str { //~ E0805 32:5
+        loop {}
+    }
+}
+
+trait SharedMore {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z &'a str
+}
+
+impl SharedMore for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z &'static str {
+        loop {}
+    }
+}
+
+trait UniqueLonger {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z mut &'a str) -> i32
+}
+
+impl UniqueLonger for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z mut &'static str) -> i32 { //~ E0805 52:5
+        1
+    }
+}
+
+trait UniqueShorter {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z mut &'static str) -> i32
+}
+
+impl UniqueShorter for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z mut &'a str) -> i32 { //~ E0805 62:5
+        1
+    }
+}
+
+trait UniqueLess {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z mut &'static str
+}
+
+impl UniqueLess for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z mut &'a str { //~ E0805 72:5
+        loop {}
+    }
+}
+
+trait UniqueMore {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z mut &'a str
+}
+
+impl UniqueMore for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z mut &'static str { //~ E0805 82:5
+        loop {}
+    }
+}
+
+trait ListLonger {
+    fn f<'a>(&self, a: &'a str, x: Vec<&'a str>) -> i32
+}
+
+impl ListLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Vec<&'static str>) -> i32 { //~ E0805 92:5
+        1
+    }
+}
+
+trait ListShorter {
+    fn f<'a>(&self, a: &'a str, x: Vec<&'static str>) -> i32
+}
+
+impl ListShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Vec<&'a str>) -> i32 {
+        1
+    }
+}
+
+trait ListLess {
+    fn f<'a>(&self, a: &'a str) -> Vec<&'static str>
+}
+
+impl ListLess for S {
+    fn f<'a>(&self, a: &'a str) -> Vec<&'a str> { //~ E0805 112:5
+        loop {}
+    }
+}
+
+trait ListMore {
+    fn f<'a>(&self, a: &'a str) -> Vec<&'a str>
+}
+
+impl ListMore for S {
+    fn f<'a>(&self, a: &'a str) -> Vec<&'static str> {
+        loop {}
+    }
+}
+
+trait CellLonger {
+    fn f<'a>(&self, a: &'a str, x: Cell<&'a str>) -> i32
+}
+
+impl CellLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Cell<&'static str>) -> i32 { //~ E0805 132:5
+        1
+    }
+}
+
+trait CellShorter {
+    fn f<'a>(&self, a: &'a str, x: Cell<&'static str>) -> i32
+}
+
+impl CellShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Cell<&'a str>) -> i32 { //~ E0805 142:5
+        1
+    }
+}
+
+trait CellLess {
+    fn f<'a>(&self, a: &'a str) -> Cell<&'static str>
+}
+
+impl CellLess for S {
+    fn f<'a>(&self, a: &'a str) -> Cell<&'a str> { //~ E0805 152:5
+        loop {}
+    }
+}
+
+trait CellMore {
+    fn f<'a>(&self, a: &'a str) -> Cell<&'a str>
+}
+
+impl CellMore for S {
+    fn f<'a>(&self, a: &'a str) -> Cell<&'static str> { //~ E0805 162:5
+        loop {}
+    }
+}
+
+trait SharedCellLonger {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z RefCell<Vec<&'a str>>) -> i32
+}
+
+impl SharedCellLonger for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z RefCell<Vec<&'static str>>) -> i32 { //~ E0805 172:5
+        1
+    }
+}
+
+trait SharedCellShorter {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z RefCell<Vec<&'static str>>) -> i32
+}
+
+impl SharedCellShorter for S {
+    fn f<'z, 'a>(&self, a: &'a str, x: &'z RefCell<Vec<&'a str>>) -> i32 { //~ E0805 182:5
+        1
+    }
+}
+
+trait SharedCellLess {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z RefCell<Vec<&'static str>>
+}
+
+impl SharedCellLess for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z RefCell<Vec<&'a str>> { //~ E0805 192:5
+        loop {}
+    }
+}
+
+trait SharedCellMore {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z RefCell<Vec<&'a str>>
+}
+
+impl SharedCellMore for S {
+    fn f<'z, 'a>(&self, a: &'a str, z: &'z str) -> &'z RefCell<Vec<&'static str>> { //~ E0805 202:5
+        loop {}
+    }
+}
+
+trait RawLonger {
+    fn f<'a>(&self, a: &'a str, x: *mut &'a str) -> i32
+}
+
+impl RawLonger for S {
+    fn f<'a>(&self, a: &'a str, x: *mut &'static str) -> i32 { //~ E0805 212:5
+        1
+    }
+}
+
+trait RawShorter {
+    fn f<'a>(&self, a: &'a str, x: *mut &'static str) -> i32
+}
+
+impl RawShorter for S {
+    fn f<'a>(&self, a: &'a str, x: *mut &'a str) -> i32 { //~ E0805 222:5
+        1
+    }
+}
+
+fn main() {}

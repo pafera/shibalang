@@ -102,6 +102,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             placeholders: FxHashSet::default(),
             own_bounds: FxHashSet::default(),
             of_value: false,
+            impl_self: None,
             early: FxHashSet::default(),
             origins: FxHashMap::default(),
             known: FxHashSet::default(),

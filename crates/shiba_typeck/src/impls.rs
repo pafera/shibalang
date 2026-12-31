@@ -16,10 +16,11 @@ use crate::binding::Binding;
 use crate::global::{GenericParam, GlobalCtxt, Scope};
 use crate::infer::InferCtxt;
 use crate::lower::OwnLifetimes;
-use crate::method_regions::{Mark, Regions};
 use crate::solve::{ImplSource, SelectionError, Solver};
 
 mod clauses;
+
+pub use clauses::signature::sources_in;
 
 /// Check every impl of the package `scope` visits. The associated types without an end.
 pub(crate) fn check(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut ErrorSink) -> Vec<DefId> {
@@ -661,43 +662,8 @@ fn check_method(
     let infcx = InferCtxt::new(tcx);
     let closures = FxHashMap::default();
     let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(&param_bindings);
-    let mut regions = Regions::new(ctxt, wanted, method);
-    let mut mark = Mark::default();
-    let count = want.inputs.len();
-    let mut broken = None;
-    // The other results are borrowck's.
-    let chosen = crate::method_regions::chosen_result(ctxt, wanted);
-    let receiver = want.has_self
-        && matches!(
-            want.inputs.first().map(|&ty| tcx.kind(ty)),
-            Some(TyKind::Ref(..))
-        );
-    for (index, (what, w, h)) in pairs.into_iter().enumerate() {
-        let marked = folder.fold_ty(tcx, mark.fold_ty(tcx, w));
-        if (index < count || chosen)
-            && broken.is_none()
-            && !marked.has_error(tcx)
-            && !h.has_error(tcx)
-        {
-            let have = if tcx.flags(h).intersects(TyFlags::PROJECTION) {
-                let mut named = Named {
-                    ctxt,
-                    solver: &solver,
-                    env: &param_env,
-                };
-                solver.normalize(named.fold_ty(tcx, h), &param_env)
-            } else {
-                h
-            };
-            if index < count {
-                regions.param(marked, have);
-            } else {
-                regions.result(method, w, (marked, have), receiver);
-            }
-            if !regions.hold() {
-                broken = Some((what.clone(), h, index < count));
-            }
-        }
+    let mut same = true;
+    for (what, w, h) in pairs {
         let w = erase.fold_ty(tcx, folder.fold_ty(tcx, w));
         let h_erased = erase.fold_ty(tcx, h);
         let h_erased = if h_erased == w || !tcx.flags(h_erased).intersects(TyFlags::PROJECTION) {
@@ -709,6 +675,7 @@ fn check_method(
         if w == h_erased || w.has_error(tcx) || h_erased.has_error(tcx) {
             continue;
         }
+        same = false;
         report(format!(
             "{what} of `{name}` is `{}`, but the trait `{}` declares `{}`",
             h.display(tcx),
@@ -716,24 +683,8 @@ fn check_method(
             w.display(tcx)
         ));
     }
-    if let Some((what, h, param)) = broken {
-        let wrong = if param {
-            "whose lifetime the trait `{}` does not require"
-        } else {
-            "which may not live as long as the trait `{}` promises"
-        };
-        sink.emit(
-            Diagnostic::error(
-                codes::E0805,
-                span,
-                format!(
-                    "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, {}",
-                    h.display(tcx),
-                    wrong.replace("{}", pkg.def(reference.trait_).name.as_str())
-                ),
-            )
-            .with_span(pkg.def(wanted).span, "the trait declares it here"),
-        );
+    if same {
+        clauses::signature::check(ctxt, (id, wanted, method), reference, sink);
     }
     check_where(ctxt, id, wanted, method, &mut folder, sink);
     if opaque {
@@ -946,38 +897,6 @@ impl Folder for ToImpl<'_, '_> {
         // An associated type the opaque-parameter lowering named; anything
         // else is one of the impl's own parameters, which stays as it is.
         self.assoc_value(name, &[]).unwrap_or(ty)
-    }
-}
-
-/// Puts in each associated type with the lifetimes of its impl's header, which
-/// `normalize` erases.
-struct Named<'s, 'a, 'pkg> {
-    ctxt: &'a GlobalCtxt<'pkg>,
-    solver: &'s Solver<'a, 'pkg>,
-    env: &'s [TraitRef],
-}
-
-impl Folder for Named<'_, '_, '_> {
-    fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        let ty = fold_ty(self, tcx, ty);
-        let TyKind::Projection {
-            trait_,
-            substs,
-            name,
-        } = tcx.kind(ty)
-        else {
-            return ty;
-        };
-        let (args, own) = self.ctxt.split_projection(trait_, name, &substs);
-        let Some((GenericArg::Ty(self_ty), rest)) = args.split_first() else {
-            return ty;
-        };
-        let reference = TraitRef {
-            trait_,
-            self_ty: *self_ty,
-            substs: Substs(rest.to_vec()),
-        };
-        (self.solver.assoc_type_in(&reference, name, own, self.env)).unwrap_or(ty)
     }
 }
 

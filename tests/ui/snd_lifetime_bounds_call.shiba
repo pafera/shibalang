@@ -1,0 +1,26 @@
+// A lifetime bound of a trait's method ties its callers.
+struct Long
+
+trait Ok {
+    fn pick<'a, 'b: 'a>(&self, x: &'a str, y: &'b str) -> &'a str
+}
+
+impl Ok for Long {
+    fn pick<'x, 'y: 'x>(&self, x: &'x str, y: &'y str) -> &'x str {
+        if x.len() > y.len() { x } else { y }
+    }
+}
+
+fn through(p: &dyn Ok) -> usize {
+    let x: String = "a"
+    let mut r: &str = ""
+    {
+        let y: String = "bb"
+        r = p.pick(&x, &y) //~ E0805 19:24
+    }
+    r.len()
+}
+
+fn main() {
+    println("{}", through(&Long))
+}

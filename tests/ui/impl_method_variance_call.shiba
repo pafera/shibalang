@@ -1,0 +1,89 @@
+// A method of an impl takes what the trait's takes and gives what it gives, as in rustc
+// (E0053, E0308): exactly the same behind `&mut`, in a cell and in the arguments of a `dyn`.
+struct S {}
+
+struct Contra<'c> {
+    f: fn(&'c str)
+}
+
+trait CallLonger {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Fn(&'a str)>) -> i32
+}
+
+impl CallLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Fn(&'static str)>) -> i32 { //~ E0805 14:5
+        1
+    }
+}
+
+trait CallShorter {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Fn(&'static str)>) -> i32
+}
+
+impl CallShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Box<dyn Fn(&'a str)>) -> i32 { //~ E0805 24:5
+        1
+    }
+}
+
+trait CallLess {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Fn(&'static str)>
+}
+
+impl CallLess for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Fn(&'a str)> { //~ E0805 34:5
+        loop {}
+    }
+}
+
+trait CallMore {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Fn(&'a str)>
+}
+
+impl CallMore for S {
+    fn f<'a>(&self, a: &'a str) -> Box<dyn Fn(&'static str)> { //~ E0805 44:5
+        loop {}
+    }
+}
+
+trait OwnLonger {
+    fn f<'a>(&self, a: &'a str, x: Contra<'a>) -> i32
+}
+
+impl OwnLonger for S {
+    fn f<'a>(&self, a: &'a str, x: Contra<'static>) -> i32 {
+        1
+    }
+}
+
+trait OwnShorter {
+    fn f<'a>(&self, a: &'a str, x: Contra<'static>) -> i32
+}
+
+impl OwnShorter for S {
+    fn f<'a>(&self, a: &'a str, x: Contra<'a>) -> i32 { //~ E0805 64:5
+        1
+    }
+}
+
+trait OwnLess {
+    fn f<'a>(&self, a: &'a str) -> Contra<'static>
+}
+
+impl OwnLess for S {
+    fn f<'a>(&self, a: &'a str) -> Contra<'a> {
+        loop {}
+    }
+}
+
+trait OwnMore {
+    fn f<'a>(&self, a: &'a str) -> Contra<'a>
+}
+
+impl OwnMore for S {
+    fn f<'a>(&self, a: &'a str) -> Contra<'static> { //~ E0805 84:5
+        loop {}
+    }
+}
+
+fn main() {}

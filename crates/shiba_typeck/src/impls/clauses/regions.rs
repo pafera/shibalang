@@ -147,11 +147,6 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         self.relate(want, have, false);
     }
 
-    /// A `have` value is given where the trait says `want`.
-    pub(super) fn gives(&mut self, have: Ty, want: Ty) {
-        self.relate(want, have, true);
-    }
-
     fn mark(&mut self, chosen: bool) -> Region {
         self.next += 1;
         let mark = OWN_MARKS + 2 * self.next + 1;
@@ -481,7 +476,7 @@ pub(super) fn names_lifetimes(tcx: &TyCtxt, ty: Ty) -> bool {
 }
 
 /// The signature an `Fn`-family bound names.
-fn bound_sig(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Option<Sig> {
+pub(super) fn bound_sig(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Option<Sig> {
     let mut tys = bound.substs.tys();
     let (args, output) = (tys.next()?, tys.next()?);
     let inputs = match ctxt.tcx().kind(args) {

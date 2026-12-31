@@ -366,11 +366,13 @@ impl Build<'_, '_> {
         let mut elided = Vec::new();
         let mut first = None;
         let mut all = Vec::new();
+        // Those that a trait impl's method writes, without and with the impl's own.
+        let mut written: [Option<Vec<u32>>; 2] = [None, None];
         let mut out = Vec::new();
         let name = |index: u32| infer(lifetimes.get(index as usize).copied().unwrap_or(STATIC));
         for (index, &input) in inputs.iter().enumerate() {
             let mut next = self.next;
-            let mut own = Vec::new();
+            let (mut own, mut seen) = (Vec::new(), Vec::new());
             let ty = map(self.ctxt, input, Site::Plain, false, &mut |region| {
                 let region = match region {
                     Region::Erased => {
@@ -385,19 +387,44 @@ impl Build<'_, '_> {
                 if region != infer(STATIC) {
                     own.push(var(region));
                 }
+                seen.push(region);
                 region
             });
             self.next = next;
-            if index == 0 && receiver && matches!(self.tcx().kind_ref(ty), TyKind::Ref(..)) {
+            let is_ref = matches!(self.tcx().kind_ref(ty), TyKind::Ref(..));
+            if index == 0
+                && receiver
+                && is_ref
+                && self.impl_self.is_none_or(|(self_, _)| self_ != input)
+            {
                 first = own.first().copied();
+            }
+            if let Some((self_, above)) = self.impl_self {
+                for (written, above) in written.iter_mut().zip([above, 0]) {
+                    let mut kept = Vec::new();
+                    let marked = shiba_typeck::sources_in(self.ctxt, self_, above, input);
+                    map(self.ctxt, marked, Site::Plain, false, &mut |region| {
+                        kept.push(region != Region::UNNAMED);
+                        region
+                    });
+                    for (&region, _) in seen.iter().zip(kept).filter(|&(_, kept)| kept) {
+                        let written = written.get_or_insert_default();
+                        if region != infer(STATIC) {
+                            written.push(var(region));
+                        }
+                    }
+                }
             }
             all.extend(own);
             out.push(ty);
         }
         let sources = match first {
             Some(region) => vec![region],
-            None if lifetimes.is_empty() && !elided.is_empty() => elided.clone(),
-            None => all,
+            None => match written.into_iter().flatten().next() {
+                Some(written) => written,
+                None if lifetimes.is_empty() && !elided.is_empty() => elided.clone(),
+                None => all,
+            },
         };
         // What borrows from no elided input is what its one named input is, or
         // lives for the whole program.

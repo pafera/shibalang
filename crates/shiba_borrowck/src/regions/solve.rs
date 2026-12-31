@@ -491,8 +491,13 @@ fn fn_locals(build: &mut Build<'_, '_>, owner: DefId) {
         .collect();
     let output = body.local(Local::RETURN).ty;
     let receiver = ctxt.fn_sig(owner).is_some_and(|sig| sig.has_self);
+    // Callers through the trait know what its signature says.
+    build.impl_self = (ctxt.pkg().def(owner).parent)
+        .and_then(|parent| Some((ctxt.impl_trait_ref(parent)?.self_ty, parent)))
+        .map(|(self_, parent)| (self_, ctxt.lifetimes_above(Some(parent))));
     let (ins, mut out, sources) =
         build.instantiate_from(&inputs, output, receiver, true, &names, true);
+    build.impl_self = None;
     let mut opaques = Vec::new();
     opaque_regions(tcx, out, &mut opaques);
     if is_value(ctxt, owner) {

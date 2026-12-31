@@ -112,6 +112,19 @@ pub struct LifetimeParam {
     pub span: Span,
 }
 
+impl LifetimeParam {
+    /// The name of the `nth` lifetime that an impl's header leaves out. No source has it.
+    #[must_use]
+    pub fn left_out(nth: usize) -> Symbol {
+        Symbol::intern(&format!("_:{nth}"))
+    }
+
+    #[must_use]
+    pub fn is_left_out(name: Symbol) -> bool {
+        name.as_str().starts_with("_:")
+    }
+}
+
 /// A `where T: Trait + Trait` entry, with `T` resolved to its parameter.
 #[derive(Debug, Clone)]
 pub struct WhereBound {

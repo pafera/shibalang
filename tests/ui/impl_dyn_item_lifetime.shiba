@@ -1,0 +1,121 @@
+// `Item = &str` of a `dyn` in an impl's method is the trait's, not longer and not shorter
+// (rustc E0308).
+use std::fmt::Debug
+
+trait Sink {
+    type I
+    fn put(&self, i: Self::I)
+}
+
+struct P {}
+
+struct Q<'a> {
+    s: &'a str
+}
+
+trait Takes {
+    fn f(&self, x: Box<dyn Iterator<Item = &str> + '_>) -> &'static str
+}
+
+impl Takes for P {
+    fn f(&self, x: Box<dyn Iterator<Item = &'static str> + '_>) -> &'static str { //~ E0805 21:5
+        let mut x = x
+        x.next().unwrap()
+    }
+}
+
+trait Gives {
+    fn f(&self) -> Box<dyn Iterator<Item = &'static str> + '_>
+}
+
+impl Gives for String {
+    fn f(&self) -> Box<dyn Iterator<Item = &str> + '_> { //~ E0805 32:5
+        Box::new(Some(self.as_str()).into_iter())
+    }
+}
+
+trait Fills {
+    fn f(&self) -> &dyn Sink<I = &str>
+}
+
+struct Held {
+    v: Box<dyn Sink<I = &'static str>>
+}
+
+impl Fills for Held {
+    fn f(&self) -> &dyn Sink<I = &'static str> { //~ E0805 46:5
+        &*self.v
+    }
+}
+
+trait Same<'a> {
+    type I
+    fn elided(&self, x: &mut dyn Iterator<Item = &str>) -> i32
+    fn named<'b>(&self, x: Box<dyn Iterator<Item = &'b str> + 'b>) -> Box<dyn Iterator<Item = &'b str> + 'b>
+    fn of_trait(&self) -> Box<dyn Iterator<Item = &'a str> + 'a>
+    fn of_self(&self) -> Box<dyn Iterator<Item = &str> + '_>
+    fn item(&self) -> Box<dyn Iterator<Item = Self::I> + '_>
+    fn behind(&self) -> Option<&dyn Iterator<Item = &dyn Debug>>
+}
+
+impl<'a> Same<'a> for Q<'a> {
+    type I = &'a str
+
+    fn elided(&self, x: &mut dyn Iterator<Item = &str>) -> i32 {
+        1
+    }
+
+    fn named<'c>(&self, x: Box<dyn Iterator<Item = &'c str> + 'c>) -> Box<dyn Iterator<Item = &'c str> + 'c> {
+        x
+    }
+
+    fn of_trait(&self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        Box::new(Some(self.s).into_iter())
+    }
+
+    fn behind(&self) -> Option<&dyn Iterator<Item = &dyn Debug>> {
+        None
+    }
+
+    fn of_self<'z>(&'z self) -> Box<dyn Iterator<Item = &'z str> + 'z> {
+        Box::new(Some(self.s).into_iter())
+    }
+
+    fn item(&self) -> Box<dyn Iterator<Item = &'a str> + '_> {
+        Box::new(Some(self.s).into_iter())
+    }
+}
+
+impl<'a> Same<'a> for R<'_> {
+    type I = u8
+
+    fn elided(&self, x: &mut dyn Iterator<Item = &str>) -> i32 {
+        1
+    }
+
+    fn named<'b>(&self, x: Box<dyn Iterator<Item = &'b str> + 'b>) -> Box<dyn Iterator<Item = &'b str> + 'b> {
+        x
+    }
+
+    fn of_trait(&self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        Box::new(None.into_iter())
+    }
+
+    fn behind<'z>(&'z self) -> Option<&'z dyn Iterator<Item = &'z dyn Debug>> {
+        None
+    }
+
+    fn of_self(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        Box::new(Some(self.s).into_iter())
+    }
+
+    fn item(&self) -> Box<dyn Iterator<Item = u8> + '_> {
+        Box::new(None.into_iter())
+    }
+}
+
+struct R<'a> {
+    s: &'a str
+}
+
+fn main() {}

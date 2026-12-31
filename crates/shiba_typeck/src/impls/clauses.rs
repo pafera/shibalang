@@ -18,6 +18,7 @@ pub(super) mod consts;
 mod facts;
 mod put;
 mod regions;
+pub(super) mod signature;
 mod variances;
 
 use facts::{aliases, parts, Facts};
@@ -497,8 +498,6 @@ impl Bounds<'_, '_, '_> {
             .collect();
         let args = Substs::new(args);
         let header = self.solver.substitute(header, &args);
-        // Each `'_` of the header is one more to choose.
-        let header = Put(|| self.regions.choose()).fold_trait_ref(tcx, header);
         let region = |index: u32| args.region(index as usize).unwrap_or(Region::Erased);
         let fits = self.regions.attempt(|regions| {
             regions.same(header.self_ty, bound.self_ty);
