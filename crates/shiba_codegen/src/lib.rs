@@ -59,9 +59,6 @@ pub struct Options {
     pub speed: bool,
     /// The sources, which panic locations are read from.
     pub sources: SourceMap,
-    /// Closures whose bodies leave their environment to the caller, so a
-    /// `dyn FnOnce` call drops it after the body returns.
-    pub kept_closures: FxHashSet<DefId>,
     /// The statics a library exports, defined whether or not a body names them.
     pub kept_statics: Vec<DefId>,
     /// The symbols of those that point at code: foreign code may call it, as an
@@ -93,7 +90,6 @@ impl Options {
             optimize: false,
             speed: false,
             sources: SourceMap::new(),
-            kept_closures: FxHashSet::default(),
             kept_statics: Vec::new(),
             calling_statics: Vec::new(),
             threads: 1,
@@ -798,7 +794,6 @@ pub(crate) struct ModuleCtx<'a, 'pkg> {
     pub package: String,
     pub module: ObjectModule,
     pub sources: &'a SourceMap,
-    kept_closures: &'a FxHashSet<DefId>,
     pub ptr_ty: Type,
     pub call_conv: CallConv,
     strings: FxHashMap<String, DataId>,
@@ -885,7 +880,6 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
             package: options.package.clone(),
             module,
             sources: &options.sources,
-            kept_closures: &options.kept_closures,
             ptr_ty,
             call_conv,
             strings: FxHashMap::default(),
@@ -1623,16 +1617,15 @@ impl<'a, 'pkg> ModuleCtx<'a, 'pkg> {
         let id = self.func_id(&symbol, &sig, Linkage::Local);
         // `call_once` on a closure whose body keeps its environment drops it.
         let glue_symbol = glue::symbol(self.ctxt, &self.package, ty);
-        let drop_env = (once
-            && self.kept_closures.contains(&def)
-            && self.glues.contains(&glue_symbol))
-        .then(|| {
-            let glue_sig = glue::signature(self);
-            (
-                self.func_id(&glue_symbol, &glue_sig, Linkage::Local),
-                glue_sig,
-            )
-        });
+        let drop_env =
+            (once && shiba_mono::leaves_env(self.ctxt, def) && self.glues.contains(&glue_symbol))
+                .then(|| {
+                    let glue_sig = glue::signature(self);
+                    (
+                        self.func_id(&glue_symbol, &glue_sig, Linkage::Local),
+                        glue_sig,
+                    )
+                });
         if self.broken.is_some() {
             return (id, sret);
         }

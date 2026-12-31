@@ -836,7 +836,6 @@ impl Session {
         sparse: &partial::Sparse,
     ) -> Result<(), Aborted> {
         let stats = self.stats;
-        let kept = self.kept_closures.clone();
         let reachable = self
             .next
             .as_ref()
@@ -847,12 +846,9 @@ impl Session {
             next.reachable = keys;
             next.reachable_count = count;
         }
-        // Keyed with what the whole collection learned of every
-        // closure, then codegen sees the partial build's.
         let verified = self
             .verify_whole(ctxt, package, &instances, options, cache, planned)
             .map(|()| self.instance_keys(ctxt, package, &instances, &options.package));
-        self.kept_closures = kept;
         let Some((keys, world, _)) = verified? else {
             return Ok(());
         };

@@ -1123,10 +1123,9 @@ fn record_of<'a>(
                 .map(|(name, function)| (name.clone(), head_of(*function))),
             Instance::DropGlue(_) => Some((symbol.clone(), 0)),
             Instance::Vtable(ty, _) => match ctxt.tcx().kind(*ty) {
-                TyKind::Closure(def, _) => Some((
-                    String::new(),
-                    u64::from(options.kept_closures.contains(&def)),
-                )),
+                TyKind::Closure(def, _) => {
+                    Some((String::new(), u64::from(shiba_mono::leaves_env(ctxt, def))))
+                }
                 _ => None,
             },
         };
@@ -1337,7 +1336,7 @@ impl<'ctx> Vtables<'_, 'ctx, '_> {
         Ok(Some(match tcx.kind(ty) {
             TyKind::Closure(def, substs) => {
                 let once = tcx.def_name(reference.trait_).as_str() == "FnOnce";
-                let kept = once && options.kept_closures.contains(&def);
+                let kept = once && shiba_mono::leaves_env(ctxt, def);
                 shim::define(
                     ctxt,
                     context,
@@ -5681,7 +5680,6 @@ attributes #0 = { nounwind }
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),
-            kept_closures: rustc_hash::FxHashSet::default(),
             kept_statics: Vec::new(),
             calling_statics: Vec::new(),
             overflow_checks: true,
@@ -5730,7 +5728,6 @@ attributes #0 = { nounwind }
                 optimize: false,
                 lto: false,
                 sources: shiba_span::SourceMap::default(),
-                kept_closures: rustc_hash::FxHashSet::default(),
                 kept_statics: Vec::new(),
                 calling_statics: Vec::new(),
                 overflow_checks: true,
@@ -5946,7 +5943,6 @@ define i64 @g(i64 %x) {\n  %y = call i64 @f1(i64 %x)\n  ret i64 %y\n}\n";
             optimize: true,
             lto: true,
             sources: shiba_span::SourceMap::default(),
-            kept_closures: rustc_hash::FxHashSet::default(),
             kept_statics: Vec::new(),
             calling_statics: Vec::new(),
             overflow_checks: true,

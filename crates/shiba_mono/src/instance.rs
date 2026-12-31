@@ -219,19 +219,16 @@ pub fn collect_instances_with(
     roots: &[DefId],
     elaborated: &FxHashMap<DefId, Body>,
 ) -> (Vec<Instance>, ErrorSink) {
-    collect_instances_keeping(ctxt, roots, elaborated, &FxHashSet::default())
+    collect_instances_from(ctxt, roots, elaborated)
 }
 
-/// [`collect_instances_with`], where the closures in `kept` leave their
-/// environment to the caller: a call that moves one in drops it after.
-pub fn collect_instances_keeping<'a>(
+/// [`collect_instances_with`], of bodies that are given away or only lent.
+pub fn collect_instances_from<'a>(
     ctxt: &'a GlobalCtxt<'_>,
     roots: &[DefId],
     elaborated: impl Into<Elaborated<'a>>,
-    kept: &FxHashSet<DefId>,
 ) -> (Vec<Instance>, ErrorSink) {
     let mut collector = Collector::new(ctxt, elaborated.into());
-    collector.kept.clone_from(kept);
     for &def in roots {
         collector.seed(def, ctxt.generics_of(def).identity(ctxt.tcx()));
     }
@@ -240,11 +237,10 @@ pub fn collect_instances_keeping<'a>(
 }
 
 /// Bodies a provider lowered on demand: a def's checked and elaborated body
-/// with its closures', and the closures that keep their environment.
+/// with its closures'.
 #[derive(Default)]
 pub struct Provided {
     pub bodies: Vec<(DefId, Body)>,
-    pub kept: Vec<DefId>,
 }
 
 /// Lowers a batch of defs on demand, answering each in order.
@@ -313,7 +309,7 @@ impl Elaborated<'_> {
     }
 }
 
-/// [`collect_instances_keeping`], where a body missing from `elaborated` comes
+/// [`collect_instances_from`], where a body missing from `elaborated` comes
 /// from `provide`; a def it declines (`None`) takes the unchecked lowering.
 /// `provide` gets each wave of the queue's missing defs at once, in queue
 /// order, and answers each in that order, so it may lower them in parallel.
@@ -321,11 +317,9 @@ pub fn collect_instances_lazy<'a>(
     ctxt: &'a GlobalCtxt<'_>,
     roots: &[DefId],
     elaborated: impl Into<Elaborated<'a>>,
-    kept: &FxHashSet<DefId>,
     provide: &'a Provide<'a>,
 ) -> (Vec<Instance>, ErrorSink) {
     let mut collector = Collector::new(ctxt, elaborated.into());
-    collector.kept.clone_from(kept);
     collector.provide = Some(provide);
     for &def in roots {
         collector.seed(def, ctxt.generics_of(def).identity(ctxt.tcx()));
@@ -376,12 +370,10 @@ pub fn collect_recording<'a>(
     seeds: &[(DefId, Substs)],
     types: &[Instance],
     elaborated: impl Into<Elaborated<'a>>,
-    kept: &FxHashSet<DefId>,
     provide: &'a Provide<'a>,
     known: Option<&'a dyn Fn(&Use) -> bool>,
 ) -> Recorded {
     let mut collector = Collector::new(ctxt, elaborated.into());
-    collector.kept.clone_from(kept);
     collector.provide = Some(provide);
     collector.record = true;
     collector.known = known;
@@ -562,8 +554,6 @@ struct Collector<'a, 'pkg> {
     /// The bodies already lowered and elaborated, which this pass only
     /// substitutes and rewrites.
     elaborated: Elaborated<'a>,
-    /// Closures whose bodies keep their environment.
-    kept: FxHashSet<DefId>,
     /// Lowers a body `elaborated` lacks, when given.
     provide: Option<&'a Provide<'a>>,
     /// The bodies `provide` returned, and whether it took each def asked.
@@ -606,7 +596,6 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         Collector {
             ctxt,
             elaborated,
-            kept: FxHashSet::default(),
             provide: None,
             provided: FxHashMap::default().into(),
             asked: FxHashMap::default(),
@@ -897,7 +886,6 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
         for (owner, provided) in owners.into_iter().zip(answers) {
             let took = provided.is_some();
             if let Some(provided) = provided {
-                self.kept.extend(provided.kept);
                 self.provided.extend(provided.bodies);
             }
             self.asked.insert(owner, took);
@@ -1054,7 +1042,6 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                 .entry(owner)
                 .or_insert_with(|| match provide(&[owner]).pop().flatten() {
                     Some(provided) => {
-                        self.kept.extend(provided.kept);
                         self.provided.extend(provided.bodies);
                         true
                     }
@@ -1414,7 +1401,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
             }
             let taken = owned
                 && match tcx.kind(ty) {
-                    TyKind::Closure(def, _) => !self.kept.contains(&def),
+                    TyKind::Closure(def, _) => !leaves_env(self.ctxt, def),
                     TyKind::Adt(_, held) if is_box(tcx, ty) => held
                         .ty(0)
                         .and_then(|held| fn_trait_of(self.ctxt, held))
@@ -1432,7 +1419,7 @@ impl<'a, 'pkg> Collector<'a, 'pkg> {
                     // environment (an `Fn` closure called as `FnOnce`) is
                     // dropped after.
                     let moved = matches!(func, Operand::Move(_));
-                    if moved && self.kept.contains(&def) {
+                    if moved && leaves_env(self.ctxt, def) {
                         dropped.push((index, place.clone()));
                     }
                     let body_substs = closure_body_substs(&substs);
@@ -3569,6 +3556,12 @@ fn is_box(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
 /// environment that comes first.
 pub fn closure_body_substs(substs: &Substs) -> Substs {
     Substs::new(substs.tys().skip(1).map(GenericArg::Ty).collect())
+}
+
+/// Whether the body of the closure `def` leaves its environment to the caller: a call that
+/// moves the closure in drops it after.
+pub fn leaves_env(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
+    (ctxt.closure_info(def)).is_some_and(|(kind, ..)| kind != ClosureKind::FnOnce)
 }
 
 /// The reference to its environment the body of closure `def` takes: an `Fn`

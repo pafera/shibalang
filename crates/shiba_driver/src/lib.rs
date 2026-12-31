@@ -62,7 +62,7 @@ use shiba_hir::{DefId, DefKind, Package, PkgId};
 use shiba_lexer::tokenize;
 use shiba_link::{link, OutputKind};
 use shiba_mono::{
-    collect_instances_keeping, collect_instances_lazy, collect_recording, Elaborated, Provided,
+    collect_instances_from, collect_instances_lazy, collect_recording, Elaborated, Provided,
     Recorded, Use,
 };
 use shiba_parser::parse_file;
@@ -1095,8 +1095,6 @@ pub struct Session {
     sink: ErrorSink,
     /// Errors dropped because the limit was reached.
     suppressed: usize,
-    /// Closures whose bodies leave their environment to the caller.
-    kept_closures: FxHashSet<DefId>,
     /// The bodies whose generic calls grow a type, and how far. Never
     /// recorded clean, so that each check sums them all.
     growing: FxHashMap<DefId, u32>,
@@ -1742,7 +1740,6 @@ impl Session {
             sources: SourceMap::new(),
             sink: ErrorSink::new(),
             suppressed: 0,
-            kept_closures: FxHashSet::default(),
             growing: FxHashMap::default(),
             threads: thread_count(),
             index: None,
@@ -1965,7 +1962,6 @@ impl Session {
             } else {
                 SourceMap::new()
             },
-            kept_closures: self.kept_closures.clone(),
             kept_statics: Vec::new(),
             calling_statics: Vec::new(),
             overflow_checks: self.overflow_checks(),
@@ -3524,7 +3520,7 @@ impl Session {
                     let record = self.keeps_graph();
                     self.collect_lazily(&ctxt, owned.into(), record)
                 } else {
-                    collect_instances_keeping(&ctxt, &self.roots(&ctxt), owned, &self.kept_closures)
+                    collect_instances_from(&ctxt, &self.roots(&ctxt), owned)
                 };
                 memstats::trim();
                 found
@@ -3557,7 +3553,6 @@ impl Session {
             optimize: self.options.profile == Profile::Release || self.dev_opt() >= 2,
             speed: self.dev_opt() >= 1,
             sources: self.codegen_sources(),
-            kept_closures: self.kept_closures.clone(),
             calling_statics: kept_statics
                 .iter()
                 .filter(|&&def| shiba_mono::points_at_code(&ctxt, def))
@@ -5355,7 +5350,6 @@ impl Session {
                 }
                 facts.push((def, found));
             }
-            self.kept_closures.extend(checked.kept);
             // std's own are not all checked, so none counts.
             if checked.growth > 0 && !self.std_files.contains(&package.def(def).span.file) {
                 self.growing.insert(def, checked.growth);
@@ -5613,20 +5607,17 @@ impl Session {
                     let checked = checked.next()?;
                     let provided = Provided {
                         bodies: checked.bodies,
-                        kept: checked.kept.clone(),
                     };
-                    late.push((checked.sinks, checked.kept, self.lazy.contains(def), *def));
+                    late.push((checked.sinks, self.lazy.contains(def), *def));
                     Some(provided)
                 })
                 .collect()
         };
         let mut recorded = if record {
-            let kept = &self.kept_closures;
-            collect_recording(ctxt, seeds, types, bodies, kept, &provide, known)
+            collect_recording(ctxt, seeds, types, bodies, &provide, known)
         } else {
             let roots: Vec<DefId> = seeds.iter().map(|(def, _)| *def).collect();
-            let (instances, sink) =
-                collect_instances_lazy(ctxt, &roots, bodies, &self.kept_closures, &provide);
+            let (instances, sink) = collect_instances_lazy(ctxt, &roots, bodies, &provide);
             Recorded {
                 instances,
                 ids: Vec::new(),
@@ -5639,12 +5630,12 @@ impl Session {
         // A body a second collection asked for again counts once.
         let counted: Vec<bool> = late
             .iter()
-            .map(|(_, _, _, def)| self.provided.insert(*def))
+            .map(|(_, _, def)| self.provided.insert(*def))
             .collect();
         let lazy = late
             .iter()
             .zip(&counted)
-            .filter(|((_, _, lazy, _), counted)| *lazy && **counted)
+            .filter(|((_, lazy, _), counted)| *lazy && **counted)
             .count();
         let fresh = counted.iter().filter(|counted| **counted).count();
         self.stats.checked += fresh;
@@ -5652,14 +5643,13 @@ impl Session {
         self.stats.lazy -= lazy;
         // A clean body has no diagnostic; any here still reaches the report.
         let mut first = ErrorSink::new();
-        for ((sinks, kept, _, def), counted) in late.into_iter().zip(counted) {
+        for ((sinks, _, def), counted) in late.into_iter().zip(counted) {
             // Its diagnostics were reported the first time, or replayed.
             if counted && !self.replayed.contains(&def) {
                 for (mut part, _) in sinks {
                     first.extend(part.take());
                 }
             }
-            self.kept_closures.extend(kept);
         }
         first.extend(recorded.sink.take());
         (recorded, first)
@@ -5808,20 +5798,11 @@ impl Session {
                     let checked = check_one(ctxt, def, mode);
                     Provided {
                         bodies: checked.bodies,
-                        kept: checked.kept,
                     }
                 })
             })
         };
-        let mut found = collect_recording(
-            ctxt,
-            &seeds,
-            &[],
-            bodies,
-            &self.kept_closures,
-            &provide,
-            None,
-        );
+        let mut found = collect_recording(ctxt, &seeds, &[], bodies, &provide, None);
         for diag in found.sink.take() {
             if matches!(diag.code, codes::E1021 | codes::E0729) {
                 sink.emit(diag);
@@ -6147,8 +6128,6 @@ struct Checked {
     /// `true` marks type-check output, which skips cascades.
     sinks: Vec<(ErrorSink, bool)>,
     bodies: Vec<(DefId, Body)>,
-    /// Closures whose bodies leave their environment to the caller.
-    kept: Vec<DefId>,
     index: Vec<index::Raw>,
     defaulted: Vec<Span>,
     made: Vec<Made>,
@@ -6229,7 +6208,6 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode<'_>) -> Checked {
     let mut checked = Checked {
         sinks: Vec::new(),
         bodies: Vec::new(),
-        kept: Vec::new(),
         index: Vec::new(),
         defaulted: Vec::new(),
         made: Vec::new(),
@@ -6381,9 +6359,6 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode<'_>) -> Checked {
             ));
         }
         checked.sinks.push((sink, false));
-        if kept.is_some() {
-            checked.kept.push(closure);
-        }
         keep_body(
             ctxt,
             &mut checked,

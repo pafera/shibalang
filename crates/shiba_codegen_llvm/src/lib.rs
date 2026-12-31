@@ -150,9 +150,6 @@ pub struct Options {
     pub lto: bool,
     /// The sources, which a panic's location is read from.
     pub sources: shiba_span::SourceMap,
-    /// Closures whose bodies leave their environment to the caller, so a
-    /// `dyn FnOnce` call drops it after the body returns.
-    pub kept_closures: rustc_hash::FxHashSet<shiba_hir::DefId>,
     /// The statics a library exports, defined whether or not a body names them.
     pub kept_statics: Vec<shiba_hir::DefId>,
     /// The symbols of those that point at code: foreign code may call it, as an
