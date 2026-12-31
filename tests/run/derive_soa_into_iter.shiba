@@ -1,0 +1,65 @@
+//! stdout:
+//! 0 1 2 | 3 [0, 1, 2]
+//! 3 | 3 ["0", "1", "2"]
+//! 3 | [10, 11, 12]
+//! 33 | [10, 11, 12]
+//! Some(0) 3
+//! 2 1 0 | true
+//! 0 1 2 a0 a1 a2 end
+//! exit: 0
+// `into_iter()` of a derived `SoA` type borrows it, as that of soa_derive does.
+#[derive(SoA)]
+struct P {
+    n: i32
+    s: String
+}
+
+struct Store { all: PVec }
+
+fn fill() -> PVec {
+    (0..3).map(fn(n) { P { n, s: n.to_string() } }).collect()
+}
+
+fn main() {
+    // A local.
+    let all = fill()
+    for p in all.into_iter() {
+        print("{} ", p.n)
+    }
+    println("| {} {:?}", all.len(), all.n)
+    // A field.
+    let mut store = Store { all }
+    println("{} | {} {:?}", store.all.into_iter().count(), store.all.len(), store.all.s)
+    // `&mut` gives rows to change.
+    let lent = &mut store.all
+    let mut count = 0
+    for p in lent.into_iter() {
+        *p.n += 10
+        count += 1
+    }
+    println("{count} | {:?}", store.all.n)
+    let boxed = Box::new(store.all)
+    println("{} | {:?}", boxed.into_iter().map(fn(p) { *p.n }).sum::<i32>(), boxed.n)
+    // Values without a name.
+    println(
+        "{:?} {}",
+        true.then(fill).unwrap().into_iter().next().map(fn(p) { *p.n }),
+        fill().into_iter().len(),
+    )
+    // What moves everything out, without a clone.
+    let mut all = fill()
+    while let Some(p) = all.pop() {
+        let P { n, s } = p
+        print("{n} ")
+        drop(s)
+    }
+    println("| {}", all.is_empty())
+    let all = fill()
+    for n in all.n {
+        print("{n} ")
+    }
+    for s in all.s {
+        print("{} ", String::from("a") + &s)
+    }
+    println("end")
+}

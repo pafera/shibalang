@@ -1,0 +1,17 @@
+// An error of a field's type is said of the struct or the derive, not of each type that `SoA`
+// makes.
+
+//~ E0704 5:1
+#[derive(SoA)]
+struct Text {
+    x: &str
+}
+
+//~ E0744 11:10
+#[derive(SoA)]
+struct Last {
+    a: i32
+    b: str
+}
+
+fn main() {}

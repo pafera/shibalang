@@ -971,7 +971,12 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        let message = format!("`{}` cannot be iterated", self.show(ty));
+        let mut message = format!("`{}` cannot be iterated", self.show(ty));
+        let lent = TyKind::Ref(shiba_types::Region::Erased, Mutability::Not, ty);
+        let lent = self.obligation("IntoIterator", self.tcx().intern(lent), &[]);
+        if lent.is_some_and(|lent| self.solver().select(&lent, &self.param_env).is_ok()) {
+            message.push_str(" by value, only by reference: write `&` before it");
+        }
         self.emit(codes::E0715, span, message);
         self.error_ty()
     }

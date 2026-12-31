@@ -276,3 +276,18 @@ fn doc_shows_the_types_a_derive_makes() {
     assert!(!md.contains("to_json_short"), "{md}");
     assert!(api.contains("to_json_short"), "{api}");
 }
+
+/// What only a reference to it gives a loop says so.
+#[test]
+fn a_loop_by_value_says_to_borrow() {
+    let main = "#[derive(SoA)]\nstruct P {\n    x: f32\n}\n\nfn main() {\n    let all = PVec::new()\n    for row in all {}\n    for row in 1.5 {}\n}\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("src")).expect("src");
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    fs::write(dir.path().join("shiba.toml"), manifest).expect("manifest");
+    fs::write(dir.path().join("src/main.shiba"), main).expect("main");
+    let (_, text) = shibac(dir.path(), &["check"]);
+    let hint = "cannot be iterated by value, only by reference: write `&` before it";
+    assert!(text.contains(&format!("`PVec` {hint}")), "{text}");
+    assert_eq!(text.matches(hint).count(), 1, "{text}");
+}

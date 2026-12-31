@@ -381,7 +381,7 @@ fn check_adt(pkg: &Package, id: DefId, sink: &mut ErrorSink) {
         sink.emit(diag);
         return;
     }
-    if refs.is_empty() || !generics.lifetimes.is_empty() {
+    if refs.is_empty() || !generics.lifetimes.is_empty() || crate::derives::made_by_soa(pkg, id) {
         return;
     }
     let mut diag = Diagnostic::error(
@@ -390,6 +390,11 @@ fn check_adt(pkg: &Package, id: DefId, sink: &mut ErrorSink) {
         format!("`{name}` holds a reference but declares no lifetime parameter"),
     )
     .with_span(refs[0].span(), "this reference needs a lifetime");
+    if let Some(place) = crate::derives::derives_soa(pkg, id) {
+        let why = "`SoA` takes no struct with a lifetime: let the field own its value";
+        sink.emit(diag.with_span(place, why));
+        return;
+    }
     for fix in lifetime_fixes(generics, &refs) {
         diag = diag.with_fix(fix);
     }

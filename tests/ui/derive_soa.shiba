@@ -1,13 +1,14 @@
 // `SoA` needs a struct with named fields, without parameters.
 
-//~ E0505 11:10
-//~ E0505 13:10
-//~ E0505 15:10
-//~ E0505 17:10
-//~ E0505 21:10
-//~ E0505 25:10
-//~ E0404 29:15
-//~ E0715 41:17
+//~ E0505 12:10
+//~ E0505 14:10
+//~ E0505 16:10
+//~ E0505 18:10
+//~ E0505 22:10
+//~ E0505 26:10
+//~ E0404 30:15
+//~ E0715 42:17
+//~ E0715 43:16
 #[derive(SoA)]
 struct Unit
 #[derive(SoA)]
@@ -39,4 +40,5 @@ struct NotClone {
 fn main() {
     let all = NotCloneVec::new()
     let _ = all.clone()
+    for row in all {}
 }

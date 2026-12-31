@@ -1284,10 +1284,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 for field in &def.fields {
                     fields.push(self.field(id, field));
                 }
-                // `#[derive(SoA)]` made it, with the types of a struct that has the errors.
-                let made = |field: &HirField| pkg.def(field.def_id).span == field.ty.span;
-                if def.kind == shiba_hir::StructKind::Named && def.fields.first().is_some_and(made)
-                {
+                if crate::derives::made_by_soa(pkg, id) {
                     self.sink.drop_repeats(reported);
                 }
                 let kind = match def.kind {

@@ -123,13 +123,14 @@ Two idioms (`W0008`) find hand-written JSON code:
 `#[derive(SoA)]` on `struct P` makes the types `PVec`, `PRef`, `PRefMut` and the iterators of `PVec`, as visible as `P`.
 
 - `P` has named fields, no generic parameters and no `Drop` (`E0505`).
-- `PVec` has a `Vec` for each field, with its name and visibility. Its methods are `new with_capacity len is_empty reserve push pop insert remove swap_remove truncate clear get get_mut iter iter_mut into_iter sort_by_key`, and it has `Extend<P>`, `FromIterator<P>`, `From<Vec<P>>` and `Default`.
+- `PVec` has a `Vec` for each field, with its name and visibility. Its methods are `new with_capacity len is_empty reserve push pop insert remove swap_remove truncate clear get get_mut iter iter_mut sort_by_key`, and it has `Extend<P>`, `FromIterator<P>`, `From<Vec<P>>` and `Default`.
 - `get` and `iter` give `PRef<'_>`, which is `Copy` and has `&T` for each field; `get_mut` and `iter_mut` give `PRefMut<'_>` with `&mut T`. Both have `to_owned() -> P` when `P` derives `Clone`.
+- A `PVec` is only iterated by reference: `all.into_iter()` is `all.iter()`, and `for row in all` is `E0715`. To move everything out without a clone, take the columns (`for x in all.x`), or whole structs with `while let Some(p) = all.pop()`, the last one first.
 - `PVec` also derives what `P` derives of `Clone`, `Debug` and `PartialEq`; `PRef` and `PRefMut` derive the last two.
 - The columns have one length after every method, also when a clone, a drop, an allocation or the key of `sort_by_key` panics.
-- Code may change the length of one column alone. Then `len` is the shortest one's, `get` and the iterators stop there, and `push`, `pop`, `insert`, `remove`, `swap_remove`, `sort_by_key`, `extend` and `into_iter` by value panic before they change anything.
+- Code may change the length of one column alone. Then `len` is the shortest one's, `get` and the iterators stop there, and `push`, `pop`, `insert`, `remove`, `swap_remove`, `sort_by_key` and `extend` panic before they change anything.
 
-It pays for loops over few of many fields: with eight `f64` fields, a loop over `all.x` took a third of the time of one over a `Vec<P>`. It does not pay where code mostly handles whole rows: there `push` took five times as long and `sort_by_key` twice as long. In a dev build, loop over the columns themselves: `iter` is much slower there.
+It pays for loops over few of many fields: with eight `f64` fields, a loop over `all.x` took a third of the time of one over a `Vec<P>`. It does not pay where code mostly handles whole rows: there `push` took two to five times as long and `sort_by_key` two to four times. In a dev build, loop over the columns themselves: `iter` is much slower there.
 
 ## 8. Foreign Function Interface
 

@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// Crates none of whose values does anything but free memory when it is dropped.
-const PLAIN: [&str; 14] = [
+const PLAIN: [&str; 15] = [
     "base64",
     "bitflags",
     "cfg-if",
@@ -45,6 +45,8 @@ const PLAIN: [&str; 14] = [
     "serde",
     "serde_derive",
     "serde_json",
+    // Its vectors drop what is in them.
+    "soa_derive",
     "syn",
 ];
 
@@ -572,6 +574,11 @@ fn convert<'env>(
     );
     foreign_names(&mut all, plans, &project.packages, files.findings);
     described(source, &mut all, plans, &project.packages);
+    let mut soas = soa::Soas::new();
+    files
+        .words
+        .iter()
+        .for_each(|text| soa::made(text, &mut soas));
     let modules = plans.iter().map(|plan| plan.modules.len()).sum();
     progress::step(crate::CONVERTING, "files", modules, modules);
     for ((at, plan), mut crates) in plans.iter().enumerate().zip(all) {
@@ -628,6 +635,8 @@ fn convert<'env>(
         let in_json = crates.drops && any(&|text| text.contains("json!"));
         crates.lends = deps().any(|dep| LOCKING.contains(&dep.package.as_str()));
         crates.wires = items.wires.clone().into();
+        crates.owned = !soas.is_empty() && any(&|text| text.contains("to_owned"));
+        crates.soas = soas.clone().into();
         summary.externs = (crates.crates.iter())
             .filter(|(head, _)| crates.package(head).is_some())
             .map(|(head, package)| (head.clone(), package.clone()))

@@ -49,7 +49,7 @@ fn main() {
     let one = all.get(0).unwrap().to_owned()
     all.push(Tree { name: [1; 3], other: [2; 4], next: Some(Box::new(one)), here: panic(1) })
     println("{all:?}")
-    for it in all {
+    for it in &all {
         print("{} ", it.here)
     }
     let odd = inner::OddVec::new()

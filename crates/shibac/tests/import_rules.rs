@@ -1908,6 +1908,105 @@ Some(ParticleRef { mass: 8.0, name: "O." })
     assert_ne!(data["errors"], 0, "{data:#}");
 }
 
+/// What the crate does otherwise is written as it does it, or said.
+#[test]
+fn a_soa_vector_is_borrowed_by_into_iter() {
+    let source = r#"
+mod shapes;
+use shapes::{P, PVec};
+
+struct Store {
+    all: PVec,
+}
+
+impl Store {
+    fn sum(self) -> i32 {
+        self.all.into_iter().map(|p| *p.n).sum()
+    }
+}
+
+fn fill() -> PVec {
+    let mut all = PVec::new();
+    for n in 0..4 {
+        all.push(P { n });
+    }
+    all
+}
+
+fn main() {
+    let all = fill();
+    for p in all.into_iter() {
+        print!("{} ", p.n);
+    }
+    println!("of {}", all.len());
+    println!("{} {}", fill().into_iter().count(), Store { all }.sum());
+    let both = vec![fill(), fill()];
+    println!("{}", both.into_iter().map(|one| one.into_iter().map(|p| *p.n).sum::<i32>()).sum::<i32>());
+    println!("{:?}", true.then(|| fill()).unwrap().into_iter().next().map(|p| *p.n));
+}
+"#;
+    let shapes = r#"
+use soa_derive::StructOfArray;
+
+#[derive(StructOfArray)]
+pub struct P {
+    pub n: i32,
+}
+
+#[derive(Clone)]
+pub struct Loud(pub i32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {}
+}
+
+#[derive(Clone, StructOfArray)]
+pub struct Name {
+    pub text: String,
+}
+
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+#[derive(StructOfArray)]
+pub struct Row {
+    pub loud: Loud,
+}
+
+pub fn copy(row: RowRef<'_>) -> usize {
+    let _ = row.to_owned();
+    vec![1, 2].into_iter().count()
+}
+
+pub fn perhaps(all: Vec<NameVec>) {
+    for one in all {
+        for name in one.into_iter() {
+            println!("{}", name.text);
+        }
+    }
+}
+"#;
+    let cargo = manifest_with("soa_derive = \"0.14\"\n");
+    let dir = tree(&[
+        ("rs/Cargo.toml", &cargo),
+        ("rs/src/main.rs", source),
+        ("rs/src/shapes.rs", shapes),
+    ]);
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}\n{}", files["src/main.shiba"]);
+    let said = findings(&data);
+    has(&said, "`Row` does not derive `Clone`");
+    has(&said, "a `RowVec` that is dropped");
+    has(&said, "`soa_derive` gives `Name` a method `as_ref()`");
+    let (code, _, all) = shibac(&dir.path().join("out"), &["run"]);
+    assert_eq!(code, 0, "{all}");
+    // What soa_derive 0.14 prints.
+    assert!(all.starts_with("0 1 2 3 of 4\n4 6\n12\nSome(0)\n"), "{all}");
+}
+
 #[test]
 fn a_thiserror_derive_does_what_the_crate_does() {
     let source = r#"
