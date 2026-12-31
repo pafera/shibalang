@@ -64,6 +64,8 @@ type Goal = (DefId, Ty, Vec<Ty>, Vec<Region>);
 pub(super) struct Build<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     body: &'a Body,
+    /// What `check_fn_types` told of a constant.
+    refused: Option<&'a crate::Refused>,
     summaries: &'a Summaries,
     infcx: InferCtxt<'a, 'pkg>,
     kinds: FxHashMap<DefId, shiba_typeck::ClosureKind>,

@@ -1,0 +1,92 @@
+// A wrong value in a variable of a constant hides no later one, and is reported once.
+type Keeps = fn(&str) -> &'static str
+
+fn same(s: &str) -> &str {
+    s
+}
+
+const SAME: fn(&str) -> &str = same
+const SAMES: [fn(&str) -> &str; 1] = [same]
+const FIRST: bool = true
+
+struct Two<A, B> {
+    a: A
+    b: B
+}
+
+const AGAIN: i32 = {
+    let mut t: [Keeps; 1] = SAMES
+//~ E0805 18:29
+    t = [SAME]
+//~ E0805 20:5
+    1
+}
+const PART: i32 = {
+    let mut t: ([Keeps; 1], i32) = (SAMES, 1)
+//~ E0805 25:37
+    t.0 = [SAME]
+//~ E0805 27:5
+    1
+}
+const LOOP: i32 = {
+    let mut t: [Keeps; 1] = SAMES
+//~ E0805 32:29
+    let mut n = 0
+    while n < 2 {
+//~ W0008 35:11
+//~ fix: for n in 0..
+        t = [SAME]
+//~ E0805 38:9
+        n += 1
+    }
+    1
+}
+const EITHER: [Keeps; 1] = if FIRST { SAMES } else { [SAME] }
+//~ E0805 44:28
+//~ E0805 44:52
+const UPDATE: Two<Keeps, i32> = {
+    let k = Two { a: SAME, b: 1 }
+    Two { b: 2, ..k }
+//~ E0805 49:5
+}
+
+// A value that is refused twice, for two reasons.
+type Any = fn(&str, &str) -> i32
+type One = fn(&'static str, &str) -> i32
+type Both = fn(&'static str, &'static str) -> i32
+
+fn one(_a: &'static str, _b: &str) -> i32 {
+    1
+}
+
+fn both(_a: &'static str, _b: &'static str) -> i32 {
+    1
+}
+
+const ONE: One = one
+const BOTH: Both = both
+
+const fn none(_k: Keeps) -> Option<fn(&'static str)> {
+    None
+}
+
+const BRANCH: Option<Any> = Some(if FIRST { ONE } else { BOTH })
+//~ E0805 73:29
+//~ E0805 73:56
+const CAST: (Any, i32) = (BOTH as One, 1)
+//~ E0805 76:27
+//~ E0805 76:27
+const CALL: Option<fn(&str)> = none(SAME)
+//~ E0805 79:32
+//~ E0805 79:37
+
+struct Text<'b>(&'b str)
+
+impl<'b> Text<'b> {
+    const PAIRS: [(fn(&str) -> &str, &'b str); 1] = [(same, "")]
+    const SLICE: &'static [(Keeps, &'static str)] = &Self::PAIRS
+//~ E0805 87:53
+//~ E0805 87:53
+}
+
+fn main() {}

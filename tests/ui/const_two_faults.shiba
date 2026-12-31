@@ -1,0 +1,79 @@
+// Each wrong part of a constant is reported once, where it stands, and hides no other.
+type Keeps = fn(&str) -> &'static str
+type Takes = Option<fn(&str)>
+
+fn same(s: &str) -> &str {
+    s
+}
+
+fn keeps(_s: &str) -> &'static str {
+    "k"
+}
+
+const SAME: fn(&str) -> &str = same
+const GOOD: Keeps = keeps
+const MAYBE: Option<fn(&str) -> &str> = Some(same)
+const PUTS: Option<fn(&'static str)> = None
+const FIRST: bool = true
+
+const fn get() -> fn(&str) -> &str {
+    same
+}
+
+const fn none() -> Option<fn(&'static str)> {
+    None
+}
+
+const fn takes(_k: Keeps) -> i32 {
+    1
+}
+
+struct Both {
+    a: Option<Keeps>
+    b: Takes
+}
+
+const TUPLE: (Option<Keeps>, Takes) = (MAYBE, PUTS)
+//~ E0805 36:40
+//~ E0805 36:47
+const FIELDS: Both = Both { a: MAYBE, b: PUTS }
+//~ E0805 39:32
+//~ E0805 39:42
+const CALLS: (Keeps, Takes) = (get(), none())
+//~ E0805 42:32
+//~ E0805 42:39
+const SECOND: (i32, Takes) = (1, PUTS)
+//~ E0805 45:34
+
+// Not at `GOOD`, which is right.
+const BRANCH: Option<Keeps> = Some(if FIRST { get() } else { GOOD })
+//~ E0805 49:31
+const ARGUMENT: i32 = takes(if FIRST { get() } else { GOOD })
+//~ E0805 51:23
+
+// Nor at the statement before the value.
+const BLOCK: i32 = takes({
+    let _n = 1
+    SAME
+//~ E0805 57:5
+})
+
+fn block(k: fn(&str) -> &str) -> i32 {
+    takes({
+//~ E0805 62:5
+        println("a")
+        k
+    })
+}
+
+const PARTS: (fn(&str) -> &str, Option<fn(&'static str)>) = (same, None)
+const BRANCHES: Both = Both { a: if FIRST { MAYBE } else { None }, b: if FIRST { PUTS } else { None } }
+//~ E0805 70:24
+//~ E0805 70:24
+const OF_PARTS: (Keeps, Takes) = (PARTS.0, PARTS.1)
+//~ E0805 73:34
+//~ E0805 73:34
+const PART: Keeps = PARTS.0
+//~ E0805 76:21
+
+fn main() {}

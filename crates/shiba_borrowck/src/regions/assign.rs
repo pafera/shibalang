@@ -19,7 +19,7 @@ impl Build<'_, '_> {
         let want = self.place_ty(dest);
         match rvalue {
             Rvalue::Use(operand) => {
-                let have = self.operand_ty(operand);
+                let have = self.given_ty(loc, 0, operand);
                 // Only a `Copy` read is a copy — building the value
                 // (`let r = Pin { x: s }`) must not demand `'static`.
                 self.copy_operand(operand);
@@ -61,7 +61,7 @@ impl Build<'_, '_> {
                 }
             }
             Rvalue::Cast(kind, operand, _) => {
-                let have = self.operand_ty(operand);
+                let have = self.given_ty(loc, 0, operand);
                 // `as` between raw pointers changes any lifetime, as in Rust, but not one that
                 // a vtable is for.
                 let free = match (tcx.kind(have), tcx.kind(want)) {
@@ -81,16 +81,16 @@ impl Build<'_, '_> {
                 match kind {
                     AggKind::Tuple => {
                         if let TyKind::Tuple(items) = tcx.kind(want) {
-                            for (operand, item) in operands.iter().zip(items) {
-                                let have = self.operand_ty(operand);
+                            for (index, (operand, item)) in operands.iter().zip(items).enumerate() {
+                                let have = self.given_ty(loc, index, operand);
                                 self.sub(have, item);
                             }
                         }
                     }
                     AggKind::Array => {
                         if let TyKind::Array(item, _) = tcx.kind(want) {
-                            for operand in operands {
-                                let have = self.operand_ty(operand);
+                            for (index, operand) in operands.iter().enumerate() {
+                                let have = self.given_ty(loc, index, operand);
                                 self.sub(have, item);
                             }
                         }
@@ -108,10 +108,10 @@ impl Build<'_, '_> {
                             .and_then(|adt| adt.variants.get(*variant as usize))
                             .map(|v| v.fields.iter().map(|f| f.ty).collect())
                             .unwrap_or_default();
-                        for (operand, field) in operands.iter().zip(fields) {
+                        for (index, (operand, field)) in operands.iter().zip(fields).enumerate() {
                             let field = self.put(field, &substs);
                             let field = self.normalize(field);
-                            let have = self.operand_ty(operand);
+                            let have = self.given_ty(loc, index, operand);
                             self.sub(have, field);
                         }
                         self.sub(ty, want);
@@ -197,6 +197,7 @@ impl Build<'_, '_> {
                         self.span = loc.span(body);
                         match self.user_fn(loc) {
                             Some(have) => {
+                                let have = self.rest(loc, 0, have);
                                 let want = self.place_ty(dest);
                                 self.sub(have, want);
                             }
@@ -226,7 +227,10 @@ impl Build<'_, '_> {
                 for arg in args {
                     self.copy_operand(arg);
                 }
-                let args: Vec<Ty> = args.iter().map(|arg| self.operand_ty(arg)).collect();
+                let args = args.iter().enumerate();
+                let args: Vec<Ty> = args
+                    .map(|(index, arg)| self.given_ty(at, index, arg))
+                    .collect();
                 let out = self.place_ty(dest);
                 self.call(callee, &args, out);
             }
@@ -239,6 +243,16 @@ impl Build<'_, '_> {
                 self.formed(self.locals[index]);
             }
         }
+    }
+
+    /// The type of the operand `index` at `loc`, without what was told of it.
+    fn given_ty(&mut self, loc: Location, index: usize, operand: &Operand) -> Ty {
+        let ty = self.operand_ty(operand);
+        self.rest(loc, index, ty)
+    }
+
+    fn rest(&self, loc: Location, index: usize, ty: Ty) -> Ty {
+        (self.refused).map_or(ty, |refused| refused.rest(self.tcx(), loc, index, ty))
     }
 
     /// The fn item read at `loc` as its path wrote it: the lifetimes

@@ -29,7 +29,7 @@ impl<'b> Of<&'b str> {
     const SAME: fn(&'b str) -> &'b str = ID
     const TEXT: &'b str = "a"
     const KEEPS: fn(&'b str) -> &'static str = Self::SAME //~ E0805 31:48
-    const IN_TUPLE: (fn(&'b str) -> &'static str, u8) = (Self::SAME, 1) //~ E0805 32:57
+    const IN_TUPLE: (fn(&'b str) -> &'static str, u8) = (Self::SAME, 1) //~ E0805 32:58
     const LONGER: &'static str = Self::TEXT //~ E0805 33:34
     const OBJECT: &'static dyn Conv<'b, 'static> = &Any //~ E0805 34:52
 }
@@ -58,11 +58,11 @@ fn local() -> Keeps {
 
 // A promoted value of a function too.
 fn promoted() -> &'static [Holds] {
-    &[Holds { f: ID }] //~ E0805 61:7
+    &[Holds { f: ID }] //~ E0805 61:18
 }
 
 fn promoted_struct() -> &'static Holds {
-    &Holds { f: ID } //~ E0805 65:6
+    &Holds { f: ID } //~ E0805 65:17
 }
 
 fn main() {}

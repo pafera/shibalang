@@ -17,23 +17,32 @@ const MAYBE: Option<fn(&'static str) -> &'static str> = Some(stash)
 
 const ALIAS: fn(&str) -> &'static str = STASH //~ E0805 18:41
 const OPTION: Option<fn(&str) -> &'static str> = MAYBE //~ E0805 19:50
-const TUPLE: (fn(&str) -> &'static str, i32) = (STASH, 1) //~ E0805 20:48
-//~ E0805 20:49
-const ARRAY: [fn(&str) -> &'static str; 1] = [STASH] //~ E0805 22:47
-const STRUCT: Of<fn(&str) -> &'static str> = Of(STASH) //~ E0805 23:46
-//~ E0805 23:49
-static STATIC: Option<fn(&str) -> &'static str> = MAYBE //~ E0805 25:51
+const TUPLE: (fn(&str) -> &'static str, i32) = (STASH, 1) //~ E0805 20:49
+const ARRAY: [fn(&str) -> &'static str; 1] = [STASH] //~ E0805 21:47
+const STRUCT: Of<fn(&str) -> &'static str> = Of(STASH) //~ E0805 22:49
+static STATIC: Option<fn(&str) -> &'static str> = MAYBE //~ E0805 23:51
 
 impl<'b> H<'b> {
     const O: Option<fn(&'b str) -> &'b str> = Some(same)
-    const Q: Option<fn(&'b str) -> &'static str> = Self::O //~ E0805 29:52
+    const Q: Option<fn(&'b str) -> &'static str> = Self::O //~ E0805 27:52
 }
 
 impl<'a, 'b> Of<(&'a str, &'b str)> where 'a: 'b {
     const SHORT: Option<fn(&'a str) -> &'b str> = None
-    const LONG: Option<fn(&'b str) -> &'a str> = Self::SHORT //~ E0805 34:50
+    const LONG: Option<fn(&'b str) -> &'a str> = Self::SHORT //~ E0805 32:50
 }
 
-const FROM_AN_IMPL: Option<fn(&str) -> &'static str> = H::O //~ E0805 37:56
+const FROM_AN_IMPL: Option<fn(&str) -> &'static str> = H::O //~ E0805 35:56
+
+// Each wrong part of one value is reported, once, for whatever it is wrong.
+impl<'b> Of<Option<&'b str>> {
+    const TEXT: Option<&'b str> = None
+    const TWO: (fn(&str) -> &'static str, Option<&'static str>) = (STASH, Self::TEXT)
+//~ E0805 40:67
+//~ E0805 40:68
+    const DEEP: (i32, Of<(Option<&'static str>, fn(&str) -> &'static str)>) = (1, Of((Self::TEXT, STASH)))
+//~ E0805 43:79
+//~ E0805 43:99
+}
 
 fn main() {}

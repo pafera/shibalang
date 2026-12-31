@@ -6,7 +6,10 @@
 use rustc_hash::FxHashMap;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind};
-use shiba_sir::{AggKind, Body, ConstKind, Local, Operand, Rvalue, Stmt, Terminator};
+use shiba_sir::{
+    AggKind, BlockId, Body, ConstKind, Local, Operand, Place, Proj, Rvalue, Stmt, Terminator,
+};
+use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
@@ -219,6 +222,82 @@ pub(crate) fn check_calls(body: &Body, ctxt: &GlobalCtxt<'_>, sink: &mut ErrorSi
     }
 }
 
+/// `have` with an error type for each innermost part that is `wrong` for `want`.
+fn blank(tcx: &TyCtxt, want: Ty, have: Ty, wrong: &dyn Fn(Ty, Ty) -> bool) -> Ty {
+    if !wrong(want, have) {
+        return have;
+    }
+    let part = |want: Ty, have: Ty| blank(tcx, want, have, wrong);
+    let out = match (tcx.kind(want), tcx.kind(have)) {
+        (TyKind::Tuple(wants), TyKind::Tuple(haves)) => TyKind::Tuple(
+            wants
+                .iter()
+                .zip(&haves)
+                .map(|(&w, &h)| part(w, h))
+                .collect(),
+        ),
+        (TyKind::Adt(a, wants), TyKind::Adt(b, haves)) if a == b => {
+            let args = wants.0.iter().zip(&haves.0).map(|(w, h)| match (w, h) {
+                (GenericArg::Ty(w), GenericArg::Ty(h)) => GenericArg::Ty(part(*w, *h)),
+                _ => *h,
+            });
+            TyKind::Adt(b, Substs(args.collect()))
+        }
+        (TyKind::Ref(_, _, w), TyKind::Ref(region, m, h)) => TyKind::Ref(region, m, part(w, h)),
+        (TyKind::Array(w, _) | TyKind::Slice(w), TyKind::Array(h, len)) => {
+            TyKind::Array(part(w, h), len)
+        }
+        (TyKind::Slice(w), TyKind::Slice(h)) => TyKind::Slice(part(w, h)),
+        _ => TyKind::Error,
+    };
+    let out = tcx.intern(out);
+    // Wrong only as a whole.
+    if out == have {
+        return tcx.intern(TyKind::Error);
+    }
+    out
+}
+
+/// What [`check_fn_types`] refused: the type of an operand, with an error type
+/// for each part that is wrong. By the assignment or call, and which field or
+/// argument it is there. The check that comes after it looks at the rest.
+#[derive(Default)]
+pub struct Refused(FxHashMap<(Location, usize), Ty>);
+
+impl Refused {
+    /// `ty`, the type of the operand `index` at `loc` with regions of its own,
+    /// without what was refused there.
+    pub(crate) fn rest(&self, tcx: &TyCtxt, loc: Location, index: usize, ty: Ty) -> Ty {
+        match self.0.get(&(loc, index)) {
+            Some(&blanked) => copy_errors(tcx, blanked, ty),
+            None => ty,
+        }
+    }
+}
+
+/// `ty` with an error type where `blanked`, the same type up to lifetimes, has one.
+fn copy_errors(tcx: &TyCtxt, blanked: Ty, ty: Ty) -> Ty {
+    let part = |blanked: Ty, ty: Ty| copy_errors(tcx, blanked, ty);
+    let out = match (tcx.kind(blanked), tcx.kind(ty)) {
+        (TyKind::Error, _) => TyKind::Error,
+        (TyKind::Tuple(xs), TyKind::Tuple(ys)) => {
+            TyKind::Tuple(xs.iter().zip(&ys).map(|(&x, &y)| part(x, y)).collect())
+        }
+        (TyKind::Adt(a, xs), TyKind::Adt(b, ys)) if a == b => {
+            let args = xs.0.iter().zip(&ys.0).map(|(x, y)| match (x, y) {
+                (GenericArg::Ty(x), GenericArg::Ty(y)) => GenericArg::Ty(part(*x, *y)),
+                _ => *y,
+            });
+            TyKind::Adt(b, Substs(args.collect()))
+        }
+        (TyKind::Ref(_, _, x), TyKind::Ref(region, m, y)) => TyKind::Ref(region, m, part(x, y)),
+        (TyKind::Array(x, _), TyKind::Array(y, len)) => TyKind::Array(part(x, y), len),
+        (TyKind::Slice(x), TyKind::Slice(y)) => TyKind::Slice(part(x, y)),
+        _ => return ty,
+    };
+    tcx.intern(out)
+}
+
 /// Each value of a `fn` type that promises more than the callable it
 /// is made from does (typeck equates the two up to lifetimes).
 pub fn check_fn_types(
@@ -227,7 +306,7 @@ pub fn check_fn_types(
     owner: Option<DefId>,
     facts: &crate::Closures,
     sink: &mut ErrorSink,
-) {
+) -> Refused {
     // A reified item's type is the pointer's, which names the item's lifetimes.
     let item = |operand: &Operand| {
         let Operand::Const(constant) = operand else {
@@ -242,9 +321,23 @@ pub fn check_fn_types(
         }))
     };
     let mut items: FxHashMap<Local, Option<Ty>> = FxHashMap::default();
-    for block in &body.blocks {
-        for stmt in &block.stmts {
-            if let Stmt::Assign(dest, rvalue) = stmt {
+    // How often each temporary is written, and where last.
+    let mut writes: FxHashMap<Local, (u32, Span)> = FxHashMap::default();
+    // The elements of each temporary that is a tuple or a struct.
+    let mut built: FxHashMap<Local, (&AggKind, &[Operand])> = FxHashMap::default();
+    // What each temporary is a copy of.
+    let mut copied: FxHashMap<Local, &Operand> = FxHashMap::default();
+    for (index, block) in body.blocks.iter().enumerate() {
+        let id = BlockId(index as u32);
+        let mut write = |local: Local, loc: Location| {
+            if body.local(local).name.is_none() {
+                let (count, _) = writes.get(&local).copied().unwrap_or((0, loc.span(body)));
+                writes.insert(local, (count + 1, loc.span(body)));
+            }
+        };
+        for (stmt, statement) in block.stmts.iter().enumerate() {
+            if let Stmt::Assign(dest, rvalue) = statement {
+                write(dest.local, Location { block: id, stmt });
                 let found = match rvalue {
                     Rvalue::Use(operand) | Rvalue::Cast(_, operand, _) => item(operand),
                     _ => None,
@@ -252,8 +345,36 @@ pub fn check_fn_types(
                 let first = !items.contains_key(&dest.local) && dest.proj.is_empty();
                 let temp = body.local(dest.local).name.is_none();
                 items.insert(dest.local, found.filter(|_| first && temp));
+                if let Rvalue::Use(operand @ (Operand::Copy(_) | Operand::Move(_))) = rvalue {
+                    copied.insert(dest.local, operand);
+                }
+                if let Rvalue::Aggregate(kind @ (AggKind::Tuple | AggKind::Adt(..)), operands) =
+                    rvalue
+                {
+                    built.insert(dest.local, (kind, operands));
+                }
             }
         }
+        if let Terminator::Call { dest, .. } = &block.term {
+            write(dest.local, Location::terminator(body, id));
+        }
+    }
+    // Where a temporary that is written once gets its value.
+    let made_at = |temp: Local| {
+        writes
+            .get(&temp)
+            .filter(|(n, _)| *n == 1)
+            .map(|(_, at)| *at)
+    };
+    let wrong = |want: Ty, have: Ty| {
+        has_fn_ptr(ctxt.tcx(), want)
+            && (shiba_typeck::strengthens(ctxt, owner, want, have)
+                || facts.leaks_as(ctxt.tcx(), want, have))
+    };
+    // One that is refused where it is put in a temporary is told of there. The
+    // temporary then has its own type.
+    for (local, found) in &mut items {
+        *found = found.filter(|&item| !wrong(body.local(*local).ty, item));
     }
     let ty_of = |operand: &Operand| match operand {
         Operand::Copy(place) | Operand::Move(place) => items
@@ -264,46 +385,94 @@ pub fn check_fn_types(
             .unwrap_or_else(|| place.ty(body, ctxt)),
         Operand::Const(constant) => item(operand).unwrap_or(constant.ty),
     };
-    let mut reported = Vec::new();
-    // Temporaries whose own value was reported.
-    let mut bad: Vec<Local> = Vec::new();
-    let mut check =
-        |loc: Location, want: Ty, operand: &Operand, into: Option<&shiba_sir::Place>| {
-            if let Operand::Copy(place) | Operand::Move(place) = operand {
-                if bad.contains(&place.local) {
-                    return;
+    let tcx = ctxt.tcx();
+    // The temporary an operand is, or reads a constant through.
+    let temp_of = |operand: &Operand| match operand {
+        Operand::Copy(place) | Operand::Move(place) => Some(place.local).filter(|&local| {
+            matches!(place.proj[..], [] | [Proj::Deref]) && body.local(local).name.is_none()
+        }),
+        Operand::Const(_) => None,
+    };
+    // Where an element or argument of what is at `whole` stands.
+    let place_of = |operand: &Operand, whole: Span| {
+        let mut temp = temp_of(operand);
+        // A copy may have been made elsewhere: ask what it is a copy of. Copies
+        // in a loop may have no first one.
+        for _ in 0..=copied.len() {
+            match temp
+                .filter(|&temp| made_at(temp).is_some())
+                .and_then(|temp| copied.get(&temp))
+            {
+                Some(from) => temp = temp_of(from),
+                None => break,
+            }
+        }
+        temp.and_then(made_at)
+            .filter(|at| at.file == whole.file && whole.lo <= at.lo && at.hi <= whole.hi)
+            .unwrap_or(whole)
+    };
+    // The faults of an `operand` that is not the `want` it stands for: each
+    // element of a tuple or struct that is wrong, or the whole when none is by
+    // itself.
+    let blame = |want: Ty, operand: &Operand, span: Span| {
+        let mut faults = Vec::new();
+        let mut open = vec![(want, operand.clone(), span)];
+        while let Some((want, operand, span)) = open.pop() {
+            let have = ty_of(&operand);
+            let before = open.len();
+            let temp = temp_of(&operand).filter(|&temp| made_at(temp).is_some());
+            if let Some((kind, operands)) = temp.and_then(|temp| built.get(&temp)) {
+                let fields = crate::loans::aggregate_fields(ctxt, kind, want);
+                // The first comes off the stack first.
+                for (index, element) in operands.iter().enumerate().rev() {
+                    if let Some(want) = fields(index).filter(|&want| wrong(want, ty_of(element))) {
+                        open.push((want, element.clone(), place_of(element, span)));
+                    }
                 }
             }
+            if open.len() == before {
+                faults.push((span, want, have));
+            }
+        }
+        faults
+    };
+    let mut reported: Vec<(Span, Ty, Ty)> = Vec::new();
+    let mut refused = Refused::default();
+    let mut check =
+        |loc: Location, index: usize, want: Ty, operand: &Operand, into: Option<&Place>| {
             let have = ty_of(operand);
-            if !has_fn_ptr(ctxt.tcx(), want)
-                || !(shiba_typeck::strengthens(ctxt, owner, want, have)
-                    || facts.leaks_as(ctxt.tcx(), want, have))
-            {
+            if !wrong(want, have) {
                 return;
             }
-            let span = loc.span(body);
-            if reported.contains(&span) {
-                return;
+            refused
+                .0
+                .insert((loc, index), blank(tcx, want, have, &wrong));
+            let mut span = loc.span(body);
+            // An element or argument, inside the whole.
+            if into.is_none() {
+                span = place_of(operand, span);
             }
-            reported.push(span);
-            bad.extend(
-                into.filter(|dest| dest.proj.is_empty() && body.local(dest.local).name.is_none())
-                    .map(|dest| dest.local),
-            );
-            let tcx = ctxt.tcx();
-            let diag = Diagnostic::error(
-                codes::E0805,
-                span,
-                format!(
-                    "lifetime may not live long enough: `{}` promises more than `{}` does",
-                    want.display(tcx),
-                    have.display(tcx)
-                ),
-            )
-            .with_label(
-                "it must take every argument the `fn` type does, and its result must last as long",
-            );
-            sink.emit(diag);
+            for (span, want, have) in blame(want, operand, span) {
+                // Two parts of one value may have only its place.
+                if reported.contains(&(span, want, have)) {
+                    continue;
+                }
+                reported.push((span, want, have));
+                let diag = Diagnostic::error(
+                    codes::E0805,
+                    span,
+                    format!(
+                        "lifetime may not live long enough: `{}` promises more than `{}` does",
+                        want.display(tcx),
+                        have.display(tcx)
+                    ),
+                )
+                .with_label(
+                    "it must take every argument the `fn` type does, and its result must last as \
+                     long",
+                );
+                sink.emit(diag);
+            }
         };
     for block in body.reverse_postorder() {
         let data = body.block(block);
@@ -313,8 +482,8 @@ pub fn check_fn_types(
             };
             let loc = Location { block, stmt };
             match rvalue {
-                Rvalue::Use(operand) => check(loc, dest.ty(body, ctxt), operand, Some(dest)),
-                Rvalue::Cast(_, operand, want) => check(loc, *want, operand, None),
+                Rvalue::Use(operand) => check(loc, 0, dest.ty(body, ctxt), operand, Some(dest)),
+                Rvalue::Cast(_, operand, want) => check(loc, 0, *want, operand, Some(dest)),
                 Rvalue::Aggregate(kind, operands) => {
                     let fields = crate::loans::aggregate_fields(ctxt, kind, dest.ty(body, ctxt));
                     // An array literal's first element is a coercion
@@ -325,7 +494,7 @@ pub fn check_fn_types(
                     let skip = usize::from(matches!(kind, AggKind::Array));
                     for (index, operand) in operands.iter().enumerate().skip(skip) {
                         if let Some(want) = fields(index) {
-                            check(loc, want, operand, None);
+                            check(loc, index, want, operand, None);
                         }
                     }
                 }
@@ -337,11 +506,12 @@ pub fn check_fn_types(
                 continue;
             };
             let loc = Location::terminator(body, block);
-            for (&want, arg) in inputs.iter().zip(args) {
-                check(loc, want, arg, None);
+            for (index, (&want, arg)) in inputs.iter().zip(args).enumerate() {
+                check(loc, index, want, arg, None);
             }
         }
     }
+    refused
 }
 
 fn has_fn_ptr(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
