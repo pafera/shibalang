@@ -292,7 +292,7 @@ impl Session {
         span: Span,
         errors: &mut Vec<Diagnostic>,
     ) {
-        let dir = self.options.out_dir.join("cpp");
+        let dir = self.options.out_dir.join(shiba_pkg::out::CPP);
         let _ = fs::create_dir_all(&dir);
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
@@ -358,7 +358,7 @@ impl Session {
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
         source.hash(&mut hasher);
-        let dir = self.options.out_dir.join("cpp");
+        let dir = self.options.out_dir.join(shiba_pkg::out::CPP);
         let _ = fs::create_dir_all(&dir);
         let path = dir.join(format!("{:016x}.shiba", hasher.finish()));
         if fs::read_to_string(&path).ok().as_deref() != Some(source) {
@@ -372,7 +372,7 @@ impl Session {
         let mut hasher = rustc_hash::FxHasher::default();
         module.hash(&mut hasher);
         source.hash(&mut hasher);
-        let dir = self.options.out_dir.join("python");
+        let dir = self.options.out_dir.join(shiba_pkg::out::PYTHON);
         let _ = fs::create_dir_all(&dir);
         let path = dir.join(format!("{:016x}.shiba", hasher.finish()));
         if fs::read_to_string(&path).ok().as_deref() != Some(source) {
@@ -393,7 +393,7 @@ impl Session {
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
         target.hash(&mut hasher);
-        let dir = self.options.out_dir.join("cimport");
+        let dir = self.options.out_dir.join(shiba_pkg::out::CIMPORT);
         let path = dir.join(format!("{:016x}.json", hasher.finish()));
         if self.incremental() && real_dir(&dir) {
             // A resident hashes an input only when its stamp moved.
@@ -440,7 +440,7 @@ impl Session {
         let mut hasher = rustc_hash::FxHasher::default();
         header.hash(&mut hasher);
         source.hash(&mut hasher);
-        let dir = self.options.out_dir.join("cimport");
+        let dir = self.options.out_dir.join(shiba_pkg::out::CIMPORT);
         let _ = fs::create_dir_all(&dir);
         let path = dir.join(format!("{:016x}.shiba", hasher.finish()));
         if fs::read_to_string(&path).ok().as_deref() != Some(source) {

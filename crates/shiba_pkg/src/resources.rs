@@ -95,8 +95,8 @@ fn names(path: &str, target: &str, exe: &str, inside: &str) -> Result<Vec<String
                 "`{path}`: write a relative path with `/`, without `\\` and `:`"
             ));
         }
-        // Windows drops a dot or a space at the end, so the name would be another.
-        if name.is_empty() || name.ends_with(['.', ' ']) {
+        // In a key `*` is a pattern; in a value it was refused before.
+        if !Resource::is_name(&name.replace('*', "x")) {
             return Err(format!(
                 "`{path}`: `{name}` between two `/` is no name that every system has"
             ));
@@ -125,6 +125,27 @@ fn fill(part: &str, target: &str, exe: &str) -> Option<String> {
 }
 
 impl Resource {
+    /// Whether a file can have the name on every system. Windows drops a dot or a space at the
+    /// end, and takes `con.txt` for the console.
+    #[must_use]
+    pub fn is_name(name: &str) -> bool {
+        let stem = name.split('.').next().unwrap_or_default();
+        let stem = stem.trim_end().to_uppercase();
+        let port = (stem.strip_prefix("COM")).or_else(|| stem.strip_prefix("LPT"));
+        let is_port = port.is_some_and(|rest| {
+            let mut all = rest.chars();
+            let first = all.next();
+            all.next().is_none() && first.is_some_and(|ch| "0123456789¹²³".contains(ch))
+        });
+        let is_device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&&*stem);
+        let is_wrong = |ch: char| ch.is_control() || "<>:\"/\\|?*".contains(ch);
+        !(name.is_empty()
+            || name.ends_with(['.', ' '])
+            || name.contains(is_wrong)
+            || is_device
+            || is_port)
+    }
+
     /// The names in `from` for a target, each plain or a pattern; none for the package itself.
     pub fn source(from: &str, target: &str, exe: &str) -> Result<Vec<String>, String> {
         let names = names(from, target, exe, "the package")?;

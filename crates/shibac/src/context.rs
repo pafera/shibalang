@@ -387,7 +387,7 @@ impl Context {
         if self.synced.get() {
             return Ok(());
         }
-        let cache = self.build_dir().join("lock-stamps.json");
+        let cache = self.build_dir().join(shiba_pkg::out::LOCK_STAMPS);
         sync_lockfile(&self.root, &self.graph, self.globals.locked, Some(&cache))
             .map(|_| self.synced.set(true))
             .map_err(|why| {
@@ -541,7 +541,7 @@ impl Context {
     /// directory, so its incremental cache is not the package's.
     fn build_dir(&self) -> PathBuf {
         match self.bin.borrow().as_ref() {
-            Some(bin) => self.out_dir.join("bin").join(&bin.name),
+            Some(bin) => self.out_dir.join(shiba_pkg::out::BIN).join(&bin.name),
             None => self.out_dir.clone(),
         }
     }
@@ -555,7 +555,7 @@ impl Context {
                 0,
                 shiba_driver::PackageFile {
                     module: shiba_resolve::ModulePath::root(),
-                    path: self.out_dir.join("__std.shiba"),
+                    path: self.out_dir.join(shiba_pkg::out::STD),
                     text: Some(String::new()),
                 },
             );
@@ -958,7 +958,7 @@ impl Context {
         let mut session = if is_test {
             self.session_config(
                 emit,
-                self.build_dir().join("check-test"),
+                self.build_dir().join(shiba_pkg::out::CHECK_TEST),
                 error_limit,
                 false,
                 true,
@@ -984,7 +984,11 @@ impl Context {
         if let Some((project, known)) = &*self.names.borrow() {
             // C headers are written there as shiba, and know no JSON.
             let out = self.build_dir();
-            let headers = [out.join("cimport"), out.join("check-test/cimport")];
+            let headers = [
+                out.join(shiba_pkg::out::CIMPORT),
+                out.join(shiba_pkg::out::CHECK_TEST)
+                    .join(shiba_pkg::out::CIMPORT),
+            ];
             let known: Vec<PathBuf> = known.iter().cloned().chain(headers).collect();
             session.enable_own_index(project, &known);
         }

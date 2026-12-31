@@ -367,7 +367,7 @@ fn run_measured(
         },
         None => None,
     };
-    let out_dir = ctx.out_dir.join("tests");
+    let out_dir = ctx.out_dir.join(shiba_pkg::out::TESTS);
     let mut programs = crate::target_lock::Programs::new(&out_dir);
     if let Some(programs) = &mut programs {
         let mut kept: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -836,8 +836,12 @@ fn build(
     }
     shiba_driver::mark("test source list");
     let out_dir = match bin {
-        Some(bin) => ctx.out_dir.join("tests").join("bin").join(bin),
-        None => ctx.out_dir.join("tests"),
+        Some(bin) => ctx
+            .out_dir
+            .join(shiba_pkg::out::TESTS)
+            .join(shiba_pkg::out::BIN)
+            .join(bin),
+        None => ctx.out_dir.join(shiba_pkg::out::TESTS),
     };
     // The manifest is parsed while the tests are found.
     if ctx.resident.borrow().is_none() {

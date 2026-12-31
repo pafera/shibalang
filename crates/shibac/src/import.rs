@@ -346,7 +346,7 @@ fn write(
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|why| failure(parent, why))?;
         }
-        let mut old = match fs::File::open(from) {
+        let mut old = match shiba_pkg::files::open_real(from) {
             Ok(old) => old,
             Err(why) => {
                 unread.push((place.clone(), why));

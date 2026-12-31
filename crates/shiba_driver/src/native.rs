@@ -77,7 +77,7 @@ impl Session {
             .iter()
             .find(|item| item.module.is_root())
             .map_or_else(Span::dummy, |item| Span::new(item.id, 0, 0));
-        let dir = self.options.out_dir.join("ffi");
+        let dir = self.options.out_dir.join(shiba_pkg::out::FFI);
         let _ = fs::create_dir_all(&dir);
         for dep in deps {
             let crate_dir = self.options.root.join(&dep.path);
@@ -428,7 +428,7 @@ impl Session {
     /// `<out>/build` for the root package, `<out>/build/<stem>-<hash>` for
     /// a dependency, so two packages' scripts never share a stamp.
     pub(super) fn build_dir_for(&self, package_root: &Path) -> PathBuf {
-        let build = self.options.out_dir.join("build");
+        let build = self.options.out_dir.join(shiba_pkg::out::BUILD);
         if package_root == self.options.root {
             return build;
         }

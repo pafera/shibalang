@@ -338,6 +338,8 @@ fn put_beside(ctx: &Context, beside: &[resources::Copy], report: &mut Report) {
     }
     if let Err(failed) = resources::copy(ctx, beside) {
         report.status = failed.status;
+        // Not "built": the program lacks its files.
+        report.text = None;
         merge_diagnostics(report, failed.diagnostics, failed.sources);
     }
 }
