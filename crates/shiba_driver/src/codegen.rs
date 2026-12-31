@@ -30,7 +30,7 @@ impl Session {
         let (symbols, plain): (Vec<String>, Vec<[u8; 32]>) = instances
             .iter()
             .map(|instance| {
-                let desc = partial::describe(ctxt, package, &self.kept_closures, name, instance);
+                let desc = partial::describe(ctxt, package, name, instance);
                 let held = partial::source_keys(keys, package, &desc.sources);
                 let key = partial::instance_key(&desc.symbol, &held);
                 (desc.symbol, key)
@@ -654,15 +654,7 @@ impl Session {
     ) -> (Vec<partial::Desc>, partial::Table) {
         let descs: Vec<partial::Desc> = instances
             .iter()
-            .map(|instance| {
-                partial::describe(
-                    ctxt,
-                    package,
-                    &self.kept_closures,
-                    &options.package,
-                    instance,
-                )
-            })
+            .map(|instance| partial::describe(ctxt, package, &options.package, instance))
             .collect();
         let items = descs
             .iter()
@@ -904,13 +896,7 @@ impl Session {
         let keys = self.keys.as_ref()?;
         let _timing = Timing::start("graph");
         let descs: Vec<partial::Desc> = parallel_map(self.threads, instances, |instance| {
-            partial::describe(
-                ctxt,
-                package,
-                &self.kept_closures,
-                &options.package,
-                instance,
-            )
+            partial::describe(ctxt, package, &options.package, instance)
         });
         let (main, renamed) = shiba_codegen::entry(ctxt, instances, options);
         Some(partial::build_graph(

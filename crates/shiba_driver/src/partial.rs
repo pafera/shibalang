@@ -145,12 +145,7 @@ pub(crate) fn decode_whole(blob: &[u8]) -> Option<Vec<shiba_codegen::ObjectFile>
 /// inside it leaves the code that holds the closure alone. The types it takes
 /// and returns count too: no argument names them, but the code that calls it
 /// holds values of them.
-fn type_sources(
-    ctxt: &GlobalCtxt<'_>,
-    kept: &FxHashSet<DefId>,
-    types: Vec<Ty>,
-    out: &mut Vec<Src>,
-) {
+fn type_sources(ctxt: &GlobalCtxt<'_>, types: Vec<Ty>, out: &mut Vec<Src>) {
     let tcx = ctxt.tcx();
     let mut seen: FxHashSet<Ty> = FxHashSet::default();
     let mut named: FxHashSet<DefId> = FxHashSet::default();
@@ -171,7 +166,7 @@ fn type_sources(
         match tcx.kind_ref(ty) {
             TyKind::Closure(def, _) => {
                 if named.insert(*def) {
-                    out.push(Src::Closure(*def, closure_key(ctxt, kept, *def)));
+                    out.push(Src::Closure(*def, closure_key(ctxt, *def)));
                     // Without them the key of its owner's body stands in, which holds all that
                     // body names.
                     if let Some((_, params, ret)) = ctxt.closure_info(*def) {
@@ -249,15 +244,11 @@ fn types_key(ctxt: &GlobalCtxt<'_>, types: &[Ty]) -> Option<Key> {
 }
 
 /// What code naming a closure's type uses of it beyond its symbol
-/// (which spells its captures): its kind, signature and whether its body
-/// keeps its environment. `None` when this build did not check it.
-pub(crate) fn closure_key(
-    ctxt: &GlobalCtxt<'_>,
-    kept: &FxHashSet<DefId>,
-    def: DefId,
-) -> Option<Key> {
+/// (which spells its captures): its kind, by which its body keeps its environment or not, and
+/// its signature. `None` when this build did not check it.
+pub(crate) fn closure_key(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<Key> {
     let (kind, params, ret) = ctxt.closure_info(def)?;
-    let mut text = format!("closure {kind:?} {}", kept.contains(&def));
+    let mut text = format!("closure {kind:?}");
     for ty in params.iter().chain([&ret]) {
         text.push('\0');
         text.push_str(&shiba_mono::type_key(ctxt, *ty));
@@ -273,20 +264,16 @@ fn closure_source(keys: &Keys, package: &Package, def: DefId, key: Option<Key>) 
 /// What a closure's body decides beyond its own text: its
 /// [`closure_key`], its environment and what each closure there decides.
 /// `None` when this build did not check it.
-pub(crate) fn closure_body_key(
-    ctxt: &GlobalCtxt<'_>,
-    kept: &FxHashSet<DefId>,
-    def: DefId,
-) -> Option<Key> {
+pub(crate) fn closure_body_key(ctxt: &GlobalCtxt<'_>, def: DefId) -> Option<Key> {
     let env = ctxt.closure_env(def)?;
-    let mut parts = vec![closure_key(ctxt, kept, def)?];
+    let mut parts = vec![closure_key(ctxt, def)?];
     parts.push(incremental::content_key(
         shiba_mono::type_key(ctxt, env).as_bytes(),
     ));
     let mut stack = vec![env];
     while let Some(ty) = stack.pop() {
         if let TyKind::Closure(held, _) = ctxt.tcx().kind(ty) {
-            parts.push(closure_key(ctxt, kept, held)?);
+            parts.push(closure_key(ctxt, held)?);
         }
         stack.extend(ty.walk(ctxt.tcx()));
     }
@@ -322,7 +309,6 @@ fn owner_key(keys: &Keys, package: &Package, def: DefId) -> incremental::BodyKey
 pub(crate) fn describe(
     ctxt: &GlobalCtxt<'_>,
     package: &Package,
-    kept: &FxHashSet<DefId>,
     name: &str,
     instance: &Instance,
 ) -> Desc {
@@ -332,7 +318,7 @@ pub(crate) fn describe(
         Instance::Fn { def, substs, body } => {
             let owner = incremental::owner(package, *def);
             if package.def(*def).kind == DefKind::Closure {
-                sources.push(Src::ClosureBody(*def, closure_body_key(ctxt, kept, *def)));
+                sources.push(Src::ClosureBody(*def, closure_body_key(ctxt, *def)));
             } else {
                 sources.push(Src::Body(owner));
             }
@@ -349,20 +335,20 @@ pub(crate) fn describe(
                 sources.push(Src::Opaque(opaque));
                 types.extend(ctxt.hidden_tys(opaque));
             }
-            type_sources(ctxt, kept, types, &mut sources);
+            type_sources(ctxt, types, &mut sources);
             unit_name(ctxt, package, *def)
         }
         Instance::DropGlue(ty) => {
             let mut types = shiba_mono::field_types(ctxt, *ty);
             types.push(*ty);
             sources.push(Src::Types(types_key(ctxt, &types)));
-            type_sources(ctxt, kept, types, &mut sources);
+            type_sources(ctxt, types, &mut sources);
             shiba_codegen::GLUE_UNIT.to_string()
         }
         Instance::Vtable(ty, reference) => {
             let types: Vec<Ty> = std::iter::once(*ty).chain(reference.substs.tys()).collect();
             sources.push(Src::Types(types_key(ctxt, &types)));
-            type_sources(ctxt, kept, types, &mut sources);
+            type_sources(ctxt, types, &mut sources);
             sources.push(Src::Item(reference.trait_));
             shiba_codegen::GLUE_UNIT.to_string()
         }
@@ -1309,7 +1295,7 @@ impl Session {
         // What a closure takes or returns is not in its name.
         let resigned = |def: DefId, check: Key, key: Option<Key>| {
             owner_key(keys, package, def).check != check
-                && (key.is_none() || closure_key(ctxt, &self.kept_closures, def) != key)
+                && (key.is_none() || closure_key(ctxt, def) != key)
         };
         let names_retyped = |node: &Node| {
             node.sources.iter().any(|source| match *source {
@@ -1513,7 +1499,7 @@ impl Session {
             }
             sink.extend(late.take());
             for instance in &found.instances {
-                let desc = describe(ctxt, package, &self.kept_closures, name, instance);
+                let desc = describe(ctxt, package, name, instance);
                 entry.insert(desc.symbol.clone(), old + descs.len());
                 descs.push(desc);
             }
@@ -1609,7 +1595,7 @@ impl Session {
                             if now == check {
                                 return Src::Closure(def, key);
                             }
-                            let key = closure_key(ctxt, &self.kept_closures, def);
+                            let key = closure_key(ctxt, def);
                             (fresh, *again) = (true, Source::Closure(index, now, key));
                             Src::Closure(def, key)
                         }
@@ -1619,7 +1605,7 @@ impl Session {
                             if now == object {
                                 return Src::ClosureBody(def, key);
                             }
-                            let key = closure_body_key(ctxt, &self.kept_closures, def);
+                            let key = closure_body_key(ctxt, def);
                             (fresh, *again) = (true, Source::ClosureBody(index, now, key));
                             Src::ClosureBody(def, key)
                         }
