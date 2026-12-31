@@ -479,7 +479,6 @@ impl Impls<'_> {
                     "`#[derive(SoA)]` refuses a struct with a `Drop`: move it to the type of a \
                      field of `{name}`"
                 ));
-                continue;
             }
             let derives = |of: &str| names.iter().any(|name| soas.derives[*name].contains(of));
             if made != Made::Own && DERIVED.contains(&trait_.as_str()) && derives(&trait_) {
@@ -502,7 +501,7 @@ impl Impls<'_> {
                 named.collect::<Vec<_>>().join(", ")
             };
             let may = if unknown {
-                format!(". `{trait_}` is of another crate: look whether it has one of them")
+                format!(". `{trait_}` may be of another crate: look whether it has one of them")
             } else {
                 String::new()
             };
@@ -890,22 +889,28 @@ mod tests {
                 "impl std::ops::Index<usize> for PVec { fn index(&self, at: usize) {} }",
                 "`index()`",
             ),
-            ("use far::T; impl T for PVec {}", "is of another crate"),
+            ("use far::T; impl T for PVec {}", "may be of another crate"),
             (
                 "mod o { pub trait T {} } use far::T; impl T for P {}",
-                "is of another crate",
+                "may be of another crate",
             ),
             (
                 "mod o { pub trait T {} } impl far::T for P {}",
-                "is of another crate",
+                "may be of another crate",
             ),
             (
                 "mod o { pub trait T {} } use far::*; impl T for P {}",
-                "is of another crate",
+                "may be of another crate",
             ),
             (
                 "mod o { pub trait T {} } use o::T; impl T for P {} impl o::T for PVec {}",
                 "",
+            ),
+            // One name for `Drop` here and for a trait there.
+            (
+                "mod d { use std::ops::Drop as Tr; } mod v { pub trait V { fn as_ref(&self) {} } } \
+                 use v::V as Tr; impl Tr for P {}",
+                "`as_ref()`",
             ),
             // An alias of what it is given.
             (
