@@ -1592,6 +1592,203 @@ fn main() {
     stays_partial(before, &edited);
 }
 
+/// What the edits of [`added_and_removed_items_rebuild_partially`] change, between items that
+/// stay: each edit moves the ones below it.
+const ITEMS: &str = r#"// top
+trait Shape {
+    fn area(&self) -> i64
+}
+struct Square {
+    side: i64
+}
+impl Shape for Square {
+    fn area(&self) -> i64 {
+        self.side * self.side
+    }
+}
+// middle
+struct Pair<T> {
+    a: T
+    b: T
+}
+impl<T> Pair<T> {
+    fn swap(self) -> Pair<T> {
+        Pair { a: self.b, b: self.a }
+    }
+}
+static LIMIT: i64 = 40
+fn boxed(n: i64) -> Box<dyn Shape> {
+    // boxed
+    Box::new(Square { side: n })
+}
+fn each<F>(n: i64, f: F) -> i64 where F: Fn(i64) -> i64 {
+    f(n) + LIMIT
+}
+// So much that no edit changes a large part of the program.
+fn others() -> usize {
+    let mut m = std::collections::HashMap::new()
+    m.insert("a".to_string(), vec![1u8, 2])
+    let mut words: Vec<String> = m.keys().map(fn(k) { k.to_uppercase() }).collect()
+    words.sort()
+    words.join("-").len()
+}
+fn main() {
+    println("{}", others())
+    let p = Pair { a: Square { side: 1 }, b: Square { side: 2 } }.swap()
+    println("{} {}", p.a.area(), boxed(3).area())
+    println("{}", each(4, fn(x) { x + 1 }))
+    // end
+}
+"#;
+
+#[test]
+fn added_and_removed_items_rebuild_partially() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build(dir.path(), ITEMS);
+    assert_eq!(first, clean(ITEMS));
+    // Each edit is made on the program as it was, so every other step takes one back.
+    let edits: &[(&str, &[(&str, &str)])] = &[
+        ("a function", &[("// top", "fn spare(n: i64) -> i64 { n }")]),
+        (
+            "a called function",
+            &[
+                ("// top", "fn more(n: i64) -> i64 { n + 7 }"),
+                ("// end", "println(\"{}\", more(1))"),
+            ],
+        ),
+        (
+            "a type with a `Drop`",
+            &[
+                (
+                    "// middle",
+                    "struct Loud { n: i64 }\nimpl Drop for Loud {\n    fn drop(&mut self) { \
+                     println(\"drop {}\", self.n) }\n}",
+                ),
+                ("// end", "let l = vec![Loud { n: 5 }]\n    println(\"{}\", l.len())"),
+            ],
+        ),
+        (
+            "a `Drop` of a type that has none",
+            &[(
+                "// middle",
+                "impl Drop for Square {\n    fn drop(&mut self) { println(\"gone {}\", self.side) }\n}",
+            )],
+        ),
+        (
+            "an impl of a trait",
+            &[
+                (
+                    "// middle",
+                    "struct Dot { n: i64 }\nimpl Shape for Dot {\n    \
+                     fn area(&self) -> i64 { self.n }\n}",
+                ),
+                ("Box::new(Square { side: n })", "Box::new(Dot { n })"),
+            ],
+        ),
+        (
+            "a method above another",
+            &[
+                ("impl<T> Pair<T> {", "impl<T> Pair<T> {\n    fn first(self) -> T { self.a }"),
+                ("// end", "println(\"{}\", Pair { a: 8, b: 9 }.first())"),
+            ],
+        ),
+        (
+            "a static",
+            &[
+                ("// top", "static FIRST: i64 = 9"),
+                ("// end", "println(\"{}\", FIRST)"),
+            ],
+        ),
+        ("a module", &[("// top", "mod inner {\n    pub fn main() {}\n    pub struct Square {}\n}")]),
+        ("a closure", &[("// boxed", "let n = (fn(k: i64) { k + 1 })(n)")]),
+        (
+            "a closure above another",
+            &[("println(\"{} {}\"", "println(\"{}\", each(9, fn(x) { x * 2 }))\n    println(\"{} {}\"")],
+        ),
+        (
+            "a renamed type",
+            &[
+                ("struct Square", "struct Tile"),
+                ("for Square", "for Tile"),
+                ("Square {", "Tile {"),
+            ],
+        ),
+        (
+            "a renamed function",
+            &[("fn boxed(", "fn packed("), ("boxed(3)", "packed(3)")],
+        ),
+    ];
+    for (what, changes) in edits {
+        let mut text = ITEMS.to_string();
+        for (from, to) in *changes {
+            assert!(text.contains(from), "{what}: {from}");
+            text = text.replace(from, to);
+        }
+        for (how, text) in [("added", text.as_str()), ("taken back", ITEMS)] {
+            let (outcome, stats) = build(dir.path(), text);
+            assert_eq!(outcome, clean(text), "{what}, {how}");
+            assert!(
+                matches!(outcome.run, Some((_, _, Some(0)))),
+                "{what}, {how}: {outcome:?}"
+            );
+            // A new module is in every key. The new `Vec` is in units of many functions.
+            let whole = what.starts_with("a module") || what.starts_with("a type with");
+            assert!(whole || stats.mono_partial, "{what}, {how}: {stats:?}");
+        }
+    }
+}
+
+/// The methods of two impls in one module, for types of one name, share a path: once the indices
+/// move, nothing says which one an entry of the last graph was.
+#[test]
+fn moved_methods_of_one_path_are_not_guessed() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let text = |top: &str, add: i64| {
+        format!(
+            r#"{top}
+mod a {{
+    pub struct E {{ pub n: u8 }}
+}}
+mod b {{
+    pub struct E {{ pub n: i64 }}
+}}
+trait Size {{
+    fn size(&self) -> i64
+}}
+impl Size for a::E {{
+    fn size(&self) -> i64 {{ self.n as i64 }}
+}}
+impl Size for b::E {{
+    fn size(&self) -> i64 {{ self.n as i64 }}
+}}
+fn main() {{
+    println("{{}} {{}}", a::E {{ n: 1 }}.size() + {add}, b::E {{ n: 1000 }}.size())
+}}
+"#
+        )
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    build(dir.path(), &text("", 0));
+    let above = "fn unused(n: i64) -> i64 { n }";
+    let steps = [
+        ("", 1, true),
+        (above, 1, false),
+        (above, 2, true),
+        ("", 3, false),
+    ];
+    for (top, add, partial) in steps {
+        let (outcome, stats) = build(dir.path(), &text(top, add));
+        assert_eq!(outcome, clean(&text(top, add)), "{top} {add}: {stats:?}");
+        assert_eq!(printed(&outcome), format!("{} 1000\n", 1 + add));
+        assert_eq!(stats.mono_partial, partial, "{top} {add}: {stats:?}");
+    }
+}
+
 /// A lifetime in a type's arguments is no part of its instance's name: the second build knows
 /// the function by its erased one.
 #[test]
