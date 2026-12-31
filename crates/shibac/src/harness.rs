@@ -1153,9 +1153,9 @@ impl<'a> Runner<'a> {
 
     /// The test's output, and whether the hard limit killed it.
     fn output(&mut self, test: &Test) -> std::io::Result<(Output, bool)> {
-        let (binary, index) = (&test.binary, test.index);
         #[cfg(unix)]
         {
+            let (binary, index) = (&test.binary, test.index);
             let new = self.exec.unwrap_or(test.starts);
             let at = if let Some(at) = self.servers.iter().position(|(path, _)| path == binary) {
                 at
