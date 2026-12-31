@@ -1741,6 +1741,195 @@ fn added_and_removed_items_rebuild_partially() {
     }
 }
 
+/// A field's name ties nothing to its struct: a new struct with a field `x` checks no body again
+/// that names another `x`.
+#[test]
+fn a_new_field_name_rechecks_no_namesakes() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = ITEMS
+        .replace("fn(x) { x + 1 }", "fn(side) { side + 1 }")
+        .replace(
+            "// middle",
+            "impl Shape for i64 {\n    fn area(&self) -> i64 { let a = *self; a }\n}",
+        );
+    let dir = tempfile::tempdir().expect("tempdir");
+    build(dir.path(), &before);
+    let after = before.replace("// top", "struct New {\n    side: i64\n    a: u8\n}");
+    let (outcome, stats) = build(dir.path(), &after);
+    assert_eq!(outcome, clean(&after));
+    assert!(stats.mono_partial, "{stats:?}");
+    assert_eq!(stats.invalidated, 0, "{stats:?}");
+}
+
+/// Each function here reads a field of `Held` and names no type, and nothing calls it: only its
+/// key says that it must be checked again.
+#[test]
+fn a_field_edit_reaches_readers_that_name_no_type() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let files = |field: &str, value: &str| {
+        let types = format!(
+            "#[derive(SoA, Clone)]\npub struct Held {{\n    pub len: {field}\n}}\n\
+             pub fn made() -> Held {{ Held {{ len: {value} }} }}\n"
+        );
+        [
+            ("types", types),
+            ("paths", PATHS.to_string()),
+            ("main", READERS.to_string()),
+        ]
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let steps = [
+        ("u8", "1"),
+        ("String", "\"a\".to_string()"),
+        ("u8", "1"),
+        ("u16", "1"),
+    ];
+    for (step, (field, value)) in steps.into_iter().enumerate() {
+        let texts = files(field, value);
+        let texts: Vec<(&str, &str)> = texts.iter().map(|(at, text)| (*at, &**text)).collect();
+        let (outcome, stats) = build_with(dir.path(), &texts, true);
+        assert_eq!(outcome, clean_with(&texts, true), "{field}: {stats:?}");
+        assert_eq!(outcome.run.is_some(), field == "u8", "{outcome:?}");
+        // Every reader wants a `u8`.
+        let errors = outcome.diagnostics.matches("error[E0710]").count();
+        assert_eq!(
+            errors,
+            if field == "u8" { 0 } else { 8 },
+            "step {step}: {outcome:?}"
+        );
+        // Not because everything is checked again, as an impl for a type of `std` would have it.
+        assert_eq!(stats.skipped > 0, step > 0, "step {step}: {stats:?}");
+    }
+}
+
+/// `derive(SoA)` declares types whose names no text holds: an edit of the struct reaches a body
+/// that uses one and names neither the struct nor a field. Nothing runs `unused`, so only its
+/// check finds the error.
+#[test]
+fn an_edit_of_a_struct_reaches_users_of_its_soa_types() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let edits = [
+        (
+            "v.clone().len()",
+            ("SoA, Clone", "u8"),
+            ("SoA", "u8"),
+            "E0715",
+        ),
+        (
+            "format(\"{v:?}\").len()",
+            ("SoA, Debug", "u8"),
+            ("SoA", "u8"),
+            "E0732",
+        ),
+        ("sent(&v)", ("SoA", "u8"), ("SoA", "*const u8"), "E0747"),
+    ];
+    for (body, before, after, code) in edits {
+        let user = format!(
+            "use types::*\nfn sent<T>(t: &T) -> usize where T: Send {{ 1 }}\n\
+             pub fn unused() -> usize {{\n    let v = NamedVec::new()\n    {body}\n}}\n"
+        );
+        let types = |(derives, field): (&str, &str)| {
+            format!("#[derive({derives})]\npub struct Named {{\n    a: i64\n    b: {field}\n}}\n")
+        };
+        let main = "fn other() -> i64 { 4 }\nfn main() { println(\"{}\", other()) }\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        for edit in [before, after, before] {
+            let types = types(edit);
+            let files = [("types", &*types), ("user", &*user), ("main", main)];
+            let (outcome, stats) = build_with(dir.path(), &files, true);
+            assert_eq!(outcome, clean_with(&files, true), "{body}: {stats:?}");
+            let failed = outcome.diagnostics.contains(code);
+            assert_eq!(failed, edit == after, "{body}: {outcome:?}");
+            assert_eq!(outcome.run.is_none(), failed, "{body}: {outcome:?}");
+        }
+    }
+}
+
+/// An impl in another file than its type is in the structure with what it names, also under
+/// another name: what a body reads of that is held by a key, or the verified build fails.
+#[test]
+fn an_impl_elsewhere_holds_what_it_names_by_a_rename() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let far = "use types::Held as Zed\nuse types::made as mm\nuse glue::Num as Nn\n\
+               impl std::ops::Neg for Nn {\n    type Output = Zed\n    \
+               fn neg(self) -> Zed { mm() }\n}\n";
+    let glue = "pub struct Num { v: u8 }\npub fn num() -> Num { Num { v: 1 } }\n";
+    let main = "use glue::*\nfn read() -> i64 {\n    let n = (-num()).len\n    n as i64\n}\n\
+                fn main() { println(\"{}\", read()) }\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (field, value, want) in [("u8", "7", "7\n"), ("u16", "900", "900\n")] {
+        let types = format!(
+            "pub struct Held {{ pub len: {field} }}\n\
+             pub fn made() -> Held {{ Held {{ len: {value} }} }}\n"
+        );
+        let files = [
+            ("types", &*types),
+            ("glue", glue),
+            ("far", far),
+            ("main", main),
+        ];
+        let (outcome, stats) = build_with(dir.path(), &files, true);
+        let ran = outcome.run.as_ref().map(|run| run.0.as_str());
+        assert_eq!(ran, Some(want), "{outcome:?} {stats:?}");
+    }
+}
+
+/// How a value of `Held` gets to those of [`READERS`].
+const PATHS: &str = r#"use types::*
+pub struct Outer { pub inner: Held }
+pub struct Ptr { held: Held }
+impl std::ops::Deref for Ptr {
+    type Target = Held
+    fn deref(&self) -> &Held { &self.held }
+}
+pub struct Walk { left: i64 }
+impl Iterator for Walk {
+    type Item = Held
+    fn next(&mut self) -> Option<Held> { None }
+}
+impl std::ops::Add for Walk {
+    type Output = Held
+    fn add(self, other: Walk) -> Held { made() }
+}
+pub trait Give {
+    type Out
+    fn give(&self) -> Self::Out
+}
+impl Give for Walk {
+    type Out = Held
+    fn give(&self) -> Held { made() }
+}
+pub fn text() -> String { "a".to_string() }
+pub fn outer() -> Outer { Outer { inner: made() } }
+pub fn ptr() -> Ptr { Ptr { held: made() } }
+pub fn walk() -> Walk { Walk { left: 0 } }
+pub fn hidden() -> impl Iterator<Item = Held> { walk() }
+pub fn with<R, F>(f: F) -> R where F: Fn(&Held) -> R { f(&made()) }
+pub fn given<G>(g: G) -> G::Out where G: Give { g.give() }
+"#;
+
+const READERS: &str = r#"use paths::*
+use types::*
+fn nested() { let n: u8 = outer().inner.len }
+fn through() { let n: u8 = ptr().len }
+fn item() { for i in walk() { let n: u8 = i.len } }
+fn opaque() { for i in hidden() { let n: u8 = i.len } }
+fn operator() { let n: u8 = (walk() + walk()).len }
+fn projected() { let n: u8 = given(walk()).len }
+fn called() { let n: u8 = with(fn(h) { h.len }) }
+fn column() { let mut v = HeldVec::new(); let n: u8 = v.len.pop().unwrap() }
+fn apart() -> i64 { 1 }
+fn main() { println("ran") }
+"#;
+
 /// The methods of two impls in one module, for types of one name, share a path: once the indices
 /// move, nothing says which one an entry of the last graph was.
 #[test]

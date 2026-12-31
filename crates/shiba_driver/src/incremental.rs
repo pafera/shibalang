@@ -44,7 +44,9 @@ use crate::Options;
 /// type for it.
 ///
 /// 16: an instance has one lifetime, so the names of many changed.
-pub const CACHE_FORMAT: u32 = 16;
+///
+/// 17: an item does not answer to the names of its fields.
+pub const CACHE_FORMAT: u32 = 17;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -916,29 +918,29 @@ fn decls(item: &ast::Item, bytes: &[u8], out: &mut FxHashSet<u32>) {
     }
 }
 
-/// The names an item answers to: its own, and those of its fields,
-/// variants or members, which a body may name without naming the item.
+/// The names an item answers to: its own, and those of its variants or members, which a body
+/// may name without naming the item. Not those of its fields: a value whose field is named has
+/// a type, and that came from something that is named and names the type in turn, or from an
+/// impl, which hangs on a type or is in the structure, or was searched for ([`Searches`]).
 fn answers(item: &ast::Item) -> Vec<Symbol> {
-    fn fields(fields: &[ast::Field], out: &mut Vec<Symbol>) {
-        out.extend(fields.iter().map(|field| field.name.name));
-    }
     let mut out = Vec::new();
     match &item.kind {
         ast::ItemKind::Fn(decl) => out.push(decl.name.name),
         ast::ItemKind::Struct(decl) => {
             out.push(decl.name.name);
-            if let ast::StructKind::Named(list) = &decl.kind {
-                fields(list, &mut out);
+            // The types that `derive(SoA)` declares are in no text.
+            let derived = item
+                .attrs
+                .iter()
+                .filter(|attr| attr.name.name.as_str() == "derive");
+            if (derived.flat_map(|attr| &attr.args)).any(|arg| arg.name.name.as_str() == "SoA") {
+                let named = |suffix| Symbol::intern(&format!("{}{suffix}", decl.name.name));
+                out.extend(shiba_resolve::SOA_TYPES.iter().map(named));
             }
         }
         ast::ItemKind::Enum(decl) => {
             out.push(decl.name.name);
-            for variant in &decl.variants {
-                out.push(variant.name.name);
-                if let ast::VariantKind::Struct(list) = &variant.kind {
-                    fields(list, &mut out);
-                }
-            }
+            out.extend(decl.variants.iter().map(|variant| variant.name.name));
         }
         ast::ItemKind::Trait(decl) => {
             out.push(decl.name.name);
@@ -1607,7 +1609,7 @@ impl Deps {
         loose.sort_unstable();
         loose.dedup();
         structure.update((loose.len() as u64).to_le_bytes());
-        for (name, key) in loose {
+        for (name, key) in &loose {
             structure.update(name.to_le_bytes());
             structure.update(key.0);
         }
@@ -1645,9 +1647,10 @@ impl Deps {
                     coarse.insert((base + local) as u32);
                     mentions[base + local].extend(named());
                 }
-                let loose = file.loose.iter().filter_map(|m| answering.get(&m.0));
-                coarse.extend(loose.flatten());
             }
+            // `loose` has the names behind a rename too.
+            let held = loose.iter().filter_map(|(name, _)| answering.get(name));
+            coarse.extend(held.flatten());
             let mut next: Vec<u32> = coarse.iter().copied().collect();
             while let Some(at) = next.pop() {
                 next.extend((adj[at as usize].iter()).filter(|&&to| coarse.insert(to)));

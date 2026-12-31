@@ -139,6 +139,11 @@ impl Soa<'_> {
     }
 
     fn declare(&mut self, name: &str, derives: &[&str], ty: impl Fn(usize) -> String, own: bool) {
+        let bare = name.split('<').next().unwrap_or(name);
+        debug_assert!(
+            super::SOA_TYPES.contains(&&bare[self.name.len()..]),
+            "`{bare}` is not in `SOA_TYPES`"
+        );
         if !derives.is_empty() {
             self.line(&format!("#[derive({})]", derives.join(", ")));
         }

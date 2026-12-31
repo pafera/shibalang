@@ -17,6 +17,10 @@ use shiba_span::{FileId, Span};
 mod respan;
 mod soa;
 
+/// What `derive(SoA)` adds to the struct's name for each type it declares: names that no source
+/// text holds, so a change of the struct has to reach those that use them by this list.
+pub const SOA_TYPES: [&str; 5] = ["Vec", "Ref", "RefMut", "Iter", "IterMut"];
+
 /// What a `#[json(...)]` attribute asks for.
 #[derive(Default, Clone)]
 struct Json {

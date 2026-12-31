@@ -12,7 +12,7 @@ mod rust_names;
 
 pub use blocks::{body_declares_types, declares_impl, declares_types};
 pub use collect::{collect, collect_borrowed, collect_laid_out, ModulePath};
-pub use derive::{expand, expand_types};
+pub use derive::{expand, expand_types, SOA_TYPES};
 pub use layout::StdLayout;
 pub use resolve::{
     default_threads, in_prelude, machine_memory, machine_sizing, resolve, resolve_again,
