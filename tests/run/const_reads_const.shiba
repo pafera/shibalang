@@ -1,0 +1,59 @@
+//! stdout:
+//! a b c d 1 e f
+//! true
+//! exit: 0
+// A constant that reads another with the lifetimes its type has. The refused neighbours are
+// in tests/ui/const_reads_const_lifetime.shiba.
+struct Of<T>(T)
+
+struct H<'b>(&'b str)
+
+fn stash(x: &'static str) -> &'static str {
+    x
+}
+
+fn same<'c>(x: &'c str) -> &'c str {
+    x
+}
+
+const SAME: fn(&str) -> &str = same
+
+const STASH: fn(&'static str) -> &'static str = stash
+
+const MAYBE: Option<fn(&'static str) -> &'static str> = Some(stash)
+
+const SHORTER: fn(&'static str) -> &str = SAME
+
+const OPTION: Option<fn(&'static str) -> &'static str> = MAYBE
+
+const TUPLE: (fn(&str) -> &str, i32) = (SAME, 1)
+
+const BOTH: (Option<fn(&str) -> &str>, fn(&'static str) -> &'static str) = (None, STASH)
+
+static STRUCT: Of<fn(&'static str) -> &'static str> = Of(STASH)
+
+impl<'b> H<'b> {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+    const Q: (Option<fn(&'b str) -> &'b str>, &'b str) = (Self::O, "f")
+}
+
+// What the impl knows of its lifetimes holds in its constants.
+impl<'a: 'b, 'b> Of<(&'a str, &'b str)> {
+    const LONG: Option<fn(&'b str) -> &'a str> = None
+    const SHORT: Option<fn(&'a str) -> &'b str> = Self::LONG
+}
+
+fn main() {
+    let own = "c".to_string()
+    println(
+        "{} {} {} {} {} {} {}",
+        SHORTER("a"),
+        OPTION.unwrap()("b"),
+        TUPLE.0(&own),
+        BOTH.1("d"),
+        TUPLE.1,
+        STRUCT.0("e"),
+        H::Q.0.unwrap()(H::Q.1),
+    )
+    println("{}", Of::<(&str, &str)>::SHORT.is_none())
+}

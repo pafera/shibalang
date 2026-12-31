@@ -1,0 +1,39 @@
+// A constant that reads another keeps what its type says of lifetimes: `STASH` may store
+// what it is given (tests/run/const_reads_const.shiba).
+struct Of<T>(T)
+
+struct H<'b>(&'b str)
+
+fn stash(x: &'static str) -> &'static str {
+    x
+}
+
+fn same<'c>(x: &'c str) -> &'c str {
+    x
+}
+
+const STASH: fn(&'static str) -> &'static str = stash
+const MAYBE: Option<fn(&'static str) -> &'static str> = Some(stash)
+
+const ALIAS: fn(&str) -> &'static str = STASH //~ E0805 18:41
+const OPTION: Option<fn(&str) -> &'static str> = MAYBE //~ E0805 19:50
+const TUPLE: (fn(&str) -> &'static str, i32) = (STASH, 1) //~ E0805 20:48
+//~ E0805 20:49
+const ARRAY: [fn(&str) -> &'static str; 1] = [STASH] //~ E0805 22:47
+const STRUCT: Of<fn(&str) -> &'static str> = Of(STASH) //~ E0805 23:46
+//~ E0805 23:49
+static STATIC: Option<fn(&str) -> &'static str> = MAYBE //~ E0805 25:51
+
+impl<'b> H<'b> {
+    const O: Option<fn(&'b str) -> &'b str> = Some(same)
+    const Q: Option<fn(&'b str) -> &'static str> = Self::O //~ E0805 29:52
+}
+
+impl<'a, 'b> Of<(&'a str, &'b str)> where 'a: 'b {
+    const SHORT: Option<fn(&'a str) -> &'b str> = None
+    const LONG: Option<fn(&'b str) -> &'a str> = Self::SHORT //~ E0805 34:50
+}
+
+const FROM_AN_IMPL: Option<fn(&str) -> &'static str> = H::O //~ E0805 37:56
+
+fn main() {}
