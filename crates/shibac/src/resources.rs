@@ -373,16 +373,15 @@ impl Search {
                 real = Some(to);
             }
             if kind.is_dir() && (is_deep || !rest.is_empty()) {
-                let real = match real {
-                    Some(real) => real,
-                    None => {
-                        let real = reals.last().expect("a folder").join(&name);
-                        // A pattern may go over it; only its name is an error.
-                        if self.is_built(&real) {
-                            continue;
-                        }
-                        self.real(&real)?
+                let real = if let Some(real) = real {
+                    real
+                } else {
+                    let real = reals.last().expect("a folder").join(&name);
+                    // A pattern may go over it; only its name is an error.
+                    if self.is_built(&real) {
+                        continue;
                     }
+                    self.real(&real)?
                 };
                 // Whether a link is on the way: the path is not that of the folder itself.
                 if path != real {
