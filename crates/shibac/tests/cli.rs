@@ -7122,6 +7122,51 @@ fn a_shared_object_store_serves_a_whole_package_object() {
     assert!(third == off, "a torn entry reached the binary");
 }
 
+/// A panic in a dependency beside the package names the file of its own checkout, though the
+/// shared store has the object of another. What names no such path is still taken.
+#[test]
+fn a_shared_object_names_the_files_of_its_own_checkout() {
+    let store = tempfile::tempdir().expect("store");
+    let on = [
+        ("SHIBA_SHARED_CACHE", store.path().to_str().expect("utf8")),
+        ("SHIBA_TIMINGS", "1"),
+    ];
+    // The second has one more file, which is in no key of the others.
+    for more in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("create a folder");
+            fs::write(path, text).expect("write a file");
+        };
+        write(
+            "app/shiba.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+        );
+        write(
+            "app/src/main.shiba",
+            "fn main() {\n    println(\"{}\", util::f(std::env::args().count() as i64 - 1))\n}\n",
+        );
+        write(
+            "util/shiba.toml",
+            "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            "util/src/lib.shiba",
+            "pub fn f(n: i64) -> i64 {\n    1 / n\n}\n",
+        );
+        if more {
+            write("app/src/other.shiba", "pub fn q() -> i64 {\n    1\n}\n");
+        }
+        let ran = shibac_env(&dir.path().join("app"), &["run"], &on);
+        let checkout = dir.path().file_name().expect("a name").to_string_lossy();
+        let named = (ran.stderr.lines()).find(|line| line.contains("lib.shiba"));
+        let named = named.unwrap_or_else(|| panic!("no panic: {}", ran.stderr));
+        assert!(named.contains(&*checkout), "not in `{checkout}`: {named}");
+        assert_eq!(ran.stderr.contains("shared 0 "), !more, "{}", ran.stderr);
+    }
+}
+
 /// A release build's partition objects are shared across checkouts.
 /// The key's salt is the portable global (`shared_global`), so two
 /// roots name their partitions alike; a checkout whose cache misses them
