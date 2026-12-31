@@ -82,7 +82,7 @@ One mistake should give one error. After an error, the compiler uses an error ty
 
 **The rule: a build that reuses work gives the same result as a clean build.** This covers warnings and output files. `crates/shiba_driver/tests/incremental.rs` tests it. [Release builds](#release-builds) have one exception for function placement.
 
-The cache is in `incremental/` in the build's output directory. `manifest.json` lists what the last build made. `cgu/` holds object files and `mono.bin` the instances. The code is in `shiba_driver/src/incremental.rs` and `partial.rs`.
+The cache is in `.incremental/` in the build's output directory. `manifest.json` lists what the last build made. `cgu/` holds object files and `mono.bin` the instances. The code is in `shiba_driver/src/incremental.rs` and `partial.rs`.
 
 One process at a time builds in an output directory: it holds `target/shiba/<profile>.lock`, and others wait. The lock ends before a program or a test runs. `check` takes it only if the package or a dependency has a `build.shiba`. `test` runs its programs under names of their own (`<name>.run-<process>-<n>`), so that a build in the meantime does not replace them. The code is in `shibac/src/target_lock.rs`.
 
@@ -136,7 +136,7 @@ LLVM is slow on one large module, so the compiler splits a large program into *p
 - A partition also gets copies of small functions from other partitions, so LLVM can inline them. `IMPORT_LIMIT`, `IMPORT_SMALL` and `IMPORT_FAN` decide which. More copies make faster programs and slower rebuilds.
 - Each constant is defined in exactly one partition.
 
-**Reuse.** Partition objects are stored under `incremental/llvm/` by a hash of their input. After an edit, only the partitions that hold the changed code, or a copy of it, are compiled again. Changed functions may move to a small extra partition to save time. The binary can then differ from a clean build in where functions sit, but not in what it does. Undoing the edit gives the clean binary again.
+**Reuse.** Partition objects are stored under `.incremental/llvm/` by a hash of their input. After an edit, only the partitions that hold the changed code, or a copy of it, are compiled again. Changed functions may move to a small extra partition to save time. The binary can then differ from a clean build in where functions sit, but not in what it does. Undoing the edit gives the clean binary again.
 
 Useful settings: `SHIBA_LLVM_TIME=1` prints times and sizes, `SHIBA_LLVM_SPLIT=<n>` sets the number of partitions, and `SHIBA_LLVM_PARTIAL=0` turns off reuse after an edit.
 

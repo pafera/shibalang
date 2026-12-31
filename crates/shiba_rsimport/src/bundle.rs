@@ -69,6 +69,7 @@ impl Bundle {
     /// Leaves out what a build of these programs would refuse: a place of its own, and one for
     /// two files.
     pub fn settle(&mut self, programs: &[&str]) -> Vec<Finding> {
+        let own = shiba_pkg::out::Own::new(programs.iter().copied());
         let mut found = Vec::new();
         // By place, the file; and whether it is a folder of one.
         let mut taken: BTreeMap<String, (Option<PathBuf>, String)> = BTreeMap::new();
@@ -81,8 +82,7 @@ impl Bundle {
             let mut why = None;
             let mut new = Vec::new();
             for (at, place) in entry.places.iter().enumerate() {
-                why =
-                    why.or_else(|| shiba_pkg::out::fault(&shown(place), programs.iter().copied()));
+                why = why.or_else(|| own.fault(&shown(place)));
                 let key = place.to_lowercase();
                 let mut above: Vec<&str> =
                     key.match_indices('/').map(|(at, _)| &key[..at]).collect();

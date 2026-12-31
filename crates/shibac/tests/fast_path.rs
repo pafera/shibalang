@@ -233,7 +233,7 @@ fn a_build_script_that_names_what_it_writes_runs_once() {
             .output()
             .expect("run shibac");
         assert!(output.status.success(), "{output:?}");
-        let made = dir.join("target/shiba/debug/build/out/made.txt");
+        let made = dir.join("target/shiba/debug/.build/out/made.txt");
         fs::read_to_string(made).expect("made").len()
     };
     assert_eq!(runs(), 1);
@@ -946,7 +946,7 @@ fn an_old_replay_record_replays_by_hashing() {
     age_tree(dir);
     assert_eq!(check_full(dir).0, 0, "cold");
     // Strip the stamps from every record, as an older `shibac` left it.
-    let cache = dir.join("app/target/shiba/debug/incremental");
+    let cache = dir.join("app/target/shiba/debug/.incremental");
     let mut stripped = 0;
     for entry in fs::read_dir(&cache).expect("cache").flatten() {
         let path = entry.path();
@@ -1102,7 +1102,7 @@ fn script_runs_under(dir: &Path, target_sub: &str) -> usize {
     let path = dir
         .join("app/target/shiba")
         .join(target_sub)
-        .join("debug/build/out/runs.txt");
+        .join("debug/.build/out/runs.txt");
     fs::read_to_string(path)
         .unwrap_or_default()
         .matches('#')
@@ -1110,9 +1110,9 @@ fn script_runs_under(dir: &Path, target_sub: &str) -> usize {
 }
 
 /// How many times the package `name`'s own script has run (its out dir sits
-/// beside the root's, under `build/`).
+/// beside the root's, under `.build/`).
 fn script_runs_in(dir: &Path, name: &str) -> usize {
-    let build = dir.join("app/target/shiba/debug/build");
+    let build = dir.join("app/target/shiba/debug/.build");
     let mut out = 0;
     if let Ok(entries) = fs::read_dir(&build) {
         for entry in entries.flatten() {
@@ -1133,7 +1133,7 @@ fn script_runs_profile(dir: &Path, profile: &str) -> usize {
     let path = dir
         .join("app/target/shiba")
         .join(profile)
-        .join("build/out/runs.txt");
+        .join(".build/out/runs.txt");
     fs::read_to_string(path)
         .unwrap_or_default()
         .matches('#')

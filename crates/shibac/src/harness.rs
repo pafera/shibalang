@@ -68,7 +68,7 @@ pub enum Mode {
     Bench,
 }
 
-/// The record `shibac test` keeps under `<out>/tests/`: per test, the key
+/// The record `shibac test` keeps under `<out>/.tests/`: per test, the key
 /// of what it reached when it last ran and whether it passed.
 const STATE: &str = "selection.json";
 const STATE_FORMAT: u64 = 1;

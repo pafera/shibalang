@@ -447,7 +447,7 @@ fn edit_during_the_build(
     // Outside the package, whose folders tell of a new file.
     let signals = tempfile::tempdir().expect("tempdir");
     let go = signals.path().join("go");
-    let build = root.join("target/shiba/debug/tests/build");
+    let build = root.join("target/shiba/debug/.tests/.build");
     let script = format!(
         r#"use std::{{env, fs, thread, time}}
 
@@ -609,7 +609,7 @@ fn a_directive_that_may_bring_in_a_file_selects_everything() {
     }
     let escapes = "println(\"shiba:rerun-if-changed={}/../../made.txt\", std::env::var(\"OUT_DIR\").unwrap())";
     let dir = package_with_body(escapes);
-    let build = dir.path().join("target/shiba/debug/tests/build");
+    let build = dir.path().join("target/shiba/debug/.tests/.build");
     fs::write(build.join("made.txt"), "").expect("made");
     has_no_keys(dir.path(), "a file outside OUT_DIR");
 }
@@ -735,7 +735,7 @@ fn main() {{
     );
     let dir = package_with_script(&script);
     assert!(
-        fs::read_dir(dir.path().join("target/shiba/debug/tests/build"))
+        fs::read_dir(dir.path().join("target/shiba/debug/.tests/.build"))
             .expect("the build directory")
             .any(|entry| (entry.expect("an entry").path().join("out/link"))
                 .symlink_metadata()
@@ -751,7 +751,7 @@ fn a_change_after_the_scripts_ran_leaves_no_test_skipped() {
     use std::os::unix::fs::PermissionsExt;
     for change in [
         "echo two > dep/named.txt",
-        "for out in target/shiba/debug/tests/build/dep-*/out; do echo two > $out/made.txt; done",
+        "for out in target/shiba/debug/.tests/.build/dep-*/out; do echo two > $out/made.txt; done",
     ] {
         let dir = package_with_body("println(\"shiba:rerun-if-changed=named.txt\")");
         let root = dir.path();
@@ -941,7 +941,7 @@ fn a_touched_file_runs_the_script_again_for_a_plain_test() {
         "println(\"shiba:rerun-if-changed=named.txt\")\n    let made = format(\"{}/runs\", std::env::var(\"OUT_DIR\").unwrap())\n    let runs = std::fs::read_to_string(made.as_str()).unwrap_or(String::new())\n    std::fs::write(made.as_str(), format(\"{}x\", runs)).unwrap()",
     );
     let runs = || {
-        let build = dir.path().join("target/shiba/debug/tests/build");
+        let build = dir.path().join("target/shiba/debug/.tests/.build");
         (fs::read_dir(build).expect("the build directory"))
             .filter_map(|entry| fs::read(entry.expect("an entry").path().join("out/runs")).ok())
             .map(|runs| runs.len())

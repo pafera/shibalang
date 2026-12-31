@@ -241,9 +241,9 @@ fn a_header_is_read_for_the_target() {
         let out = dir.join("target/shiba");
         let triple: target_lexicon::Triple = target.parse().expect("a triple");
         let made = if shiba_link::is_host(&triple) {
-            out.join("debug/cimport")
+            out.join("debug/.cimport")
         } else {
-            out.join(triple.to_string()).join("debug/cimport")
+            out.join(triple.to_string()).join("debug/.cimport")
         };
         let text: String = (fs::read_dir(made).expect("the bindings"))
             .map(|entry| entry.expect("an entry").path())

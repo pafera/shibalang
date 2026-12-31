@@ -43,7 +43,7 @@ pub struct Sizes {
 ///
 /// Two layouts exist. A release build writes `<name>.o`, `<name>.1.o`, … beside
 /// the artifact; a debug build writes content-hashed `<hash>.o` files under
-/// `incremental/cgu/`, because a debug link reuses the incremental store
+/// `.incremental/cgu/`, because a debug link reuses the incremental store
 /// rather than a per-target directory. Both are tried, release first.
 pub fn objects_for(dir: &Path, name: &str) -> Vec<PathBuf> {
     // No name means "whatever this directory holds" — the caller has only the
@@ -56,7 +56,7 @@ pub fn objects_for(dir: &Path, name: &str) -> Vec<PathBuf> {
     }
     let mut beside = objects_beside(dir, name);
     if beside.is_empty() {
-        beside = objects_in(&dir.join("incremental").join("cgu"));
+        beside = objects_in(&dir.join(shiba_pkg::out::INCREMENTAL).join("cgu"));
     }
     beside
 }

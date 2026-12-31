@@ -425,7 +425,7 @@ impl Session {
     }
 
     /// Where one package's build script runs and records its directives:
-    /// `<out>/build` for the root package, `<out>/build/<stem>-<hash>` for
+    /// `<out>/.build` for the root package, `<out>/.build/<stem>-<hash>` for
     /// a dependency, so two packages' scripts never share a stamp.
     pub(super) fn build_dir_for(&self, package_root: &Path) -> PathBuf {
         let build = self.options.out_dir.join(shiba_pkg::out::BUILD);

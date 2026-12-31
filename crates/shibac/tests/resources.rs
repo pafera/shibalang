@@ -52,7 +52,7 @@ fn beside(dir: &TempDir) -> Vec<String> {
                 "app.exe",
                 "app.panic.o",
                 "app.pdb",
-                "incremental",
+                ".incremental",
                 "lock-stamps.json",
             ];
             if own.iter().any(|own| name.starts_with(own)) {
@@ -265,11 +265,12 @@ fn an_entry_that_cannot_be_copied_is_an_error_in_the_manifest() {
         ("\"read.me\" = \"app{exe}\"\n", "6: `app"),
         (
             "\"read.me\" = \"App.panic.o\"\n",
-            "a name that the build itself uses",
+            "`App.panic.o` is in the way of `app.panic.o`, a file that builds make beside the \
+             program; choose another place, such as `files/App.panic.o`",
         ),
         (
-            "\"read.me\" = \"incremental/x\"\n",
-            "a name that the build itself uses",
+            "\"read.me\" = \".incremental/x\"\n",
+            "is in the way of `.incremental`, a folder that builds make",
         ),
         (
             "\"read.me\" = \"Data\"\n\"data\" = \"data\"\n",
@@ -388,14 +389,15 @@ fn links_are_followed_in_the_package_only() {
 fn nothing_goes_below_a_folder_of_the_build_or_over_a_program() {
     for place in [
         ".c/shim-shim.o",
-        "build/out/gen.txt",
+        ".build/out/gen.txt",
         "Bin/app",
-        "cimport/x",
-        "cpp/x",
-        "ffi/x",
-        "python/x",
-        "tests/x",
-        "check-test/x",
+        ".cimport/x",
+        ".cpp/x",
+        ".ffi/x",
+        ".python/x",
+        ".Tests/x",
+        ".check-test/x",
+        "progress-build.tsv",
         "__std.shiba",
         "app.o",
         "libapp.a",
@@ -403,8 +405,41 @@ fn nothing_goes_below_a_folder_of_the_build_or_over_a_program() {
     ] {
         let found = refused(&app(&format!("\"read.me\" = \"{place}\"\n")));
         let is_told =
-            found.contains("the build itself uses") || found.contains("the program `app`");
-        assert!(is_told, "{place}: {found}");
+            found.contains("that builds make beside") || found.contains("the program `app`");
+        assert!(
+            is_told && found.contains("choose another place, such as `files/"),
+            "{place}: {found}"
+        );
+    }
+}
+
+/// Names that ordinary programs have beside them, also where an older shibac had its own files.
+#[test]
+fn usual_names_are_free() {
+    let names = [
+        "bin",
+        "build",
+        "check-test",
+        "cimport",
+        "cpp",
+        "ffi",
+        "incremental",
+        "python",
+        "tests",
+    ];
+    let line = |name: &str| format!("\"data/one.txt\" = \"{name}/\"\n");
+    for name in names {
+        let dir = app(&line(name));
+        let old = out(&dir).join(name);
+        fs::create_dir_all(&old).expect("mkdir");
+        for file in ["one.txt", "manifest.json", "directives.txt"] {
+            fs::write(old.join(file), "an older one").expect("write");
+        }
+        for command in ["build", "check", "test"] {
+            ok(&dir, &[command]);
+        }
+        let text = fs::read_to_string(old.join("one.txt")).expect(name);
+        assert_eq!(text, "one", "{name}");
     }
 }
 
@@ -440,12 +475,17 @@ fn every_name_that_a_build_makes_is_known() {
                 .into_owned()
         })
         .collect();
-    for folder in ["build", ".c", "tests"] {
+    for folder in [".build", ".c", ".tests", "bin"] {
         assert!(made.iter().any(|name| name == folder), "{made:?}");
     }
+    let own = shiba_pkg::out::Own::new(["app", "two"]);
     for name in made {
-        let why = shiba_pkg::out::fault(&name, ["app", "two"]);
-        assert!(why.is_some(), "{name}");
+        assert!(own.fault(&name).is_some(), "{name}");
+    }
+    for entry in fs::read_dir(out(&dir).join("bin")).expect("read") {
+        let name = entry.expect("entry").file_name();
+        let place = format!("bin/{}", name.to_string_lossy());
+        assert!(own.fault(&place).is_some(), "{place}");
     }
 }
 
@@ -467,11 +507,11 @@ fn another_name_of_the_same_file_is_an_error() {
     write(
         &dir,
         "app/shiba.toml",
-        &text.replace("app\u{17f}", "te\u{17f}ts/x"),
+        &text.replace("app\u{17f}", ".te\u{17f}ts/x"),
     );
     let found = refused(&dir);
-    assert!(found.contains("this is `tests` of the build"), "{found}");
-    assert!(!out(&dir).join("tests").exists());
+    assert!(found.contains("this is `.tests` of the build"), "{found}");
+    assert!(!out(&dir).join(".tests").exists());
 
     let dir = app("\"read.me\" = \"caf\u{e9}\"\n\"data/one.txt\" = \"cafe\u{301}\"\n");
     for _ in 0..2 {
@@ -569,10 +609,10 @@ fn a_folder_with_what_is_no_file_is_an_error() {
     write(&dir, "app/shiba.toml", &manifest("\"data/pipe\" = \"\"\n"));
     assert!(refused(&dir).contains("is no file and no folder"));
 
-    // Two links in each folder to the next one.
+    // Two links in each folder to the next one, without an end in sight.
     let dir = app("\"many\" = \"many\"\n");
     let many = dir.path().join("app/many");
-    for level in 0..14 {
+    for level in 0..40 {
         let folder = many.join(level.to_string());
         fs::create_dir_all(&folder).expect("mkdir");
         for name in ["a", "b"] {
@@ -580,7 +620,55 @@ fn a_folder_with_what_is_no_file_is_an_error() {
             symlink(next, folder.join(name)).expect("link");
         }
     }
-    fs::create_dir(many.join("14")).expect("mkdir");
-    write(&dir, "app/many/14/file", "x");
-    assert!(refused(&dir).contains("ways through links to one folder"));
+    fs::create_dir(many.join("40")).expect("mkdir");
+    write(&dir, "app/many/40/file", "x");
+    let found = refused(&dir);
+    assert!(found.contains("can have 100000 files"), "{found}");
+}
+
+/// Many packages may have a link to the same one, as pnpm makes them.
+#[cfg(unix)]
+#[test]
+fn many_links_can_lead_to_one_folder() {
+    use std::os::unix::fs::symlink;
+    let dir = app("\"node_modules\" = \"modules\"\n");
+    let store = dir.path().join("app/node_modules/.pnpm");
+    for name in 0..40 {
+        let own = store.join(format!("p{name}/node_modules"));
+        fs::create_dir_all(own.join(format!("p{name}"))).expect("mkdir");
+        fs::write(own.join(format!("p{name}/index.js")), name.to_string()).expect("write");
+        if name > 0 {
+            symlink("../../p0/node_modules/p0", own.join("p0")).expect("link");
+        }
+    }
+    ok(&dir, &["build"]);
+    let there = out(&dir).join("modules/.pnpm/p39/node_modules/p0/index.js");
+    assert_eq!(fs::read_to_string(there).expect("read"), "0");
+}
+
+/// Tools that save space make one file of two that are alike.
+#[cfg(unix)]
+#[test]
+fn copies_that_are_hard_links_become_files_of_their_own() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = app("\"data\" = \"data\"\n\"read.me\" = \"read.me\"\n");
+    ok(&dir, &["build"]);
+    let at = |name: &str| out(&dir).join(name);
+    let file = |name: &str| fs::metadata(at(name)).expect(name).ino();
+    fs::remove_file(at("data/two.csv")).expect("remove");
+    fs::hard_link(at("data/one.txt"), at("data/two.csv")).expect("link");
+    fs::remove_file(at("read.me")).expect("remove");
+    fs::hard_link(at("app"), at("read.me")).expect("link");
+    for _ in 0..2 {
+        ok(&dir, &["build"]);
+        for (name, text) in [
+            ("data/one.txt", "one"),
+            ("data/two.csv", "two"),
+            ("read.me", "read"),
+        ] {
+            assert_eq!(fs::read_to_string(at(name)).expect(name), text);
+        }
+        assert_ne!(file("data/one.txt"), file("data/two.csv"));
+        assert!(fs::metadata(at("app")).expect("app").len() > 1000);
+    }
 }

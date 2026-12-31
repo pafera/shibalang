@@ -1736,7 +1736,7 @@ fn main() {
     // hash and what follows (stamps: they differ between two inline builds too).
     fn records(dir: &Path) -> Vec<(PathBuf, String)> {
         let mut found = Vec::new();
-        for entry in fs::read_dir(dir.join("out/incremental"))
+        for entry in fs::read_dir(dir.join("out/.incremental"))
             .into_iter()
             .flatten()
             .flatten()
@@ -1760,7 +1760,7 @@ fn main() {
         found
     }
     let replay_exists = |dir: &Path| {
-        fs::read_dir(dir.join("out/incremental"))
+        fs::read_dir(dir.join("out/.incremental"))
             .expect("the incremental dir")
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().contains("replay"))
@@ -1772,7 +1772,7 @@ fn main() {
     let mut kept = kept.expect("the resident state");
     // The reply could go now: nothing is written yet.
     assert!(records(dir.path()).is_empty(), "a record was written early");
-    assert!(!dir.path().join("out/incremental").is_dir() || !replay_exists(dir.path()));
+    assert!(!dir.path().join("out/.incremental").is_dir() || !replay_exists(dir.path()));
     kept.flush_tail();
     let deferred = records(dir.path());
     assert!(!deferred.is_empty() && replay_exists(dir.path()));

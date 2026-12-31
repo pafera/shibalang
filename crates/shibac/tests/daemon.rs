@@ -899,7 +899,7 @@ fn a_stopped_daemon_leaves_its_builds_manifest_and_replay_record() {
     assert_eq!(served.code, 0, "{}", served.text());
     let stopped = fixture.run(&["daemon", "stop"], Ask::Never);
     assert_eq!(stopped.code, 0, "{}", stopped.text());
-    let dir = fixture.root().join("target/shiba/debug/incremental");
+    let dir = fixture.root().join("target/shiba/debug/.incremental");
     assert!(dir.join("manifest.json").is_file(), "no manifest");
     assert!(dir.join("replay-exe.json").is_file(), "no replay record");
     // An in-process build then replays instead of running the front end.

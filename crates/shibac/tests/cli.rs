@@ -3488,12 +3488,12 @@ fn a_build_script_runs_in_a_sandbox() {
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(run.stdout, "built\n");
     // The script wrote inside `$OUT_DIR`.
-    let generated = root.join("target/shiba/debug/build/out/generated.txt");
+    let generated = root.join("target/shiba/debug/.build/out/generated.txt");
     assert_eq!(
         fs::read_to_string(&generated).expect("the script's output"),
         "generated\n"
     );
-    let directives = fs::read_to_string(root.join("target/shiba/debug/build/directives.txt"))
+    let directives = fs::read_to_string(root.join("target/shiba/debug/.build/directives.txt"))
         .expect("the directives");
     // The script links `m`, or `kernel32` where Windows has no math library.
     let lib = if cfg!(windows) { "kernel32" } else { "m" };
@@ -3539,7 +3539,7 @@ fn a_build_script_is_built_for_the_host_under_target() {
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     let directives = dir
         .path()
-        .join("target/shiba/wasm32-wasip1/debug/build/directives.txt");
+        .join("target/shiba/wasm32-wasip1/debug/.build/directives.txt");
     let text = fs::read_to_string(&directives).expect("the directives");
     assert!(text.contains("shiba:link-lib=m"), "{text}");
 }
@@ -3756,7 +3756,7 @@ fn a_build_script_has_its_packages_features() {
     );
     write("leaf/src/lib.shiba", "pub fn leaf() {}\n");
     write("leaf/build.shiba", script);
-    let build = dir.path().join("app/target/shiba/debug/build");
+    let build = dir.path().join("app/target/shiba/debug/.build");
     let printed = |args: &[&str]| {
         let run = shibac_script(&dir.path().join("app"), args);
         assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
@@ -5203,7 +5203,7 @@ fn a_python_module_is_bound_and_called() {
             "nothing ok",
         ]
     );
-    let generated = fs::read_dir(root.join("target/shiba/debug/python"))
+    let generated = fs::read_dir(root.join("target/shiba/debug/.python"))
         .expect("the generated bindings")
         .map(|entry| entry.expect("an entry").path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "shiba"))
@@ -5270,7 +5270,7 @@ fn a_c_header_becomes_a_module() {
     let message = warning["message"].as_str().unwrap_or_default();
     assert!(message.contains("clib_sum"), "{message}");
 
-    let generated = fs::read_dir(root.join("target/shiba/debug/cimport"))
+    let generated = fs::read_dir(root.join("target/shiba/debug/.cimport"))
         .expect("the generated bindings")
         .map(|entry| entry.expect("an entry").path())
         .find(|path| path.extension().is_some_and(|ext| ext == "shiba"))
@@ -6093,7 +6093,7 @@ fn a_group_signal_to_the_harness_takes_the_running_test_with_it() {
     // by argv0, at the path `ps` reports (canonical, e.g. /private/…).
     let exe = fs::canonicalize(dir.path())
         .expect("canonical tempdir")
-        .join("target/shiba/debug/tests")
+        .join("target/shiba/debug/.tests")
         .join(crate::exe_name("app"))
         .to_string_lossy()
         .into_owned();
@@ -6653,7 +6653,7 @@ fn symbol_listing(binary: &Path) -> String {
     let beside = binary.parent().expect("a directory");
     let mut found = objects_in(beside.to_path_buf());
     if found.is_empty() {
-        found = objects_in(beside.join("incremental/cgu"));
+        found = objects_in(beside.join(".incremental/cgu"));
     }
     assert!(!found.is_empty(), "no objects beside {}", binary.display());
     let output = crate::nm().args(&found).output().expect("run nm");
@@ -7285,7 +7285,7 @@ fn clean_builds_emit_identical_unit_objects() {
     }
     main += "    println!(\"{}\", t)\n}\n";
     let dir = package(&main);
-    let cgu = dir.path().join("target/shiba/debug/incremental/cgu");
+    let cgu = dir.path().join("target/shiba/debug/.incremental/cgu");
     let objects = || {
         let ran = shibac_env(dir.path(), &["build"], &[("SHIBA_THREADS", "8")]);
         assert_eq!(ran.code, 0, "{}", ran.stderr);
@@ -7491,7 +7491,7 @@ fn panics() {
 fn a_test_program_without_the_test_fails() {
     let dir = package("fn main() {}\n\n#[test]\nfn one() {}\n\n#[test]\n#[ignore]\nfn two() {}\n");
     assert_eq!(shibac(dir.path(), &["test"]).code, 0);
-    let programs = dir.path().join("target/shiba/debug/tests");
+    let programs = dir.path().join("target/shiba/debug/.tests");
     let program = programs.join(crate::exe_name("app"));
     for (args, code) in [
         (&["0"][..], 0),
@@ -8293,7 +8293,7 @@ fn main() {{
     }
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     let report =
-        fs::read_to_string(root.join("target/shiba/debug/build/out/report")).expect("the report");
+        fs::read_to_string(root.join("target/shiba/debug/.build/out/report")).expect("the report");
     let (wrote, tmp) = report.split_once(' ').expect("two words");
     assert_eq!(wrote, "false", "{report}");
     assert!(!victim.exists(), "the sandbox allowed a write");
@@ -8420,7 +8420,7 @@ fn a_symlinked_out_dir_does_not_open_the_sandbox() {
         dir.path(),
         "use std::env\nuse std::fs\n\nfn main() {\n    let out = env::var(\"OUT_DIR\").unwrap()\n    let _ = fs::write(format(\"{out}/victim\"), \"no\")\n}\n",
     );
-    let out = dir.path().join("target/shiba/debug/build/out");
+    let out = dir.path().join("target/shiba/debug/.build/out");
     fs::create_dir_all(out.parent().expect("parent")).expect("build dir");
     std::os::unix::fs::symlink(outside.path(), &out).expect("symlink");
     let run = shibac(dir.path(), &["check"]);

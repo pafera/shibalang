@@ -9,7 +9,7 @@ use super::{
 impl Session {
     /// Generate the module of every `import c` the package declares.
     ///
-    /// The bindings are written to `<out>/cimport/<hash>.shiba` and compiled
+    /// The bindings are written to `<out>/.cimport/<hash>.shiba` and compiled
     /// from there, so a diagnostic names a file the reader can open.
     pub(super) fn import_headers(
         &mut self,
