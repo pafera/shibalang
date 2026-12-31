@@ -467,12 +467,14 @@ impl<'pkg> Mentions<'pkg> {
     fn evaluating(&self, targets: &FxHashSet<DefId>) -> FxHashSet<DefId> {
         let (mut hits, through) = self.holding(targets);
         hits.extend(through);
+        let is_fn = |def| matches!(self.package.def(def).kind, DefKind::Fn | DefKind::AssocFn);
+        hits.retain(|&def| is_fn(def));
         hits.extend(targets);
         hits
     }
 
-    /// The functions that name one of `targets`, and those that name an item, a `const fn` or a
-    /// type whose value may come from one.
+    /// The functions and items that name one of `targets`, and those that name an item, a
+    /// `const fn` or a type whose value may come from one. A constant's closure is its code.
     fn holding(&self, targets: &FxHashSet<DefId>) -> (FxHashSet<DefId>, FxHashSet<DefId>) {
         let package = self.package;
         let (mut direct, mut through) = (FxHashSet::default(), FxHashSet::default());
@@ -499,12 +501,10 @@ impl<'pkg> Mentions<'pkg> {
                 }
             }
             for (user, runs) in users {
-                if matches!(package.def(user).kind, DefKind::Fn | DefKind::AssocFn) {
-                    if targets.contains(&at) {
-                        direct.insert(user);
-                    } else {
-                        through.insert(user);
-                    }
+                if targets.contains(&at) {
+                    direct.insert(user);
+                } else {
+                    through.insert(user);
                 }
                 if !runs && seen.insert(user) {
                     next.push(user);

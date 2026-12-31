@@ -820,7 +820,7 @@ fn a_program_that_was_not_searched_is_named() {
 #[test]
 #[cfg(unix)] // `system` is not an import of its own on Windows
 fn a_skipped_test_whose_c_code_may_start_a_program_is_named() {
-    let main = "import c \"low.h\" as low\n\nfn f() -> i64 {\n    1\n}\n\nfn main() {}\n\n#[test]\nfn a() {\n    assert_eq(f(), 1)\n}\n\n#[test]\nfn in_c() {\n    let _ = unsafe { low::low() }\n}\n\n#[test]\nfn plain() {}\n";
+    let main = "import c \"low.h\" as low\n\nfn f() -> i64 {\n    1\n}\n\nfn main() {}\n\n#[test]\nfn a() {\n    assert_eq(f(), 1)\n}\n\n#[test]\nfn in_c() {\n    let _ = unsafe { low::low() }\n}\n\nstatic CALLS: fn() = fn() {\n    let _ = unsafe { low::low() }\n}\n\n#[test]\nfn in_static() {\n    CALLS()\n}\n\n#[test]\nfn plain() {}\n";
     let dir = package(
         "\n[dependencies.c]\nlow = { header = \"low.h\", sources = [\"low.c\"] }\n",
         &[("main.shiba", main)],
@@ -833,7 +833,10 @@ fn a_skipped_test_whose_c_code_may_start_a_program_is_named() {
     };
     let starts =
         "#include <stdlib.h>\n#include \"low.h\"\nint low(void) { return system(\"true\"); }\n";
-    assert_eq!(skipped(starts), serde_json::json!(["app::in_c"]));
+    assert_eq!(
+        skipped(starts),
+        serde_json::json!(["app::in_c", "app::in_static"])
+    );
     let quiet = "#include \"low.h\"\nint low(void) { return 1; }\n";
     assert_eq!(skipped(quiet), serde_json::json!([]));
 }
@@ -851,7 +854,9 @@ fn control_characters_of_the_name_are_not_printed() {
 }
 
 /// A function that a constant or a static holds has no word in the body that uses it.
-const HELD: &str = r"struct It {
+const HELD: &str = r#"use std::sync::LazyLock
+
+struct It {
     n: i64
 }
 
@@ -894,6 +899,45 @@ impl Step for It {
 
 impl It {
     const OWN: fn(&mut It) -> Option<i64> = It::next
+}
+
+static LAZY: LazyLock<i64> = LazyLock::new(fn() {
+    let mut it = It { n: 0 }
+    let mut n = 0
+    for i in 0..3 {
+        n += i
+        let _ = NX(&mut it)
+    }
+    n
+})
+const CF: fn() = fn() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = NX(&mut it)
+    }
+}
+static SF: fn() = fn() {
+    let mut it = It { n: 0 }
+    for _ in 0..3 {
+        let _ = NX(&mut it)
+    }
+}
+
+impl Log {
+    const AF: fn() = fn() {
+        let mut it = It { n: 0 }
+        for _ in 0..3 {
+            let _ = NX(&mut it)
+        }
+    }
+    const EQ: fn(i64) -> bool = fn(a: i64) -> bool {
+        let l = Log { n: 1 }
+        SAME(&l, &l) && a == a
+    }
+}
+
+static PRINTS: fn() = fn() {
+    eprint("a")
 }
 
 fn main() {}
@@ -975,6 +1019,36 @@ fn by_operator() {
 }
 
 #[test]
+fn by_lazy_closure() {
+    let _ = *LAZY
+}
+
+#[test]
+fn by_const_closure() {
+    CF()
+}
+
+#[test]
+fn by_static_closure() {
+    SF()
+}
+
+#[test]
+fn by_own_const_closure() {
+    (Log::AF)()
+}
+
+#[test]
+fn by_operator_in_closure() {
+    let _ = (Log::EQ)(1)
+}
+
+#[test]
+fn by_printing_closure() {
+    PRINTS()
+}
+
+#[test]
 fn no_word() {
     let mut it = It { n: 0 }
     let _ = NX(&mut it)
@@ -982,12 +1056,11 @@ fn no_word() {
 
 #[test]
 fn nothing() {}
-";
+"#;
 
 #[test]
 fn a_function_held_by_a_constant_hides_no_expanded_one() {
     let dir = package("", &[("main.shiba", HELD)]);
-    let unknown = |args: &[&str]| json(dir.path(), args)["reaches"]["unknown"].clone();
     let held = [
         "app::by_table",
         "app::by_static",
@@ -997,13 +1070,23 @@ fn a_function_held_by_a_constant_hides_no_expanded_one() {
         "app::by_own_const",
         "app::by_impl_const",
         "app::in_closure",
+        "app::by_lazy_closure",
+        "app::by_const_closure",
+        "app::by_static_closure",
+        "app::by_own_const_closure",
     ];
-    let next = ["--reaches", "<Range as Iterator>::next"];
-    assert_eq!(unknown(&next), serde_json::json!(held));
-    assert_eq!(
-        unknown(&[next[0], next[1], "--release"]),
-        serde_json::json!(held)
-    );
-    let eq = ["--reaches", "std::cmp::<i64 as PartialEq>::eq"];
-    assert_eq!(unknown(&eq), serde_json::json!(["app::by_operator"]));
+    for release in [&[][..], &["--release"]] {
+        let run = |name| json(dir.path(), &[&["--reaches", name], release].concat());
+        let unknown = |name| run(name)["reaches"]["unknown"].clone();
+        let next = unknown("<Range as Iterator>::next");
+        assert_eq!(next, serde_json::json!(held));
+        let eq = unknown("std::cmp::<i64 as PartialEq>::eq");
+        let eq = eq.as_array().expect("unknown");
+        // `std`'s own code compares too, so others may be there.
+        for test in ["app::by_operator", "app::by_operator_in_closure"] {
+            assert!(eq.contains(&test.into()), "{eq:?}");
+        }
+        assert!(!eq.contains(&"app::by_const_closure".into()), "{eq:?}");
+        assert_eq!(ran(&run("eprint")), ["by_printing_closure"]);
+    }
 }
