@@ -1,3 +1,5 @@
+; Part of the runtime library of shibalang: RUNTIME-EXCEPTION.md says what an installer with it
+; may be licensed under.
 ; The part of the installer that is the same for all programs. `shibac bundle` writes above it:
 ; the defines, the hooks of the project, and the macros EACH_LANGUAGE, INSTALL_FILES,
 ; CLOSE_PROGRAMS and DELETE_FILES.
@@ -133,21 +135,12 @@ FunctionEnd
 
 ; For both the installer and the uninstaller
 
-; SHCTX and the view of the registry of the program's processor, not of the installer's.
+; Where SHCTX leads, and which half of the registry a 64-bit Windows shows.
 !macro SetContext
-  !if "${INSTALLMODE}" == "currentUser"
-    SetShellVarContext current
-  !else if "${INSTALLMODE}" == "perMachine"
-    SetShellVarContext all
+  !ifdef SHELLCONTEXT
+    SetShellVarContext ${SHELLCONTEXT}
   !endif
-  ${If} ${RunningX64}
-  ${OrIf} ${IsNativeARM64}
-    !if "${ARCH}" == "x86"
-      SetRegView 32
-    !else
-      SetRegView 64
-    !endif
-  ${EndIf}
+  SetRegView ${REGISTRYVIEW}
 !macroend
 
 !macro READ_FLAG name variable
@@ -159,13 +152,15 @@ FunctionEnd
   ClearErrors
 !macroend
 
-; Writes to the console that started a silent installer, if there is one.
+; Tells whoever started a silent installer, if that is a console: the program has none itself.
 !macro WriteErrorToConsole message
+  System::Call 'kernel32::AttachConsole(i -1)'
   Push $0
-  System::Call 'kernel32::AttachConsole(i -1) i .r0'
-  ${If} $0 <> 0
-    System::Call 'kernel32::GetStdHandle(i -12) p .r0'
+  ClearErrors
+  FileOpen $0 "CONOUT$$" w
+  ${IfNot} ${Errors}
     FileWrite $0 "${message}$\r$\n"
+    FileClose $0
   ${EndIf}
   Pop $0
 !macroend
@@ -211,77 +206,115 @@ FunctionEnd
   Pop $0
 !macroend
 
+; Shortcuts. `$x->N(..)` calls the method N of an interface, counted from 0 in the order of the
+; Windows headers: 0 is QueryInterface and 2 Release for all, 5 and 6 are IPersistFile's Load and
+; Save, 3 is IShellLinkW's GetPath, 6 and 7 are IPropertyStore's SetValue and Commit.
+
+Var Link      ; IShellLinkW
+Var LinkFile  ; IPersistFile of the same
+Var LinkPath
+
+; Reads the shortcut $LinkPath; both are 0 if there is none. The caller saves the registers.
+!macro OPEN_LINK
+  StrCpy $Link 0
+  StrCpy $LinkFile 0
+  ${If} ${FileExists} $LinkPath
+    System::Call 'ole32::CoCreateInstance(g "{00021401-0000-0000-C000-000000000046}", p 0, i 1, g "{000214F9-0000-0000-C000-000000000046}", *p 0 r0)'
+    StrCpy $Link $0
+  ${EndIf}
+  ${If} $Link <> 0
+    System::Call '$Link->0(g "{0000010B-0000-0000-C000-000000000046}", *p 0 r0)'
+    StrCpy $LinkFile $0
+  ${EndIf}
+  ${If} $LinkFile <> 0
+    System::Call '$LinkFile->5(w "$LinkPath", i 2)' ; STGM_READWRITE
+  ${EndIf}
+!macroend
+
+!macro CLOSE_LINK
+  ${If} $LinkFile <> 0
+    System::Call '$LinkFile->2()'
+  ${EndIf}
+  ${If} $Link <> 0
+    System::Call '$Link->2()'
+  ${EndIf}
+!macroend
+
 ; Pushes 1 if the shortcut leads to the file, else 0.
 !macro IsShortcutTarget shortcut target
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  StrCpy $3 0
-  ${If} ${FileExists} "${shortcut}"
-    !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
-    ${If} $0 P<> 0
-      ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}", .r1)'
-      ${If} $1 P<> 0
-        Push "${shortcut}"
-        ${IPersistFile::Load} $1 '(s, 0)'
-        ${IShellLink::GetPath} $0 '(.r2, 1024, 0, 4)'
-        ${If} $2 == "${target}"
-          StrCpy $3 1
-        ${EndIf}
-        ${IUnknown::Release} $1 ""
-      ${EndIf}
-      ${IUnknown::Release} $0 ""
-    ${EndIf}
+  StrCpy $LinkPath "${shortcut}"
+  StrCpy $Matches "${target}"
+  System::Store S
+  !insertmacro OPEN_LINK
+  StrCpy $1 ""
+  ${If} $LinkFile <> 0
+    System::Call '$Link->3(w .r1, i 1024, p 0, i 4)' ; SLGP_RAWPATH
   ${EndIf}
-  StrCpy $Matches $3
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
+  !insertmacro CLOSE_LINK
+  ${If} $1 != ""
+  ${AndIf} $1 == $Matches
+    StrCpy $Matches 1
+  ${Else}
+    StrCpy $Matches 0
+  ${EndIf}
+  System::Store L
   Push $Matches
 !macroend
 
 ; Gives the shortcut the identifier of the program, by which Windows groups windows and shows
-; notifications.
+; notifications: the property System.AppUserModel.ID, a text (VT_LPWSTR, 31).
 !macro SetLnkAppUserModelId shortcut
+  StrCpy $LinkPath "${shortcut}"
+  System::Store S
+  !insertmacro OPEN_LINK
+  StrCpy $1 0
+  ${If} $LinkFile <> 0
+    System::Call '$Link->0(g "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}", *p 0 r1)' ; IPropertyStore
+  ${EndIf}
+  ${If} $1 <> 0
+    System::Call 'shlwapi::SHStrDupW(w "${BUNDLEID}", *p 0 r2)'
+    System::Call '*(&g16 "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}", i 5) p .r3'
+    System::Call '*(&i2 31, &i6 0, p r2, p 0) p .r4'
+    System::Call '$1->6(p r3, p r4)'
+    System::Call '$1->7()'
+    System::Call '$LinkFile->6(w "$LinkPath", i 1)'
+    System::Call '$1->2()'
+    System::Free $4
+    System::Free $3
+    System::Call 'ole32::CoTaskMemFree(p r2)'
+  ${EndIf}
+  !insertmacro CLOSE_LINK
+  System::Store L
+!macroend
+
+; What the registry says is not trusted: with a pattern or the name of another folder, more would
+; be deleted than the program.
+
+; Empties ${variable} if it has the letter.
+!macro REFUSE variable letter
+  StrCpy $SplitRest "x${variable}"
+  !insertmacro SPLIT "${letter}"
+  ${If} $SplitFirst != "x${variable}"
+    StrCpy ${variable} ""
+  ${EndIf}
+!macroend
+
+; $SplitRest in two at the first ${at}: $SplitFirst is what is before it, $SplitRest what is after.
+!macro SPLIT at
   Push $0
   Push $1
-  Push $2
-  Push $3
-  Push $4
-  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
-  ${If} $0 P<> 0
-    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}", .r1)'
-    ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}", .r2)'
-    ${If} $1 P<> 0
-    ${AndIf} $2 P<> 0
-      Push "${shortcut}"
-      ${IPersistFile::Load} $1 '(s, 2)'
-      System::Call 'Oleaut32::SysAllocString(w "${BUNDLEID}") p .r3'
-      System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID}) p .r4'
-      System::Call '*${SYSSTRUCT_PROPVARIANT}(${VT_BSTR},, &i${NSIS_PTR_SIZE} $3) p .s'
-      Exch $5
-      ${IPropertyStore::SetValue} $2 '($4, $5)'
-      ${IPropertyStore::Commit} $2 ""
-      System::Free $5
-      Pop $5
-      System::Free $4
-      System::Call 'Oleaut32::SysFreeString(p r3)'
-      Push "${shortcut}"
-      ${IPersistFile::Save} $1 '(s, 1)'
+  StrCpy $0 0
+  ${Do}
+    StrCpy $1 $SplitRest 1 $0
+    ${If} $1 == "${at}"
+    ${OrIf} $1 == ""
+      ${Break}
     ${EndIf}
-    ${If} $2 P<> 0
-      ${IUnknown::Release} $2 ""
-    ${EndIf}
-    ${If} $1 P<> 0
-      ${IUnknown::Release} $1 ""
-    ${EndIf}
-    ${IUnknown::Release} $0 ""
-  ${EndIf}
-  Pop $4
-  Pop $3
-  Pop $2
+    IntOp $0 $0 + 1
+  ${Loop}
+  StrCpy $SplitFirst $SplitRest $0
+  IntOp $0 $0 + 1
+  StrCpy $SplitRest $SplitRest "" $0
   Pop $1
   Pop $0
 !macroend
@@ -362,31 +395,21 @@ Function FindOld
   ${If} $PreviousInstallDir == ""
     ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
   ${EndIf}
+  !insertmacro REFUSE $PreviousInstallDir "*"
+  !insertmacro REFUSE $PreviousInstallDir "?"
+  !insertmacro REFUSE $PreviousInstallDir "/"
+  StrCpy $0 $PreviousInstallDir 2
+  ${If} $0 != "\\"
+    StrCpy $0 $0 1 1
+    ${If} $0 != ":"
+      StrCpy $PreviousInstallDir ""
+    ${EndIf}
+  ${EndIf}
   ReadRegStr $ExistingVersion SHCTX "${UNINSTKEY}" "DisplayVersion"
   Pop $0
 FunctionEnd
 
 ; Versions, as https://semver.org orders them
-
-; $SplitRest in two at the first ${at}: $SplitFirst is what is before it, $SplitRest what is after.
-!macro SPLIT at
-  Push $0
-  Push $1
-  StrCpy $0 0
-  ${Do}
-    StrCpy $1 $SplitRest 1 $0
-    ${If} $1 == "${at}"
-    ${OrIf} $1 == ""
-      ${Break}
-    ${EndIf}
-    IntOp $0 $0 + 1
-  ${Loop}
-  StrCpy $SplitFirst $SplitRest $0
-  IntOp $0 $0 + 1
-  StrCpy $SplitRest $SplitRest "" $0
-  Pop $1
-  Pop $0
-!macroend
 
 ; $Compared: 1 if this version is newer than the installed one, 0 if it is the same, else -1.
 Function CompareWithOld
@@ -511,6 +534,7 @@ Function OldPage
   Call FindOld
   ReadRegStr $Answer SHCTX "${UNINSTKEY}" "UninstallString"
   ${If} $Answer == ""
+  ${OrIf} $PreviousInstallDir == ""
     Abort
   ${EndIf}
   Call CompareWithOld
@@ -644,11 +668,14 @@ Section Install
   !endif
   SetOutPath $INSTDIR
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+  !insertmacro REFUSE $OldMainBinaryName "*"
+  !insertmacro REFUSE $OldMainBinaryName "?"
+  !insertmacro REFUSE $OldMainBinaryName "/"
+  !insertmacro REFUSE $OldMainBinaryName "\"
+  !insertmacro REFUSE $OldMainBinaryName ":"
   !insertmacro CLOSE_PROGRAMS
   ${If} $OldMainBinaryName != ""
   ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
-    ; A name, not a path: the registry of a user is no more to be trusted than the user.
-    ${GetFileName} $OldMainBinaryName $OldMainBinaryName
     !insertmacro CheckIfAppIsRunning "$INSTDIR\$OldMainBinaryName" "${PRODUCTNAME}"
     Delete "$INSTDIR\$OldMainBinaryName"
   ${EndIf}

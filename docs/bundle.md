@@ -67,7 +67,9 @@ entitlements = "app.entitlements"
 
 ## Windows
 
-The installer is made on Windows. It needs [NSIS](https://nsis.sourceforge.io) 3.08 or later:
+The installer is made on Windows. It needs [NSIS](https://nsis.sourceforge.io) 3.11 or later: older
+installers can let a user get more rights, as its [release
+notes](https://nsis.sourceforge.io/Docs/AppendixF.html) say. 3.12 fixes another such case.
 `winget install NSIS.NSIS`. If `tauri build` ran on the computer before, its copy of NSIS is used.
 
 ```toml
@@ -76,10 +78,14 @@ install-mode = "currentUser"
 installer-hooks = "windows/hooks.nsh"
 ```
 
-The hooks are code that runs on the computers of your users: read those of a project that is not
-yours. They can use what NSIS has with it. Tauri's plugin `nsis_tauri_utils` is not part of it.
+The hooks are code that runs on the computers of your users, and NSIS can run commands from them on
+yours while it makes the installer (`!system`). Read those of a project that is not yours first. They
+can use what NSIS has with it. Tauri's plugin `nsis_tauri_utils` is not part of it.
 
 `shibac bundle --script-only` writes the script of the installer on any system, to look at.
+To compile it by hand, use `makensis -NOCONFIG -INPUTCHARSET UTF8 installer.nsi` in its folder, which
+has nothing else in it. Without `-NOCONFIG`, an `nsisconf.nsh` of yours or of `NSISCONFDIR` is read
+too. `NSISDIR` says where NSIS is, for `shibac bundle` as well.
 
 An installer is not signed, so Windows shows a warning before it runs. To sign it, use `signtool`.
 

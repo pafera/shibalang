@@ -6,23 +6,30 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use shiba_pkg::bundle::Bundle;
+use shiba_pkg::bundle::{version_fault, Bundle};
 use shiba_pkg::files;
 
-use super::{clear, distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
+use super::{distinct, failed, folder, name, place, stage, tool, Done, Failed, Item, Named, Plan};
 
 /// The first macOS for Apple's own processors.
 const OLDEST: &str = "11.0";
 const VARIABLE: &str = "MACOSX_DEPLOYMENT_TARGET";
 
 /// The oldest macOS that the programs are built for, which is that of this computer otherwise.
-pub fn prepare(bundle: &Bundle) {
-    let is_set = std::env::var_os(VARIABLE).is_some_and(|value| !value.is_empty());
-    match &bundle.macos.minimum_system_version {
-        Some(asked) => std::env::set_var(VARIABLE, &asked.text),
-        None if !is_set => std::env::set_var(VARIABLE, OLDEST),
-        None => {}
+pub fn prepare(bundle: &Bundle) -> Done<()> {
+    if let Some(asked) = &bundle.macos.minimum_system_version {
+        std::env::set_var(VARIABLE, &asked.text);
+        return Ok(());
     }
+    let set = std::env::var_os(VARIABLE).filter(|value| !value.is_empty());
+    let Some(set) = set else {
+        std::env::set_var(VARIABLE, OLDEST);
+        return Ok(());
+    };
+    let set = set.to_string_lossy();
+    version_fault(&set, 1..=3).map_or(Ok(()), |why| {
+        Err(Failed::Usage(format!("{VARIABLE}: {}", super::shown(&why))))
+    })
 }
 
 pub fn app(plan: &Plan, named: &Named, no_sign: bool, notes: &mut Vec<String>) -> Done<PathBuf> {
@@ -40,10 +47,11 @@ pub fn app(plan: &Plan, named: &Named, no_sign: bool, notes: &mut Vec<String>) -
             .map_or(plan.main.span, |icon| icon.span),
     });
     distinct(plan.resources.iter().chain(&icon))?;
-    let folder = plan.out.join("macos");
-    let app = folder.join(format!("{}.app", plan.bundle.product_name.text));
-    fs::create_dir_all(&folder).map_err(|why| failed("cannot make", &folder, &why))?;
-    clear(&app)?;
+    let last = plan.out.join("macos");
+    folder(plan.ctx, &last)?;
+    let last = last.join(format!("{}.app", plan.bundle.product_name.text));
+    let stage = stage(&plan.out)?;
+    let app = stage.path().join(last.file_name().unwrap_or_default());
     let contents = app.join("Contents");
     let (programs, resources) = (contents.join("MacOS"), contents.join("Resources"));
     for dir in [&programs, &resources] {
@@ -60,13 +68,14 @@ pub fn app(plan: &Plan, named: &Named, no_sign: bool, notes: &mut Vec<String>) -
     for item in plan.resources.iter().chain(&icon) {
         copy(&built.join(&item.from), &resources.join(&item.place), false)?;
     }
-    let oldest = oldest(plan, &inner, notes);
+    let oldest = oldest(plan, &inner)?;
     let icon = icon.map(|icon| icon.place.display().to_string());
     let info = info(plan, named, icon.as_deref(), &oldest)?;
-    let place = contents.join("Info.plist");
-    fs::write(&place, info).map_err(|why| failed("cannot write", &place, &why))?;
+    let list = contents.join("Info.plist");
+    fs::write(&list, info).map_err(|why| failed("cannot write", &list, &why))?;
     if no_sign {
-        return Ok(app);
+        place(&app, &last)?;
+        return Ok(last);
     }
     // From the inside out: the signature of the whole has those of its parts.
     let macos = &plan.bundle.macos;
@@ -83,18 +92,19 @@ pub fn app(plan: &Plan, named: &Named, no_sign: bool, notes: &mut Vec<String>) -
         if let Some(entitlements) = &named.entitlements {
             command.arg("--entitlements").arg(entitlements);
         }
-        sign(plan, command.arg(path))?;
+        sign(plan, command.arg(path).current_dir(stage.path()))?;
     }
     let mut verify = Command::new("/usr/bin/codesign");
     verify.args(["--verify", "--deep", "--strict"]).arg(&app);
-    tool(&mut verify).map_err(Failed::Work)?;
+    tool(verify.current_dir(stage.path())).map_err(Failed::Work)?;
+    place(&app, &last)?;
     notes.push(if identity == "-" {
         "the application has an ad hoc signature: on other computers macOS asks before it runs"
             .to_string()
     } else {
         "the application is signed but not notarized, which `shibac` does not do".to_string()
     });
-    Ok(app)
+    Ok(last)
 }
 
 fn sign(plan: &Plan, command: &mut Command) -> Done<()> {
@@ -138,32 +148,30 @@ fn copy(from: &Path, to: &Path, is_program: bool) -> Done<()> {
     })
 }
 
-/// The oldest macOS that all `programs` run on.
-fn oldest(plan: &Plan, programs: &[PathBuf], notes: &mut Vec<String>) -> String {
+/// The oldest macOS that the application is for. All `programs` have to run there: one that was
+/// built for the macOS of this computer would not start on an older one.
+fn oldest(plan: &Plan, programs: &[PathBuf]) -> Done<String> {
     let asked = plan.bundle.macos.minimum_system_version.as_ref();
-    let asked = asked.map_or_else(
+    let text = asked.map_or_else(
         || std::env::var(VARIABLE).unwrap_or_else(|_| OLDEST.to_string()),
         |asked| asked.text.clone(),
     );
-    let mut oldest = parts(&asked);
-    let mut text = asked;
     for path in programs {
         let Some(needs) = files::read(path).ok().and_then(|bytes| built_for(&bytes)) else {
             continue;
         };
-        if needs > oldest {
-            oldest = needs;
-            text = format!("{}.{}", needs.0, needs.1);
-            if needs.2 > 0 {
-                let _ = write!(text, ".{}", needs.2);
-            }
+        if needs > parts(&text) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            notes.push(format!(
-                "`{name}` needs macOS {text}, so the application does"
-            ));
+            let why = format!(
+                "`{name}` needs macOS {}.{}.{}, but the application is for {text}: build it for \
+                 that, or set `minimum-system-version` in `[bundle.macos]`",
+                needs.0, needs.1, needs.2
+            );
+            let span = asked.map_or(plan.bundle.identifier.span, |asked| asked.span);
+            return Err(Failed::At(span, why));
         }
     }
-    text
+    Ok(text)
 }
 
 fn parts(version: &str) -> (u32, u32, u32) {
@@ -172,8 +180,23 @@ fn parts(version: &str) -> (u32, u32, u32) {
     (next(), next(), next())
 }
 
-/// The macOS that a Mach-O program of one 64-bit processor names in its load commands.
+/// The macOS that a Mach-O program names in its load commands; the newest, if it is for several
+/// processors.
 fn built_for(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+    let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != 0xcafe_babe {
+        return one_built_for(bytes);
+    }
+    (0..word(4)?.min(20) as usize)
+        .filter_map(|nth| {
+            let at = 8 + 20 * nth;
+            let (from, size) = (word(at + 8)? as usize, word(at + 12)? as usize);
+            one_built_for(bytes.get(from..from.checked_add(size)?)?)
+        })
+        .max()
+}
+
+fn one_built_for(bytes: &[u8]) -> Option<(u32, u32, u32)> {
     let word = |at: usize| {
         let four = bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))
@@ -251,6 +274,21 @@ fn info(plan: &Plan, named: &Named, icon: Option<&str>, oldest: &str) -> Done<St
                 let why = format!("`{}` sets `{key}`, which `shibac bundle` does", value.text);
                 return Err(wrong(why));
             }
+            let own = more.trim();
+            let own = own.strip_prefix("<string>");
+            let own = own.and_then(|own| own.strip_suffix("</string>"));
+            if key == "LSMinimumSystemVersion"
+                && !own.is_some_and(|own| {
+                    version_fault(own, 1..=3).is_none() && parts(own) >= parts(oldest)
+                })
+            {
+                let why = format!(
+                    "`{}` sets `{key}`, but not to {oldest} or later, which the programs are \
+                     built for",
+                    value.text
+                );
+                return Err(wrong(why));
+            }
             keys.retain(|(old, _)| *old != key);
             keys.push((key, more));
         }
@@ -305,17 +343,18 @@ fn own_info(path: &Path) -> Result<Vec<(String, String)>, String> {
 
 /// A compressed image with the application and a link to the folder it is to go to.
 pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
-    let folder = plan.out.join("dmg");
-    fs::create_dir_all(&folder).map_err(|why| failed("cannot make", &folder, &why))?;
-    let image = folder.join(format!("{}.dmg", name(plan)?));
-    clear(&image)?;
-    let stage = tempfile::Builder::new()
-        .prefix("stage")
-        .tempdir_in(&folder)
-        .map_err(|why| failed("cannot make a folder in", &folder, &why))?;
-    let inside = stage.path().join(app.file_name().unwrap_or_default());
-    tool(Command::new("/usr/bin/ditto").arg(app).arg(&inside)).map_err(Failed::Work)?;
-    let link = stage.path().join("Applications");
+    let last = plan.out.join("dmg");
+    folder(plan.ctx, &last)?;
+    let last = last.join(format!("{}.dmg", name(plan)?));
+    let stage = stage(&plan.out)?;
+    let image = stage.path().join("image.dmg");
+    let whole = stage.path().join("whole");
+    fs::create_dir(&whole).map_err(|why| failed("cannot make", &whole, &why))?;
+    let inside = whole.join(app.file_name().unwrap_or_default());
+    let mut ditto = Command::new("/usr/bin/ditto");
+    ditto.arg(app).arg(&inside).current_dir(stage.path());
+    tool(&mut ditto).map_err(Failed::Work)?;
+    let link = whole.join("Applications");
     #[cfg(unix)]
     std::os::unix::fs::symlink("/Applications", &link)
         .map_err(|why| failed("cannot make", &link, &why))?;
@@ -327,16 +366,21 @@ pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
         command
             .args(["create", "-quiet", "-ov", "-fs", "HFS+", "-format", "UDZO"])
             .args(["-volname", &plan.bundle.product_name.text, "-srcfolder"])
-            .arg(stage.path())
-            .arg(&image);
+            .arg(&whole)
+            .arg(&image)
+            .current_dir(stage.path());
         match tool(&mut command) {
             Ok(_) => break,
             // Something else, as a virus scanner, may look at the new volume.
             Err(why) if tries < 4 && why.contains("busy") => {
                 tries += 1;
+                detach(stage.path());
                 std::thread::sleep(std::time::Duration::from_secs(tries));
             }
-            Err(why) => return Err(Failed::Work(why)),
+            Err(why) => {
+                detach(stage.path());
+                return Err(Failed::Work(why));
+            }
         }
     }
     // As Tauri: an image with an ad hoc signature is refused on other computers.
@@ -345,15 +389,83 @@ pub fn dmg(plan: &Plan, app: &Path, no_sign: bool) -> Done<PathBuf> {
         let mut command = Command::new("/usr/bin/codesign");
         command
             .args(["--force", "--sign", &identity.text])
-            .arg(&image);
+            .arg(&image)
+            .current_dir(stage.path());
         sign(plan, &mut command)?;
     }
-    Ok(image)
+    let mut verify = Command::new("/usr/bin/hdiutil");
+    verify.args(["verify", "-quiet"]).arg(&image);
+    tool(verify.current_dir(stage.path())).map_err(Failed::Work)?;
+    place(&image, &last)?;
+    Ok(last)
+}
+
+/// Detaches the images in `stage` that a stopped `hdiutil` left behind: another process has them.
+pub fn detach(stage: &Path) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Ok(stage) = shiba_pkg::physical(stage) else {
+        return;
+    };
+    let Ok(said) = tool(Command::new("/usr/bin/hdiutil").arg("info")) else {
+        return;
+    };
+    for device in attached(&String::from_utf8_lossy(&said), &stage) {
+        let mut command = Command::new("/usr/bin/hdiutil");
+        let _ = tool(command.args(["detach", "-force", "-quiet", &device]));
+    }
+}
+
+/// The whole disks of the images below `stage`, from what `hdiutil info` says.
+fn attached(said: &str, stage: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut is_ours = false;
+    for line in said.lines() {
+        if let Some(path) = line.strip_prefix("image-path") {
+            let path = path.trim_start().trim_start_matches(':').trim_start();
+            is_ours = Path::new(path).starts_with(stage);
+        } else if is_ours && line.starts_with("/dev/disk") {
+            found.extend(line.split_whitespace().next().map(str::to_string));
+            is_ours = false;
+        }
+    }
+    found
 }
 
 #[cfg(test)]
 mod tests {
-    use super::built_for;
+    use super::{attached, built_for};
+    use std::path::Path;
+
+    #[test]
+    fn only_images_of_the_stage_are_detached() {
+        let said = "====\nimage-path      : /a/other.dmg\n/dev/disk4\tx\n/dev/disk4s1\tx\n====\n\
+                    image-path      : /a/.stage-1/i.dmg\n/dev/disk5\tx\n/dev/disk5s1\tx\t/V\n";
+        assert_eq!(attached(said, Path::new("/a/.stage-1")), ["/dev/disk5"]);
+        assert!(attached(said, Path::new("/a/.stage-")).is_empty());
+    }
+
+    #[test]
+    fn a_program_for_two_processors_needs_the_newer_system() {
+        let one = |version: u32| {
+            let mut bytes = vec![0; 56];
+            bytes[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+            bytes[16] = 1;
+            bytes[32] = 0x32;
+            bytes[36] = 24;
+            bytes[44..48].copy_from_slice(&version.to_le_bytes());
+            bytes
+        };
+        let mut both = [0xcafe_babeu32, 2, 0, 0, 100, 56, 0, 0, 0, 200, 56, 0]
+            .map(u32::to_be_bytes)
+            .concat();
+        both.resize(100, 0);
+        both.extend(one(0x000b_0000));
+        both.resize(200, 0);
+        both.extend(one(0x000d_0100));
+        assert_eq!(built_for(&both), Some((13, 1, 0)));
+    }
 
     #[test]
     fn a_cut_program_names_no_system() {

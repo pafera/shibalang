@@ -518,7 +518,7 @@ fn only_names(place: &Path) -> io::Result<()> {
 
 /// Makes the folders of `place` in `out`, none of them through a link: what is behind one is not
 /// the build's to write.
-fn folder(out: &Path, place: &Path, known: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+pub(crate) fn folder(out: &Path, place: &Path, known: &mut BTreeSet<PathBuf>) -> io::Result<()> {
     only_names(place)?;
     let mut dir = out.to_path_buf();
     for part in place.parent().unwrap_or(Path::new("")) {

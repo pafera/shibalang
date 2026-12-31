@@ -279,9 +279,9 @@ allow-downgrades = true
 | `macos.signing-identity` | the name of a certificate in the keychain, or `-` (the default) for an ad hoc signature |
 | `macos.hardened-runtime` | `true` by default |
 | `macos.entitlements` | the rights that the signature gives, a property list |
-| `macos.info-plist` | keys that are added to `Info.plist` or replace those there. `CFBundleExecutable`, `CFBundleIdentifier` and `CFBundlePackageType` cannot be in it |
+| `macos.info-plist` | keys that are added to `Info.plist` or replace those there. `CFBundleExecutable`, `CFBundleIdentifier` and `CFBundlePackageType` cannot be in it, and `LSMinimumSystemVersion` cannot be older than what the programs are built for |
 | `nsis.install-mode` | `currentUser` (the default) installs into `%LOCALAPPDATA%`, `perMachine` into `Program Files` as an administrator; `both` asks |
-| `nsis.installer-hooks` | a file of NSIS code with some of the macros `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_POSTINSTALL`, `NSIS_HOOK_PREUNINSTALL` and `NSIS_HOOK_POSTUNINSTALL`, as Tauri takes it. The installer has it in it, and the command says so |
+| `nsis.installer-hooks` | a file of NSIS code with some of the macros `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_POSTINSTALL`, `NSIS_HOOK_PREUNINSTALL` and `NSIS_HOOK_POSTUNINSTALL`, as Tauri takes it. The installer has it in it, and NSIS can run commands from it while it compiles, so it is as much code of the project as `build.shiba`. The command says so |
 | `nsis.installer-icon` | an `.ico` file; the icon of the installer |
 | `nsis.start-menu-folder` | a folder for the shortcut in the start menu |
 | `nsis.languages` | names of NSIS; English if there are none. Only the texts of NSIS itself are translated |
@@ -291,7 +291,8 @@ allow-downgrades = true
 
 - `app` is `target/shiba/bundle/macos/<product name>.app`. `Contents/MacOS` has all programs of the package and those of `[resources]`, whose places end in `{exe}`. `Contents/Resources` has the rest of `[resources]` and the icon.
 - `dmg` is `target/shiba/bundle/dmg/<product name>_<version>_<processor>.dmg`, with the application and a link to `/Applications`. Both are made on macOS only.
-- `nsis` is `target/shiba/bundle/nsis/<product name>_<version>_<processor>-setup.exe`, made on Windows with `makensis`, the compiler of NSIS 3.08 or later. That is the file of `--makensis`, else of `SHIBA_MAKENSIS`, else the first on `PATH`, in Tauri's cache or in the usual folders. All files are in one folder. The installer replaces one that Tauri made for the same product name and publisher. It takes `/S` (silent), `/P` (shows only the progress), `/D=<folder>`, `/NS` (no shortcuts), `/UPDATE`, `/R` (start the program) and `/ARGS`.
+- `nsis` is `target/shiba/bundle/nsis/<product name>_<version>_<processor>-setup.exe`, made on Windows with `makensis`, the compiler of NSIS 3.11 or later. That is the file of `--makensis`, else of `SHIBA_MAKENSIS`, else the first on `PATH`, in Tauri's cache or in the usual folders. All files are in one folder. The installer replaces one that Tauri made for the same product name and publisher. It takes `/S` (silent), `/P` (shows only the progress), `/D=<folder>`, `/NS` (no shortcuts), `/UPDATE`, `/R` (start the program) and `/ARGS`.
+- `shibac bundle` stops if a program needs a newer macOS than the application is for. It follows no symbolic link in the output folder, and a bundle gets its name when it is whole.
 - `--script-only` writes the script of that installer, `bundle/nsis/<processor>/installer.nsi`, on any system, and builds nothing.
 - The programs inside are signed first, then the application. `--no-sign` leaves it as the build made it. Nothing is notarized, and nothing is signed for Windows.
 - A value that cannot be used is `E1024`, whatever command reads the manifest. A file that is not in the package, and two files for one place, are `E1024` from `shibac bundle`, before anything is compiled.

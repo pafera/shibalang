@@ -1,4 +1,4 @@
-//! What an import that a signal stops leaves: nothing. The import runs in a second `shibac` that
+//! What an import or a bundle that a signal stops leaves: nothing. It runs in a second `shibac` that
 //! leads a process group of its own, and what it starts is in that group. The first waits for
 //! it, passes signals on, and removes its folders once it is dead, so that none of its threads
 //! still writes. No other process gets a signal: the shell's jobs, which may be children of the
@@ -21,10 +21,10 @@ pub fn prefix(prefix: impl AsRef<OsStr>) -> OsString {
 #[cfg(unix)]
 pub use unix::apart;
 
-/// Run this command line, an import with folders in `dirs`, in a second process: its exit code.
-/// `None` if it is to be run here.
+/// Run this command line, which makes folders in `dirs`, in a second process: its exit code.
+/// `None` if it is to be run here. `before` is called with each folder that is to be removed.
 #[cfg(not(unix))]
-pub fn apart(_dirs: &[std::path::PathBuf]) -> Option<u8> {
+pub fn apart(_dirs: &[std::path::PathBuf], _before: fn(&std::path::Path)) -> Option<u8> {
     None
 }
 
@@ -35,7 +35,7 @@ mod unix {
     use std::os::fd::{AsRawFd as _, IntoRawFd as _};
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
     use std::sync::{Mutex, PoisonError};
@@ -71,7 +71,7 @@ mod unix {
     }
 
     /// See the other one.
-    pub fn apart(dirs: &[PathBuf]) -> Option<u8> {
+    pub fn apart(dirs: &[PathBuf], before: fn(&Path)) -> Option<u8> {
         if is_second() {
             return None;
         }
@@ -99,7 +99,7 @@ mod unix {
         };
         *SECOND.lock().unwrap_or_else(PoisonError::into_inner) = Some(second.id() as i32);
         std::thread::spawn(move || pass_on(from));
-        Some(end(&mut second, &token, dirs))
+        Some(end(&mut second, &token, dirs, before))
     }
 
     /// Whether this is the second process. It ends with the first.
@@ -188,7 +188,7 @@ mod unix {
 
     /// Wait for the second process: its exit code. If a signal ended it, leave nothing of it and
     /// end by that signal.
-    fn end(second: &mut Child, token: &str, dirs: &[PathBuf]) -> u8 {
+    fn end(second: &mut Child, token: &str, dirs: &[PathBuf], before: fn(&Path)) -> u8 {
         let has_exited = loop {
             // SAFETY: a zeroed siginfo is valid, and lives until the call returns. The process
             // keeps its number, which is its group's too.
@@ -215,7 +215,11 @@ mod unix {
             let mut empty = 0;
             for _ in 0..200 {
                 send(libc::SIGKILL, true);
-                empty = if remove(token, dirs) { 0 } else { empty + 1 };
+                empty = if remove(token, dirs, before) {
+                    0
+                } else {
+                    empty + 1
+                };
                 if empty == 5 {
                     break;
                 }
@@ -240,7 +244,7 @@ mod unix {
     }
 
     /// Remove the folders of the import in `dirs`: whether there was one.
-    fn remove(token: &str, dirs: &[PathBuf]) -> bool {
+    fn remove(token: &str, dirs: &[PathBuf], before: fn(&Path)) -> bool {
         let mut found = false;
         for entry in dirs.iter().flat_map(fs::read_dir).flatten().flatten() {
             let name = entry.file_name();
@@ -250,6 +254,7 @@ mod unix {
             let is_own = last.len() > token.len() && last.starts_with(token);
             if is_own && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 found = true;
+                before(&entry.path());
                 let _ = fs::remove_dir_all(entry.path());
             }
         }

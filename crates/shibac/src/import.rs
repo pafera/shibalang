@@ -215,7 +215,7 @@ pub fn apart(source: &Path, dest: &Path) -> Option<u8> {
     // What is wrong with them is said here.
     let (_, dest) = places(source, dest).ok()?;
     let beside = dest.parent().unwrap_or(Path::new("."));
-    stopped::apart(&[std::env::temp_dir(), beside.to_path_buf()])
+    stopped::apart(&[std::env::temp_dir(), beside.to_path_buf()], |_| {})
 }
 
 /// Both directories, physical, once they are fit to use.

@@ -122,6 +122,43 @@ fn the_command_line_names_what_there_is() {
     assert!(all.contains("`app` cannot be made for"), "{all}");
 }
 
+/// Where a link leads is not the command's to write to, or to delete.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_output_folder_is_not_followed() {
+    let scripts = "x86_64-pc-windows-msvc";
+    let mut all = vec![
+        (format!("target/shiba/{scripts}/bundle"), "--script-only"),
+        (
+            format!("target/shiba/{scripts}/bundle/nsis"),
+            "--script-only",
+        ),
+    ];
+    if cfg!(target_os = "macos") {
+        for place in ["bundle", "bundle/macos", "bundle/dmg"] {
+            all.push((format!("target/shiba/{place}"), "--targets=app,dmg"));
+        }
+    }
+    for (place, args) in all {
+        let dir = app(BUNDLE, &[]);
+        let away = dir.path().join("away");
+        for name in ["app.app", "nsis/x64", "x64", "macos/app.app", ".stage-1"] {
+            fs::create_dir_all(away.join(name)).expect("mkdir");
+            fs::write(away.join(name).join("mine"), "x").expect("write");
+        }
+        let link = at(&dir, &place);
+        fs::create_dir_all(link.parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(&away, &link).expect("link");
+        let (code, all) = bundle(&dir, &[args]);
+        assert_ne!(code, 0, "{place}: {all}");
+        assert!(all.contains("is a symbolic link"), "{place}: {all}");
+        for name in ["app.app", "nsis/x64", "x64", "macos/app.app", ".stage-1"] {
+            assert!(away.join(name).join("mine").is_file(), "{place}: {name}");
+        }
+        assert_eq!(fs::read_dir(&away).expect("read").count(), 5, "{place}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::path::Path;
@@ -342,10 +379,27 @@ info-plist = "Own.plist"
         assert!(!at(&dir, "target/shiba/bundle/dmg").exists());
     }
 
+    /// How many folders for the work of a tool there are.
+    fn stages(dir: &TempDir) -> usize {
+        let all = fs::read_dir(at(dir, "target/shiba/bundle"));
+        let all = all.into_iter().flatten().flatten();
+        all.filter(|one| one.file_name().to_string_lossy().starts_with(".stage-"))
+            .count()
+    }
+
     /// The program is built for the system that the table names, also after another build.
     #[test]
     fn a_build_for_another_system_links_again() {
         let dir = app(BUNDLE, &[]);
+        // A build trusts the times of files that are not new.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+        let age = |path: &str| {
+            let file = fs::File::options().write(true).open(at(&dir, path));
+            file.and_then(|file| file.set_modified(old)).expect("age");
+        };
+        for path in ["shiba.toml", "src/main.shiba"] {
+            age(path);
+        }
         let built = |path: &str| {
             let said = run("/usr/bin/otool", &["-l", text(&at(&dir, path))]);
             let line = said.lines().find(|line| line.contains("minos "));
@@ -353,14 +407,123 @@ info-plist = "Own.plist"
         };
         let (code, _, all) = shibac(&dir.path().join("app"), &["build", "--release"]);
         assert_eq!(code, 0, "{all}");
+        let newest = built("target/shiba/release/app");
+        assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
+        let program = "target/shiba/bundle/macos/app.app/Contents/MacOS/app";
+        assert_ne!(built(program), newest);
+        assert_eq!(built(program), "minos 11.0");
         for version in ["13.0", "12.0"] {
             let table =
                 format!("{HEAD}{BUNDLE}\n[bundle.macos]\nminimum-system-version = \"{version}\"\n");
             fs::write(at(&dir, "shiba.toml"), table).expect("write");
             assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
-            let program = "target/shiba/bundle/macos/app.app/Contents/MacOS/app";
             assert_eq!(built(program), format!("minos {version}"));
         }
+    }
+
+    /// A helper that somebody built on a new macOS stops the bundle.
+    #[test]
+    fn a_program_for_a_newer_system_is_not_shipped() {
+        let dir = app(BUNDLE, &[]);
+        let mut build = crate::shibac_cmd();
+        build.args(["build", "--release"]).current_dir(at(&dir, ""));
+        build.env("MACOSX_DEPLOYMENT_TARGET", "13.1");
+        assert!(build.output().expect("run").status.success());
+        fs::copy(at(&dir, "target/shiba/release/app"), at(&dir, "tool")).expect("copy");
+        let table = format!("{HEAD}[resources]\n\"tool\" = \"tool{{exe}}\"\n\n{BUNDLE}");
+        fs::write(at(&dir, "shiba.toml"), &table).expect("write");
+        let why = refused(&dir, &["--targets", "app"]);
+        assert!(
+            why.contains("`tool` needs macOS 13.1.0, but the application is for 11.0"),
+            "{why}"
+        );
+        let table = format!("{table}macos.minimum-system-version = \"13.1\"\n");
+        fs::write(at(&dir, "shiba.toml"), table).expect("write");
+        assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
+
+        let mut bad = crate::shibac_cmd();
+        fs::write(at(&dir, "shiba.toml"), format!("{HEAD}{BUNDLE}")).expect("write");
+        bad.args(["bundle", "--targets", "app"])
+            .current_dir(at(&dir, ""));
+        let output = bad
+            .env("MACOSX_DEPLOYMENT_TARGET", "new")
+            .output()
+            .expect("run");
+        let said = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains("MACOSX_DEPLOYMENT_TARGET: `new` is no version"),
+            "{said}"
+        );
+    }
+
+    /// Whether an image below `dir` is attached.
+    fn is_attached(dir: &TempDir) -> bool {
+        let dir = dir.path().canonicalize().expect("a path");
+        run("/usr/bin/hdiutil", &["info"]).contains(text(&dir))
+    }
+
+    /// A command that a signal stops while `hdiutil` works, and one that is killed with all it
+    /// started: the first leaves nothing, and after the second the next run cleans up.
+    #[test]
+    fn a_stopped_command_leaves_no_half_image() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+        let rest = format!("[resources]\n\"data\" = \"data\"\n\n{BUNDLE}");
+        let dir = app(&rest, &[]);
+        // What does not get smaller takes long enough.
+        let mut state = 1u64;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        })
+        .take(20_000_000)
+        .flatten()
+        .collect();
+        fs::write(at(&dir, "data/noise"), noise).expect("write");
+        let image = |dir: &TempDir| {
+            let made = fs::read_dir(at(dir, "target/shiba/bundle/dmg"));
+            made.into_iter().flatten().count()
+        };
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            let mut command = crate::shibac_cmd();
+            command
+                .arg("bundle")
+                .current_dir(at(&dir, ""))
+                .process_group(0);
+            command.stdout(std::process::Stdio::null());
+            command.stderr(std::process::Stdio::null());
+            let mut child = command.spawn().expect("run");
+            let mut tries = 0;
+            while !is_attached(&dir) {
+                assert!(
+                    child.try_wait().expect("wait").is_none(),
+                    "it ended too soon"
+                );
+                tries += 1;
+                assert!(tries < 3000, "`hdiutil` never started");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // SAFETY: the number is that of a child that was not waited for.
+            unsafe { libc::kill(child.id() as i32, signal) };
+            let status = child.wait().expect("wait");
+            assert_eq!(status.signal(), Some(signal));
+            assert_eq!(image(&dir), 0);
+            if signal == libc::SIGTERM {
+                assert!(!is_attached(&dir));
+                assert_eq!(stages(&dir), 0);
+            }
+        }
+        // The second process sees that the first is gone.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert_eq!(stages(&dir), 1);
+        fs::remove_file(at(&dir, "data/noise")).expect("remove");
+        let (code, all) = bundle(&dir, &[]);
+        assert_eq!(code, 0, "{all}");
+        assert!(!is_attached(&dir));
+        assert_eq!((stages(&dir), image(&dir)), (0, 1));
     }
 
     #[test]
@@ -391,13 +554,23 @@ info-plist = "Own.plist"
                 "macos.signing-identity = \"no such identity 4711\"",
                 "7: the application is not signed",
             ),
+            (
+                "macos.info-plist = \"old.plist\"",
+                "7: `old.plist` sets `LSMinimumSystemVersion`, but not to 11.0 or later",
+            ),
         ] {
             fs::write(at(&dir, "shiba.toml"), format!("{HEAD}{BUNDLE}{line}\n")).expect("write");
             let id = "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>x</string>\
                       </dict></plist>";
             fs::write(at(&dir, "id.plist"), id).expect("write");
+            let old = id.replace("CFBundleIdentifier", "LSMinimumSystemVersion");
+            fs::write(at(&dir, "old.plist"), old.replace(">x<", ">10.9<")).expect("write");
             let found = refused(&dir, &["--targets", "app"]);
             assert!(found.starts_with(why), "{line}: {found}");
+            // Neither an application without a signature nor what it was made of is left.
+            let made = at(&dir, "target/shiba/bundle/macos/app.app");
+            assert!(!made.exists(), "{line}");
+            assert_eq!(stages(&dir), 0, "{line}");
         }
     }
 
@@ -649,7 +822,27 @@ allow-downgrades = false
         ] {
             assert!(text.lines().any(|one| one == line), "no `{line}`:\n{text}");
         }
+        // The registry's names go into `Delete` only without these.
+        for name in ["$OldMainBinaryName", "$PreviousInstallDir"] {
+            for letter in ["*", "?", "/"] {
+                let line = format!("  !insertmacro REFUSE {name} \"{letter}\"");
+                assert!(text.lines().any(|one| one == line), "no `{line}`");
+            }
+        }
+        assert!(text.contains("Tauri Apps Contributors"));
         compile(&dir, &text);
+        // Files that a project has in the folder of the script are gone before it is written.
+        let place = at(&dir, WINDOWS).join("bundle/nsis/x64");
+        let bad = "!system 'touch made'\n!error \"included\"\n";
+        fs::write(place.join("MUI2.nsh"), bad).expect("write");
+        compile(&dir, &script(&dir));
+        assert!(!place.join("made").exists());
+        let (_, all) = bundle(&dir, &["--script-only"]);
+        assert!(all.contains("`hooks.nsh` is code of the project"), "{all}");
+        assert!(
+            all.contains("it can run commands while `makensis`"),
+            "{all}"
+        );
     }
 
     #[test]

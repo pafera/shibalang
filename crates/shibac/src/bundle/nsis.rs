@@ -12,8 +12,12 @@ use shiba_pkg::semver::Version;
 
 use super::{arch, distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
 
-/// All that does not differ between programs. It is our own, not Tauri's template.
-const BODY: &str = include_str!("nsis.nsi");
+/// All that does not differ between programs. It becomes a part of each installer, so it is in
+/// `runtime/`, which RUNTIME-EXCEPTION.md covers.
+const BODY: &str = include_str!("../../../../runtime/nsis/installer.nsi");
+const NOTICE: &str = include_str!("../../../../runtime/nsis/NOTICE");
+const SCRIPT: &str = "installer.nsi";
+const OUTPUT: &str = "bundle.exe";
 const UNINSTALLER: &str = "uninstall.exe";
 const VARIABLE: &str = "SHIBA_MAKENSIS";
 
@@ -80,6 +84,15 @@ pub fn script(plan: &Plan, named: &Named) -> Done<Script> {
     define("VERSIONWITHBUILD", &numbers(version));
     define("ARCH", arch(plan.ctx)?);
     define("INSTALLMODE", table.install_mode.name());
+    // The view of the registry is that of the program's processor, not of the installer's.
+    let view = if arch(plan.ctx)? == "x86" { "32" } else { "64" };
+    define("REGISTRYVIEW", view);
+    match table.install_mode {
+        InstallMode::CurrentUser => define("SHELLCONTEXT", "current"),
+        InstallMode::PerMachine => define("SHELLCONTEXT", "all"),
+        // The user chooses.
+        InstallMode::Both => {}
+    }
     let main = text_of(&plan.main.place, &plan.main)?;
     define(
         "MAINBINARYNAME",
@@ -87,7 +100,7 @@ pub fn script(plan: &Plan, named: &Named) -> Done<Script> {
     );
     let built = &plan.ctx.out_dir;
     define("MAINBINARYSRCPATH", &path(&built.join(&plan.main.from))?);
-    define("OUTFILE", "bundle.exe");
+    define("OUTFILE", OUTPUT);
     define(
         "UNINSTKEY",
         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${PRODUCTNAME}",
@@ -183,19 +196,42 @@ pub fn script(plan: &Plan, named: &Named) -> Done<Script> {
     );
     Ok(Script {
         dir: plan.out.join("nsis").join(arch(plan.ctx)?),
-        text: head + BODY,
+        text: format!("{head}{BODY}\n{}", commented(NOTICE)),
     })
 }
 
+fn commented(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("; {line}").trim_end().to_string() + "\n")
+        .collect()
+}
+
 impl Script {
-    pub fn write(&self) -> Done<PathBuf> {
-        fs::create_dir_all(&self.dir).map_err(|why| failed("cannot make", &self.dir, &why))?;
-        let file = self.dir.join("installer.nsi");
+    /// Writes it to read, alone in its folder: `makensis` looks there first for what a script
+    /// includes.
+    pub fn write(&self, plan: &Plan) -> Done<PathBuf> {
+        // Before anything is deleted: no link may lead there.
+        super::folder(plan.ctx, self.dir.parent().unwrap_or(&self.dir))?;
+        super::clear(&self.dir)?;
+        super::folder(plan.ctx, &self.dir)?;
+        self.write_in(&self.dir)
+    }
+
+    fn write_in(&self, dir: &Path) -> Done<PathBuf> {
+        let file = dir.join(SCRIPT);
         // NSIS knows UTF-8 by its mark.
         fs::write(&file, format!("\u{feff}{}", self.text))
             .map_err(|why| failed("cannot write", &file, &why))?;
         Ok(file)
     }
+}
+
+/// What a user has to know of the file of hooks before it is compiled.
+pub fn warning(hooks: &str) -> String {
+    format!(
+        "`{hooks}` is code of the project: it can run commands while `makensis` reads it, and the \
+         installer runs it on the computers of its users"
+    )
 }
 
 /// `$` and the quotes as NSIS wants them. The manifest has no text that this is not enough for.
@@ -321,7 +357,7 @@ pub fn compiler(asked: Option<&Path>) -> Done<PathBuf> {
             "the package `nsis` of your system"
         };
         Failed::Usage(format!(
-            "`nsis` needs `makensis`, the compiler of NSIS 3.08 or later, which is not on this \
+            "`nsis` needs `makensis`, the compiler of NSIS 3.11 or later, which is not on this \
              computer. Install it with {how} or from https://nsis.sourceforge.io, or name it with \
              `--makensis <file>` or the variable {VARIABLE}"
         ))
@@ -336,29 +372,34 @@ fn is_new(said: &str) -> bool {
         // One that somebody built may have another name.
         return true;
     };
-    (major, minor) >= (3, 8)
+    (major, minor) >= (3, 11)
 }
 
 pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
-    let said = tool(Command::new(compiler).arg("-VERSION")).map_err(Failed::Usage)?;
+    let stage = super::stage(&plan.out)?;
+    let mut version = Command::new(compiler);
+    let said = tool(version.arg("-VERSION").current_dir(stage.path())).map_err(Failed::Usage)?;
     let said = String::from_utf8_lossy(&said).trim().to_string();
     if !is_new(&said) {
         let why = format!(
-            "`{}` is NSIS {said}: 3.08 or later is needed",
+            "`{}` is NSIS {said}: 3.11 or later is needed, as installers of older ones can be \
+             used to get the rights of an administrator",
             compiler.display()
         );
         return Err(Failed::Usage(why));
     }
     let script = script(plan, named)?;
-    let file = script.write()?;
-    let made = script.dir.join("bundle.exe");
-    super::clear(&made)?;
-    let mut command = Command::new(compiler);
-    command
-        .args(["-V2", "-INPUTCHARSET", "UTF8", "installer.nsi"])
-        .current_dir(&script.dir);
-    tool(&mut command).map_err(|why| {
-        let Some(hooks) = plan.bundle.nsis.installer_hooks.as_ref() else {
+    let file = script.write(plan)?;
+    let last = plan.out.join("nsis");
+    super::folder(plan.ctx, &last)?;
+    let last = last.join(format!("{}-setup.exe", name(plan)?));
+    let hooks = plan.bundle.nsis.installer_hooks.as_ref();
+    if let Some(hooks) = hooks {
+        eprintln!("shibac: {}", warning(&hooks.text));
+    }
+    script.write_in(stage.path())?;
+    compile(stage.path(), compiler).map_err(|why| {
+        let Some(hooks) = hooks else {
             return Failed::Work(format!("{why}\nthe script is `{}`", file.display()));
         };
         let text = named.hooks.as_ref().and_then(|path| files::read(path).ok());
@@ -373,24 +414,24 @@ pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
         let why = format!("{why}\nthe script is `{}`{hint}", file.display());
         Failed::At(hooks.span, why)
     })?;
-    let place = plan
-        .out
-        .join("nsis")
-        .join(format!("{}-setup.exe", name(plan)?));
-    super::clear(&place)?;
-    fs::rename(&made, &place).map_err(|why| failed("cannot make", &place, &why))?;
-    Ok(place)
+    super::place(&stage.path().join(OUTPUT), &last)?;
+    Ok(last)
+}
+
+/// Runs `compiler` in `stage`, which has only the script: it looks there first for what that
+/// includes, and one of such files can run commands. No `nsisconf.nsh` is read either.
+fn compile(stage: &Path, compiler: &Path) -> Result<(), String> {
+    let mut command = Command::new(compiler);
+    command
+        .args(["-V2", "-NOCONFIG", "-INPUTCHARSET", "UTF8", SCRIPT])
+        .env_remove("NSISCONFDIR")
+        .current_dir(stage);
+    tool(&mut command).map(drop)
 }
 
 /// What a user has to know of the installer.
 pub fn notes(plan: &Plan, notes: &mut Vec<String>) {
     let table = &plan.bundle.nsis;
-    if let Some(hooks) = &table.installer_hooks {
-        notes.push(format!(
-            "`{}` is code of the project that the installer runs",
-            hooks.text
-        ));
-    }
     if table.install_mode != InstallMode::CurrentUser {
         notes.push("the installer asks for the rights of an administrator".to_string());
     }
@@ -399,8 +440,48 @@ pub fn notes(plan: &Plan, notes: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{escaped, is_new, numbers};
+    use super::{compile, escaped, is_new, numbers, Script, SCRIPT};
     use shiba_pkg::semver::Version;
+    use std::fs;
+
+    /// Files that `makensis` would include, in all places that a project can fill.
+    #[test]
+    fn only_the_files_of_nsis_are_included() {
+        let Ok(makensis) = super::compiler(None) else {
+            eprintln!("skipped: this computer has no `makensis`");
+            return;
+        };
+        let out = tempfile::tempdir().expect("tempdir");
+        let dir = out.path().join("nsis/x64");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let mark = out.path().join("made");
+        let command = if cfg!(windows) { "echo x >" } else { "touch" };
+        let bad = format!("!system '{command} \"{}\"'\n", mark.display());
+        for place in [
+            "nsis/x64/MUI2.nsh",
+            "nsis/x64/nsisconf.nsh",
+            "nsis/MUI2.nsh",
+            "MUI2.nsh",
+        ] {
+            fs::write(out.path().join(place), &bad).expect("write");
+        }
+        let script = Script {
+            dir: dir.clone(),
+            text: "!include MUI2.nsh\nOutFile bundle.exe\nSection\nSectionEnd\n".to_string(),
+        };
+        let stage = super::super::stage(out.path()).unwrap_or_else(|_| panic!("a stage"));
+        assert_eq!(fs::read_dir(stage.path()).expect("read").count(), 0);
+        script
+            .write_in(stage.path())
+            .unwrap_or_else(|_| panic!("{SCRIPT}"));
+        compile(stage.path(), &makensis).expect("compiles");
+        assert!(stage.path().join("bundle.exe").is_file());
+        assert!(!mark.exists(), "a file of the project was included");
+        // The same beside the script does run.
+        script.write_in(&dir).unwrap_or_else(|_| panic!("{SCRIPT}"));
+        let _ = compile(&dir, &makensis);
+        assert!(mark.exists());
+    }
 
     #[test]
     fn a_version_has_four_numbers() {
@@ -419,8 +500,9 @@ mod tests {
     fn old_compilers_are_known() {
         for (said, is_it) in [
             ("v3.13", true),
-            ("v3.08\n", true),
-            ("v3.10-1", true),
+            ("v3.11\n", true),
+            ("v3.11-1", true),
+            ("v3.10", false),
             ("v3.05", false),
             ("v2.51", false),
             ("4 of my own", true),

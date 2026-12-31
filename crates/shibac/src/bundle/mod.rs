@@ -3,7 +3,7 @@
 mod macos;
 mod nsis;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +18,7 @@ use crate::commands;
 use crate::context::Context;
 use crate::report::{Report, Status};
 use crate::resources;
+use crate::stopped;
 
 /// What the command line asks for.
 pub struct Options {
@@ -65,6 +66,61 @@ struct Plan<'a> {
     out: PathBuf,
 }
 
+/// Where the bundles of `ctx` go, beside the folder of its build.
+fn out(ctx: &Context) -> PathBuf {
+    (ctx.out_dir.parent().unwrap_or(&ctx.out_dir)).join("bundle")
+}
+
+/// Runs the command in a second process, so that one that is stopped leaves nothing: its exit
+/// code. `None` if it is to be run here.
+pub fn apart(ctx: &Context) -> Option<u8> {
+    stopped::apart(&[out(ctx)], macos::detach)
+}
+
+const STAGE: &str = ".stage-";
+
+/// A new, empty folder for the work of one tool: what it makes gets its place when it is whole,
+/// and nothing that was there before is read. The caller holds the lock of `out`.
+fn stage(out: &Path) -> Done<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(&stopped::prefix(STAGE))
+        .rand_bytes(12)
+        .tempdir_in(out)
+        .map_err(|why| failed("cannot make a folder in", out, &why))
+}
+
+/// Makes the folder `out` and holds it, and removes the stages of runs that were killed.
+fn hold(ctx: &Context, out: &Path) -> Done<Option<std::sync::Arc<crate::target_lock::Held>>> {
+    folder(ctx, out)?;
+    let alone = crate::target_lock::hold(out);
+    if alone.is_some() {
+        for entry in fs::read_dir(out).into_iter().flatten().flatten() {
+            let is_stage = entry.file_name().to_string_lossy().starts_with(STAGE);
+            if is_stage && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                macos::detach(&entry.path());
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    Ok(alone)
+}
+
+/// Makes `dir`, which is below the folder that builds write to; no link leads out of that.
+fn folder(ctx: &Context, dir: &Path) -> Done<()> {
+    let base = &ctx.target_dir;
+    let made = fs::create_dir_all(base).and_then(|()| {
+        let below = dir.strip_prefix(base).map_err(std::io::Error::other)?;
+        resources::folder(base, &below.join("x"), &mut BTreeSet::new())
+    });
+    made.map_err(|why| failed("cannot make", dir, &why))
+}
+
+/// Gives what is whole its place.
+fn place(from: &Path, to: &Path) -> Done<()> {
+    clear(to)?;
+    fs::rename(from, to).map_err(|why| failed("cannot make", to, &why))
+}
+
 pub fn run(ctx: &Context, options: &Options) -> Report {
     match make(ctx, options) {
         Ok(report) => report,
@@ -107,12 +163,16 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
     front_end(ctx, bundle, options, &mut notes)?;
     let plan = plan(ctx, bundle)?;
     if options.script_only {
-        fs::create_dir_all(&plan.out).map_err(|why| failed("cannot make", &plan.out, &why))?;
-        let _alone = crate::target_lock::hold(&plan.out);
-        let file = nsis::script(&plan, &named)?.write()?;
+        let _alone = hold(ctx, &plan.out)?;
+        let file = nsis::script(&plan, &named)?.write(&plan)?;
         let mut report = Report::new();
         report.text = Some(format!("wrote {}\n", below(ctx, &file)));
         report.artifacts.push(file.display().to_string());
+        if let Some(hooks) = &bundle.nsis.installer_hooks {
+            report
+                .note
+                .push_str(&format!("note: {}\n", nsis::warning(&hooks.text)));
+        }
         return Ok(report);
     }
     // Both before the build, which takes longer.
@@ -122,14 +182,13 @@ fn make(ctx: &Context, options: &Options) -> Done<Report> {
         makensis = Some(nsis::compiler(options.makensis.as_deref())?);
     }
     if targets.contains(&Target::App) || targets.contains(&Target::Dmg) {
-        macos::prepare(bundle);
+        macos::prepare(bundle)?;
     }
     let mut report = commands::build(ctx, None, None, false);
     if report.status != Status::Ok {
         return Err(Failed::Report(Box::new(report)));
     }
-    fs::create_dir_all(&plan.out).map_err(|why| failed("cannot make", &plan.out, &why))?;
-    let _alone = crate::target_lock::hold(&plan.out);
+    let _alone = hold(ctx, &plan.out)?;
     let mut made: Vec<(Target, PathBuf)> = Vec::new();
     if targets.contains(&Target::App) || targets.contains(&Target::Dmg) {
         let app = macos::app(&plan, &named, options.no_sign, &mut notes)?;
@@ -491,7 +550,6 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
         );
         return Err(Failed::At(manifest.package.version_span, why));
     }
-    let shiba = ctx.out_dir.parent().unwrap_or(&ctx.out_dir);
     let plan = Plan {
         ctx,
         bundle,
@@ -499,7 +557,7 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
         main,
         helpers,
         resources: files,
-        out: shiba.join("bundle"),
+        out: out(ctx),
     };
     distinct([&plan.main].into_iter().chain(&plan.helpers))?;
     Ok(plan)

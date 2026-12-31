@@ -48,7 +48,7 @@ An imported project gives names, texts and files.
 - A name of a product, a publisher or a folder is a plain file name on every system, without `$` where
   NSIS reads it as more than a character.
 - The property list has all values escaped. A file of the project (`info-plist`) goes over it, but
-  cannot name another program or identifier.
+  cannot name another program or identifier, nor an older macOS than the programs need.
 - Files that the table names are in the package, also after links are followed.
 - `command` in `[bundle.front-end]` is code of the project. It runs with `--run-before` only.
   Otherwise the front end has to be there, and the command is told.
@@ -66,14 +66,17 @@ identity.
 
 A linker takes the version of the computer that it runs on, so a program would start on no older
 one. `shibac bundle` sets `MACOSX_DEPLOYMENT_TARGET` to `minimum-system-version`; the default is that
-of the environment, else 11.0. It reads from the finished programs what they need, and writes the
-highest into `LSMinimumSystemVersion`, so the application never promises more than it can.
+of the environment, else 11.0. It reads from the finished programs what they need, and stops if one of
+them, as a helper that is a file of the project, needs a newer macOS than `LSMinimumSystemVersion`
+would say. An `info-plist` may raise that value and not lower it.
 
 ## The installer for Windows
 
 `shibac` writes a script for NSIS, `installer.nsi`, and runs `makensis` on it. The part that is the
-same for all programs is `crates/shibac/src/bundle/nsis.nsi`. It is our own, under the licence of
-this repository, and not a copy of Tauri's template. What others rely on has Tauri's names and values:
+same for all programs is `runtime/nsis/installer.nsi`. It is a part
+of the runtime library, for which RUNTIME-EXCEPTION.md holds. It was written after Tauri's template:
+names, pages, registry keys and the order of the steps follow that, and some lines are the same, so
+`runtime/nsis/NOTICE` has Tauri's MIT notice. The code for shortcuts and versions is new. What others rely on has Tauri's names and values:
 
 | | |
 |---|---|
@@ -100,3 +103,34 @@ The compiler expands `${NAME}` and `$%NAME%` in every text, and `$$` before them
 `$` before `{`, `%` or `\`, or at the end, is refused, and so are line ends and all characters that
 control something. All else is escaped (`$$`, `$\"`, `` $\` ``).
 A name of a file that Windows would change is refused too, as the uninstaller would not find it.
+
+As in Tauri:
+
+- The WebView2 installer comes from Microsoft's address over HTTPS and runs without a check of its
+  signature.
+- The page about an installed version runs the uninstaller that the registry names. For one user that
+  is a value which each program of the user can write, and it runs with the user's rights only; for the
+  whole computer it takes an administrator to write it.
+- Registry keys that only Tauri's installer writes, for schemes of links and kinds of files, stay when
+  this installer replaces it.
+
+What the registry says of the old program is a name without `*`, `?`, `:` and separators, and its
+folder a whole path without `*` and `?`; anything else is ignored, as it goes into `Delete`.
+
+## Where the tools run
+
+`makensis` looks for the files that a script includes in its working directory first, and one there
+can run commands. So each run of `makensis`, `codesign` and `hdiutil` has a new folder with a random
+name, `bundle/.stage-*`, that has only what `shibac` put there. The script to read,
+`nsis/<processor>/installer.nsi`, is written into an emptied folder and is not the one that is
+compiled. `makensis` runs with `-NOCONFIG`, so no `nsisconf.nsh` is read, neither that beside NSIS, nor
+of the user, nor of `NSISCONFDIR`. `NSISDIR` is left to the user: it says where NSIS itself is.
+
+`installer-hooks` is code of the project, and NSIS has commands that run a program while the script is
+compiled (`!system`). A build runs the project's `build.shiba` already, so there is no option to allow
+it, but the command says so before it starts `makensis`.
+
+What a tool makes is checked and gets its name when it is whole. On Unix the command works in a second
+process. If a signal stops it, the first ends all that it started, detaches the image that `hdiutil`
+had mounted and removes the folder. If both were killed, the next run does that. No symbolic link in the
+output folder is followed.

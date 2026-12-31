@@ -924,7 +924,19 @@ pub fn run(cli: Cli) -> u8 {
                 makensis: makensis.clone(),
                 script_only: *script_only,
             };
-            ("bundle", load(&optimized, |ctx| bundle::run(ctx, &options)))
+            let mut code = None;
+            let report = load(&optimized, |ctx| {
+                code = bundle::apart(ctx);
+                if code.is_some() {
+                    return Report::new();
+                }
+                bundle::run(ctx, &options)
+            });
+            // The second process has said all.
+            if let Some(code) = code {
+                return code;
+            }
+            ("bundle", report)
         }
         Command::Fmt {
             check,

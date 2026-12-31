@@ -506,7 +506,8 @@ fn homepage_fault(text: &str) -> Option<String> {
     line_fault(text)
 }
 
-fn version_fault(text: &str, parts: std::ops::RangeInclusive<usize>) -> Option<String> {
+#[must_use]
+pub fn version_fault(text: &str, parts: std::ops::RangeInclusive<usize>) -> Option<String> {
     let is_number = |part: &str| {
         (1..=5).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
     };
