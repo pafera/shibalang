@@ -48,7 +48,9 @@ use crate::Options;
 /// 17: an item does not answer to the names of its fields.
 ///
 /// 18: how large the types of the clean bodies may be, without an error's part.
-pub const CACHE_FORMAT: u32 = 18;
+///
+/// 19: the user's files are in the keys of what they hold, not in every one.
+pub const CACHE_FORMAT: u32 = 19;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -158,7 +160,8 @@ fn finish(hasher: KeyHash) -> Key {
     hasher.finish()
 }
 /// What every key depends on: the compiler, the target, the profile, the
-/// backend, the `cfg` answers, the root and the set of files.
+/// backend, the `cfg` answers, the root and the set of `std`'s files. Not the user's:
+/// what one of them holds has its place in its own keys ([`Deps::new`]).
 pub struct GlobalKey<'a> {
     pub options: &'a Options,
     pub llvm: bool,
@@ -364,6 +367,64 @@ impl<'ast> Visitor<'ast> for BodySpans {
     fn walk_type(&mut self, _ty: &'ast ast::Type) {}
 }
 
+/// Collects the text that no new module can change for others, in the bodies that [`BodySpans`]
+/// keeps for the types in them. That is a body without the items in it: its own key has what its
+/// paths come to. In those items it is their bodies again, and the names of parameters and fields.
+struct Inner<'a> {
+    bytes: &'a [u8],
+    parts: Vec<(usize, usize)>,
+    /// The items in the body it walks, by their spans.
+    items: Option<Vec<(usize, usize)>>,
+    /// Whether it is in an item of a body.
+    nested: bool,
+}
+
+impl Inner<'_> {
+    fn name(&mut self, name: &ast::Ident) {
+        if self.nested && is_written(name, self.bytes) {
+            self.parts
+                .push((name.span.lo as usize, name.span.hi as usize));
+        }
+    }
+}
+
+impl<'ast> Visitor<'ast> for Inner<'_> {
+    fn walk_item(&mut self, item: &'ast ast::Item) {
+        let nested = self.nested;
+        if let Some(items) = &mut self.items {
+            items.push((item.span.lo as usize, item.span.hi as usize));
+            self.nested = true;
+        }
+        let items = self.items.take();
+        shiba_ast::visit::walk::item(self, item);
+        self.items = items;
+        self.nested = nested;
+    }
+
+    fn walk_fn(&mut self, decl: &'ast ast::FnDecl) {
+        for param in &decl.params {
+            if let ast::Param::Named(param) = param {
+                self.name(&param.name);
+            }
+        }
+        let Some(body) = &decl.body else { return };
+        self.items = Some(Vec::new());
+        self.walk_block(body);
+        let mut items = self.items.take().unwrap_or_default();
+        // Others read these: a constant's value, or whether a hidden type is `Send`.
+        if decl.is_const || decl.ret.as_ref().is_some_and(has_impl) {
+            return;
+        }
+        items.sort_unstable();
+        let (lo, hi) = (body.span.lo as usize, body.span.hi as usize);
+        self.parts.extend(kept(lo, hi, &items));
+    }
+
+    fn walk_field(&mut self, field: &'ast ast::Field) {
+        self.name(&field.name);
+    }
+}
+
 /// The hash of `text` with every function body cut out: top-level functions,
 /// impl members and trait default methods.
 #[must_use]
@@ -518,6 +579,8 @@ pub struct Scopes {
     exported: Bound,
     /// The hash of the path of the module each file is.
     homes: FxHashMap<FileId, Key>,
+    /// Per name, the hash of the paths of the modules called so.
+    called: FxHashMap<u64, Key>,
     /// The dependencies that each package lists, and the names it has for them.
     listed: Key,
 }
@@ -535,8 +598,16 @@ impl Scopes {
         let mut own: FxHashMap<DefId, Vec<FileId>> = FxHashMap::default();
         for (file, module) in files {
             own.entry(module).or_default().push(file);
-            let home = finish(site_names(package, module));
-            scopes.homes.insert(file, home);
+        }
+        for (&module, files) in &own {
+            // Not a file that has only the path of another one's module, or of an inline one. The
+            // module of a file without items or comments has no place.
+            let span = package.def(module).span;
+            let one = files.len() == 1 && span == Span::DUMMY;
+            for &file in files.iter().filter(|&&file| one || span.file == file) {
+                let home = finish(site_names(package, module));
+                scopes.homes.insert(file, home);
+            }
         }
         let listed = package.sees.iter().map(|(&home, sees)| {
             let deps = sees.deps.iter().map(|&(name, dep)| {
@@ -560,6 +631,14 @@ impl Scopes {
         }
         found.sort_unstable_by_key(|module| module.index);
         found.dedup();
+        let mut called: FxHashMap<u64, Vec<Key>> = FxHashMap::default();
+        for &module in &found {
+            let name = name_hash(package.def(module).name.as_str().as_bytes());
+            let path = finish(site_names(package, module));
+            called.entry(name).or_default().push(path);
+        }
+        let called = called.into_iter();
+        scopes.called = called.map(|(name, at)| (name, sorted_key(at))).collect();
         for &module in &found {
             let mut chain = Vec::new();
             let mut file = None;
@@ -657,9 +736,16 @@ impl Scopes {
         &[]
     }
 
-    /// What `mentions` resolve to in any module of `file`.
-    fn mentioned(&self, file: FileId, mentions: &[(u64, bool)]) -> Key {
-        let mut found = Vec::new();
+    /// What `mentions` resolve to in any module of `file`, and which modules are called like those
+    /// in `hidden`: a new one may hide what a name, or the start of a path, was.
+    fn mentioned(
+        &self,
+        file: FileId,
+        mentions: &[(u64, bool)],
+        hidden: impl Iterator<Item = u64>,
+    ) -> Key {
+        let mut found: Vec<Key> = Vec::new();
+        found.extend(hidden.filter_map(|name| self.called.get(&name)));
         for module in self.held.get(&file).into_iter().flatten() {
             for &(name, tail) in mentions {
                 for binding in self.bindings(&self.chains[module], name, tail) {
@@ -686,6 +772,16 @@ impl Scopes {
             field(&mut hasher, home);
         }
         hasher.update(self.listed.0);
+        hasher.update(sorted_key(self.called.values().copied().collect()).0);
+        finish(hasher)
+    }
+
+    /// Where `file`, at `path`, is: what it holds is another thing elsewhere.
+    fn place(&self, file: FileId, path: &Path) -> Key {
+        let mut hasher = KeyHash::new();
+        field(&mut hasher, path.as_os_str().as_encoded_bytes());
+        let home = self.homes.get(&file).map_or(&[][..], |home| &home.0);
+        field(&mut hasher, home);
         finish(hasher)
     }
 
@@ -761,6 +857,8 @@ struct ItemInterface {
     own: Key,
     names: Vec<u64>,
     mentions: Vec<(u64, bool)>,
+    /// Those that a new module may hide, if not all: see [`Inner`].
+    hidden: Option<Vec<u64>>,
     /// An inherent impl member's header, which it depends on.
     parent: Option<u32>,
     /// A trait impl's self type (struct, enum, or the trait of a `dyn`),
@@ -788,9 +886,19 @@ pub struct FileInterface {
     /// Those that its impls on types of other files mention, and its blocks and inline
     /// modules with impls: a use of an impl may name nothing of these.
     loose: Vec<(u64, bool)>,
+    /// Those of `coarse` that a new module may hide.
+    hidden: Vec<u64>,
 }
 
 impl FileInterface {
+    /// Whether this is a file of the user's with no more than items and `use`s.
+    fn is_items(&self) -> bool {
+        !self.std
+            && self.coarse.is_empty()
+            && self.loose.is_empty()
+            && self.structure == KeyHash::new().finish().0
+    }
+
     /// The bytes this interface holds: its items and its `use` lanes,
     /// which is what a resident keeps of it between builds.
     #[must_use]
@@ -802,12 +910,14 @@ impl FileInterface {
                 std::mem::size_of::<ItemInterface>()
                     + item.names.len() * 8
                     + item.mentions.len() * 16
+                    + item.hidden.as_ref().map_or(0, Vec::len) * 8
             })
             .sum();
         std::mem::size_of::<FileInterface>()
             + items
             + self.decls.len() * 4
             + (self.coarse.len() + self.loose.len()) * 16
+            + self.hidden.len() * 8
             + self.uses.len() * (8 + std::mem::size_of::<Key>())
     }
 
@@ -818,11 +928,13 @@ impl FileInterface {
             && self.structure == other.structure
             && self.coarse == other.coarse
             && self.loose == other.loose
+            && self.hidden == other.hidden
             && self.items.len() == other.items.len()
             && self.items.iter().zip(&other.items).all(|(a, b)| {
                 a.own == b.own
                     && a.names == b.names
                     && a.mentions == b.mentions
+                    && a.hidden == b.hidden
                     && a.parent == b.parent
                     && a.head == b.head
             })
@@ -835,11 +947,16 @@ type Uses = FxHashMap<u64, Key>;
 /// Adds where `ident` is declared to `out`, if the file has its name there: the field `0` of
 /// `struct Meters(Length)` has the place of its type, which is a mention.
 fn declare(ident: &ast::Ident, bytes: &[u8], out: &mut FxHashSet<u32>) {
-    let at = bytes.get(ident.span.lo as usize..).unwrap_or_default();
-    let name = ident.name.as_str().as_bytes();
-    if at.starts_with(name) && !at.get(name.len()).is_some_and(|&next| is_word(next)) {
+    if is_written(ident, bytes) {
         out.insert(ident.span.lo);
     }
+}
+
+/// Whether the text has `ident` where it says it is; the `0` of a tuple's field is at its type.
+fn is_written(ident: &ast::Ident, bytes: &[u8]) -> bool {
+    let at = bytes.get(ident.span.lo as usize..).unwrap_or_default();
+    let name = ident.name.as_str().as_bytes();
+    at.starts_with(name) && !at.get(name.len()).is_some_and(|&next| is_word(next))
 }
 
 /// The declared names below `item`, by start offset: a declaration
@@ -1040,6 +1157,8 @@ struct FileItems<'a> {
     decls: FxHashSet<u32>,
     /// Where the parser put a name the text does not have, and the name.
     written: Vec<(usize, u64)>,
+    /// What [`Inner`] finds, sorted.
+    inner: Vec<(usize, usize)>,
     /// How many items so far had each content (by `FxHash`), so equal
     /// ones differ.
     seen: FxHashMap<u64, u32>,
@@ -1080,6 +1199,38 @@ impl FileItems<'_> {
         mentions
     }
 
+    /// The names in `segments` that a new module may hide, if not all.
+    fn hidden(&self, segments: &[(usize, usize)]) -> Option<Vec<u64>> {
+        let cut = |&(lo, hi): &(usize, usize)| {
+            let first = self.inner.partition_point(|part| part.1 <= lo);
+            let parts = self.inner[first..]
+                .iter()
+                .take_while(move |part| part.0 < hi);
+            parts.copied()
+        };
+        segments.iter().flat_map(cut).next()?;
+        let left: Vec<(usize, usize)> = (segments.iter())
+            .flat_map(|segment| kept(segment.0, segment.1, &cut(segment).collect::<Vec<_>>()))
+            .collect();
+        Some(
+            self.mentions(&left)
+                .iter()
+                .map(|mention| mention.0)
+                .collect(),
+        )
+    }
+
+    /// All names in `segments` that a new module may hide.
+    fn may_hide(&self, segments: &[(usize, usize)]) -> Vec<u64> {
+        let all = || {
+            self.mentions(segments)
+                .iter()
+                .map(|mention| mention.0)
+                .collect()
+        };
+        self.hidden(segments).unwrap_or_else(all)
+    }
+
     fn content(&self, tag: &str, segments: &[(usize, usize)]) -> Key {
         let mut hasher = KeyHash::new();
         field(&mut hasher, tag.as_bytes());
@@ -1099,6 +1250,7 @@ impl FileItems<'_> {
         names: Vec<Symbol>,
     ) -> u32 {
         let mentions = self.mentions(segments);
+        let hidden = self.hidden(segments);
         // The `use`s that bind a name it mentions.
         let mut uses = KeyHash::new();
         for (name, _) in &mentions {
@@ -1138,6 +1290,7 @@ impl FileItems<'_> {
             own: finish(hasher),
             names,
             mentions,
+            hidden,
             parent: None,
             head: None,
         });
@@ -1204,8 +1357,17 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     };
     shiba_ast::visit::Visitor::walk_file(&mut written, file);
     written.names.sort_unstable();
+    let mut inner = Inner {
+        bytes,
+        parts: Vec::new(),
+        items: None,
+        nested: false,
+    };
+    inner.walk_file(file);
+    inner.parts.sort_unstable();
     let mut builder = FileItems {
         written: written.names,
+        inner: inner.parts,
         bytes,
         path: path.as_os_str().as_encoded_bytes(),
         uses,
@@ -1219,6 +1381,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     let mut structure: Vec<Key> = Vec::new();
     let mut coarse: Vec<(u64, bool)> = Vec::new();
     let mut loose: Vec<(u64, bool)> = Vec::new();
+    let mut hidden: Vec<u64> = Vec::new();
     let mut heads: Vec<(u32, (Symbol, bool))> = Vec::new();
     let mut blocks: Vec<(usize, usize)> = Vec::new();
     let mut declared: FxHashMap<(Symbol, bool), u32> = FxHashMap::default();
@@ -1228,6 +1391,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         if shiba_resolve::declares_types(item) {
             structure.push(builder.content("block", &[range]));
             blocks.push(range);
+            hidden.extend(builder.may_hide(&builder.text(item, range.0, range.1)));
             let names = builder.mentions(&[range]);
             if shiba_resolve::declares_impl(item) {
                 loose.extend(&names);
@@ -1244,6 +1408,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             ast::ItemKind::Mod(_) => {
                 let segments = builder.text(item, range.0, range.1);
                 structure.push(builder.content("mod", &segments));
+                hidden.extend(builder.may_hide(&segments));
                 let names = builder.mentions(&segments);
                 if shiba_resolve::declares_impl(item) {
                     loose.extend(&names);
@@ -1255,6 +1420,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             ast::ItemKind::TypeAlias(_) => {
                 structure.push(builder.content("alias", &[range]));
                 coarse.extend(builder.mentions(&[range]));
+                hidden.extend(builder.may_hide(&[range]));
                 builder.push("item", range, &[range], answers(item));
             }
             ast::ItemKind::Impl(decl) => {
@@ -1270,6 +1436,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                     let segments = builder.text(item, range.0, range.1);
                     structure.push(builder.content("impl", &segments));
                     loose.extend(builder.mentions(&segments));
+                    hidden.extend(builder.may_hide(&segments));
                     // Its bodies depend on what the header names: whether a struct is
                     // `Sized` decides whose const `Self::K` is.
                     let end = decl
@@ -1321,6 +1488,8 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             item.coarse = true;
             structure.push(item.own);
             loose.extend(&item.mentions);
+            let names = item.mentions.iter().map(|mention| mention.0);
+            hidden.extend(item.hidden.clone().unwrap_or_else(|| names.collect()));
         }
     }
     for item in &mut builder.items {
@@ -1339,6 +1508,8 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     decls.sort_unstable();
     coarse.sort_unstable();
     coarse.dedup();
+    hidden.sort_unstable();
+    hidden.dedup();
     FileInterface {
         std: false,
         structure: hasher.finish().0,
@@ -1347,6 +1518,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         items: builder.items,
         coarse,
         loose,
+        hidden,
     }
 }
 
@@ -1421,7 +1593,7 @@ fn components(adj: &[Vec<u32>]) -> (Vec<u32>, usize) {
 pub struct Deps {
     /// The hash of every std interface, coarse impl and `import`.
     pub structure: Key,
-    /// [`Scopes::wiring`], which the structure has too.
+    /// [`Scopes::wiring`].
     wiring: Key,
     /// The hash of every user item's own interface: what no body edit
     /// changes and any signature edit does.
@@ -1441,6 +1613,8 @@ pub struct Deps {
 #[derive(Default)]
 struct DepFile {
     std: bool,
+    /// [`Scopes::place`].
+    place: Key,
     uses: Uses,
     decls: Vec<u32>,
     items: Vec<(u32, u32, Option<u32>, Key)>,
@@ -1490,17 +1664,27 @@ impl Deps {
         let mut structure = KeyHash::new();
         field(&mut structure, &CACHE_FORMAT.to_le_bytes());
         for (id, path, file) in &files {
-            field(&mut structure, path.as_os_str().as_encoded_bytes());
+            // What a file of items holds is reached by a name or a path: the key of a body has what
+            // its paths come to, and that of an item which modules are called like a name in it. Not so
+            // a file without a module of its own: it may take the meaning of one with its name.
+            if file.is_items() && scopes.homes.contains_key(id) {
+                continue;
+            }
+            structure.update(scopes.place(*id, path).0);
             structure.update([u8::from(file.std)]);
             structure.update(file.structure);
-            structure.update(scopes.mentioned(*id, &file.coarse).0);
+            structure.update(
+                scopes
+                    .mentioned(*id, &file.coarse, file.hidden.iter().copied())
+                    .0,
+            );
             if let Some(read) = includes.get(id).filter(|_| !file.loose.is_empty()) {
                 structure.update(read);
             }
         }
         structure.update(scopes.std().0);
         let wiring = scopes.wiring(files.iter().map(|file| file.0));
-        structure.update(wiring.0);
+        structure.update(scopes.listed.0);
         let mut base = Vec::with_capacity(files.len());
         let mut all: Vec<&ItemInterface> = Vec::new();
         // Each item's own key and what its names resolve to.
@@ -1512,14 +1696,18 @@ impl Deps {
             if file.std {
                 continue;
             }
-            field(&mut hasher, path.as_os_str().as_encoded_bytes());
+            let place = scopes.place(*id, path);
+            hasher.update(place.0);
             let read = includes.get(id);
             let first = own.len();
             for item in &file.items {
                 // With its header's: the text of a member does not say whose it is.
                 let header = (item.parent).map_or(Key::default(), |at| own[first + at as usize]);
-                let mentioned = scopes.mentioned(*id, &item.mentions);
-                let mut key = chain_key([item.own, mentioned, header]);
+                let all = item.mentions.iter().map(|mention| mention.0);
+                let all = all.filter(|_| item.hidden.is_none());
+                let hidden = all.chain(item.hidden.iter().flatten().copied());
+                let mentioned = scopes.mentioned(*id, &item.mentions, hidden);
+                let mut key = chain_key([item.own, place, mentioned, header]);
                 // The text of `const A: &str = include_str("a.txt")` does not say what
                 // it is, and other files read it. Every item of such a file: an include
                 // is seldom edited, and a macro may hold it.
@@ -1620,7 +1808,7 @@ impl Deps {
         let files = files
             .iter()
             .zip(&base)
-            .map(|((id, _, file), &base)| {
+            .map(|((id, path, file), &base)| {
                 let items = file
                     .items
                     .iter()
@@ -1629,6 +1817,7 @@ impl Deps {
                     .collect();
                 let dep = DepFile {
                     std: file.std,
+                    place: scopes.place(*id, path),
                     uses: file.uses.clone(),
                     decls: file.decls.clone(),
                     items,
@@ -1721,6 +1910,7 @@ impl Deps {
                                 .collect();
                             Arc::new(DepFile {
                                 std: new.std,
+                                place: dep.place,
                                 uses: new.uses.clone(),
                                 decls: new.decls.clone(),
                                 items,
@@ -1842,6 +2032,7 @@ impl Deps {
         if file.std {
             return;
         }
+        hasher.update(file.place.0);
         // In the text's order, each after a byte that says what it is: which word a key is for
         // counts as much as the key.
         let mut feed = |what: u8, key: &Key| {
@@ -2644,7 +2835,9 @@ fn body_keys_timed(
                     old.structure == deps.structure
                         && old.includes == deps.includes.get(&id).copied()
                         && (Arc::ptr_eq(&old.dep, dep)
-                            || (old.dep.std == dep.std && old.dep.uses == dep.uses))
+                            || (old.dep.std == dep.std
+                                && old.dep.place == dep.place
+                                && old.dep.uses == dep.uses))
                 })
             })
             .collect(),
