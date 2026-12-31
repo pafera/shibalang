@@ -2381,7 +2381,12 @@ impl<'pkg> GlobalCtxt<'pkg> {
             .filter(|&id| scope.visits(id))
             .filter(|id| (self.impl_traits.get(id)).is_some_and(|header| open(&self.tcx, header)))
             .collect();
-        if left.is_empty() {
+        let projects = |ty: &Ty| self.tcx.flags(*ty).intersects(TyFlags::PROJECTION);
+        let inherent: Vec<DefId> = (self.impls.iter().copied())
+            .filter(|&id| scope.visits(id) && !self.impl_traits.contains_key(&id))
+            .filter(|id| self.types.get(id).is_some_and(projects))
+            .collect();
+        if left.is_empty() && inherent.is_empty() {
             return;
         }
         let mut all = FxHashSet::default();
@@ -2420,6 +2425,12 @@ impl<'pkg> GlobalCtxt<'pkg> {
             left.retain(|id| open(&self.tcx, &self.impl_traits[id]));
             self.headers_changed();
         }
+        for id in inherent {
+            let new = crate::impls::named(self, id, &[self.types[&id]])[0];
+            if self.types.insert(id, new) != Some(new) {
+                all.insert(id);
+            }
+        }
         // What is in them has the same types, first of all `self`.
         let mut sigs: Vec<(DefId, FnSig)> = Vec::new();
         let mut types: Vec<(DefId, Ty)> = Vec::new();
@@ -2434,7 +2445,10 @@ impl<'pkg> GlobalCtxt<'pkg> {
                     ..old.clone()
                 };
                 sigs.push((child, sig));
-            } else if self.pkg().def(child).kind == DefKind::AssocType {
+            } else if matches!(
+                self.pkg().def(child).kind,
+                DefKind::AssocType | DefKind::AssocConst
+            ) {
                 if let Some(&old) = self.types.get(&child) {
                     types.push((child, crate::impls::named(self, child, &[old])[0]));
                 }
@@ -2488,7 +2502,33 @@ impl<'pkg> GlobalCtxt<'pkg> {
             for ty in header.substs.tys() {
                 parts.fold_ty(&self.tcx, ty);
             }
-            let given = std::mem::take(&mut parts.params);
+            // The value of `Item = A` is one type for each iterator, so a given `I` gives `A`.
+            let mut given = std::mem::take(&mut parts.params);
+            loop {
+                let known = given.len();
+                let is_given = |ty: Ty| match *self.tcx.kind_ref(ty) {
+                    TyKind::Param(index, _) => given.contains(&index),
+                    _ => !ty.has_params(&self.tcx),
+                };
+                let results = (self.bindings_of(id).into_iter())
+                    .filter(|binding| is_given(binding.bound.self_ty))
+                    .map(|binding| binding.value);
+                let calls = (self.predicates_of(id).iter())
+                    .filter(|bound| is_given(bound.self_ty))
+                    .filter(|bound| {
+                        let name = self.lang_name(bound.trait_);
+                        matches!(name, Some("Fn" | "FnMut" | "FnOnce"))
+                    })
+                    .flat_map(|bound| bound.substs.tys());
+                let mut more = Parts::default();
+                for ty in results.chain(calls) {
+                    more.fold_ty(&self.tcx, ty);
+                }
+                given.extend(more.params);
+                if given.len() == known {
+                    break;
+                }
+            }
             parts.fold_ty(&self.tcx, header.self_ty);
             let mut used = Params(FxHashSet::default());
             used.fold_ty(&self.tcx, header.self_ty);

@@ -957,7 +957,7 @@ pub(crate) fn named(ctxt: &GlobalCtxt<'_>, owner: DefId, types: &[Ty]) -> Vec<Ty
         }
         let mut ty = ty;
         // What one names may name another.
-        for _ in 0..16 {
+        for _ in 0..64 {
             let next = names.fold_ty(tcx, ty);
             if next == ty {
                 return ty;

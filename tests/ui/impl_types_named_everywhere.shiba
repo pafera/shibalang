@@ -1,0 +1,61 @@
+trait Has {
+    type T
+}
+
+struct X {}
+
+struct Y {}
+
+struct P {}
+
+impl Has for X {
+    type T = P
+}
+
+impl Has for Y {
+    type T = Missing //~ E0409 16:14
+}
+
+struct Wrap<A> {
+    a: A
+}
+
+impl Wrap<<X as Has>::T> {
+    fn get(&self) {}
+}
+
+impl Wrap<P> {
+    fn get(&self) {} //~ E0724 28:5
+}
+
+// The type that is missing may be this package's, so this is no orphan.
+impl From<<Y as Has>::T> for String {
+    fn from(_p: P) -> String {
+        String::new()
+    }
+}
+
+// A bound gives the `A` of these, so neither is for every type.
+trait Handler<F> {
+    fn handle(&self, f: F) -> i32
+}
+
+impl<F, A> Handler<F> for <A as Has>::T where F: Fn() -> A, A: Has {
+    fn handle(&self, f: F) -> i32 {
+        let _made = f()
+        1
+    }
+}
+
+trait Take<I> {
+    fn take(&self, items: I) -> i32
+}
+
+impl<A, I> Take<I> for <A as Has>::T where I: Iterator<Item = A>, A: Has {
+    fn take(&self, items: I) -> i32 {
+        let _items = items
+        2
+    }
+}
+
+fn main() {}

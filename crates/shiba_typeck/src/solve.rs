@@ -4842,6 +4842,10 @@ fn orphan_impl(ctxt: &GlobalCtxt<'_>, id: DefId) -> bool {
         return false;
     }
     let tcx = ctxt.tcx();
+    // The type that was not found may be this package's.
+    if reference.has_error(tcx) {
+        return false;
+    }
     let foreign = |ty: Ty| matches!(tcx.kind(ty), TyKind::Adt(adt, _) if in_std(ctxt, adt));
     if !foreign(fundamental_base(ctxt, reference.self_ty)) {
         return false;

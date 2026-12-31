@@ -1,0 +1,220 @@
+//! stdout:
+//! 7 3 hi
+
+// An associated type is what it names in an inherent impl, in a constant and through a long
+// chain too.
+trait Has {
+    type T
+}
+
+struct X {}
+
+struct P {
+    n: i32
+}
+
+impl Has for X {
+    type T = P
+}
+
+struct Wrap<A> {
+    a: A
+}
+
+impl Wrap<<X as Has>::T> {
+    fn get(&self) -> i32 {
+        self.a.n
+    }
+}
+
+impl Wrap<i32> {
+    fn get(&self) -> i32 {
+        self.a
+    }
+}
+
+trait Zero {
+    const ZERO: Self
+}
+
+impl Zero for <X as Has>::T {
+    const ZERO: Self = P { n: 0 }
+}
+
+struct Text<'a> {
+    s: &'a str
+}
+
+trait Get<'a> {
+    fn text(&self) -> &'a str
+}
+
+struct W0<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W0<'a> {
+    type T = <W1<'a> as Has>::T
+}
+
+struct W1<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W1<'a> {
+    type T = <W2<'a> as Has>::T
+}
+
+struct W2<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W2<'a> {
+    type T = <W3<'a> as Has>::T
+}
+
+struct W3<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W3<'a> {
+    type T = <W4<'a> as Has>::T
+}
+
+struct W4<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W4<'a> {
+    type T = <W5<'a> as Has>::T
+}
+
+struct W5<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W5<'a> {
+    type T = <W6<'a> as Has>::T
+}
+
+struct W6<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W6<'a> {
+    type T = <W7<'a> as Has>::T
+}
+
+struct W7<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W7<'a> {
+    type T = <W8<'a> as Has>::T
+}
+
+struct W8<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W8<'a> {
+    type T = <W9<'a> as Has>::T
+}
+
+struct W9<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W9<'a> {
+    type T = <W10<'a> as Has>::T
+}
+
+struct W10<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W10<'a> {
+    type T = <W11<'a> as Has>::T
+}
+
+struct W11<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W11<'a> {
+    type T = <W12<'a> as Has>::T
+}
+
+struct W12<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W12<'a> {
+    type T = <W13<'a> as Has>::T
+}
+
+struct W13<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W13<'a> {
+    type T = <W14<'a> as Has>::T
+}
+
+struct W14<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W14<'a> {
+    type T = <W15<'a> as Has>::T
+}
+
+struct W15<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W15<'a> {
+    type T = <W16<'a> as Has>::T
+}
+
+struct W16<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W16<'a> {
+    type T = <W17<'a> as Has>::T
+}
+
+struct W17<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W17<'a> {
+    type T = <W18<'a> as Has>::T
+}
+
+struct W18<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W18<'a> {
+    type T = <W19<'a> as Has>::T
+}
+
+struct W19<'a> {
+    s: &'a str
+}
+
+impl<'a> Has for W19<'a> {
+    type T = Text<'a>
+}
+
+impl<'a> Get<'a> for <W0<'a> as Has>::T {
+    fn text(&self) -> &'a str {
+        self.s
+    }
+}
+
+fn main() {
+    println("{} {} {}", Wrap { a: P { n: 7 } }.get(), Wrap { a: 3 }.get(), Text { s: "hi" }.text())
+}
