@@ -1288,6 +1288,21 @@ struct RawManifest {
     lints: BTreeMap<String, String>,
     #[serde(default)]
     bin: Vec<RawBin>,
+    #[serde(default, rename = "windows")]
+    _windows: Option<RawWindows>,
+}
+
+/// `[windows]`. Only its keys and their types are checked so far.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[expect(dead_code, reason = "no build reads it yet")]
+struct RawWindows {
+    icon: Option<String>,
+    manifest: Option<String>,
+    product_name: Option<String>,
+    file_description: Option<String>,
+    company_name: Option<String>,
+    copyright: Option<String>,
 }
 
 /// One `[[bin]]` entry as the manifest writes it.
