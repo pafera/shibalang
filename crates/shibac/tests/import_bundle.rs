@@ -424,11 +424,13 @@ fn a_helper_program_goes_beside_the_program() {
 #[test]
 fn what_an_installer_needs_is_told_in_one_line() {
     let config = r#"{
+  "identifier": "org.example.app",
+  "plugins": { "updater": {} },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg"],
-    "macOS": { "signingIdentity": "-", "entitlements": null },
-    "windows": { "nsis": { "installerHooks": "hooks.nsh" } }
+    "targets": ["nsis", "msi", "deb"],
+    "macOS": { "signingIdentity": "-", "entitlements": null, "dmg": { "windowSize": 1 } },
+    "windows": { "certificateThumbprint": "AB", "nsis": { "template": "own.nsi" } }
   }
 }"#;
     let (data, _) = import(&project(BUILD, config, &[]));
@@ -440,12 +442,179 @@ fn what_an_installer_needs_is_told_in_one_line() {
     assert_eq!(told.len(), 1, "{found:#?}");
     assert!(
         told[0].contains(
-            "tauri.conf.json:2 no tool makes an installer or a package of the program from \
-             `bundle.targets` (`nsis`, `dmg`); without a counterpart: `macOS.signingIdentity`, \
-             `windows.nsis.installerHooks`"
+            "tauri.conf.json:4 `shibac bundle` makes the installers of `[bundle]`; it does not \
+             make `msi`, `deb`, make the files of the updater, notarize or sign for Windows; \
+             without a counterpart: `macOS.dmg.windowSize`, `windows.certificateThumbprint`, \
+             `windows.nsis.template`"
         ),
         "{told:?}"
     );
+
+    // Tauri makes none if it is not active.
+    let config = r#"{ "identifier": "org.example.app", "bundle": { "targets": "all" } }"#;
+    let (data, files) = import(&project(BUILD, config, &[]));
+    hasnt(&findings(&data), "bundle");
+    assert!(!files["shiba.toml"].contains("[bundle"));
+}
+
+#[test]
+fn an_installer_is_that_of_the_configuration() {
+    let config = r#"{
+  "productName": "My App",
+  "identifier": "org.example.app",
+  "mainBinaryName": "my-program",
+  "build": { "frontendDist": "../dist", "beforeBuildCommand": "npm run \"build\"" },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "msi"],
+    "icon": ["icons/a.icns", "icons/icon.ico"],
+    "category": "DeveloperTool",
+    "homepage": "https://example.org",
+    "macOS": {
+      "minimumSystemVersion": "12.0", "signingIdentity": "-", "hardenedRuntime": false,
+      "entitlements": "mac/app.entitlements"
+    },
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": {
+        "installMode": "both", "installerHooks": "windows/hooks.nsh", "installerIcon": "icons/icon.ico",
+        "startMenuFolder": "Example", "languages": ["German", "Klingon"],
+        "minimumWebview2Version": "120.0"
+      }
+    }
+  }
+}"#;
+    let dir = project(
+        BUILD,
+        "{}",
+        &[
+            ("rs/Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
+            ("rs/app/Cargo.toml", &CARGO.replace("\"app\"", "\"my-app\"")),
+            ("rs/app/build.rs", BUILD),
+            ("rs/app/src/main.rs", MAIN),
+            ("rs/app/src/bin/my-tool.rs", MAIN),
+            ("rs/app/tauri.conf.json", config),
+            ("rs/app/icons/icon.ico", "icon"),
+            ("rs/app/icons/a.icns", "icns"),
+            ("rs/app/mac/app.entitlements", "rights"),
+            ("rs/app/Info.plist", "keys"),
+            ("rs/app/windows/hooks.nsh", "!include \"more.nsh\"\n"),
+            ("rs/package.json", "{}"),
+            ("rs/dist/index.html", "<p>"),
+        ],
+    );
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let text = tables(&files["app/shiba.toml"]);
+    let from = text.find("[bundle]").unwrap_or_else(|| panic!("{data:#}"));
+    let text = &text[from..];
+    assert_eq!(
+        text,
+        r#"[bundle]
+identifier = "org.example.app"
+targets = ["app", "dmg", "nsis"]
+homepage = "https://example.org"
+category = "DeveloperTool"
+icon = "icons/a.icns"
+main = "my-app"
+
+[bundle.programs]
+"my-app" = "my-program"
+
+[bundle.front-end]
+dir = "../dist"
+command = 'npm run "build"'
+command-dir = ".."
+
+[bundle.macos]
+minimum-system-version = "12.0"
+signing-identity = "-"
+hardened-runtime = false
+entitlements = "mac/app.entitlements"
+info-plist = "Info.plist"
+
+[bundle.nsis]
+install-mode = "both"
+installer-hooks = "windows/hooks.nsh"
+installer-icon = "icons/icon.ico"
+start-menu-folder = "Example"
+languages = ["German"]
+webview2 = "skip"
+minimum-webview2-version = "120.0"
+allow-downgrades = false"#
+    );
+    for (file, content) in [
+        ("icons/a.icns", "icns"),
+        ("mac/app.entitlements", "rights"),
+        ("Info.plist", "keys"),
+        ("windows/hooks.nsh", "!include \"more.nsh\"\n"),
+    ] {
+        assert_eq!(files[&format!("app/{file}")], content, "{file}");
+    }
+    let found = findings(&data);
+    has(&found, "it does not make `msi`, notarize");
+    has(&found, "NSIS has no language `Klingon`");
+    has(
+        &found,
+        "`app/windows/hooks.nsh` may name files and plugins of its own",
+    );
+}
+
+/// The new manifest can be read whatever a configuration has.
+#[test]
+fn an_installer_takes_no_value_that_shibac_refuses() {
+    let config = r#"{
+  "productName": "A/B: ${X}",
+  "identifier": "org.example.app",
+  "build": { "frontendDist": "../../../away" },
+  "bundle": {
+    "active": true, "publisher": "A\nB", "copyright": "5$", "homepage": "file:///x",
+    "category": "None", "icon": ["../../away.icns"],
+    "macOS": { "entitlements": "link", "minimumSystemVersion": "x" },
+    "windows": { "nsis": {
+        "installMode": "all", "installerHooks": "/etc/hosts", "startMenuFolder": "..\\x"
+    } }
+  }
+}"#;
+    let dir = project(BUILD, config, &[]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hosts", dir.path().join("rs/link")).expect("link");
+    let (data, files) = import(&dir);
+    assert_eq!(data["errors"], 0, "{data:#}");
+    let text = &files["shiba.toml"];
+    let from = text.find("[bundle]").unwrap_or_else(|| panic!("{data:#}"));
+    let text = &text[from..];
+    let text = &text[..text.find("\n[profile").expect("a profile")];
+    assert_eq!(
+        text.trim_end(),
+        "[bundle]\nidentifier = \"org.example.app\"\nproduct-name = \"A-B-  {X}\"\n\
+         publisher = \"A B\"\ncopyright = \"5\""
+    );
+    let found = findings(&data);
+    for name in [
+        "`homepage`",
+        "homepage",
+        "category",
+        "icon",
+        "macOS.entitlements",
+        "macOS.minimumSystemVersion",
+        "nsis.installMode",
+        "nsis.installerHooks",
+        "nsis.startMenuFolder",
+        "build.frontendDist",
+    ] {
+        has(&found, name.trim_matches('`'));
+    }
+    has(&found, "`product-name` of `[bundle]` is `A-B-  {X}`");
+
+    for identifier in ["", "app", "../x"] {
+        let config =
+            format!("{{ \"identifier\": \"{identifier}\", \"bundle\": {{ \"active\": true }} }}");
+        let (data, files) = import(&project(BUILD, &config, &[]));
+        assert!(!files["shiba.toml"].contains("[bundle"), "{identifier}");
+        has(&findings(&data), "`[bundle]` is not written");
+    }
 }
 
 #[test]

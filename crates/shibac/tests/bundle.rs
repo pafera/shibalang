@@ -255,6 +255,25 @@ info-plist = "Own.plist"
         assert_eq!(left.count(), 1);
     }
 
+    #[test]
+    fn a_package_without_its_own_program_names_one() {
+        let bins = "[[bin]]\nname = \"one\"\n\n[[bin]]\nname = \"two\"\n\n";
+        let text = |main: &str| format!("{HEAD}{bins}{BUNDLE}{main}");
+        let files = [
+            ("app/src/bin/one.shiba", MAIN),
+            ("app/src/bin/two.shiba", MAIN),
+        ];
+        let dir = tree(&[&[("app/shiba.toml", &*text(""))][..], &files].concat());
+        let why = refused(&dir, &["--targets", "app"]);
+        assert!(why.contains("name the program that a user starts"), "{why}");
+        fs::write(at(&dir, "shiba.toml"), text("main = \"two\"\n")).expect("write");
+        let (code, all) = bundle(&dir, &["--targets", "app"]);
+        assert_eq!(code, 0, "{all}");
+        let made = at(&dir, "target/shiba/bundle/macos/app.app");
+        assert_eq!(value(&made, "CFBundleExecutable"), "two");
+        assert!(made.join("Contents/MacOS/one").is_file());
+    }
+
     /// A second run replaces the first; a changed file breaks the signature.
     #[test]
     fn an_old_application_is_replaced() {
@@ -301,7 +320,7 @@ info-plist = "Own.plist"
         std::os::unix::fs::symlink("../away.icns", at(&dir, "link.icns")).expect("link");
         for (line, why) in [
             ("icon = \"none.icns\"", "7: `none.icns` cannot be read"),
-            ("icon = \"icons\"", "7: `icons` is no file"),
+            ("icon = \"icons\"", "7: `icons` cannot be read"),
             (
                 "icon = \"not.icns\"",
                 "7: `not.icns` is not an `.icns` file",

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use shiba_pkg::bundle::Bundle;
+use shiba_pkg::files;
 
 use super::{clear, distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
 
@@ -114,7 +115,7 @@ fn copy(from: &Path, to: &Path, is_program: bool) -> Done<()> {
         if let Some(dir) = to.parent() {
             fs::create_dir_all(dir)?;
         }
-        let mut old = File::open(from)?;
+        let mut old = files::open(from)?;
         let mut new = File::create_new(to)?;
         io::copy(&mut old, &mut new)?;
         #[cfg(unix)]
@@ -147,7 +148,7 @@ fn oldest(plan: &Plan, programs: &[PathBuf], notes: &mut Vec<String>) -> String 
     let mut oldest = parts(&asked);
     let mut text = asked;
     for path in programs {
-        let Some(needs) = fs::read(path).ok().and_then(|bytes| built_for(&bytes)) else {
+        let Some(needs) = files::read(path).ok().and_then(|bytes| built_for(&bytes)) else {
             continue;
         };
         if needs > oldest {

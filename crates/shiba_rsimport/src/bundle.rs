@@ -1,11 +1,15 @@
 //! What `tauri-build` puts into and beside a program: `[windows]` and `[resources]` of the new
 //! `shiba.toml`, from the build script and `tauri.conf.json`.
 
+mod installer;
+
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 use shiba_pkg::Resource;
+
+pub use installer::Home;
 
 use crate::cargo::CargoPackage;
 use crate::plain::{Place, Setting, What};
@@ -61,6 +65,9 @@ pub struct Bundle {
     resources: Vec<Entry>,
     /// The configuration that they are from.
     config: PathBuf,
+    installer: Option<installer::Installer>,
+    /// Whether the program that a user starts is in another package.
+    pub is_apart: bool,
     /// For the programs only.
     pub files: Vec<File>,
     /// For the library too, whose tests are programs.
@@ -131,13 +138,19 @@ impl Bundle {
         found
     }
 
+    pub fn has_installer(&self) -> bool {
+        self.installer.is_some()
+    }
+
     /// The files that go with `[resources]`.
     pub fn brought(&self) -> impl Iterator<Item = &File> {
         self.resources.iter().flat_map(|entry| &entry.files)
     }
 
-    /// The tables for the package of the programs, or for another with programs of its own.
-    pub fn tables(&self, is_main: bool) -> String {
+    /// The tables for the package of the programs, `home`, or for another with programs of its
+    /// own.
+    pub fn tables(&self, home: Option<&Home>, findings: &mut Vec<Finding>) -> String {
+        let is_main = home.is_some();
         let line = |key: &str, value: &str| format!("{key} = {}\n", quoted(value));
         let mut text = if is_main {
             "\n[windows]\n"
@@ -159,6 +172,13 @@ impl Bundle {
         }
         for entry in &self.resources {
             text.push_str(&line(&quoted(&entry.from), &entry.to));
+        }
+        let installer = self.installer.as_ref().filter(|_| !self.is_apart);
+        if let (Some(home), Some(installer)) = (home, installer) {
+            match installer.tables(home, &text) {
+                Ok(more) => text.push_str(&more),
+                Err(finding) => findings.push(*finding),
+            }
         }
         text
     }
@@ -202,6 +222,7 @@ pub fn read(source: &Path, package: &CargoPackage, findings: &mut Vec<Finding>) 
         work.names();
         work.resources();
         work.programs();
+        work.installer();
         work.left();
     }
     Some(work.bundle)
@@ -832,50 +853,76 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// What an installer would have.
+    /// What `tauri build` does and `shibac bundle` does not.
     fn left(&mut self) {
-        const TAKEN: [&str; 10] = [
+        // The part for an installer tells of its own.
+        const TAKEN: [&str; 32] = [
             "active",
+            "category",
             "copyright",
             "externalBin",
             "external-bin",
+            "homepage",
             "icon",
             "iOS",
             "android",
+            "linux",
+            "macOS.entitlements",
+            "macOS.hardenedRuntime",
+            "macOS.infoPlist",
+            "macOS.minimumSystemVersion",
+            "macOS.signingIdentity",
             "publisher",
             "resources",
             "targets",
+            "windows.allowDowngrades",
+            "windows.minimumWebview2Version",
+            "windows.webviewInstallMode",
+            "windows.webviewInstallMode.silent",
+            "windows.webviewInstallMode.type",
+            "windows.wix",
+            "windows.nsis.installMode",
+            "windows.nsis.installerHooks",
+            "windows.nsis.installerIcon",
+            "windows.nsis.languages",
+            "windows.nsis.minimumWebview2Version",
+            "windows.nsis.startMenuFolder",
+            "createUpdaterArtifacts",
+            "useLocalToolsDir",
         ];
         const MOST: usize = 12;
-        let Some(Value::Object(bundle)) = self.get("/bundle") else {
+        if self.bundle.installer.is_none() {
             return;
-        };
+        }
         let mut left = Vec::new();
-        for (key, value) in bundle {
-            if TAKEN.contains(&key.as_str()) || value.is_null() {
-                continue;
+        if let Some(Value::Object(bundle)) = self.get("/bundle") {
+            for (key, value) in bundle.iter().filter(|(_, value)| !value.is_null()) {
+                leaves(key, value, &mut left);
             }
-            leaves(key, value, &mut left);
         }
-        let targets = match bundle.get("targets") {
-            Some(Value::String(one)) => vec![one.clone()],
-            Some(Value::Array(all)) => (all.iter().filter_map(Value::as_str))
-                .map(str::to_string)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let is_on = bundle.get("active").and_then(Value::as_bool) == Some(true);
-        if !is_on && targets.is_empty() && left.is_empty() {
-            return;
-        }
+        left.retain(|one| {
+            let rest = |taken: &str| one.strip_prefix(taken).map(str::to_string);
+            let mut all = TAKEN.iter().filter_map(|taken| rest(taken));
+            !all.any(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
         let names = |all: &[String]| {
             let all: Vec<String> = all.iter().map(|one| format!("`{}`", shown(one))).collect();
             all.join(", ")
         };
-        let mut text = "no tool makes an installer or a package of the program".to_string();
-        if !targets.is_empty() {
-            text.push_str(&format!(" from `bundle.targets` ({})", names(&targets)));
+        let mut other = self.targets();
+        other.retain(|name| shiba_pkg::bundle::Target::of(name).is_none());
+        let mut text =
+            "`shibac bundle` makes the installers of `[bundle]`; it does not".to_string();
+        if !other.is_empty() {
+            text.push_str(&format!(" make {},", names(&other)));
         }
+        let is_updated = self.get("/plugins/updater").is_some()
+            || (self.get("/bundle/createUpdaterArtifacts"))
+                .is_some_and(|value| *value != Value::Bool(false));
+        if is_updated {
+            text.push_str(" make the files of the updater,");
+        }
+        text.push_str(" notarize or sign for Windows");
         if !left.is_empty() {
             let more = left.len().saturating_sub(MOST);
             left.truncate(MOST);
