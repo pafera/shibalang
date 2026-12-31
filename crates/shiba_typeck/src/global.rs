@@ -1080,7 +1080,17 @@ impl<'pkg> GlobalCtxt<'pkg> {
     /// Every check of [`Self::build`], on what `scope` visits; `derives`,
     /// `plain_names` and `sync_statics` ask about what any file may add, so see all.
     fn check(&mut self, scope: Scope<'_>, sink: &mut ErrorSink) {
-        crate::sized::check(self, scope, sink);
+        let endless = crate::sized::check(self, scope, sink);
+        crate::unused::check(self, scope, sink);
+        // Whatever follows the fields of such a type would do so for ever.
+        for (adt, field, ty) in endless {
+            let variants = self.adts.get_mut(&adt).map(|adt| &mut adt.variants);
+            for own in (variants.into_iter().flatten()).flat_map(|variant| &mut variant.fields) {
+                if own.def_id == field {
+                    own.ty = ty;
+                }
+            }
+        }
         crate::sized::sized_args(self, scope, sink);
         crate::lifetime::check(self, scope, sink);
         self.index_impls();
@@ -1100,7 +1110,6 @@ impl<'pkg> GlobalCtxt<'pkg> {
         crate::solve::coherence(self, scope, sink);
         crate::solve::sync_statics(self, sink);
         crate::discr::check(self, scope, sink);
-        crate::unused::check(self, scope, sink);
     }
 
     /// A context over `tcx`'s package with no entries yet.

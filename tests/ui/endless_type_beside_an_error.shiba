@@ -1,0 +1,60 @@
+// A type that holds itself does not lead the compiler round for ever when another error lets it
+// go on to the bodies.
+
+//~ E0727 5:1
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct V {
+    x: V
+}
+
+//~ E0727 11:1
+#[derive(Clone, Debug)]
+struct A {
+    x: Option<B>
+    y: (i32, A)
+}
+
+#[derive(Clone, Debug)]
+enum B {
+    One(A)
+    Two([B; 2])
+}
+
+//~ E0727 25:1
+//~ E0760 25:10
+struct G<T> {
+    x: Option<G<Vec<T>>>
+}
+
+//~ E0409 30:13
+fn other(a: Nope) {}
+
+fn lend(v: &V) -> &V {
+    &v.x
+}
+
+fn take(a: A, g: G<i32>) -> bool {
+    let A { x, y } = a
+    g.x.is_some() && x.is_some() && y.0 == 1
+}
+
+// What does not repeat is still checked, and nothing else is said of the field.
+fn made() -> A {
+    A { x: None, y: h(1) }
+}
+
+fn first(a: &A) -> i32 {
+    match &a.x {
+        Some(b) => 1
+        None => a.y.0
+    }
+}
+
+fn h(n: i32) -> (i32, A) {
+    loop {}
+}
+
+const NONE: Option<V> = None
+static GROWS: Option<G<i32>> = None
+
+fn main() {}
