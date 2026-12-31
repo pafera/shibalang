@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use shiba_pkg::bundle::{is_device, line_fault, InstallMode, WebView2};
+use shiba_pkg::files;
 use shiba_pkg::semver::Version;
 
 use super::{arch, distinct, failed, name, tool, Done, Failed, Item, Named, Plan};
@@ -360,7 +361,7 @@ pub fn installer(plan: &Plan, named: &Named, compiler: &Path) -> Done<PathBuf> {
         let Some(hooks) = plan.bundle.nsis.installer_hooks.as_ref() else {
             return Failed::Work(format!("{why}\nthe script is `{}`", file.display()));
         };
-        let text = named.hooks.as_ref().and_then(|path| fs::read(path).ok());
+        let text = named.hooks.as_ref().and_then(|path| files::read(path).ok());
         let is_tauri =
             text.is_some_and(|text| String::from_utf8_lossy(&text).contains("nsis_tauri_utils::"));
         let hint = if is_tauri {

@@ -3548,6 +3548,7 @@ webview2-installer = "w.exe""#;
         ("icon = \"../a.icns\"", "\"../a.icns\""),
         ("icon = \"*.icns\"", "\"*.icns\""),
         ("programs = { none = \"a\" }", "none"),
+        ("main = \"none\"", "\"none\""),
         ("programs = { app = \"a.exe\" }", "\"a.exe\""),
         ("programs = { app = \"a'b\" }", "\"a'b\""),
         ("front-end = { dir = \"/dist\" }", "\"/dist\""),

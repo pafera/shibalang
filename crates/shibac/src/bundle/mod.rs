@@ -282,13 +282,11 @@ fn file(ctx: &Context, value: Option<&Text>, kind: Option<(&[u8], &str)>) -> Don
             "leaves the package through a symbolic link".to_string(),
         ));
     }
-    if !fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
-        return Err(wrong("is no file".to_string()));
-    }
+    let mut opened = shiba_pkg::files::open_real(&path)
+        .map_err(|why| wrong(format!("cannot be read: {why}")))?;
     if let Some((start, name)) = kind {
         let mut first = vec![0; start.len()];
-        let read = fs::File::open(&path)
-            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut first));
+        let read = std::io::Read::read_exact(&mut opened, &mut first);
         if read.is_err() || first != start {
             return Err(wrong(format!("is not {name}")));
         }
@@ -421,12 +419,20 @@ fn plan<'a>(ctx: &'a Context, bundle: &'a Bundle) -> Done<Plan<'a>> {
         commands::programs(ctx, None).map_err(|report| Failed::Report(Box::new(report)))?;
     let own = programs.iter().position(Option::is_none);
     let is_library = !ctx.root.join("src/main.shiba").is_file();
+    let named = bundle.main.as_ref().and_then(|main| {
+        let mut names = programs.iter().map(|program| {
+            let bin = program.as_ref().map(|bin| &bin.name);
+            bin.unwrap_or(&manifest.package.name)
+        });
+        names.position(|name| *name == main.text)
+    });
     let main = match own {
+        _ if named.is_some_and(|at| programs[at].is_some() || !is_library) => named.unwrap_or(0),
         Some(at) if !is_library => at,
         _ if manifest.bins.len() == 1 => programs.iter().position(Option::is_some).unwrap_or(0),
         _ => {
             let why =
-                "the package has no program of its own, `src/main.shiba`, for a user to start";
+                "the package has no `src/main.shiba`: name the program that a user starts with `main`";
             return Err(Failed::At(bundle.identifier.span, why.to_string()));
         }
     };

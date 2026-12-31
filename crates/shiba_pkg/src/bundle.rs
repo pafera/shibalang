@@ -59,6 +59,8 @@ pub struct Bundle {
     pub front_end: Option<FrontEnd>,
     pub macos: MacOs,
     pub nsis: Nsis,
+    /// The program that a user starts; none for that of `src/main.shiba`, or the only one.
+    pub main: Option<Text>,
 }
 
 /// The files of the user interface, which another tool makes.
@@ -141,6 +143,7 @@ pub(crate) struct Raw {
     icon: Option<Spanned<String>>,
     #[serde(default)]
     programs: BTreeMap<Spanned<String>, Spanned<String>>,
+    main: Option<Spanned<String>>,
     front_end: Option<RawFrontEnd>,
     #[serde(default)]
     macos: RawMacOs,
@@ -290,6 +293,13 @@ pub(crate) fn read(raw: Raw, rest: Rest, id: FileId, sink: &mut ErrorSink) -> Bu
         check.all(&name, program_fault);
         programs.insert(built.text, name);
     }
+    let main = raw.main.map(|raw| check.text(raw));
+    if let Some(main) = &main {
+        if !rest.programs.contains(&main.text.as_str()) {
+            let why = format!("the package has no program `{}`", main.text);
+            check.error(main.span, why);
+        }
+    }
     let front_end = raw.front_end.map(|raw| {
         let dir = check.text(raw.dir);
         check.all(&dir, above_fault);
@@ -360,6 +370,7 @@ pub(crate) fn read(raw: Raw, rest: Rest, id: FileId, sink: &mut ErrorSink) -> Bu
         front_end,
         macos,
         nsis,
+        main,
     }
 }
 

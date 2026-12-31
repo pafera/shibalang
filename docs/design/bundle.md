@@ -22,7 +22,8 @@ Not made: `msi`, `deb`, `rpm`, `AppImage`. Not done: notarizing, updates.
 - The files come from `[resources]`. A place that ends in `{exe}` is a program, so it goes beside
   the main program (`Contents/MacOS`); all others are data (`Contents/Resources`). On Windows both
   are in one folder. `resource_dir` and `resolve_external_bin` of `rs_tauri` look there.
-- All programs of the package are installed. The one that starts is that of `src/main.shiba`.
+- All programs of the package are installed. The one that starts is that of `src/main.shiba`, or the one that
+  `main` names.
 - `[bundle.programs]` gives a program another name once it is installed. A package's name has no
   `-`, while a Rust program has one often; the new one must have the old name, as scripts, hooks and
   shortcuts have it.

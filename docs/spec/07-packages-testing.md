@@ -273,6 +273,7 @@ allow-downgrades = true
 | `category` | a category of the App Store, by Apple's name (`public.app-category.utilities`) or Tauri's (`Utility`) |
 | `icon` | an `.icns` file |
 | `programs` | the names that programs of the package get once they are installed |
+| `main` | the program that a user starts, by its name in the package: that of `src/main.shiba`, or the only one, if it is not there |
 | `front-end` | files that another tool makes and the program has in it. `dir` must be there and not empty. `command` is a shell command that makes it: it runs, in `command-dir`, only with `--run-before` |
 | `macos.minimum-system-version` | the oldest macOS that the program is built for; `MACOSX_DEPLOYMENT_TARGET`, else 11.0, if it is not there |
 | `macos.signing-identity` | the name of a certificate in the keychain, or `-` (the default) for an ad hoc signature |
@@ -288,7 +289,7 @@ allow-downgrades = true
 | `nsis.minimum-webview2-version` | an older one is updated |
 | `nsis.allow-downgrades` | whether the installer replaces a newer version; `true` by default |
 
-- `app` is `target/shiba/bundle/macos/<product name>.app`. `Contents/MacOS` has all programs of the package and those of `[resources]`, whose places end in `{exe}`. `Contents/Resources` has the rest of `[resources]` and the icon. The application starts `src/main.shiba`, or the only `[[bin]]`.
+- `app` is `target/shiba/bundle/macos/<product name>.app`. `Contents/MacOS` has all programs of the package and those of `[resources]`, whose places end in `{exe}`. `Contents/Resources` has the rest of `[resources]` and the icon.
 - `dmg` is `target/shiba/bundle/dmg/<product name>_<version>_<processor>.dmg`, with the application and a link to `/Applications`. Both are made on macOS only.
 - `nsis` is `target/shiba/bundle/nsis/<product name>_<version>_<processor>-setup.exe`, made on Windows with `makensis`, the compiler of NSIS 3.08 or later. That is the file of `--makensis`, else of `SHIBA_MAKENSIS`, else the first on `PATH`, in Tauri's cache or in the usual folders. All files are in one folder. The installer replaces one that Tauri made for the same product name and publisher. It takes `/S` (silent), `/P` (shows only the progress), `/D=<folder>`, `/NS` (no shortcuts), `/UPDATE`, `/R` (start the program) and `/ARGS`.
 - `--script-only` writes the script of that installer, `bundle/nsis/<processor>/installer.nsi`, on any system, and builds nothing.

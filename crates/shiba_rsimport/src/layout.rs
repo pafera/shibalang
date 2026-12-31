@@ -177,6 +177,36 @@ fn home(dir: &Path) -> String {
     }
 }
 
+/// The package `plan` of programs, for `[bundle]`.
+fn installed<'a>(plan: &'a Plan, package: &CargoPackage) -> bundle::Home<'a> {
+    let cargo = |name: &str, is_it: &dyn Fn(&Target) -> bool| {
+        let bin = package.bins.iter().find(|bin| is_it(bin));
+        bin.map_or(name, |bin| &bin.name).to_string()
+    };
+    let own = (plan.modules.iter()).find(|placed| {
+        placed.module.path.is_empty() && placed.module.out.ends_with("src/main.shiba")
+    });
+    let mut programs: Vec<(String, String)> = (plan.bins.iter())
+        .map(|name| {
+            let of = cargo(name, &|bin| program_name(&bin.name) == *name);
+            (name.clone(), of)
+        })
+        .collect();
+    // The one that `cargo run` starts is before the others.
+    let first = package.default_run.as_ref().unwrap_or(&package.name);
+    programs.sort_by_key(|(_, name)| name != first);
+    if let Some(own) = own {
+        let name = cargo(&plan.name, &|bin| bin.path == own.module.rust);
+        programs.insert(0, (plan.name.clone(), name));
+    }
+    bundle::Home {
+        dir: &plan.dir,
+        name: &plan.name,
+        is_own: own.is_some(),
+        programs,
+    }
+}
+
 /// A module and the integration test it belongs to.
 struct Placed {
     module: Module,
@@ -746,7 +776,7 @@ fn convert<'env>(
         }
         let features = features(package, &deps, &needed, files.findings);
         let bundle = match &mut bundles[plan.cargo] {
-            Some(bundle) => files.bundle(plan, bundle),
+            Some(bundle) => files.bundle(plan, package, bundle),
             None => String::new(),
         };
         let text = manifest::write(&ManifestOut {
@@ -3142,7 +3172,7 @@ impl<'a> Files<'a> {
     }
 
     /// Copy what `bundle` names into the package, and give the tables that name it there.
-    fn bundle(&mut self, plan: &Plan, bundle: &mut Bundle) -> String {
+    fn bundle(&mut self, plan: &Plan, package: &CargoPackage, bundle: &mut Bundle) -> String {
         let is_main = !plan.library && !plan.examples;
         if is_main {
             let bins = plan.bins.iter().map(String::as_str);
@@ -3189,7 +3219,28 @@ impl<'a> Files<'a> {
                 }
             }
         }
-        bundle.tables(is_main)
+        let home = is_main.then(|| installed(plan, package));
+        // An installer has one package of programs: that of the one that a user starts.
+        let first = package.default_run.as_ref().unwrap_or(&package.name);
+        let is_first = |home: &bundle::Home| {
+            let main = home.programs.first();
+            main.is_some_and(|(_, name)| name == first) || package.bins.len() == 1
+        };
+        bundle.is_apart = !home.as_ref().is_some_and(is_first);
+        if let Some(home) = home
+            .as_ref()
+            .filter(|_| !bundle.is_apart && bundle.has_installer())
+        {
+            let is_in = |bin: &&Target| home.programs.iter().any(|(_, name)| *name == bin.name);
+            for bin in package.bins.iter().filter(|bin| !is_in(bin)) {
+                let text = format!(
+                    "the program `{}` is a package of its own: `[bundle]` does not install it",
+                    shown(&bin.name)
+                );
+                self.finding(&bin.path, 0, text);
+            }
+        }
+        bundle.tables(home.as_ref(), self.findings)
     }
 
     /// Give a script to the other programs of its package that have no library to have it for
