@@ -584,11 +584,9 @@ impl Defs {
     }
 
     /// The table of a loaded graph, whose entries `defs` name now.
-    fn resume(list: Vec<(u32, u32, String)>, defs: &[DefId]) -> Defs {
-        let index = defs
-            .iter()
-            .enumerate()
-            .map(|(at, def)| (*def, at as u32))
+    fn resume(list: Vec<(u32, u32, String)>, defs: &[Option<DefId>]) -> Defs {
+        let index = (defs.iter().enumerate())
+            .filter_map(|(at, def)| Some(((*def)?, at as u32)))
             .collect();
         Defs { list, index }
     }
@@ -714,9 +712,9 @@ fn encode_trait(ctxt: &GlobalCtxt<'_>, defs: &mut Defs, reference: &TraitRef) ->
 }
 
 /// The type `code` stored, with `defs` what the graph's definitions are now.
-fn decode(ctxt: &GlobalCtxt<'_>, defs: &[DefId], code: &Code) -> Option<Ty> {
+fn decode(ctxt: &GlobalCtxt<'_>, defs: &[Option<DefId>], code: &Code) -> Option<Ty> {
     let tcx = ctxt.tcx();
-    let def = |at: u32| defs.get(at as usize).copied();
+    let def = |at: u32| defs.get(at as usize).copied().flatten();
     let mutability = |mutable: bool| {
         if mutable {
             Mutability::Mut
@@ -771,7 +769,7 @@ fn decode(ctxt: &GlobalCtxt<'_>, defs: &[DefId], code: &Code) -> Option<Ty> {
     )
 }
 
-fn decode_args(ctxt: &GlobalCtxt<'_>, defs: &[DefId], args: &[Arg]) -> Option<Substs> {
+fn decode_args(ctxt: &GlobalCtxt<'_>, defs: &[Option<DefId>], args: &[Arg]) -> Option<Substs> {
     let args: Option<Vec<GenericArg>> = args
         .iter()
         .map(|arg| match arg {
@@ -783,9 +781,13 @@ fn decode_args(ctxt: &GlobalCtxt<'_>, defs: &[DefId], args: &[Arg]) -> Option<Su
     args.map(Substs::new)
 }
 
-fn decode_trait(ctxt: &GlobalCtxt<'_>, defs: &[DefId], code: &TraitCode) -> Option<TraitRef> {
+fn decode_trait(
+    ctxt: &GlobalCtxt<'_>,
+    defs: &[Option<DefId>],
+    code: &TraitCode,
+) -> Option<TraitRef> {
     Some(TraitRef {
-        trait_: defs.get(code.0 as usize).copied()?,
+        trait_: defs.get(code.0 as usize).copied().flatten()?,
         self_ty: decode(ctxt, defs, &code.1)?,
         substs: decode_args(ctxt, defs, &code.2)?,
     })
@@ -795,11 +797,11 @@ fn decode_trait(ctxt: &GlobalCtxt<'_>, defs: &[DefId], code: &TraitCode) -> Opti
 /// and still give its symbol: the check that the types are the same ones.
 fn fn_of(
     ctxt: &GlobalCtxt<'_>,
-    defs: &[DefId],
+    defs: &[Option<DefId>],
     name: &str,
     node: &Node,
 ) -> Option<(DefId, Substs)> {
-    let def = defs[node.def? as usize];
+    let def = defs[node.def? as usize]?;
     let substs = if node.plain {
         lifetimes(node.regions)
     } else {
@@ -812,7 +814,12 @@ fn fn_of(
 }
 
 /// The drop glue or vtable `node` stored, under the same check.
-fn glue_of(ctxt: &GlobalCtxt<'_>, defs: &[DefId], name: &str, node: &Node) -> Option<Instance> {
+fn glue_of(
+    ctxt: &GlobalCtxt<'_>,
+    defs: &[Option<DefId>],
+    name: &str,
+    node: &Node,
+) -> Option<Instance> {
     let instance = match node.shape.as_ref()? {
         Shape::Glue(code) => Instance::DropGlue(decode(ctxt, defs, code)?),
         Shape::Vtable(code, reference) => Instance::Vtable(
@@ -969,6 +976,7 @@ pub(crate) fn build_graph(
         global: keys.global,
         interface: keys.interface,
         program,
+        defs_held: package.len(),
         items: item_keys(package, keys, &defs.list, &nodes),
         defs: defs.list,
         nodes,
@@ -1118,7 +1126,7 @@ pub(crate) fn reach_keys(
 pub(crate) struct Plan {
     graph: Graph,
     /// What each entry of the graph's `defs` names now.
-    defs: Vec<DefId>,
+    defs: Vec<Option<DefId>>,
     /// The nodes whose body changed, or a type they name.
     stale: Vec<bool>,
     /// What to collect each of those nodes again from. One without a seed is a closure, which
@@ -1204,11 +1212,101 @@ fn lifetimes(count: u32) -> Substs {
     )
 }
 
+/// The index in [`Graph::defs`] of a definition the package has no more.
+const GONE: u32 = u32::MAX;
+
+/// Whether a graph may name a definition of this kind.
+fn is_named(kind: DefKind) -> bool {
+    !(kind.is_param()
+        || matches!(
+            kind,
+            DefKind::Mod | DefKind::Impl | DefKind::Field | DefKind::AssocType | DefKind::TypeAlias
+        ))
+}
+
+/// What each entry of `graph.defs` names now: an item that was added or removed moves the index
+/// of every later one, so an entry is the one definition of its path, or none. `None` when an
+/// index moved and two share a path, as the methods of impls for `a::E` and `b::E` do: nothing
+/// says which one it was.
+fn find_defs(
+    ctxt: &GlobalCtxt<'_>,
+    package: &Package,
+    pkg: PkgId,
+    graph: &Graph,
+    threads: usize,
+) -> Option<Vec<Option<DefId>>> {
+    let still = parallel_map(threads, &graph.defs, |(owner, index, path)| {
+        let def = DefId::new(PkgId(*owner), *index);
+        (def.pkg == pkg && package.contains(def) && shiba_mono::path(ctxt, def) == *path)
+            .then_some(def)
+    });
+    let moved = |(at, def): (usize, &Option<DefId>)| def.is_none() && graph.defs[at].1 != GONE;
+    if graph.defs_held == package.len() && !still.iter().enumerate().any(moved) {
+        return Some(still);
+    }
+    // `std` comes first and is the same, so a user's edit moves nothing in it.
+    let in_std = |def: DefId| shiba_typeck::in_std(ctxt, def);
+    let kept = |def: &Option<DefId>| def.filter(|&def| in_std(def));
+    let named: Vec<DefId> = (package.iter_defs())
+        .filter(|(def, data)| is_named(data.kind) && !in_std(*def))
+        .map(|(def, _)| def)
+        .collect();
+    let paths = parallel_map(threads, &named, |def| shiba_mono::path(ctxt, *def));
+    let mut by_path: FxHashMap<&str, Option<DefId>> = FxHashMap::default();
+    for (path, def) in paths.iter().zip(&named) {
+        (by_path.entry(path))
+            .and_modify(|held| *held = None)
+            .or_insert(Some(*def));
+    }
+    (graph.defs.iter().zip(&still))
+        .map(|((_, _, path), still)| match kept(still) {
+            Some(def) => Some(Some(def)),
+            None => match by_path.get(path.as_str()) {
+                Some(None) => None,
+                Some(&found) => Some(found),
+                None => Some(None),
+            },
+        })
+        .collect()
+}
+
+/// Whether `node` names a definition the package has no more.
+fn is_lost(ctxt: &GlobalCtxt<'_>, defs: &[Option<DefId>], node: &Node) -> bool {
+    let is_gone = |def: u32| defs[def as usize].is_none();
+    let sources = (node.sources.iter()).filter_map(|source| match *source {
+        Source::Body(def)
+        | Source::Closure(def, ..)
+        | Source::ClosureBody(def, ..)
+        | Source::Item(def)
+        | Source::Opaque(def) => Some(def),
+        Source::Types(_) => None,
+    });
+    let own = node.def.into_iter().chain(node.owner);
+    own.chain(sources)
+        .chain(node.statics.iter().copied())
+        .any(is_gone)
+        || match &node.shape {
+            Some(Shape::Fn(args)) => decode_args(ctxt, defs, args).is_none(),
+            Some(Shape::Glue(code)) => decode(ctxt, defs, code).is_none(),
+            Some(Shape::Vtable(code, reference)) => {
+                decode(ctxt, defs, code).is_none() || decode_trait(ctxt, defs, reference).is_none()
+            }
+            None => false,
+        }
+}
+
+/// Say why nothing of the last build's graph is used.
+fn whole(why: &str) -> Option<Plan> {
+    if crate::timing_on() {
+        eprintln!("  mono: the whole collection, {why}");
+    }
+    None
+}
+
 impl Session {
-    /// The last build's graph, when this build may start from it: same
-    /// options and signatures, every definition it names still there, and
-    /// each changed body a plain function with no closure, whose callers
-    /// name it by symbol alone. `None` means the whole collection.
+    /// The last build's graph, when this build may start from it: same options, modules and
+    /// `std`, no definition that may be one of two, and no large part changed. What a changed
+    /// or lost definition was used by is collected again. `None` means the whole collection.
     pub(crate) fn plan_partial(
         &mut self,
         ctxt: &GlobalCtxt<'_>,
@@ -1238,41 +1336,43 @@ impl Session {
         let keys = self.keys.as_ref()?;
         self.manifest.as_ref()?;
         let cache = incremental::Manifest::dir(&self.options.out_dir);
-        let graph = match ahead {
+        let mut graph = match ahead {
             Some(ahead) => ahead.join().ok().flatten(),
             None => Graph::load(&cache),
         }?;
         crate::mark("graph load");
-        if graph.global != keys.global || graph.interface != keys.interface {
-            return None;
+        if graph.global != keys.global {
+            return whole("a file, an option or the compiler is another");
+        }
+        if graph.interface != keys.interface {
+            return whole("the modules, an `import` or `std` changed");
         }
         if graph.program != program {
-            return None;
+            return whole("a library became a program, or the other way");
         }
         let pkg = package.iter_defs().next()?.0.pkg;
-        // A closure is named only by a closure source.
-        let named = parallel_map(self.threads, &graph.defs, |(owner, index, path)| {
-            let def = DefId::new(PkgId(*owner), *index);
-            (def.pkg == pkg && package.contains(def) && shiba_mono::path(ctxt, def) == *path)
-                .then_some(def)
-        });
-        let defs: Vec<DefId> = named.into_iter().collect::<Option<_>>()?;
+        let Some(defs) = find_defs(ctxt, package, pkg, &graph, self.threads) else {
+            return whole("a definition moved, and another has its name");
+        };
+        for (held, def) in graph.defs.iter_mut().zip(&defs) {
+            held.1 = def.map_or(GONE, |def| def.index);
+        }
         crate::mark("graph defs named");
         // A function that became exported is in no unit yet. A static is no node of the graph, so
         // a library that exports one is always collected whole.
         let held: FxHashSet<DefId> = (graph.nodes.iter())
-            .filter_map(|node| Some(defs[node.def? as usize]))
+            .filter_map(|node| defs[node.def? as usize])
             .collect();
         if self.roots(ctxt).iter().any(|root| !held.contains(root)) {
-            return None;
+            return whole("a new entry point");
         }
         let changed: FxHashSet<u32> = graph
             .nodes
             .iter()
             .filter_map(|node| {
                 let owner = node.owner?;
-                let now = owner_key(keys, package, defs[owner as usize]).check;
-                (now != node.check).then_some(owner)
+                let now = defs[owner as usize].map(|def| owner_key(keys, package, def).check);
+                (now != Some(node.check)).then_some(owner)
             })
             .collect();
         // A body behind a `-> impl Trait` decides types its users hold.
@@ -1282,20 +1382,23 @@ impl Session {
                 .any(|source| matches!(source, Source::Opaque(def) if changed.contains(def)))
         });
         if opaque {
-            return None;
+            return whole("a body behind `-> impl Trait` changed");
         }
         // What an instance uses comes from the types it names too: their fields, and whether they
         // have a `Drop`. A std body at a user's type never changes itself, and glue has no body.
         let retyped: FxHashSet<u32> = (graph.items.iter())
             .filter(|(at, key)| {
-                known_item(keys, package, defs[*at as usize]) != key.unwrap_or_default()
+                defs[*at as usize].map(|def| known_item(keys, package, def))
+                    != Some(key.unwrap_or_default())
             })
             .map(|(at, _)| *at)
             .collect();
         // What a closure takes or returns is not in its name.
-        let resigned = |def: DefId, check: Key, key: Option<Key>| {
-            owner_key(keys, package, def).check != check
-                && (key.is_none() || closure_key(ctxt, def) != key)
+        let resigned = |def: Option<DefId>, check: Key, key: Option<Key>| {
+            def.is_none_or(|def| {
+                owner_key(keys, package, def).check != check
+                    && (key.is_none() || closure_key(ctxt, def) != key)
+            })
         };
         let names_retyped = |node: &Node| {
             node.sources.iter().any(|source| match *source {
@@ -1306,9 +1409,19 @@ impl Session {
             })
         };
         let edited = |node: &Node| node.owner.is_some_and(|owner| changed.contains(&owner));
+        let lost: Vec<bool> = if defs.contains(&None) {
+            parallel_map(self.threads, &graph.nodes, |node| {
+                is_lost(ctxt, &defs, node)
+            })
+        } else {
+            vec![false; graph.nodes.len()]
+        };
         let mut stale: Vec<bool> = parallel_map(self.threads, &graph.nodes, |node| {
             edited(node) || names_retyped(node)
         });
+        for (stale, lost) in stale.iter_mut().zip(&lost) {
+            *stale |= lost;
+        }
         // A closure comes back only with the function that holds it.
         let holders: FxHashSet<u32> = (graph.nodes.iter().zip(&stale))
             .filter(|(node, stale)| **stale && node.def.is_none())
@@ -1325,21 +1438,20 @@ impl Session {
             next += 1;
             // Past this the whole collection is no slower.
             if queue.len() > graph.nodes.len() / 2 {
-                if crate::timing_on() {
-                    eprintln!("  mono: the whole collection, most of it changed");
-                }
-                return None;
+                return whole("most of it changed");
             }
             let node = &graph.nodes[index];
-            if edited(node) && node.def.is_none() {
+            if !lost[index] && edited(node) && node.def.is_none() {
                 // A closure comes back with the function that holds it, each instance of which
                 // was edited too.
                 continue;
             }
             // Its users hold the type its body decides.
-            if edited(node) && (node.def).is_some_and(|def| ctxt.returns_opaque(defs[def as usize]))
+            if edited(node)
+                && (node.def.and_then(|def| defs[def as usize]))
+                    .is_some_and(|def| ctxt.returns_opaque(def))
             {
-                return None;
+                return whole("a function that returns `impl Trait` changed");
             }
             // A generic instance comes back from the arguments the graph
             // wrote down, when it could write them.
@@ -1583,41 +1695,42 @@ impl Session {
                 // A closure source whose owner changed is keyed again.
                 let mut stored = node.sources.clone();
                 let mut fresh = false;
-                let sources: Vec<Src> = node
-                    .sources
-                    .iter()
+                let named = |def: u32| defs[def as usize].ok_or("a definition is gone");
+                let sources = (node.sources.iter())
                     .zip(&mut stored)
                     .map(|(source, again)| match *source {
-                        Source::Body(def) => Src::Body(defs[def as usize]),
+                        Source::Body(def) => Ok(Src::Body(named(def)?)),
                         Source::Closure(index, check, key) => {
-                            let def = defs[index as usize];
+                            let def = named(index)?;
                             let now = owner_key(keys, package, def).check;
                             if now == check {
-                                return Src::Closure(def, key);
+                                return Ok(Src::Closure(def, key));
                             }
                             let key = closure_key(ctxt, def);
                             (fresh, *again) = (true, Source::Closure(index, now, key));
-                            Src::Closure(def, key)
+                            Ok(Src::Closure(def, key))
                         }
                         Source::ClosureBody(index, check, key) => {
-                            let def = defs[index as usize];
+                            let def = named(index)?;
                             let now = owner_key(keys, package, def).check;
                             if now == check {
-                                return Src::ClosureBody(def, key);
+                                return Ok(Src::ClosureBody(def, key));
                             }
                             let key = closure_body_key(ctxt, def);
                             (fresh, *again) = (true, Source::ClosureBody(index, now, key));
-                            Src::ClosureBody(def, key)
+                            Ok(Src::ClosureBody(def, key))
                         }
-                        Source::Item(def) => Src::Item(defs[def as usize]),
-                        Source::Opaque(def) => Src::Opaque(defs[def as usize]),
-                        Source::Types(key) => Src::Types(key),
+                        Source::Item(def) => Ok(Src::Item(named(def)?)),
+                        Source::Opaque(def) => Ok(Src::Opaque(named(def)?)),
+                        Source::Types(key) => Ok(Src::Types(key)),
                     })
-                    .collect();
+                    .collect::<Result<Vec<Src>, &str>>()?;
                 if fresh {
                     rekeyed.insert(at, stored);
                 }
-                statics.extend(node.statics.iter().map(|&def| defs[def as usize]));
+                for &def in &node.statics {
+                    statics.insert(named(def)?);
+                }
                 (node.unit.as_str(), source_keys(keys, package, &sources))
             } else {
                 let desc = &descs[at - old];
@@ -1956,6 +2069,7 @@ impl Session {
                 global: keys.global,
                 interface: keys.interface,
                 program,
+                defs_held: package.len(),
                 items: item_keys(package, keys, &table_defs.list, &nodes),
                 defs: table_defs.list,
                 main: main.map(|at| slot[at]),
