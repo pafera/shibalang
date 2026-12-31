@@ -1528,34 +1528,6 @@ fn main() {
     }
 }
 
-/// A closure's type cannot be written into the graph, so a generic body
-/// that holds one is collected with the whole program; the build is a clean
-/// one's either way.
-#[test]
-fn a_generic_body_that_holds_a_closure_rebuilds_as_a_clean_build() {
-    if crate::pool::filtered() {
-        return;
-    }
-    let before = "\
-fn apply<T>(x: T) -> T {
-    let same = fn(y: T) -> T { y }
-    same(x)
-}
-
-fn main() {
-    println(\"{} {}\", apply(5), apply(\"a\"))
-}
-";
-    let after = before.replacen("same(x)", "let out = same(x)\n    out", 1);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (first, _) = build(dir.path(), before);
-    assert_eq!(first, clean(before));
-    let (outcome, stats) = build(dir.path(), &after);
-    assert_eq!(outcome, clean(&after));
-    assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
-    assert!(!stats.mono_partial, "{stats:?}");
-}
-
 /// `before` built, then `after`, which must be a partial build with a clean one's outcome.
 fn stays_partial(before: &str, after: &str) -> IncrementalStats {
     assert_ne!(before, after);
@@ -1567,6 +1539,30 @@ fn stays_partial(before: &str, after: &str) -> IncrementalStats {
     assert!(outcome.run.is_some(), "{}", outcome.diagnostics);
     assert!(stats.mono_partial, "{stats:?}");
     stats
+}
+
+/// A closure's type cannot be written into the graph, but a generic function that holds one
+/// comes back with those that call it.
+#[test]
+fn a_generic_body_that_holds_a_closure_rebuilds_partially() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+fn apply<T>(x: T) -> T {
+    let same = fn(y: T) -> T { y }
+    same(x)
+}
+
+/// So does one that is called with closures, from several functions and through another one.
+#[test]
+fn a_function_called_with_closures_rebuilds_partially() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+fn each<F>(n: i64, f: F) -> i64 where F: Fn(i64) -> i64 {
+    f(n) + 1
 }
 
 /// An edit that adds code leaves the later functions of the file alone, also those that call
