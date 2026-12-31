@@ -144,7 +144,7 @@ fn key(path: &Path) -> String {
 fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
     let manifest = &ctx.root_package().manifest;
     let is_wasm = ctx.target.architecture == target_lexicon::Architecture::Wasm32;
-    let end = match ctx.target.operating_system {
+    let end_of_program = match ctx.target.operating_system {
         target_lexicon::OperatingSystem::Windows => ".exe",
         _ if is_wasm => ".wasm",
         _ => "",
@@ -152,7 +152,7 @@ fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
     let names =
         std::iter::once(&manifest.package.name).chain(manifest.bins.iter().map(|bin| &bin.name));
     let programs: BTreeSet<String> = (names.clone())
-        .map(|name| format!("{name}{end}").to_lowercase())
+        .map(|name| format!("{name}{end_of_program}").to_lowercase())
         .collect();
     let bins: BTreeSet<String> = names
         .map(|name| format!("bin/{name}").to_lowercase())
@@ -169,7 +169,13 @@ fn distinct(ctx: &Context, copies: Vec<Copy>) -> Result<Vec<Copy>, Refused> {
                 format!("`{shown}` would overwrite the program `{first}`"),
             ));
         }
-        if BUILD_FOLDERS.contains(&&*place)
+        let is_part = [".panic.o", ".pdb"].iter().any(|end| {
+            place
+                .strip_suffix(end)
+                .is_some_and(|name| programs.contains(&format!("{name}{end_of_program}")))
+        });
+        if is_part
+            || BUILD_FOLDERS.contains(&&*place)
             || ["check-test", "incremental", "lock-stamps.json"].contains(&first)
             || bins.contains(&second.join("/"))
         {
