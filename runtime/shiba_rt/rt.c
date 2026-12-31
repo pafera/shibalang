@@ -4344,8 +4344,56 @@ size_t shiba_rt_fmt_f64_short(double value, char *out, size_t cap) {
 }
 
 static uint64_t shiba_hash_seed_value = 0;
+// Made from the seed when a map first asks for it; 0 before that.
+static uint64_t shiba_hash_key_value = 0;
 static int shiba_hash_seeded = 0;
 static pthread_once_t shiba_hash_once = PTHREAD_ONCE_INIT;
+
+/// Whether the multiples of `key` spread evenly over the top bits: no
+/// quotient of the continued fraction of `key` / 2^64 is above 9, up to a
+/// denominator of 2^22. The same for 2 * `key` and 4 * `key`.
+static int shiba_hash_key_spreads(uint64_t key) {
+  for (int twice = 0; twice < 3; twice++) {
+    uint64_t low = key << twice;
+    if (low == 0) {
+      return 0;
+    }
+    // 2^64 / low, in 64 bits.
+    uint64_t quotient = (0 - low) / low + 1;
+    uint64_t high = low;
+    low = (0 - low) % low;
+    uint64_t before = 1;
+    uint64_t denominator = quotient;
+    while (quotient <= 9 && low != 0 && denominator < (1u << 22)) {
+      quotient = high / low;
+      uint64_t rest = high % low;
+      high = low;
+      low = rest;
+      uint64_t next = quotient * denominator + before;
+      before = denominator;
+      denominator = next;
+    }
+    if (quotient > 9) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/// The first odd key a splitmix64 sequence from `seed` gives that spreads
+/// well: about one in 240 does, so some 55 of its bits stay unknown.
+uint64_t shiba_rt_hash_key_from(uint64_t seed) {
+  for (;;) {
+    seed += 0x9e3779b97f4a7c15ULL;
+    uint64_t key = seed;
+    key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+    key = (key ^ (key >> 31)) | 1;
+    if (shiba_hash_key_spreads(key)) {
+      return key;
+    }
+  }
+}
 
 static void shiba_hash_seed_init(void) {
   {
@@ -4367,16 +4415,9 @@ static void shiba_hash_seed_init(void) {
 #endif
     }
     shiba_hash_seed_value = seed;
+    __atomic_store_n(&shiba_hash_key_value, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&shiba_hash_seeded, 1, __ATOMIC_RELEASE);
   }
-}
-
-/// The per-process seed every hash is keyed by. `SHIBA_HASH_SEED` pins it.
-uint64_t shiba_rt_hash_seed(void) {
-  if (!__atomic_load_n(&shiba_hash_seeded, __ATOMIC_ACQUIRE)) {
-    pthread_once(&shiba_hash_once, shiba_hash_seed_init);
-  }
-  return shiba_hash_seed_value;
 }
 
 /// Fill `buf` with `len` bytes from the OS CSPRNG. Returns 0, or `-errno`.
@@ -4411,9 +4452,9 @@ int shiba_rt_random_fill(uint8_t *buf, size_t len) {
 #endif
 }
 
-/// Compute the seed now, so no hash pays the check. `main` calls this before
-/// the program starts; a library with no entry point still gets it lazily from
-/// `shiba_rt_hash_key`.
+/// Draw the seed now, before the program can change its environment. `main`
+/// calls this before the program starts; a library with no entry point gets it
+/// from `shiba_rt_hash_key`.
 void shiba_rt_hash_init(void) {
   if (!__atomic_load_n(&shiba_hash_seeded, __ATOMIC_ACQUIRE)) {
     pthread_once(&shiba_hash_once, shiba_hash_seed_init);
@@ -4696,11 +4737,17 @@ void shiba_rt_fork_server(void) {
                  shiba_argv[1][strspn(shiba_argv[1], "0123456789")] == 0;
 }
 
-/// The key every word is mixed with: the seed folded with the mixer's first
-/// constant, odd so that it is never zero.
+/// The key every word is multiplied by, made from the seed. `SHIBA_HASH_SEED`
+/// pins the seed.
 uint64_t shiba_rt_hash_key(void) {
-  shiba_rt_hash_init();
-  return (shiba_hash_seed_value ^ 0xa0761d6478bd642fULL) | 1ULL;
+  uint64_t key = __atomic_load_n(&shiba_hash_key_value, __ATOMIC_RELAXED);
+  if (key == 0) {
+    // Threads that come here together find the same key.
+    shiba_rt_hash_init();
+    key = shiba_rt_hash_key_from(shiba_hash_seed_value);
+    __atomic_store_n(&shiba_hash_key_value, key, __ATOMIC_RELAXED);
+  }
+  return key;
 }
 
 /// A 64x64 -> 128 multiply folded to 64 bits (the wyhash mixer).
@@ -4709,32 +4756,21 @@ static uint64_t shiba_mix(uint64_t a, uint64_t b) {
   return (uint64_t)product ^ (uint64_t)(product >> 64);
 }
 
-/// Fold the 64-bit `word` into `state`, keyed by the process seed.
-uint64_t shiba_rt_hash_u64(uint64_t state, uint64_t word) {
-  if (!__atomic_load_n(&shiba_hash_seeded, __ATOMIC_ACQUIRE)) {
-    shiba_rt_hash_seed();
-  }
-  // `shiba_rt_hash_key`'s key, which std's inline mix uses.
-  uint64_t key = (shiba_hash_seed_value ^ 0xa0761d6478bd642fULL) | 1ULL;
-  // The word's mask is seed-keyed too, so no chosen word zeroes the product.
-  uint64_t mask = ((key << 32) | (key >> 32)) ^ 0xe7037ed1a0b428dbULL;
-  return shiba_mix(state ^ key, word ^ mask);
-}
-
-/// Fold the `len` bytes at `ptr` into `state`, eight at a time.
+/// Fold the `len` bytes at `ptr` into `state`, eight at a time, keyed by `key`.
 uint64_t shiba_rt_hash_bytes(uint64_t state, const unsigned char *ptr,
-                             size_t len) {
-  uint64_t hash = state ^ ((uint64_t)len * 0x8ebc6af09c88c6e3ULL);
+                             size_t len, uint64_t key) {
+  // Times the key: a constant would cancel out against the bytes.
+  uint64_t hash = state ^ ((uint64_t)len * key);
   size_t i = 0;
   for (; i + 8 <= len; i += 8) {
     uint64_t word;
     memcpy(&word, ptr + i, 8);
-    hash = shiba_rt_hash_u64(hash, word);
+    hash = shiba_mix(hash ^ word, key);
   }
   if (i < len) {
     uint64_t word = 0;
     memcpy(&word, ptr + i, len - i);
-    hash = shiba_rt_hash_u64(hash, word);
+    hash = shiba_mix(hash ^ word, key);
   }
   return hash;
 }

@@ -79,8 +79,11 @@ pub struct Map<K, V> {
     key: u64
     /// A byte per entry, nonzero when it is dead; null while none is.
     dead: *mut u8
-    /// Slots hold the entry number alone and `hashes` its hash, once the
-    /// table outgrows what a 32-bit entry number can address.
+    /// What a hash is shifted by for its slot, set with `nslots`.
+    shift: u32
+    /// Slots hold the entry number alone and `hashes` its hash mixed once
+    /// more, once the table outgrows what a 32-bit entry number can address
+    /// or its entries crowd (see `rebuild`).
     wide: bool
     /// One full hash per slot when `wide`; null otherwise.
     hashes: *mut usize
@@ -142,6 +145,7 @@ impl<K, V> Map<K, V> {
             capacity: 0,
             slots: ptr::null_mut::<usize>(),
             nslots: 0,
+            shift: 0,
             len: 0,
             key: hash::key(),
             dead: ptr::null_mut::<u8>(),
@@ -278,8 +282,7 @@ impl<K, V> Map<K, V> {
         let mut kept = true
         if self.used == self.capacity {
             if self.used >= 8 && self.used - self.len >= self.used / 2 {
-                self.compact()
-                self.rehash(slots_for(self.len))
+                self.repack(slots_for(self.len))
                 kept = false
             } else {
                 self.grow_entries()
@@ -288,11 +291,10 @@ impl<K, V> Map<K, V> {
         if !self.wide && self.capacity > wide_at() {
             // An entry number no longer fits the low half of a slot, so every
             // slot gains a word and the table is built again.
-            self.wide = true
-            self.rehash(slots_for(self.len))
+            self.rebuild(slots_for(self.len), true)
             kept = false
         } else if (self.len + 1) * 4 > self.nslots * 3 {
-            self.rebuild(slots_for(self.len))
+            self.rebuild(slots_for(self.len), self.wide)
             kept = false
         }
         kept
@@ -404,7 +406,7 @@ impl<K, V> Map<K, V> {
     fn put_slot(&mut self, slot: usize, hash: u64, index: usize) {
         if self.wide {
             self.set_slot(slot, intrinsics::int_wrapping_add(index, 1))
-            self.set_hash(slot, hash)
+            self.set_hash(slot, mixed_more(hash))
             return
         }
         self.set_slot(slot, slot_value_of(hash, index))
@@ -451,7 +453,7 @@ impl<K, V> Map<K, V> {
     fn hash_of<Q>(&self, key: &Q) -> u64 where Q: ?Sized + Hash {
         let mut hasher = KeyedHasher::keyed(self.key)
         key.hash(&mut hasher)
-        word_hash(hasher.finish())
+        word_hash(hasher.mixed())
     }
     /// The slot that holds `key`, whose hash is `hash`.
     fn find<Q>(&self, hash: u64, key: &Q) -> Option<usize> where Q: ?Sized, K: PartialEq<Q> {
@@ -465,7 +467,7 @@ impl<K, V> Map<K, V> {
     /// else the free slot its probe ends at (0 in an empty table).
     fn probe<Q>(&self, hash: u64, key: &Q) -> (bool, usize) where Q: ?Sized, K: PartialEq<Q> {
         if self.wide {
-            return self.probe_wide(hash, key)
+            return self.probe_wide(mixed_more(hash), key)
         }
         self.probe_narrow(hash, key)
     }
@@ -477,7 +479,7 @@ impl<K, V> Map<K, V> {
         }
         let slots = self.slots as *const usize
         let entries = (self.entries as *const Bucket<K, V>)
-        let mut slot = bucket(hash, nslots)
+        let mut slot = bucket(hash, self.shift)
         loop {
             let value = unsafe {
                 *intrinsics::ptr_offset(slots, slot as isize)
@@ -511,7 +513,7 @@ impl<K, V> Map<K, V> {
         let slots = self.slots as *const usize
         let hashes = self.hashes as *const usize
         let entries = (self.entries as *const Bucket<K, V>)
-        let mut slot = bucket(hash, nslots)
+        let mut slot = bucket(hash, self.shift)
         loop {
             let value = unsafe {
                 *intrinsics::ptr_offset(slots, slot as isize)
@@ -540,17 +542,19 @@ impl<K, V> Map<K, V> {
     /// hash reaches.
     fn place(&mut self, hash: u64, index: usize) {
         if self.wide {
-            self.place_wide(hash, index)
+            self.place_wide(mixed_more(hash), index)
             return
         }
-        self.place_narrow(slot_value_of(hash, index))
+        let _moved = self.place_narrow(slot_value_of(hash, index))
     }
-    /// [`Map::place`] for a narrow table, from a tagged slot value.
-    fn place_narrow(&mut self, value: usize) {
+    /// [`Map::place`] for a narrow table, from a tagged slot value. Returns
+    /// how far from its home it went.
+    fn place_narrow(&mut self, value: usize) -> usize {
         // Fields read once, so the loop keeps them in registers.
         let slots = self.slots as *const usize
         let nslots = self.nslots
-        let mut slot = bucket(value as u64, nslots)
+        let home = bucket(value as u64, self.shift)
+        let mut slot = home
         while unsafe {
             *intrinsics::ptr_offset(slots, slot as isize)
         } != 0 {
@@ -558,18 +562,20 @@ impl<K, V> Map<K, V> {
             slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
         }
         self.set_slot(slot, value)
+        intrinsics::int_wrapping_sub(slot, home) & intrinsics::int_wrapping_sub(nslots, 1)
     }
-    /// [`Map::place`] for a wide table.
+    /// [`Map::place`] for a wide table, from a hash mixed once more.
     fn place_wide(&mut self, hash: u64, index: usize) {
         let slots = self.slots as *const usize
         let nslots = self.nslots
-        let mut slot = bucket(hash, nslots)
+        let mut slot = bucket(hash, self.shift)
         while unsafe {
             *intrinsics::ptr_offset(slots, slot as isize)
         } != 0 {
             slot = intrinsics::int_wrapping_add(slot, 1) & intrinsics::int_wrapping_sub(nslots, 1)
         }
-        self.put_slot(slot, hash, index)
+        self.set_slot(slot, intrinsics::int_wrapping_add(index, 1))
+        self.set_hash(slot, hash)
     }
     /// Empty the slot `hole`, shifting back each entry of the probe run that
     /// follows whose home lies at or before the hole.
@@ -585,15 +591,11 @@ impl<K, V> Map<K, V> {
                 break
             }
             let hash = self.slot_hash(next)
-            let home = bucket(hash, self.nslots)
-            let mut from_home = next + self.nslots - home
-            if next >= home {
-                from_home = next - home
-            }
-            let mut from_hole = next + self.nslots - hole
-            if next >= hole {
-                from_hole = next - hole
-            }
+            let home = bucket(hash, self.shift)
+            // How far back both lie; the table's size is a power of two.
+            let mask = intrinsics::int_wrapping_sub(self.nslots, 1)
+            let from_home = intrinsics::int_wrapping_sub(next, home) & mask
+            let from_hole = intrinsics::int_wrapping_sub(next, hole) & mask
             if from_home >= from_hole {
                 self.set_slot(hole, value)
                 self.set_hash(hole, hash)
@@ -666,95 +668,149 @@ impl<K, V> Map<K, V> {
         (self.entries = fresh as *mut Bucket<K, V>)
         self.capacity = capacity
     }
-    /// Replace the slot table by an empty one of `nslots` slots, returning
-    /// the old one.
-    fn fresh_slots(&mut self, nslots: usize) -> (*mut usize, usize) {
+    /// Replace the slot table by an empty one of `nslots` slots, `wide` or
+    /// not, returning the old one.
+    fn fresh_slots(&mut self, nslots: usize, wide: bool) -> (*mut usize, usize) {
         if nslots > MAX_SLOTS {
             panic("map too large")
         }
         let old = (self.slots, self.nslots)
         let bytes = nslots * size_of::<usize>()
         self.slots = alloc::alloc_zeroed(bytes, align_of::<usize>()) as *mut usize
-        if self.wide {
+        self.wide = wide
+        if wide {
             self.hashes = alloc::alloc_zeroed(bytes, align_of::<usize>()) as *mut usize
         }
         self.nslots = nslots
+        self.shift = intrinsics::int_wrapping_add(nslots.leading_zeros(), 1)
         old
     }
-    /// Move every slot to a table of `nslots` slots.
-    fn rebuild(&mut self, nslots: usize) {
-        let old_slots = self.slots
+    /// Move every slot to a table of `nslots` slots, `wide` or not.
+    ///
+    /// The hash keeps evenly spaced keys evenly spaced, which fills a table
+    /// better than chance, but for some spacings puts them side by side. A map
+    /// where that shows gets a wide table, whose hashes are mixed once more.
+    fn rebuild(&mut self, nslots: usize, wide: bool) {
         let old_hashes = self.hashes
-        let old_count = self.nslots
         let old_wide = self.wide
-        let old = self.fresh_slots(nslots)
-        for slot in 0..old_count {
+        let old = self.fresh_slots(nslots, wide)
+        let mut moved = 0
+        for slot in 0..old.1 {
             let value = unsafe {
-                *intrinsics::ptr_offset(old_slots as *const usize, slot as isize)
+                *intrinsics::ptr_offset(old.0 as *const usize, slot as isize)
             }
-            if value != 0 {
-                if old_wide {
-                    let hash = unsafe {
-                        *intrinsics::ptr_offset(old_hashes as *const usize, slot as isize)
-                    } as u64
-                    self.place(hash, intrinsics::int_wrapping_sub(value, 1))
-                } else {
-                    self.place_narrow(value)
-                }
-            }
-        }
-        if old.1 > 0 {
-            unsafe {
-                alloc::dealloc(old.0 as *mut u8, old.1 * size_of::<usize>(), align_of::<usize>())
+            if value == 0 {
+                continue
             }
             if old_wide {
-                unsafe {
-                    alloc::dealloc(
-                        old_hashes as *mut u8,
-                        old.1 * size_of::<usize>(),
-                        align_of::<usize>(),
-                    )
-                }
+                let hash = unsafe {
+                    *intrinsics::ptr_offset(old_hashes as *const usize, slot as isize)
+                } as u64
+                self.place_wide(hash, intrinsics::int_wrapping_sub(value, 1))
+            } else if wide {
+                self.place(value as u64, intrinsics::int_wrapping_sub(int_low(value), 1))
+            } else {
+                moved = intrinsics::int_wrapping_add(moved, self.place_narrow(value))
             }
+        }
+        free_slots(old.0, old_hashes, old.1, old_wide)
+        // In a table at most half full, random hashes move an entry by half a
+        // slot or less.
+        if moved > self.len * 2 && nslots >= 64 && self.len <= nslots / 2 {
+            self.rebuild(nslots, true)
         }
     }
-    /// Place every live entry, hashed again, in a table of `nslots` slots;
-    /// entry numbers have moved.
-    fn rehash(&mut self, nslots: usize) where K: Hash {
-        let old_hashes = self.hashes
-        let old_count = self.nslots
-        let old_wide = self.wide
-        let old = self.fresh_slots(nslots)
-        if old_count > 0 {
+    /// Close the holes in `entries` and build a table of `nslots` slots from
+    /// the hashes in the old one.
+    fn repack(&mut self, nslots: usize) {
+        // By entry number plus one; the empty slots all write to the first.
+        let mut kept: Vec<usize> = Vec::with_capacity(self.used + 1)
+        let hashes = kept.as_mut_ptr()
+        let wide = self.wide
+        // Fields read once, so the loop keeps them in registers.
+        let slots = self.slots as *const usize
+        let stored = if wide {
+            self.hashes as *const usize
+        } else {
+            slots
+        }
+        let numbers = if wide {
+            usize::MAX
+        } else {
+            4294967295
+        }
+        for slot in 0..self.nslots {
             unsafe {
-                alloc::dealloc(
-                    old.0 as *mut u8,
-                    old_count * size_of::<usize>(),
-                    align_of::<usize>(),
+                let number = *intrinsics::ptr_offset(slots, slot as isize) & numbers
+                ptr::write(
+                    intrinsics::ptr_offset(hashes as *const usize, number as isize) as *mut usize,
+                    *intrinsics::ptr_offset(stored, slot as isize),
                 )
             }
-            if old_wide {
-                unsafe {
-                    alloc::dealloc(
-                        old_hashes as *mut u8,
-                        old_count * size_of::<usize>(),
-                        align_of::<usize>(),
-                    )
-                }
-            }
         }
-        let mut index = 0
-        while index < self.used {
-            if self.live(index) {
-                let hash = self.hash_of(
-                    unsafe {
-                        &(*self.entry_at(index)).key
-                    },
-                )
-                self.place(hash, index)
+        if nslots == self.nslots {
+            let _cleared = unsafe {
+                libc::memset(self.slots as *mut u8, 0, nslots * size_of::<usize>())
             }
-            index += 1
+        } else {
+            let old_hashes = self.hashes
+            let old = self.fresh_slots(nslots, wide)
+            free_slots(old.0, old_hashes, old.1, wide)
         }
+        let mut count = 0
+        for index in 0..self.used {
+            if !self.live(index) {
+                continue
+            }
+            // Every live entry has a slot, which wrote this.
+            let hash = unsafe {
+                *intrinsics::ptr_offset(hashes as *const usize, index as isize + 1)
+            } as u64
+            if wide {
+                self.place_wide(hash, count)
+            } else {
+                self.place(hash, count)
+            }
+            count = intrinsics::int_wrapping_add(count, 1)
+        }
+        self.compact()
+    }
+    /// An empty map that hashes with `key`, as one of another process does.
+    pub(package) fn keyed(key: u64) -> Map<K, V> {
+        let mut map: Map<K, V> = Map::new()
+        map.key = key
+        map
+    }
+    /// The slot `key` starts at in a table of 65536, mixed once more or not.
+    pub(package) fn home(&self, key: &K, more: bool) -> usize where K: Hash {
+        let hash = self.hash_of(key)
+        bucket(
+            if more {
+                mixed_more(hash)
+            } else {
+                hash
+            },
+            65536usize.leading_zeros() + 1,
+        )
+    }
+    /// How many slots a lookup reads in all, for each key once and for a key
+    /// the map lacks at each slot once; and how many slots there are.
+    pub(package) fn reads(&self) -> (usize, usize, usize) {
+        let mut hits = 0
+        let mut misses = 0
+        for slot in 0..self.nslots {
+            if self.slot_value(slot) != 0 {
+                let home = bucket(self.slot_hash(slot), self.shift)
+                hits += (slot + self.nslots - home) % self.nslots + 1
+            }
+            let mut at = slot
+            while self.slot_value(at) != 0 {
+                at = (at + 1) % self.nslots
+                misses += 1
+            }
+            misses += 1
+        }
+        (hits, misses, self.nslots)
     }
 }
 
@@ -802,6 +858,22 @@ impl<K, V> Drop for Map<K, V> {
     }
 }
 
+/// Free the slot table `old` of `count` slots, and its hashes if `wide`.
+fn free_slots(old: *mut usize, hashes: *mut usize, count: usize, wide: bool) {
+    if count == 0 {
+        return
+    }
+    let bytes = count * size_of::<usize>()
+    unsafe {
+        alloc::dealloc(old as *mut u8, bytes, align_of::<usize>())
+    }
+    if wide {
+        unsafe {
+            alloc::dealloc(hashes as *mut u8, bytes, align_of::<usize>())
+        }
+    }
+}
+
 /// The slot value of entry `index`, whose hash is `hash`. A narrow slot has
 /// 32 bits for each: `index + 1 < 2^32`, which the switch to the wide form
 /// keeps true.
@@ -814,18 +886,36 @@ fn int_low(value: usize) -> usize {
     value & 4294967295
 }
 
-/// The slot for `hash` (or a slot value) in a table of `count` slots, a
-/// power of two at most 2^32: the high 32 bits masked.
+/// The slot for `hash` (or a slot value): its top bits, which a slot's tag
+/// holds.
 #[cfg(target_pointer_width = "64")]
-fn bucket(hash: u64, count: usize) -> usize {
-    // `count > 0`: the subtraction cannot wrap.
-    (hash / 4294967296) as usize & intrinsics::int_wrapping_sub(count, 1)
+fn bucket(hash: u64, shift: u32) -> usize {
+    (hash >> (shift & 63)) as usize
 }
 
 /// [`bucket`] at 32 bits, where [`word_hash`] already kept the high half.
 #[cfg(target_pointer_width = "32")]
-fn bucket(hash: u64, count: usize) -> usize {
-    hash as usize & intrinsics::int_wrapping_sub(count, 1)
+fn bucket(hash: u64, shift: u32) -> usize {
+    (hash as usize) >> (shift & 31)
+}
+
+/// The hash a wide table uses: the high half, all a narrow slot kept, mixed
+/// until evenly spaced hashes look random.
+#[cfg(target_pointer_width = "64")]
+fn mixed_more(hash: u64) -> u64 {
+    scatter(hash)
+}
+
+/// At 32 bits [`word_hash`] did that.
+#[cfg(target_pointer_width = "32")]
+fn mixed_more(hash: u64) -> u64 {
+    hash
+}
+
+fn scatter(hash: u64) -> u64 {
+    let mut mixed = intrinsics::int_wrapping_mul(hash >> 32, 11400714819323198485)
+    mixed = mixed ^ (mixed >> 32)
+    intrinsics::int_wrapping_mul(mixed, 15485907386658061715)
 }
 
 /// A map's hash as stored: whole at 64 bits.
@@ -837,7 +927,7 @@ fn word_hash(hash: u64) -> u64 {
 /// At 32 bits the high half, so a wide slot's `usize` holds all of it.
 #[cfg(target_pointer_width = "32")]
 fn word_hash(hash: u64) -> u64 {
-    hash / 4294967296
+    scatter(hash) / 4294967296
 }
 
 /// The smallest power-of-two table size, at least 8, that holds `len + 1`
@@ -5418,8 +5508,7 @@ impl<K, V> Map<K, V> {
         }
         let needed = self.len + additional
         if self.used > self.len {
-            self.compact()
-            self.rehash(slots_for(self.len))
+            self.repack(slots_for(self.len))
         }
         if self.len == 0 && self.nslots == 0 {
             self.make_first_room(needed)
@@ -5429,10 +5518,9 @@ impl<K, V> Map<K, V> {
             self.grow_entries()
         }
         if !self.wide && self.capacity > wide_at() {
-            self.wide = true
-            self.rehash(slots_for(needed))
+            self.rebuild(slots_for(needed), true)
         } else if (needed + 1) * 4 > self.nslots * 3 {
-            self.rebuild(slots_for(needed))
+            self.rebuild(slots_for(needed), self.wide)
         }
     }
     /// Give a map that never held anything room for `needed` entries.
@@ -5447,8 +5535,7 @@ impl<K, V> Map<K, V> {
         while self.capacity < needed {
             self.grow_entries()
         }
-        self.wide = self.capacity > wide_at()
-        self.rebuild(slots_for(needed))
+        self.rebuild(slots_for(needed), self.capacity > wide_at())
     }
     /// `reserve`, or an error when there is no room.
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> where K: Hash {
@@ -5477,12 +5564,27 @@ impl<K, V> Map<K, V> {
         if target >= self.capacity() {
             return
         }
-        let mut fresh: Map<K, V> = Map::new()
-        fresh.reserve(target)
-        for (key, value) in mem::replace(self, Map::new()) {
-            fresh.push_entry(key, value)
+        if self.len == 0 {
+            *self = Map::new()
+            self.reserve(target)
+            return
         }
-        *self = fresh
+        self.repack(slots_for(target))
+        let mut capacity = 8
+        while capacity < target {
+            capacity = capacity * 2
+        }
+        let size = size_of::<Bucket<K, V>>()
+        let fresh = unsafe {
+            alloc::realloc(
+                self.entries as *mut u8,
+                self.capacity * size,
+                capacity * size,
+                align_of::<Bucket<K, V>>(),
+            )
+        }
+        (self.entries = fresh as *mut Bucket<K, V>)
+        self.capacity = capacity
     }
     /// The values of `keys`, mutably, `None` for one the map lacks; panics when a
     /// key is there twice.

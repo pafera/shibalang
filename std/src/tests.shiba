@@ -29,6 +29,7 @@ use std::fs::File
 use std::glob::Glob
 use std::glob::GlobBuilder
 use std::glob::GlobSet
+use std::hash::Hash
 use std::hash::Hasher
 use std::io::Read
 use std::io::Write
@@ -9074,4 +9075,408 @@ fn a_hook_is_given_the_payload() {
     let _ = panic::catch_unwind(fn() { std::panic::panic("boo") })
     panic::set_hook(old)
     assert(SEEN.lock().iter().any(fn(text) { text == "boo" }))
+}
+
+/// `count` odd hasher keys, none chosen for how it spreads.
+fn hasher_keys(count: usize) -> Vec<u64> {
+    let mut keys: Vec<u64> = Vec::new()
+    let mut x: u64 = 88172645463325252
+    for _ in 0..count {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        keys.push(x.wrapping_mul(2685821657736338717) | 1)
+    }
+    keys
+}
+
+/// Grow maps of `count` keys under each of `hasher_keys`; how many crowd. A
+/// random table that is three quarters full reads 2.5 slots for a key it holds
+/// and 8.5 for one it lacks.
+fn crowded_maps<K, F>(
+    hasher_keys: &[u64],
+    count: usize,
+    make: F,
+) -> usize where K: Hash + PartialEq<K>, F: Fn(i64) -> K {
+    let mut crowded = 0
+    for &hasher_key in hasher_keys {
+        let mut map: Map<K, i64> = Map::keyed(hasher_key)
+        for i in 0..count as i64 {
+            map.insert(make(i), i)
+        }
+        assert_eq(map.len(), count)
+        let (hits, misses, slots) = map.reads()
+        if hits > count * 12 + 128 || misses > slots * 64 {
+            crowded += 1
+        }
+        for i in 0..count as i64 {
+            assert_eq(map.get(&make(i)), Some(&i))
+        }
+    }
+    crowded
+}
+
+// Under some process keys one multiply puts evenly spaced keys side by side.
+// A map that grows sees it for runs of integers and their multiples by a power
+// of two; other spacings crowd too seldom to matter.
+#[test]
+fn growing_map_seldom_crowds() {
+    let keys: Vec<u64> = (0..200u64).map(fn(seed) { std::hash::key_from(seed) }).collect()
+    let mut others = 0
+    for count in [100, 1500, 6100] {
+        for step in [1, 2, 8, 16, 4096, 1 << 20, 1 << 32, -1, -8] {
+            let crowded = crowded_maps(&keys, count, fn(i: i64) { i * step })
+            assert_eq(crowded, 0, &format("step {step}, {count} keys"))
+        }
+        assert_eq(crowded_maps(&keys, count, fn(i: i64) { i as i32 * 16 }), 0)
+        for step in [3, 24, 1000, 1000000] {
+            others += crowded_maps(&keys, count, fn(i: i64) { i * step })
+        }
+        others += crowded_maps(&keys, count, fn(i: i64) { (0x600000c04000 + i * 48) as usize })
+        others += crowded_maps(&keys, count, fn(i: i64) { (i as i32 / 300, i as i32 % 300) })
+        others += crowded_maps(&keys, count, fn(i: i64) { format("key{i}") })
+    }
+    assert(others <= 20, &format("{others} of 4200 maps crowd"))
+    assert_eq(crowded_maps(&keys, 256, fn(i: i64) { i as u8 }), 0)
+    assert_eq(crowded_maps(&keys, 2, fn(i: i64) { i == 1 }), 0)
+}
+
+// A map that keeps its table is not looked at, so few spacings may crowd it.
+#[test]
+fn refilled_map_seldom_crowds() {
+    let mut crowded = 0
+    for seed in 0..100u64 {
+        let mut map: Map<i64, i64> = Map::keyed(std::hash::key_from(seed))
+        for i in 0..1500 {
+            map.insert(i * i * i, i)
+        }
+        for step in [1, 100, 1000, 1000000, 1000000000, 3, 77777, 12345, 98765, 5555, 31416] {
+            map.clear()
+            for i in 0..1500 {
+                map.insert(i * step, i)
+            }
+            if map.reads().0 > 1500 * 20 {
+                crowded += 1
+            }
+        }
+    }
+    assert(crowded <= 4, &format("{crowded} of 1100 refills crowd"))
+}
+
+#[test]
+fn wide_map_never_crowds() {
+    unsafe {
+        std::collections::WIDE_AT = 4
+    }
+    for step in [1, 16, 1000, 1 << 32] {
+        let crowded = crowded_maps(&hasher_keys(100), 1500, fn(i: i64) { i * step })
+        assert_eq(crowded, 0, &format("step {step}"))
+    }
+}
+
+// The keys processes use keep 4096 consecutive integers apart, and their
+// doubles and fourfolds: no two products are much closer than even spacing.
+#[test]
+fn process_keys_spread_sequences() {
+    for seed in 0..200u64 {
+        let key = std::hash::key_from(seed)
+        for step in [1u64, 2, 4] {
+            let mut products: Vec<u64> = (0..4096u64).map(
+                fn(i) { key.wrapping_mul(i * step) },
+            ).collect()
+            products.sort()
+            let least = products.windows(2).map(fn(pair) { pair[1] - pair[0] }).min().unwrap()
+            assert(least > u64::MAX / 4096 / 12, &format("seed {seed}, step {step}: {least}"))
+        }
+    }
+}
+
+/// Hashes like its number, and panics at the hash that brings `LEFT` to 0.
+struct Tripwire { id: i64 }
+
+static LEFT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1)
+
+impl Hash for Tripwire {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        if LEFT.fetch_sub(1) == 1 {
+            panic("hash")
+        }
+        state.write_i64(self.id)
+    }
+}
+
+impl PartialEq for Tripwire {
+    fn eq(&self, other: &Tripwire) -> bool {
+        self.id == other.id
+    }
+}
+
+// Whichever hash panics, iteration and lookup agree on what the map holds.
+#[test]
+fn map_is_whole_after_a_hash_that_panics() {
+    let old = std::panic::take_hook()
+    std::panic::set_hook(Box::new(fn(_info: &std::panic::PanicHookInfo) {}))
+    let mut panicked = 0
+    for by_entry in [false, true] {
+        for fuse in 1..250 {
+            let mut map: Map<Tripwire, i64> = Map::new()
+            LEFT.store(fuse)
+            let result = std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(
+                    fn() {
+                        for i in 0..150 {
+                            if by_entry {
+                                map.entry(Tripwire { id: i * 3 }).or_insert(i)
+                            } else {
+                                map.insert(Tripwire { id: i * 3 }, i)
+                            }
+                            // Holes, so that the entries are packed too.
+                            if i % 3 != 0 {
+                                map.remove(&Tripwire { id: i * 3 })
+                            }
+                        }
+                    },
+                ),
+            )
+            LEFT.store(-1)
+            if result.is_err() {
+                panicked += 1
+            }
+            let ids: Vec<i64> = map.keys().map(fn(key) { key.id }).collect()
+            assert_eq(ids.len(), map.len())
+            for id in ids {
+                assert_eq(map.get(&Tripwire { id }), Some(&(id / 3)), "fuse {fuse}")
+            }
+        }
+    }
+    std::panic::set_hook(old)
+    assert_eq(panicked, 498)
+}
+
+// Only the caller's key is hashed, so growth, packing and shrinking cannot
+// panic half way.
+#[test]
+fn map_hashes_no_key_it_holds() {
+    for wide_at in [1 << 31, 4] {
+        unsafe {
+            std::collections::WIDE_AT = wide_at
+        }
+        let mut map: Map<Tripwire, i64> = Map::new()
+        LEFT.store(-1)
+        for i in 0..1000 {
+            map.insert(Tripwire { id: i }, i)
+        }
+        for i in 0..1000 {
+            if i % 5 != 0 {
+                map.remove(&Tripwire { id: i })
+            }
+        }
+        assert_eq(LEFT.load(), -1801)
+        map.reserve(5000)
+        map.shrink_to(700)
+        assert_eq(map.capacity() >= 700 && map.capacity() < 5000, true)
+        map.shrink_to_fit()
+        assert_eq(LEFT.load(), -1801)
+        assert(map.capacity() < 700)
+        let ids: Vec<i64> = map.keys().map(fn(key) { key.id }).collect()
+        assert_eq(ids, (0..200).map(fn(i) { i * 5 }).collect::<Vec<i64>>())
+        for i in 0..1000 {
+            assert_eq(map.contains_key(&Tripwire { id: i }), i % 5 == 0)
+        }
+        for i in 1000..3000 {
+            map.insert(Tripwire { id: i }, i)
+        }
+        assert_eq(map.len(), 2200)
+        assert_eq(map.get(&Tripwire { id: 995 }), Some(&995))
+    }
+}
+
+// Keys that share a slot under one hasher key do not under others, nor when
+// their hashes are mixed once more.
+#[test]
+fn colliding_keys_part_under_another_hasher_key() {
+    let hashers = hasher_keys(200)
+    let first: Map<i64, i64> = Map::keyed(hashers[0])
+    let mut same: Vec<i64> = Vec::new()
+    let mut i = 0
+    while same.len() < 64 {
+        if first.home(&i, false) == 7 {
+            same.push(i)
+        }
+        i += 1
+    }
+    for (at, &hasher_key) in hashers.iter().enumerate() {
+        let other: Map<i64, i64> = Map::keyed(hasher_key)
+        let mut homes: Vec<usize> = same.iter().map(fn(key) { other.home(key, at == 0) }).collect()
+        homes.sort()
+        homes.dedup()
+        assert(homes.len() >= 32, &format("{} slots for 64 keys", homes.len()))
+    }
+}
+
+/// How many of 200 hasher keys give `a` and `b` one hash.
+fn keys_that_join<K>(a: &K, b: &K) -> usize where K: Hash {
+    hasher_keys(200).iter().filter(
+        fn(key) {
+            let mut left = std::hash::KeyedHasher::keyed(**key)
+            let mut right = std::hash::KeyedHasher::keyed(**key)
+            a.hash(&mut left)
+            b.hash(&mut right)
+            left.finish() == right.finish()
+        },
+    ).count()
+}
+
+/// Of `length` bytes, the first eight `word` and the others `fill`.
+fn led_by(word: u64, length: usize, fill: u8) -> Vec<u8> {
+    let mut bytes = word.to_le_bytes().to_vec()
+    bytes.resize(length, fill)
+    bytes
+}
+
+/// What the length of a write was once joined to the state as.
+fn old_length(length: usize) -> u64 {
+    let constant = if length <= 8 {
+        0x8d825bfdb4eca6e3u64
+    } else {
+        0x8ebc6af09c88c6e3
+    }
+    constant.wrapping_mul(length as u64)
+}
+
+// These two collided under every key while lengths were multiplied by a
+// constant: the secret state cancelled out.
+#[test]
+fn texts_of_two_lengths_do_not_collide() {
+    let word = 0x3736353433323130u64
+    let a = led_by(word, 85, b'a')
+    let mut b = led_by(word ^ 0x744b4356366e5757, 85, b'a')
+    b.resize(88, 0)
+    let a = String::from_utf8(a).unwrap()
+    let b = String::from_utf8(b).unwrap()
+    assert_eq(keys_that_join(&a, &b), 0)
+    let mut lists: Map<Vec<&str>, i64> = Map::new()
+    for bits in 0..4096 {
+        lists.insert(
+            (0..12).map(
+                fn(at) {
+                    if ((bits >> at) & 1) == 1 {
+                        a.as_str()
+                    } else {
+                        b.as_str()
+                    }
+                },
+            ).collect(),
+            bits,
+        )
+    }
+    assert_eq(lists.len(), 4096)
+    let (hits, _, _) = lists.reads()
+    assert(hits < 4096 * 12, &format("{hits} reads"))
+}
+
+/// Bytes fed as one write.
+struct Written { bytes: Vec<u8> }
+
+impl Hash for Written {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write(&self.bytes)
+    }
+}
+
+// The same for writes of any two lengths with as many words.
+#[test]
+fn writes_of_two_lengths_do_not_collide() {
+    for long in 8..41usize {
+        for short in 0..long {
+            if short.div_ceil(8).max(1) != long.div_ceil(8) {
+                continue
+            }
+            // The word a short write of ones is read as.
+            let word = if short >= 4 {
+                0x0101010101010101u64
+            } else if short > 0 {
+                0x010101
+            } else {
+                0
+            }
+            let change = old_length(long) ^ old_length(short)
+            let a = if short < 8 {
+                vec![1u8; short]
+            } else {
+                led_by(word, short, 0)
+            }
+            let b = led_by(word ^ change, long, 0)
+            let joined = keys_that_join(&Written { bytes: a }, &Written { bytes: b })
+            assert_eq(joined, 0, &format("{short} and {long} bytes"))
+        }
+    }
+}
+
+// An address feeds 4 or 16 bytes and no tag.
+#[test]
+fn addresses_of_two_kinds_do_not_collide() {
+    let four = old_length(4)
+    let sixteen = old_length(16)
+    let v6 = fn(first: u64, second: u64) {
+        let mut bytes = [0u8; 16]
+        bytes[..8].copy_from_slice(&first.to_le_bytes())
+        bytes[8..].copy_from_slice(&second.to_le_bytes())
+        IpAddr::V6(Ipv6Addr::from(bytes))
+    }
+    let v4 = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))
+    let word = 0x0101010101010101u64
+    let a = vec![v6(word ^ four ^ sixteen, 7), v4]
+    let b = vec![v4, v6(7 ^ sixteen, word ^ four)]
+    assert_eq(keys_that_join(&a, &b), 0)
+}
+
+/// A key whose `hash` is always the same.
+struct Same { id: i64 }
+
+impl Hash for Same {
+    fn hash<H>(&self, state: &mut H) where H: Hasher {
+        state.write_u8(0)
+    }
+}
+
+impl PartialEq for Same {
+    fn eq(&self, other: &Same) -> bool {
+        self.id == other.id
+    }
+}
+
+// No multiplier helps such keys; the map must still work.
+#[test]
+fn map_of_equal_hashes_still_works() {
+    let mut map: Map<Same, i64> = Map::new()
+    for i in 0..500 {
+        map.insert(Same { id: i }, i)
+    }
+    for i in 0..500 {
+        assert_eq(map.remove(&Same { id: i }), Some(i))
+    }
+    assert(map.is_empty())
+}
+
+// Any bits of `finish` can pick a slot, for tables outside `Map` too.
+#[test]
+fn keyed_hash_low_and_high_bits_spread() {
+    for hasher_key in hasher_keys(300) {
+        for shift in [0u64, 52] {
+            let mut seen = [0u8; 4096]
+            let mut slots = 0
+            for i in 0..4096u64 {
+                let mut hasher = std::hash::KeyedHasher::keyed(hasher_key)
+                hasher.write_u64(i * 8)
+                let slot = ((hasher.finish() >> shift) & 4095) as usize
+                if seen[slot] == 0 {
+                    slots += 1
+                }
+                seen[slot] = 1
+            }
+            // Random hashes reach 2589 of them, give or take 25.
+            assert(slots > 2350, &format("{slots} slots at {shift} under {hasher_key}"))
+        }
+    }
 }

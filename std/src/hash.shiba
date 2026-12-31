@@ -2,16 +2,17 @@ use std::intrinsics
 
 /// The runtime's hash primitives: a wyhash-style 128-bit multiply mixer keyed
 /// by a per-process random seed (`SHIBA_HASH_SEED` pins it). `write_u64` is
-/// the mixer of `shiba_rt_hash_u64`, inline.
+/// the mixer of `shiba_rt_hash_bytes`, inline.
 extern "c" {
-    /// The seed folded with the mixer's first constant, ready once `main`
-    /// starts; a library with no entry point gets it on first use.
+    /// An odd multiplier made from the seed on first use.
     fn shiba_rt_hash_key() -> u64
-    /// Fold `length` bytes at `bytes` into `state`.
-    fn shiba_rt_hash_bytes(state: u64, bytes: *const u8, length: usize) -> u64
+    /// The multiplier for `seed`.
+    fn shiba_rt_hash_key_from(seed: u64) -> u64
+    /// Fold `length` bytes at `bytes` into `state`, keyed by `key`.
+    fn shiba_rt_hash_bytes(state: u64, bytes: *const u8, length: usize, key: u64) -> u64
 }
 
-/// The key every word is mixed with: the per-process seed and a constant.
+/// The key every word is multiplied by, made from the per-process seed.
 pub(package) fn key() -> u64 {
     unsafe {
         shiba_rt_hash_key()
@@ -22,6 +23,16 @@ pub(package) fn key() -> u64 {
 fn mix(a: u64, b: u64) -> u64 {
     let product = intrinsics::int_wrapping_mul(a as u128, b as u128)
     product as u64 ^ (product >> 64) as u64
+}
+
+/// 2^64 over the golden ratio.
+const SCATTER: u64 = 11400714819323198485
+
+/// The key a process with `seed` uses.
+pub(package) fn key_from(seed: u64) -> u64 {
+    unsafe {
+        shiba_rt_hash_key_from(seed)
+    }
 }
 
 /// The 64-bit FNV-1a hash of `bytes`. It is the same in every process and
@@ -116,9 +127,13 @@ impl KeyedHasher {
     /// A hasher keyed by `key`, which `key()` returned.
     pub(package) fn keyed(key: u64) -> KeyedHasher {
         KeyedHasher {
-            state: 0,
+            state: (key << 32) | (key >> 32),
             key,
         }
+    }
+    /// The last mix, without the one of `finish`. Only its top bits are good.
+    pub(package) fn mixed(&self) -> u64 {
+        self.state
     }
 }
 
@@ -156,34 +171,13 @@ impl Hasher for KeyedHasher {
                 } as u64
                 word = first | ((middle << 8) | (last << 16))
             }
-            self.state = self.state ^
-                intrinsics::int_wrapping_mul(length as u64, 10196813651540485859)
+            // Times the key: a constant would cancel out against the bytes.
+            self.state = self.state ^ intrinsics::int_wrapping_mul(length as u64, self.key)
             self.write_u64(word)
             return
         }
-        if self.key == key() {
-            self.state = unsafe {
-                shiba_rt_hash_bytes(self.state, bytes.as_ptr(), bytes.len())
-            }
-            return
-        }
-        // A hasher with another key: the runtime's fold, keyed by `self.key`.
-        self.state = self.state ^ intrinsics::int_wrapping_mul(length as u64, 10196813651540485859)
-        let mut at = 0
-        while at < length {
-            let count = if length - at < 8 {
-                length - at
-            } else {
-                8
-            }
-            let mut word: u64 = 0
-            let mut i = 0
-            while i < count {
-                word |= (bytes[at + i] as u64) << (8 * i) as u64
-                i += 1
-            }
-            self.write_u64(word)
-            at += 8
+        self.state = unsafe {
+            shiba_rt_hash_bytes(self.state, bytes.as_ptr(), length, self.key)
         }
     }
     /// Feed one byte to the hasher.
@@ -192,10 +186,10 @@ impl Hasher for KeyedHasher {
     }
     /// Feed one 64-bit word to the hasher.
     fn write_u64(&mut self, word: u64) {
-        // The word's mask is seed-keyed too, so no chosen word zeroes the product.
-        let key = self.key
-        let mask = ((key << 32) | (key >> 32)) ^ 16646288086500911323
-        self.state = mix(self.state ^ key, word ^ mask)
+        // The state is secret from the start, so no chosen word zeroes the product.
+        // An xor, not an add: it breaks up most even spacings of keys, so few
+        // of them can crowd a table. Runs of integers stay runs.
+        self.state = mix(self.state ^ word, self.key)
     }
     /// Feed a `u16`.
     fn write_u16(&mut self, word: u16) {
@@ -229,9 +223,9 @@ impl Hasher for KeyedHasher {
     fn write_isize(&mut self, word: isize) {
         self.write_u64(word as u64)
     }
-    /// The hash of everything fed so far.
+    /// The hash of everything fed so far; any of its bits can pick a slot.
     fn finish(&self) -> u64 {
-        self.state
+        mix(self.state, SCATTER)
     }
 }
 
