@@ -8,7 +8,7 @@ case $(uname -s) in
 esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL -o "$tmp/nextest.tar.gz" \
+curl -fsSL --retry 5 --retry-all-errors -o "$tmp/nextest.tar.gz" \
   "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-$file.tar.gz"
 echo "$sha  $tmp/nextest.tar.gz" | shasum -a 256 -c - >/dev/null
 bin=${CARGO_HOME:-$HOME/.cargo}/bin

@@ -11,8 +11,22 @@ const MAIN: &str = "fn main() {\n    println(\"hi\")\n}\n";
 const HEAD: &str = "[package]\nname = \"app\"\nversion = \"1.2.3\"\n\n";
 const BUNDLE: &str = "[bundle]\nidentifier = \"org.example.app\"\n";
 
+/// `text` as a manifest whose release build does not need LLVM if this `shibac` has none.
+fn manifest(text: &str) -> String {
+    const TABLE: &str = "[profile.release]\n";
+    if cfg!(feature = "llvm") {
+        return text.to_string();
+    }
+    let backend = format!("{TABLE}backend = \"cranelift\"\n");
+    if text.contains(TABLE) {
+        text.replace(TABLE, &backend)
+    } else {
+        format!("{text}\n{backend}")
+    }
+}
+
 fn app(rest: &str, more: &[(&str, &str)]) -> TempDir {
-    let manifest = format!("{HEAD}{rest}");
+    let manifest = manifest(&format!("{HEAD}{rest}"));
     let files = [
         ("app/shiba.toml", &*manifest),
         ("app/src/main.shiba", MAIN),
@@ -345,7 +359,7 @@ info-plist = "Own.plist"
     #[test]
     fn a_package_without_its_own_program_names_one() {
         let bins = "[[bin]]\nname = \"one\"\n\n[[bin]]\nname = \"two\"\n\n";
-        let text = |main: &str| format!("{HEAD}{bins}{BUNDLE}{main}");
+        let text = |main: &str| manifest(&format!("{HEAD}{bins}{BUNDLE}{main}"));
         let files = [
             ("app/src/bin/one.shiba", MAIN),
             ("app/src/bin/two.shiba", MAIN),
@@ -416,7 +430,7 @@ info-plist = "Own.plist"
         for version in ["13.0", "12.0"] {
             let table =
                 format!("{HEAD}{BUNDLE}\n[bundle.macos]\nminimum-system-version = \"{version}\"\n");
-            fs::write(at(&dir, "shiba.toml"), table).expect("write");
+            fs::write(at(&dir, "shiba.toml"), manifest(&table)).expect("write");
             assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
             assert_eq!(built(program), format!("minos {version}"));
         }
@@ -432,18 +446,19 @@ info-plist = "Own.plist"
         assert!(build.output().expect("run").status.success());
         fs::copy(at(&dir, "target/shiba/release/app"), at(&dir, "tool")).expect("copy");
         let table = format!("{HEAD}[resources]\n\"tool\" = \"tool{{exe}}\"\n\n{BUNDLE}");
-        fs::write(at(&dir, "shiba.toml"), &table).expect("write");
+        fs::write(at(&dir, "shiba.toml"), manifest(&table)).expect("write");
         let why = refused(&dir, &["--targets", "app"]);
         assert!(
             why.contains("`tool` needs macOS 13.1.0, but the application is for 11.0"),
             "{why}"
         );
         let table = format!("{table}macos.minimum-system-version = \"13.1\"\n");
-        fs::write(at(&dir, "shiba.toml"), table).expect("write");
+        fs::write(at(&dir, "shiba.toml"), manifest(&table)).expect("write");
         assert_eq!(bundle(&dir, &["--targets", "app"]).0, 0);
 
         let mut bad = crate::shibac_cmd();
-        fs::write(at(&dir, "shiba.toml"), format!("{HEAD}{BUNDLE}")).expect("write");
+        let table = format!("{HEAD}{BUNDLE}");
+        fs::write(at(&dir, "shiba.toml"), manifest(&table)).expect("write");
         bad.args(["bundle", "--targets", "app"])
             .current_dir(at(&dir, ""));
         let output = bad
@@ -581,7 +596,8 @@ info-plist = "Own.plist"
                 "7: `old.plist` sets `LSMinimumSystemVersion`, but not to 11.0 or later",
             ),
         ] {
-            fs::write(at(&dir, "shiba.toml"), format!("{HEAD}{BUNDLE}{line}\n")).expect("write");
+            let table = manifest(&format!("{HEAD}{BUNDLE}{line}\n"));
+            fs::write(at(&dir, "shiba.toml"), table).expect("write");
             let id = "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>x</string>\
                       </dict></plist>";
             fs::write(at(&dir, "id.plist"), id).expect("write");
