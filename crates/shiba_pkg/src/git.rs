@@ -2,13 +2,15 @@
 //!
 //! One bare clone per url (`<home>/git/<hash of the url>/db`) and one checkout
 //! per commit (`commit-<oid>`, never changed once made): a commit already on
-//! disk is reused, so a second build of the same graph touches no network. `git` itself does the work — v0.2 links no git library.
+//! disk is reused, so a second build of a locked graph touches no network. `git` itself does the work — v0.2 links no git library.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rustc_hash::FxHasher;
+
+use crate::manifest::DepSpec;
 
 /// The directory shiba keeps its downloads in: `$SHIBA_HOME`, else `~/.shiba`.
 #[must_use]
@@ -42,8 +44,65 @@ pub enum Selector<'a> {
     Head,
 }
 
-/// Fetch `url` and check out what `selector` asks for, or `locked` when the
-/// lockfile already resolved this dependency.
+impl<'a> Selector<'a> {
+    /// The URL and the selector of a `git` dependency.
+    pub(crate) fn of(spec: &'a DepSpec) -> Option<(&'a str, Selector<'a>)> {
+        let DepSpec::Git {
+            url,
+            rev,
+            tag,
+            branch,
+            ..
+        } = spec
+        else {
+            return None;
+        };
+        let selector = match (rev, tag, branch) {
+            (Some(name), _, _) => Selector::Rev(name),
+            (None, Some(name), _) => Selector::Tag(name),
+            (None, None, Some(name)) => Selector::Branch(name),
+            (None, None, None) => Selector::Head,
+        };
+        Some((url, selector))
+    }
+
+    /// Whether it can stand for `commit`, whatever the remote says.
+    pub(crate) fn allows(self, commit: &str) -> bool {
+        match self {
+            Selector::Rev(rev) => {
+                (commit.to_ascii_lowercase()).starts_with(&rev.to_ascii_lowercase())
+            }
+            _ => true,
+        }
+    }
+}
+
+/// As `shiba.lock` has it: `head`, `branch=main`, `tag=v1` or `rev=1a2b3c`,
+/// with `%` escapes for what the file or its own syntax would not take.
+impl std::fmt::Display for Selector<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, name) = match self {
+            Selector::Rev(name) => ("rev=", *name),
+            Selector::Tag(name) => ("tag=", *name),
+            Selector::Branch(name) => ("branch=", *name),
+            Selector::Head => ("head", ""),
+        };
+        out.write_str(kind)?;
+        for ch in name.chars() {
+            if ch.is_alphanumeric() || "-_./+@=".contains(ch) {
+                write!(out, "{ch}")?;
+            } else {
+                for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
+                    write!(out, "%{byte:02X}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fetch `url` and check out what `selector` asks for, or `locked`, the
+/// package's name and the commit that the lockfile has for it.
 ///
 /// `local` is whether the package asking is a local one; a git or registry
 /// package may reach only remote transports. `offline` never runs
@@ -51,10 +110,11 @@ pub enum Selector<'a> {
 ///
 /// Refs are fetched into one bare clone per url (`db`); each commit is then
 /// checked out once, into `commit-<oid>`, which nothing touches afterwards.
+/// A locked commit is fetched only when it is not here yet.
 pub fn fetch(
     url: &str,
     selector: Selector<'_>,
-    locked: Option<&str>,
+    locked: Option<(&str, &str)>,
     local: bool,
     offline: bool,
 ) -> Result<Checkout, String> {
@@ -63,24 +123,40 @@ pub fn fetch(
         Selector::Rev(name) | Selector::Tag(name) | Selector::Branch(name) => name,
         Selector::Head => "HEAD",
     };
-    let wanted = locked.unwrap_or(name);
+    let wanted = locked.map_or(name, |(_, commit)| commit);
     if wanted.starts_with('-') {
         return Err(format!("`{wanted}` is not a revision: it starts with `-`"));
     }
-    if let Some(commit) = locked {
-        if !is_oid(commit) {
-            return Err(format!("locked commit `{commit}` is not a full object id"));
-        }
+    let pinned = locked.map(|(_, commit)| commit.to_ascii_lowercase());
+    if pinned.as_ref().is_some_and(|commit| !is_oid(commit)) {
+        return Err(format!("locked commit `{wanted}` is not a full object id"));
     }
     let protocols = if local { "https:ssh:file" } else { "https:ssh" };
     let base = home().join("git").join(hash(url));
     let db = base.join("db");
+    if let Some(commit) = &pinned {
+        let root = base.join(format!("commit-{commit}"));
+        if root.join(".git").is_dir() && head_is(&root, commit, protocols) {
+            let commit = commit.clone();
+            return Ok(Checkout { root, commit });
+        }
+    }
+    let is_here = |commit: &String| {
+        let object = format!("{commit}^{{commit}}");
+        let found = bare(
+            &db,
+            &["rev-parse", "--verify", "--quiet", &object],
+            protocols,
+        );
+        found.is_ok_and(|found| found.trim() == commit)
+    };
+    let mut unfetched = None;
     if db.join("HEAD").is_file() {
-        if !offline {
+        if !offline && !pinned.as_ref().is_some_and(is_here) {
             reftable(&db, protocols);
             // A failure here (no network) is not fatal: the db may already
             // hold what is asked for.
-            let _ = bare(
+            let fetched = bare(
                 &db,
                 &[
                     "fetch",
@@ -93,6 +169,7 @@ pub fn fetch(
                 ],
                 protocols,
             );
+            unfetched = fetched.err();
         }
     } else if offline {
         return Err(format!(
@@ -169,10 +246,15 @@ pub fn fetch(
         Ok(full)
     };
     let target = match (locked, selector) {
-        (Some(commit), _) => {
+        (Some((package, commit)), _) => {
             let want = commit.to_ascii_lowercase();
-            if resolve(&want)? != want {
-                return Err(format!("locked commit `{commit}` is not in `{url}`"));
+            if !is_here(&want) {
+                let what = format!("the commit {commit}, which `shiba.lock` pins,");
+                return Err(match unfetched {
+                    _ if offline => format!("{what} is not in the git cache, and `--offline` forbids fetching it"),
+                    Some(why) => format!("{what} is not in the git cache, and `{url}` cannot be fetched: {why}"),
+                    None => format!("{what} is not in `{url}` any more; `shibac update {package}` takes another one"),
+                });
             }
             want
         }

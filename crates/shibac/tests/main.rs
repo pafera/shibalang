@@ -37,6 +37,7 @@ mod fork_server_orphan;
 // UCRT's `_msize` and `calloc` at link time; `nm` is a Unix tool too.
 #[cfg(unix)]
 mod fz_sanitize;
+mod git_lock;
 mod import;
 mod import_behaviour;
 mod import_builds;

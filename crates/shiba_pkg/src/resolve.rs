@@ -61,12 +61,26 @@ pub struct Pinned {
     pub checksum: Option<String>,
     /// The URL of that registry.
     pub registry: Option<String>,
+    /// The URL of the repository, and `?` with the selectors that led to the
+    /// commit; a lock of an older version has the URL alone.
+    pub repository: Option<String>,
+}
+
+/// What a lockfile says of a `git` dependency.
+enum Pin<'a> {
+    /// Nothing: it is new, or asks for something else now.
+    New,
+    Commit(&'a str),
+    /// One of these; an older lock does not say which.
+    OneOf(Vec<&'a str>),
 }
 
 /// What a lockfile pins: each package's name, version and place.
 #[derive(Debug, Clone, Default)]
 pub struct Locked {
     entries: Vec<(String, Version, Pinned)>,
+    /// Whether there is a lock that cannot be read, or an entry of it.
+    unread: bool,
 }
 
 impl Locked {
@@ -75,34 +89,41 @@ impl Locked {
         Locked::default()
     }
 
-    /// The pins of `root/shiba.lock`, when it has one that reads.
+    /// The pins of `root/shiba.lock`. One that cannot be read pins nothing, and
+    /// is an error once a `git` dependency is resolved.
     #[must_use]
     pub fn read(root: &Path) -> Locked {
-        let Ok(text) = crate::lockfile::read_regular(&root.join(crate::LOCKFILE)) else {
-            return Locked::new();
+        let unread = Locked {
+            unread: true,
+            ..Locked::default()
         };
-        let Ok(lockfile) = crate::Lockfile::parse(&text) else {
-            return Locked::new();
-        };
-        Locked::of(&lockfile)
+        match crate::lockfile::read_regular(&root.join(crate::LOCKFILE)) {
+            Ok(text) => crate::Lockfile::parse(&text).map_or(unread, |found| Locked::of(&found)),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Locked::new(),
+            Err(_) => unread,
+        }
     }
 
     /// The pins of `lockfile`.
     #[must_use]
     pub fn of(lockfile: &crate::Lockfile) -> Locked {
         let mut entries = Vec::new();
+        let mut unread = false;
         for package in &lockfile.packages {
-            let Some(version) = Version::parse(&package.version) else {
+            let git = package.source.strip_prefix("git+");
+            let place = git.and_then(|git| git.rsplit_once('#'));
+            let version = Version::parse(&package.version);
+            unread |= git.is_some() && (place.is_none() || version.is_none());
+            let Some(version) = version else {
                 continue;
             };
             let mut pinned = Pinned {
                 version: Some(package.version.clone()),
                 ..Pinned::default()
             };
-            if let Some((_, commit)) = package.source.rsplit_once('#') {
-                if package.source.starts_with("git+") {
-                    pinned.commit = Some(commit.to_string());
-                }
+            if let Some((repository, commit)) = place {
+                pinned.commit = Some(commit.to_string());
+                pinned.repository = Some(repository.to_string());
             }
             if let Some(url) = package.source.strip_prefix("registry+") {
                 pinned.checksum = Some(package.checksum.clone());
@@ -110,7 +131,7 @@ impl Locked {
             }
             entries.push((package.name.clone(), version, pinned));
         }
-        Locked { entries }
+        Locked { entries, unread }
     }
 
     /// Whether the lock has a version of the package `key` from its registry.
@@ -156,11 +177,33 @@ impl Locked {
             .map(|(name, version, _)| (name.clone(), version.major))
     }
 
-    /// The commit the lock pins for `name`, of a version `0.x`.
-    fn commit(&self, name: &str) -> Option<&str> {
-        let mut entries = self.entries.iter().rev();
-        let entry = entries.find(|(held, version, _)| held == name && version.major == 0);
-        entry.and_then(|(.., pinned)| pinned.commit.as_deref())
+    /// The commit of the package `name` that `selector` led to in `url`. The
+    /// version is known only from the commit, so it takes no part.
+    fn commit(&self, name: &str, url: &str, selector: git::Selector<'_>) -> Pin<'_> {
+        let asked = selector.to_string();
+        let mut old = Vec::new();
+        for (held, _, pinned) in &self.entries {
+            let (Some(place), Some(commit)) = (&pinned.repository, &pinned.commit) else {
+                continue;
+            };
+            // The commit that a `rev` names is not another one.
+            let rest = place.strip_prefix(url);
+            let (true, true, Some(rest)) = (held == name, selector.allows(commit), rest) else {
+                continue;
+            };
+            if rest.is_empty() {
+                old.push(commit.as_str());
+            } else if (rest.strip_prefix('?'))
+                .is_some_and(|all| all.split('&').any(|one| one == asked))
+            {
+                return Pin::Commit(commit);
+            }
+        }
+        match old[..] {
+            [] => Pin::New,
+            [commit] => Pin::Commit(commit),
+            _ => Pin::OneOf(old),
+        }
     }
 
     /// The same pins without `name`, which `shibac update <name>` re-resolves.
@@ -171,6 +214,7 @@ impl Locked {
         let entries = self.entries.iter().filter(|(held, ..)| stays(held));
         Locked {
             entries: entries.cloned().collect(),
+            unread: self.unread && name.is_some(),
         }
     }
 }
@@ -457,8 +501,8 @@ type Turned = FxHashMap<PathBuf, BTreeSet<String>>;
 /// The directory and version of each `path` package, by name and major.
 type Local = FxHashMap<(String, u64), (PathBuf, Version)>;
 
-/// What [`git::fetch`] is asked for: URL, revision and its kind, commit, `local`.
-type Asked = (String, String, u8, Option<String>, bool);
+/// What [`World::checkout`] is asked for: name, URL, selector, `local`.
+type Asked = (String, String, String, bool);
 
 /// The directory and the manifest of a package, or why it cannot be used.
 type Read = Result<(PathBuf, Rc<Manifest>), Rc<Broken>>;
@@ -552,27 +596,34 @@ impl<'a> World<'a> {
         dependency: &crate::Dependency,
         local: bool,
     ) -> Result<git::Checkout, String> {
-        let DepSpec::Git {
-            url,
-            rev,
-            tag,
-            branch,
-            ..
-        } = &dependency.spec
-        else {
+        let Some((url, selector)) = git::Selector::of(&dependency.spec) else {
             return Err(String::from("it is not a git dependency"));
         };
-        let (selector, name, kind) = match (rev.as_deref(), tag.as_deref(), branch.as_deref()) {
-            (Some(name), _, _) => (git::Selector::Rev(name), name, 0),
-            (None, Some(name), _) => (git::Selector::Tag(name), name, 1),
-            (None, None, Some(name)) => (git::Selector::Branch(name), name, 2),
-            (None, None, None) => (git::Selector::Head, "", 3),
-        };
-        let locked = self.options.locked.commit(dependency.package_name());
-        let commit = locked.map(ToString::to_string);
-        let key = (url.clone(), name.to_string(), kind, commit, local);
+        let name = dependency.package_name();
+        let ResolveOptions { locked, offline } = self.options;
+        if locked.unread {
+            return Err(String::from("`shiba.lock` cannot be read, and may pin its commit; restore the file, or write a new one with `shibac update`"));
+        }
+        let key = (
+            name.to_string(),
+            url.to_string(),
+            selector.to_string(),
+            local,
+        );
         (self.checkouts.entry(key))
-            .or_insert_with(|| git::fetch(url, selector, locked, local, self.options.offline))
+            .or_insert_with(|| match locked.commit(name, url, selector) {
+                Pin::New => git::fetch(url, selector, None, local, *offline),
+                Pin::Commit(commit) => {
+                    git::fetch(url, selector, Some((name, commit)), local, *offline)
+                }
+                Pin::OneOf(commits) => {
+                    let found = git::fetch(url, selector, None, local, *offline)?;
+                    if commits.contains(&found.commit.as_str()) {
+                        return Ok(found);
+                    }
+                    Err(format!("`shiba.lock` pins {} commits of `{name}` and does not say which one is meant; `shibac update {name}` chooses anew", commits.len()))
+                }
+            })
             .clone()
     }
 

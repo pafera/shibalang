@@ -33,6 +33,8 @@ pub use resolve::{
 pub use semver::{Version, VersionReq};
 
 #[cfg(test)]
+mod git_lock_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod tests;

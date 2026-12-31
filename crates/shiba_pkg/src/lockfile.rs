@@ -1,10 +1,12 @@
 //! `shiba.lock`: the resolved graph, with a checksum per package.
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::git::Selector;
 use crate::resolve::{Package, Source};
 
 /// The file a lockfile lives in.
@@ -23,7 +25,8 @@ pub struct Lockfile {
 pub struct LockedPackage {
     pub name: String,
     pub version: String,
-    /// `path+<relative directory>`, the only source kind v0.1 has.
+    /// `path+<directory>`, `registry+<url>` or `git+<url>?<selectors>#<commit>`.
+    /// Older versions leave out `?<selectors>`, and pass over it.
     pub source: String,
     /// `sha256:<hex>` over the package's sources.
     pub checksum: String,
@@ -46,10 +49,20 @@ impl Lockfile {
         keep: impl Fn(&Package) -> bool,
         cache: &mut Option<StampCache>,
     ) -> Lockfile {
+        // What each package is asked for with, in `git` entries.
+        let mut asked = vec![BTreeSet::new(); packages.len()];
+        for package in packages {
+            for (dependency, &at) in package.manifest.dependencies.iter().zip(&package.deps) {
+                if let Some((_, selector)) = Selector::of(&dependency.spec) {
+                    asked[at].insert(selector.to_string());
+                }
+            }
+        }
         let mut locked: Vec<LockedPackage> = packages
             .iter()
-            .filter(|package| keep(package))
-            .map(|package| {
+            .zip(&asked)
+            .filter(|(package, _)| keep(package))
+            .map(|(package, asked)| {
                 let mut dependencies: Vec<String> = package
                     .deps
                     .iter()
@@ -59,7 +72,7 @@ impl Lockfile {
                 LockedPackage {
                     name: package.manifest.package.name.clone(),
                     version: package.manifest.package.version.to_string(),
-                    source: source_of(package, root),
+                    source: source_of(package, asked, root),
                     checksum: match &package.source {
                         // A registry tarball's checksum is the registry's, not
                         // one over the unpacked sources.
@@ -112,13 +125,16 @@ impl Lockfile {
 }
 
 /// The lockfile's spelling of where `package` came from: `path+<dir>` for one
-/// found on disk, `git+<url>#<commit>` for a fetched one, `registry+<url>` for
-/// an installed one.
-fn source_of(package: &Package, root: &Path) -> String {
+/// found on disk, `git+<url>?<selectors>#<commit>` for a fetched one that is
+/// `asked` for, `registry+<url>` for an installed one.
+fn source_of(package: &Package, asked: &BTreeSet<String>, root: &Path) -> String {
     match &package.source {
         Source::Root => String::from("path+."),
         Source::Path => format!("path+{}", relative_path(root, &package.root)),
-        Source::Git { url, commit } => format!("git+{url}#{commit}"),
+        Source::Git { url, commit } => {
+            let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+            format!("git+{url}?{}#{commit}", asked.join("&"))
+        }
         Source::Registry { url, .. } => format!("registry+{url}"),
     }
 }
@@ -127,7 +143,8 @@ fn source_of(package: &Package, root: &Path) -> String {
 ///
 /// The root package is not recorded (its sources change with every edit); a
 /// graph with no dependency writes no lockfile. Returns whether the file was
-/// written. With `locked`, a file that would change is an error instead.
+/// written. With `locked`, a file that would change is an error instead, unless
+/// only the selectors are missing, which older versions did not write.
 pub fn sync(
     root: &Path,
     packages: &[Package],
@@ -162,6 +179,12 @@ pub fn sync(
         return Ok(false);
     }
     if locked {
+        if old
+            .as_deref()
+            .is_some_and(|old| lacks_selectors(old, wanted))
+        {
+            return Ok(false);
+        }
         let why = match &old {
             None => "does not exist",
             Some(old) if Lockfile::parse(old).is_err() => "cannot be read",
@@ -174,6 +197,26 @@ pub fn sync(
     }
     replace_file(&path, text.as_bytes()).map_err(|why| format!("{}: {why}", path.display()))?;
     Ok(true)
+}
+
+/// Whether the lock `old` is `wanted` but for selectors it does not have.
+fn lacks_selectors(old: &str, mut wanted: Lockfile) -> bool {
+    let Ok(found) = Lockfile::parse(old) else {
+        return false;
+    };
+    for (package, old) in wanted.packages.iter_mut().zip(&found.packages) {
+        let parts = (package.source.starts_with("git+"))
+            .then(|| package.source.rsplit_once('?'))
+            .flatten();
+        if let Some((url, rest)) = parts {
+            let commit = rest.rsplit_once('#').map_or("", |(_, commit)| commit);
+            let bare = format!("{url}#{commit}");
+            if old.source == bare {
+                package.source = bare;
+            }
+        }
+    }
+    wanted.to_toml() == old
 }
 
 /// `read_to_string` of a regular file only: opening a FIFO would hang.

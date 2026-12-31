@@ -289,7 +289,7 @@ fn a_git_dependency_is_fetched_and_locked() {
     }
     assert_eq!(crate::sync_lockfile(&app, &packages, false, None), Ok(true));
     let text = std::fs::read_to_string(app.join(crate::LOCKFILE)).expect("lockfile");
-    assert!(text.contains(&format!("git+{url}#")), "{text}");
+    assert!(text.contains(&format!("git+{url}?head#")), "{text}");
 }
 
 /// Two tags of one repository are two packages, and another tag is another one.
@@ -359,7 +359,7 @@ fn file_url(path: &Path) -> String {
 }
 
 /// Run `git -C dir <args>`, panicking when git refuses.
-fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let dir_text = dir.display().to_string();
     let mut all = vec!["-C", dir_text.as_str()];
     all.extend_from_slice(args);
@@ -2087,8 +2087,8 @@ fn an_unlocked_git_fetch_follows_the_remote_branch() {
         );
         let offline = crate::git::fetch(&url, select, None, true, true).expect("offline");
         assert_eq!(offline.commit, first.commit, "offline stays");
-        let locked =
-            crate::git::fetch(&url, select, Some(&first.commit), true, false).expect("locked");
+        let locked = crate::git::fetch(&url, select, Some(("left", &first.commit)), true, false)
+            .expect("locked");
         assert_eq!(locked.commit, first.commit, "a lock wins");
         let second = crate::git::fetch(&url, select, None, true, false).expect("update");
         assert_ne!(second.commit, first.commit, "the new commit is picked up");
@@ -2193,7 +2193,7 @@ fn checkout_is_by_object_id_and_cached_per_selector_kind() {
     out(&["branch", "v1", &second]);
     out(&["branch", &first, &second]);
     for offline in [false, true] {
-        let locked = fetch(&url, Selector::Head, Some(&first), true, offline).expect("lock");
+        let locked = fetch(&url, Selector::Head, Some(("x", &first)), true, offline).expect("lock");
         assert_eq!(locked.commit, first, "a lock beats a branch named like it");
         let rev = fetch(&url, Selector::Rev(&first), None, true, offline).expect("rev");
         assert_eq!(rev.commit, first);
@@ -2207,7 +2207,8 @@ fn checkout_is_by_object_id_and_cached_per_selector_kind() {
         assert!(!tag.root.join("more").exists() && branch.root.join("more").is_file());
     }
     for bad in [&first[..10], "not-a-hex-id-at-all-not-a-hex-id-at-all-00"] {
-        let why = fetch(&url, Selector::Head, Some(bad), true, false).expect_err("short lock");
+        let why =
+            fetch(&url, Selector::Head, Some(("x", bad)), true, false).expect_err("short lock");
         assert!(why.contains("full object id"), "{why}");
     }
 }
@@ -2265,7 +2266,14 @@ fn each_commit_has_its_own_immutable_checkout() {
     );
     assert_ne!(one.root, two.root);
     // Lock A, then move the branch to B: A's directory stays at A.
-    let locked = fetch(&url, Selector::Branch("a_b"), Some(&base), true, false).expect("lock");
+    let locked = fetch(
+        &url,
+        Selector::Branch("a_b"),
+        Some(("x", &base)),
+        true,
+        false,
+    )
+    .expect("lock");
     assert_eq!(locked.commit, base);
     assert_eq!(read(&locked.root), "base\n");
     out(&["checkout", "--quiet", "a_b"]);
@@ -2287,7 +2295,14 @@ fn each_commit_has_its_own_immutable_checkout() {
     assert_eq!(read(&update.root), "moved\n");
     assert_ne!(update.root, locked.root);
     assert_eq!(read(&locked.root), "base\n", "A's directory is unchanged");
-    let again = fetch(&url, Selector::Branch("a_b"), Some(&base), true, true).expect("again");
+    let again = fetch(
+        &url,
+        Selector::Branch("a_b"),
+        Some(("x", &base)),
+        true,
+        true,
+    )
+    .expect("again");
     assert_eq!((again.root, again.commit), (locked.root, base));
 }
 
