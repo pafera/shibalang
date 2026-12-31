@@ -863,9 +863,8 @@ fn build(
     shiba_driver::mark("test build");
     let binary = out_dir.join(&package);
     // For a test the graph does not name.
-    let any = std::cell::LazyCell::new(|| starts_programs(&binary, b""));
-    // The runtime of every test binary imports `execv`.
-    let more = std::cell::LazyCell::new(|| starts_programs(&binary, b"execv"));
+    let any = std::cell::LazyCell::new(|| starts_programs(&binary, &[]));
+    let more = std::cell::LazyCell::new(|| starts_programs(&binary, RUNTIME_STARTS));
     let mut picked = Vec::new();
     let mut keys = Vec::new();
     for (index, (mut test, selected)) in tests.into_iter().zip(selected).enumerate() {
@@ -893,8 +892,16 @@ fn build(
     }))
 }
 
+/// What the runtime imports to start programs, in every test binary. Only the linker of macOS
+/// drops the parts that nothing reaches.
+const RUNTIME_STARTS: &[&[u8]] = if cfg!(target_os = "macos") {
+    &[b"execv"]
+} else {
+    &[b"execv", b"execve", b"posix_spawnp"]
+};
+
 /// Whether `binary` imports what starts a program, other than `except`: the linker drops what nothing reaches.
-fn starts_programs(binary: &Path, except: &[u8]) -> bool {
+fn starts_programs(binary: &Path, except: &[&[u8]]) -> bool {
     use object::Object;
     let Ok(bytes) = fs::read(binary) else {
         return true;
@@ -910,7 +917,7 @@ fn starts_programs(binary: &Path, except: &[u8]) -> bool {
             return false;
         };
         let name = name.strip_prefix(b"_").unwrap_or(name);
-        name != except
+        !except.contains(&name)
             && (name.starts_with(b"exec")
                 || matches!(
                     name,

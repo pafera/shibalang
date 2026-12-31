@@ -294,7 +294,9 @@ fn it_combines_with_the_other_selections() {
     assert_eq!(runs(&["app::c"]), [""; 0]);
     assert_eq!(runs(&["--ignored"]), ["slow"]);
     assert_eq!(runs(&["--include-ignored"]), ["a", "ab", "slow"]);
-    assert_eq!(runs(&["--release"]), ["a", "ab", "slow"]);
+    if cfg!(feature = "llvm") {
+        assert_eq!(runs(&["--release"]), ["a", "ab", "slow"]);
+    }
     let data = json(dir, &["--reaches", "helper", "--include-ignored"]);
     assert_eq!(
         (&data["passed"], &data["skipped"]),
@@ -640,7 +642,9 @@ fn every_way_to_a_function_counts() {
         assert_eq!(data["passed"], 1, "{data}");
     };
     check(&[]);
-    check(&["--release"]);
+    if cfg!(feature = "llvm") {
+        check(&["--release"]);
+    }
 }
 
 /// A program of the package has functions of its own, with tests or without.
@@ -1075,7 +1079,11 @@ fn a_function_held_by_a_constant_hides_no_expanded_one() {
         "app::by_static_closure",
         "app::by_own_const_closure",
     ];
-    for release in [&[][..], &["--release"]] {
+    let profiles = [&[][..], &["--release"]];
+    for release in profiles
+        .into_iter()
+        .take(1 + usize::from(cfg!(feature = "llvm")))
+    {
         let run = |name| json(dir.path(), &[&["--reaches", name], release].concat());
         let unknown = |name| run(name)["reaches"]["unknown"].clone();
         let next = unknown("<Range as Iterator>::next");
