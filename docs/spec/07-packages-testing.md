@@ -161,7 +161,7 @@ A dependency's `[dependencies.c]` entries (under its features, with paths relati
 
 - In a pattern, `*` is any text in a name, and `**` between two `/` or at the end is any folders. It matches files only, hidden ones too.
 - `{target}` is the target's triple. `{exe}` is `.exe` for Windows and nothing elsewhere.
-- Paths have `/` on every system. An absolute path, `..`, `\` or `:` is `E1022`, on either side.
+- Paths have `/` on every system. An absolute path, `..`, `\` or `:` is `E1022`, on either side. So is a name that is empty or ends in a dot or a space. This is checked after `{target}` and `{exe}` are replaced, for `{exe}` as nothing and as `.exe`, so a manifest is right or wrong on all systems alike.
 - These are `E1022` too, before anything is compiled: a file that is not there, a pattern without a match, a symbolic link that leads out of the package, two files for one place, and a place that is the program's or the build's own. Places that differ only in case are one place on every system. A link inside the package is followed, and the copy is a file.
 - A copy has the time of its file. The next build copies it again if the time, the size or the right to run it differ. A copy that no entry names any more stays until `shibac clean`.
 - Only the table of the package that is built counts. That of a dependency is checked for its form and copies nothing: a library cannot know where its files would go in a program, so the program names what it needs.
