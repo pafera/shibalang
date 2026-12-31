@@ -6317,30 +6317,21 @@ fn check_one(ctxt: &GlobalCtxt<'_>, def: DefId, mode: Mode<'_>) -> Checked {
     let mut closure_faulted = false;
     if lowered.valued {
         let mut sink = ErrorSink::new();
-        shiba_borrowck::check_fn_types(&lowered.body, ctxt, Some(def), &facts, &mut sink);
-        // One report per fault, across the two checks only. Both look at
-        // the same declaration and word it differently, so a span the fn-type
-        // check already reported is one fault; within one check, two reports
-        // at one span are two faults.
+        let refused =
+            shiba_borrowck::check_fn_types(&lowered.body, ctxt, Some(def), &facts, &mut sink);
         let key = |diag: &Diagnostic| (diag.code.as_str().to_string(), diag.primary_span());
-        let mut typed: Vec<_> = sink.diagnostics().iter().map(key).collect();
         let mut valued = ErrorSink::new();
-        shiba_borrowck::check_valued(&lowered.body, ctxt, def, &facts, &mut valued);
+        shiba_borrowck::check_valued(&lowered.body, ctxt, def, &facts, &refused, &mut valued);
         let mut deduped = ErrorSink::new();
         for diag in sink.take() {
             deduped.emit(diag);
         }
-        // The fn-type check names the coercion inside the declaration;
-        // a report of the whole declaration is the same fault.
-        let spans: Vec<Span> = typed.iter().map(|k| k.1).collect();
-        let within = |outer: Span| {
-            spans
-                .iter()
-                .any(|s| s.file == outer.file && outer.lo <= s.lo && s.hi <= outer.hi)
-        };
+        let mut told = Vec::new();
         for diag in valued.take() {
-            if !typed.contains(&key(&diag)) && !within(diag.primary_span()) {
-                typed.push(key(&diag));
+            // Several parts of a type may fail in the same way.
+            let words = (key(&diag), diag.message.clone());
+            if !told.contains(&words) {
+                told.push(words);
                 deduped.emit(diag);
             }
         }

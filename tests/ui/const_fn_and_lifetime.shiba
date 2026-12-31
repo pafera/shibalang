@@ -1,0 +1,48 @@
+// A wrong `fn` type in a constant hides no wrong lifetime beside it.
+type Keeps = fn(&str) -> &'static str
+
+fn same(s: &str) -> &str {
+    s
+}
+
+fn keeps(_s: &str) -> &'static str {
+    "k"
+}
+
+const SAME: fn(&str) -> &str = same
+const GOOD: Keeps = keeps
+const FIRST: bool = true
+
+const fn get() -> fn(&str) -> &str {
+    same
+}
+
+struct Text<'b>(&'b str)
+
+impl<'b> Text<'b> {
+    const TEXT: &'b str = ""
+    const PAIR: (Keeps, &'static str) = (GOOD, Self::TEXT)
+//~ E0805 24:41
+    const BRANCH: (Keeps, &'static str) = (if FIRST { SAME } else { get() }, Self::TEXT)
+//~ E0805 26:43
+//~ E0805 26:43
+    const INNER: ((fn(&str) -> &str, &'b str), i32) = ((same, ""), 1)
+    const OF_INNER: (Keeps, &'static str) = Self::INNER.0
+//~ E0805 30:45
+//~ E0805 30:45
+    const NAMED: i32 = {
+        let _t: (Keeps, &'static str) = (SAME, Self::TEXT)
+//~ E0805 34:41
+//~ E0805 34:42
+        1
+    }
+    const LATER: i32 = {
+        let mut t: (Keeps, &'static str) = (SAME, "a")
+//~ E0805 40:45
+        t.1 = Self::TEXT
+//~ E0805 42:9
+        1
+    }
+}
+
+fn main() {}

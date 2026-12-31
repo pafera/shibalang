@@ -18,7 +18,7 @@ pub use dataflow::Location;
 pub use drops::{
     drop_impl, drop_method, elaborate, elaborate_keeping, endless_drop, kept_moves, needs_drop,
 };
-pub use higher::{check_fn_types, hr_closures};
+pub use higher::{check_fn_types, hr_closures, Refused};
 pub use liveness::{liveness, Liveness};
 pub use loans::{borrows_nonstatic, static_dyn, Closures};
 pub use movecheck::{

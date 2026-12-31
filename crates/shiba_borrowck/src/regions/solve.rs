@@ -577,9 +577,11 @@ pub fn check_valued(
     ctxt: &GlobalCtxt<'_>,
     owner: DefId,
     facts: &crate::loans::Closures,
+    refused: &crate::Refused,
     sink: &mut shiba_diag::ErrorSink,
 ) {
     let mut build = Build::new(ctxt, body, &facts.summaries, Some(owner));
+    build.refused = Some(refused);
     // With the variables of the type parameters.
     build.universals = build.next;
     for (index, decl) in body.locals.iter().enumerate() {

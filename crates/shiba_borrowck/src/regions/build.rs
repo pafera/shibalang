@@ -73,6 +73,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         }
         let mut build = Build {
             ctxt,
+            refused: None,
             body,
             summaries,
             infcx: InferCtxt::new(tcx),
