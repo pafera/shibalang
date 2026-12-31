@@ -784,7 +784,7 @@ impl<'pkg> GlobalCtxt<'pkg> {
         let shard = self.auto_shard(pair).read();
         let holds = (shard.unwrap_or_else(PoisonError::into_inner)).contains(&pair);
         if holds {
-            self.replay("an auto trait", pair);
+            self.replay("an auto trait", (pair, false));
         }
         holds
     }

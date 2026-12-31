@@ -1,0 +1,202 @@
+// `<A as Has>::T` in the header of an impl is what `A` makes it, so another impl may be for the
+// same type.
+
+trait Has {
+    type T
+}
+struct X {}
+struct Y {}
+struct P {}
+struct Q {}
+impl Has for X {
+    type T = P
+}
+impl Has for Y {
+    type T = Q
+}
+
+trait With<A> {}
+impl<A> With<A> for <A as Has>::T where A: Has {}
+impl With<X> for P {}
+//~ E0119 20:1
+impl With<X> for Q {}
+
+// What `T` is in the second impl is not always what the associated type names in the first.
+struct Heap<T> {
+    items: Vec<T>
+}
+impl<I> Has for Heap<I> {
+    type T = I
+}
+trait Feed<I> {}
+impl<S> Feed<<S as Has>::T> for Two<S, u16> where S: Has {}
+impl<T> Feed<Option<T>> for Two<Heap<T>, u16> {}
+trait Twice<I> {}
+impl<S> Twice<<S as Has>::T> for (S, S) where S: Has, <S as Has>::T: Clone {}
+impl<T> Twice<T> for (T, Heap<Q>) {}
+
+trait Pair<A> {}
+impl<A> Pair<A> for (A, <A as Has>::T) where A: Has {}
+impl Pair<X> for (X, P) {}
+//~ E0119 40:1
+impl Pair<X> for (X, Q) {}
+impl Pair<Y> for (Y, P) {}
+impl Pair<P> for (P, P) {}
+
+// `f` would read the `usize` of the second as the reference of the first.
+struct Two<A, B> {
+    a: A
+    b: B
+}
+static N: i64 = 7
+trait Mk<B> {
+    type Out
+    fn mk(&self, b: B) -> Self::Out
+}
+impl<A> Mk<<A as Has>::T> for Two<A, i32> where A: Has {
+    type Out = &'static i64
+    fn mk(&self, _b: <A as Has>::T) -> &'static i64 {
+        &N
+    }
+}
+impl Mk<P> for Two<X, i32> {
+    type Out = usize
+    fn mk(&self, _b: P) -> usize {
+        3
+    }
+}
+//~ E0119 62:1
+fn call<B, M>(m: &M, b: B) -> M::Out where M: Mk<B> {
+    m.mk(b)
+}
+fn f<A>(two: &Two<A, i32>, b: <A as Has>::T) -> i64 where A: Has {
+    *call(two, b)
+}
+
+// A bound that does not hold keeps two impls apart, and so does another type in its place.
+struct R {}
+impl Has for R {
+    type T = f32
+}
+trait Apart<B> {}
+impl<A> Apart<<A as Has>::T> for Two<A, u8> where A: Has + Clone {}
+impl Apart<P> for Two<X, u8> {}
+impl<A> Apart<<A as Has>::T> for Two<A, i8> where A: Has {}
+impl Apart<f64> for Two<R, i8> {}
+
+// Nor does one that holds for no type, whatever is still open.
+trait Num {}
+impl Num for u16 {}
+trait Loc {}
+impl Loc for X {}
+impl<I> Loc for Heap<I> where I: Loc {}
+trait Item<I> {}
+impl<I, S> Item<<S as Has>::T> for Two<S, u8> where I: Num, S: Has<T = I> {}
+impl Item<P> for Two<X, u8> {}
+impl<S> Item<<S as Has>::T> for Two<S, i8> where S: Has + Into<u8> {}
+impl<I> Item<I> for Two<Heap<I>, i8> {}
+impl<S> Item<<S as Has>::T> for Two<S, i16> where S: Has<T = P> {}
+impl<I> Item<I> for Two<Heap<I>, i16> where I: Num {}
+
+// A parameter that is there twice is one type, and a `dyn` has arguments.
+trait Both<A, B> {}
+impl<A> Both<Vec<<A as Has>::T>, Vec<Q>> for Heap<A> where A: Has {}
+impl<C> Both<C, C> for Heap<X> {}
+struct F {}
+impl Has for F {
+    type T = Box<dyn Fn(u8) -> u8>
+}
+impl<A> Item<<A as Has>::T> for Heap<A> where A: Has {}
+impl Item<Box<dyn Fn(u16) -> u8>> for Heap<F> {}
+
+// One type is enough: `X` here, whose `T` is `P`, and any `Heap<I>` with an `I: Loc`.
+impl<A> Item<<A as Has>::T> for Two<A, i32> where A: Has {}
+impl<B> Item<P> for Two<B, i32> {}
+//~ E0119 114:1
+impl<A> Item<<A as Has>::T> for Two<A, i64> where A: Has + Loc {}
+impl<I> Item<I> for Two<Heap<I>, i64> where I: Loc {}
+//~ E0119 117:1
+
+// `A` is not a type without a size, so the first impl of each pair is not for `Box<Path>`.
+struct Bytes {
+    len: u8
+    data: [u8]
+}
+impl Has for std::path::Path {
+    type T = P
+}
+impl Has for std::ffi::OsStr {
+    type T = P
+}
+impl Has for std::ffi::CStr {
+    type T = P
+}
+impl Has for Bytes {
+    type T = P
+}
+trait Sizes<B> {}
+impl<A> Sizes<<A as Has>::T> for Box<A> where A: Has {}
+impl Sizes<P> for Box<std::path::Path> {}
+impl Sizes<P> for Box<Bytes> {}
+impl Sizes<P> for Box<std::ffi::OsStr> {}
+impl Sizes<P> for Box<std::ffi::CStr> {}
+impl<A> Sizes<<A as Has>::T> for Heap<Box<A>> where A: Has + ?Sized, A: Any {}
+impl Sizes<P> for Heap<Box<Bytes>> {}
+trait Any {}
+impl<B> Any for B {}
+struct Named {
+    len: u8
+    path: std::path::Path
+}
+impl Has for Named {
+    type T = P
+}
+impl Sizes<P> for Box<Named> {}
+impl Has for std::cell::RefCell<str> {
+    type T = P
+}
+impl Sizes<P> for Box<std::cell::RefCell<str>> {}
+
+// Also where only the bound of another impl asks for it.
+trait Holds {
+    type V: ?Sized
+}
+impl Holds for X {
+    type V = Bytes
+}
+trait Inner {}
+impl<Z> Inner for Z where Z: Holds, <Z as Holds>::V: Any {}
+trait Deep<B> {}
+impl<A> Deep<<A as Has>::T> for Heap<A> where A: Has + Inner {}
+impl Deep<P> for Heap<X> {}
+
+// Or a bound of `Copy` or `Send`.
+struct Raw<Z>(*const Z) where Z: ?Sized
+impl<Z> Clone for Raw<Z> where Z: ?Sized {
+    fn clone(&self) -> Self {
+        Raw(self.0)
+    }
+}
+impl<Z> Copy for Raw<Z> where Z: ?Sized + Any {}
+trait Copied {}
+impl<Z> Copied for Z where Z: Holds, Raw<<Z as Holds>::V>: Copy {}
+trait Flat<B> {}
+impl<A> Flat<<A as Has>::T> for Heap<A> where A: Has + Copied {}
+impl Flat<P> for Heap<X> {}
+
+unsafe impl<Z> Send for Raw<Z> where Z: ?Sized + Any {}
+struct Sent(Raw<Bytes>)
+impl Has for Sent {
+    type T = P
+}
+trait Never {}
+trait Base {}
+impl<Z> Base for Z where Z: Send + Never {}
+impl Base for Sent {}
+trait Above: Base {}
+impl Above for Sent {}
+trait Move<B> {}
+impl<A> Move<<A as Has>::T> for Heap<A> where A: Has + Send {}
+impl Move<P> for Heap<Sent> {}
+
+fn main() {}
