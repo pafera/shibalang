@@ -612,6 +612,7 @@ fn check_method(
                     ctxt,
                     solver: &solver,
                     env: &param_env,
+                    seen: FxHashMap::default(),
                 };
                 solver.normalize(named.fold_ty(tcx, h), &param_env)
             } else {
@@ -883,10 +884,26 @@ struct Named<'s, 'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     solver: &'s Solver<'a, 'pkg>,
     env: &'s [TraitRef],
+    /// A type may have the same part many times over.
+    seen: FxHashMap<Ty, Ty>,
 }
 
 impl Folder for Named<'_, '_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        if !tcx.flags(ty).intersects(TyFlags::PROJECTION) {
+            return ty;
+        }
+        if let Some(&known) = self.seen.get(&ty) {
+            return known;
+        }
+        let found = self.name(tcx, ty);
+        self.seen.insert(ty, found);
+        found
+    }
+}
+
+impl Named<'_, '_, '_> {
+    fn name(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let ty = fold_ty(self, tcx, ty);
         let TyKind::Projection {
             trait_,
@@ -909,6 +926,16 @@ impl Folder for Named<'_, '_, '_> {
     }
 }
 
+/// What is wrong with `ty` in the header of the impl `id`, if its associated type has no end.
+pub(crate) fn without_end(ctxt: &GlobalCtxt<'_>, id: DefId, ty: Ty) -> Option<String> {
+    let infcx = InferCtxt::new(ctxt.tcx());
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures);
+    let (trait_, name) = solver.no_end(ty, &crate::check::param_env(ctxt, id))?;
+    let message = crate::solve::no_end_message(ctxt.pkg().def(trait_).name, name);
+    Some(message)
+}
+
 /// `types` as `owner` sees them, with what each associated type names, lifetimes included.
 pub(crate) fn named(ctxt: &GlobalCtxt<'_>, owner: DefId, types: &[Ty]) -> Vec<Ty> {
     let tcx = ctxt.tcx();
@@ -921,10 +948,15 @@ pub(crate) fn named(ctxt: &GlobalCtxt<'_>, owner: DefId, types: &[Ty]) -> Vec<Ty
         ctxt,
         solver: &solver,
         env: &env,
+        seen: FxHashMap::default(),
     };
     let one = |&ty: &Ty| {
+        // One without an end stays as it is.
+        if solver.no_end(ty, &env).is_some() {
+            return ty;
+        }
         let mut ty = ty;
-        // What one names may name another; one without an end is `normalize`'s to tell.
+        // What one names may name another.
         for _ in 0..16 {
             let next = names.fold_ty(tcx, ty);
             if next == ty {

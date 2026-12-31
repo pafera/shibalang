@@ -1,0 +1,18 @@
+// An associated type that is made of itself twice has no end, and is not followed twice each time.
+
+trait Has {
+    type T
+}
+trait Say {
+    fn say(&self)
+}
+impl<A> Has for Vec<A> {
+    type T = (<Vec<Option<A>> as Has>::T, <Vec<Option<A>> as Has>::T)
+}
+//~ E0723 10:5
+impl Say for <Vec<i32> as Has>::T {
+    fn say(&self) {}
+}
+//~ E0723 13:1
+
+fn main() {}

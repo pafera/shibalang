@@ -2889,6 +2889,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         // They stand for the impls of their traits.
         let bound: Vec<DefId> = out.iter().filter_map(|one| one.trait_).collect();
         let mut last = None;
+        // Of impls with an unknown type in them: only if there is no other.
+        let mut unsure = Vec::new();
         for &(id, def, how) in self.impls_named(name).iter() {
             if takes.is_some_and(|takes| takes != how) {
                 continue;
@@ -2904,6 +2906,10 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             };
             last = Some((trait_, gives));
             if !gives {
+                continue;
+            }
+            // One for a type that is not found has its own error.
+            if reference.is_broken(self.tcx()) {
                 continue;
             }
             self.searches(trait_, probe);
@@ -2944,7 +2950,12 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             if !self.trait_args_are_sized(&self.substitute(reference, &substs), param_env) {
                 continue;
             }
-            out.push(probe::Candidate {
+            let into = if reference.has_error(self.tcx()) {
+                &mut unsure
+            } else {
+                &mut out
+            };
+            into.push(probe::Candidate {
                 def,
                 substs,
                 trait_: Some(reference.trait_),
@@ -2955,6 +2966,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         out.extend(
             (defaults.into_iter()).filter(|one| !one.trait_.is_some_and(|of| bound.contains(&of))),
         );
+        if out.is_empty() {
+            return unsure;
+        }
         out
     }
 
@@ -3070,6 +3084,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         takes: Option<Takes>,
     ) -> Vec<probe::Candidate> {
         let mut out = Vec::new();
+        // Of impls with an unknown type in them: only if there is no other.
+        let mut unsure = Vec::new();
         for &(id, def, how) in self.defaults_named(name).iter() {
             if takes.is_some_and(|takes| takes != how) {
                 continue;
@@ -3077,6 +3093,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let Some(reference) = self.ctxt.impl_trait_ref(id) else {
                 continue;
             };
+            if reference.is_broken(self.tcx()) {
+                continue;
+            }
             self.searches(reference.trait_, probe);
             if probe::heads_differ(self.tcx(), reference.self_ty, probe)
                 || self.literal_clash(reference.self_ty, probe)
@@ -3103,17 +3122,22 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             {
                 continue;
             }
+            let broken = reference.has_error(self.tcx());
             let reference = self.substitute(reference, &substs);
             // The trait's own arguments obey its `Sized` bounds too.
             if !self.trait_args_are_sized(&reference, param_env) {
                 continue;
             }
-            out.push(probe::Candidate {
+            let into = if broken { &mut unsure } else { &mut out };
+            into.push(probe::Candidate {
                 def,
                 substs: self.trait_substs(&reference),
                 trait_: Some(reference.trait_),
                 near: !self.far.get(),
             });
+        }
+        if out.is_empty() {
+            return unsure;
         }
         out
     }
@@ -4193,7 +4217,10 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
             continue;
         };
         let name = ctxt.lang_name(reference.trait_).unwrap_or("");
-        if BUILTIN_TRAITS.contains(&name) && !is_local(ctxt, reference.self_ty) && !in_std(ctxt, id)
+        if BUILTIN_TRAITS.contains(&name)
+            && !is_local(ctxt, reference.self_ty)
+            && !in_std(ctxt, id)
+            && !reference.self_ty.has_error(ctxt.tcx())
         {
             let message = format!(
                 "`{name}` is defined by the language, so `{}` cannot implement it here",
@@ -4277,7 +4304,7 @@ pub(crate) fn coherence(ctxt: &GlobalCtxt<'_>, scope: Scope<'_>, sink: &mut Erro
         .collect();
     let overlapping = |index: usize| -> Vec<Diagnostic> {
         let left = impls[index];
-        let whole = |id| (ctxt.impl_trait_ref(id)).filter(|r| !r.is_broken(ctxt.tcx()));
+        let whole = |id| (ctxt.impl_trait_ref(id)).filter(|r| !r.has_error(ctxt.tcx()));
         let Some(a) = whole(left) else {
             return Vec::new();
         };
@@ -4933,7 +4960,7 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
     let tcx = ctxt.tcx();
     probe::impls(ctxt).iter().any(|&candidate| {
         // An impl for an unresolved type has its own error, and is none for others.
-        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.is_broken(tcx));
+        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.has_error(tcx));
         let Some(reference) = reference else {
             return false;
         };
@@ -4964,44 +4991,29 @@ fn may_impl(ctxt: &GlobalCtxt<'_>, trait_: DefId, ty: Ty, depth: u32) -> bool {
 /// type, so what is refused here holds for none; the rest may hold.
 fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     let tcx = ctxt.tcx();
-    // `unify_pattern` reads these as types of their own.
-    struct Open(bool);
-    impl Folder for Open {
-        fn fold_ty(&mut self, tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
-            self.0 |= matches!(
-                tcx.kind_ref(ty),
-                TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_)
-            );
-            shiba_types::fold_ty(self, tcx, ty)
-        }
-    }
-    let open = |reference: &TraitRef| {
-        let mut found = Open(false);
-        for ty in reference.substs.tys().chain([reference.self_ty]) {
-            found.fold_ty(tcx, ty);
-        }
-        found.0
-    };
     if depth == 0
         || BUILTIN_TRAITS.contains(&ctxt.lang_name(goal.trait_).unwrap_or(""))
         || matches!(
             tcx.kind_ref(goal.self_ty),
-            TyKind::Param(..) | TyKind::Dyn(..) | TyKind::Closure(..) | TyKind::FnDef(..)
+            TyKind::Param(..)
+                | TyKind::Dyn(..)
+                | TyKind::Closure(..)
+                | TyKind::FnDef(..)
+                | TyKind::Projection { .. }
+                | TyKind::Opaque(..)
+                | TyKind::Error
+                | TyKind::Infer(_)
         )
-        || open(goal)
     {
         return true;
     }
     probe::impls(ctxt).iter().any(|&candidate| {
-        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.is_broken(tcx));
+        let reference = (ctxt.impl_trait_ref(candidate)).filter(|r| !r.has_error(tcx));
         let Some(reference) = reference else {
             return false;
         };
         if reference.trait_ != goal.trait_ {
             return false;
-        }
-        if open(reference) {
-            return true;
         }
         let mut bindings = FxHashMap::default();
         meets(tcx, reference.self_ty, goal.self_ty, &mut bindings)
@@ -5012,7 +5024,8 @@ fn may_hold(ctxt: &GlobalCtxt<'_>, goal: &TraitRef, depth: u32) -> bool {
     })
 }
 
-/// Whether `pattern` and `ty` agree where neither is a parameter. `bindings`
+/// Whether `pattern` and `ty` agree where neither is a parameter or another type that
+/// is not known here, such as an associated one. `bindings`
 /// gets the first type each parameter of `pattern` stands for.
 fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty>) -> bool {
     let mut all = |xs: Vec<Ty>, ys: Vec<Ty>| {
@@ -5024,6 +5037,10 @@ fn meets(tcx: &TyCtxt<'_>, pattern: Ty, ty: Ty, bindings: &mut FxHashMap<u32, Ty
             true
         }
         (_, TyKind::Param(..)) => true,
+        (TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_), _)
+        | (_, TyKind::Projection { .. } | TyKind::Opaque(..) | TyKind::Error | TyKind::Infer(_)) => {
+            true
+        }
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) => {
             x == y && all(xs.tys().collect(), ys.tys().collect())
         }

@@ -6,6 +6,7 @@
 //! abc
 //! 2
 //! 12
+//! 8
 // An impl for what an associated type names is one for that type, and only for that.
 
 trait Has {
@@ -95,6 +96,26 @@ trait Count {
 impl<A: Clone> Count for (A, <W<A> as Has>::T) {
     fn count_all(&self) -> i32 {
         self.1.len() as i32 + 1
+    }
+}
+
+// Of a parameter it stays open, and is still no impl for the types of std.
+struct Keep<A> where A: Has {
+    t: <A as Has>::T
+}
+impl<A> AsRef<<A as Has>::T> for Keep<A> where A: Has {
+    fn as_ref(&self) -> &<A as Has>::T {
+        &self.t
+    }
+}
+struct Two<A, B> {
+    a: A
+    b: B
+    n: i32
+}
+impl<A> AsRef<i32> for Two<A, <A as Has>::T> where A: Has {
+    fn as_ref(&self) -> &i32 {
+        &self.n
     }
 }
 
@@ -214,4 +235,6 @@ fn main() {
     println!("{}", text.s)
     println!("{}", (1u8, vec![5u8]).count_all())
     println!("{}", S12 {}.say())
+    let kept = Keep::<X> { t: P { n: 8 } }
+    println!("{}", kept.as_ref().n)
 }

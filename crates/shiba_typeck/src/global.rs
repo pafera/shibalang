@@ -2493,7 +2493,13 @@ impl<'pkg> GlobalCtxt<'pkg> {
             let mut used = Params(FxHashSet::default());
             used.fold_ty(&self.tcx, header.self_ty);
             let span = self.pkg().def(id).span;
-            if let Some(ty) = parts.closed {
+            let types = [header.self_ty].into_iter().chain(header.substs.tys());
+            let endless = types
+                .filter(|&ty| self.tcx.flags(ty).intersects(TyFlags::PROJECTION))
+                .find_map(|ty| crate::impls::without_end(self, id, ty));
+            if let Some(message) = endless {
+                sink.emit(Diagnostic::error(codes::E0723, span, message));
+            } else if let Some(ty) = parts.closed {
                 let message = format!(
                     "`{}` names no type: this needs an impl that gives it one",
                     ty.display(&self.tcx)
@@ -2517,9 +2523,21 @@ impl<'pkg> GlobalCtxt<'pkg> {
         if broken.is_empty() {
             return;
         }
+        let error = self.tcx.error();
         for id in broken {
             if let Some(header) = self.impl_traits.get_mut(&id) {
-                header.self_ty = self.tcx.error();
+                header.self_ty = error;
+            }
+            self.types.insert(id, error);
+            for child in self.tcx.pkg().children(id) {
+                let Some(sig) = self.sigs.get_mut(child) else {
+                    continue;
+                };
+                for ty in sig.inputs.iter_mut().chain([&mut sig.output]) {
+                    if self.tcx.flags(*ty).intersects(TyFlags::PROJECTION) {
+                        *ty = error;
+                    }
+                }
             }
         }
         self.headers_changed();

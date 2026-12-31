@@ -434,4 +434,9 @@ impl TraitRef {
         let mut args = self.substs.0.iter();
         error(self.self_ty) || args.any(|arg| matches!(arg, GenericArg::Ty(ty) if error(*ty)))
     }
+
+    /// Whether an unresolved type is anywhere in it.
+    pub fn has_error(&self, tcx: &TyCtxt) -> bool {
+        self.self_ty.has_error(tcx) || self.substs.tys().any(|ty| ty.has_error(tcx))
+    }
 }

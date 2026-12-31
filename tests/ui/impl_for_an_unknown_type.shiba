@@ -20,4 +20,58 @@ impl<A> AsRef<i32> for <A as Has>::T where A: Has {
 }
 //~ E0119 16:1
 
-fn main() {}
+impl AsRef<i32> for Vec<Nope> {
+    fn as_ref(&self) -> &i32 {
+        loop {}
+    }
+}
+//~ E0409 23:25
+
+// Nor is one whose associated type is not found, for `5i32`.
+struct Y {}
+struct Z {}
+impl Has for Y {
+    type T = Nope
+}
+//~ E0409 34:14
+
+trait Say {
+    fn say(&self)
+}
+impl Say for Nope {
+    fn say(&self) {}
+}
+//~ E0409 41:14
+impl Say for <Y as Has>::T {
+    fn say(&self) {}
+}
+impl Say for <Z as Has>::T {
+    fn say(&self) {}
+}
+//~ E0744 48:1
+impl Say for Vec<Nope> {
+    fn say(&self) {}
+}
+//~ E0409 52:18
+impl Say for i32 {
+    fn say(&self) {}
+}
+impl Say for Vec<i32> {
+    fn say(&self) {}
+}
+impl Clone for <Y as Copied>::T {
+    fn clone(&self) -> Self {
+        loop {}
+    }
+}
+
+trait Copied {
+    type T
+}
+//~ E0744 62:1
+
+fn main() {
+    5i32.say()
+    let all: Vec<i32> = vec![5]
+    all.say()
+}
