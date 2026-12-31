@@ -101,7 +101,7 @@ impl Build<'_, '_> {
                         let TyKind::Adt(_, substs) = tcx.kind(ty) else {
                             return;
                         };
-                        self.require_of_value(*def, &substs);
+                        self.require(*def, &substs, 0);
                         let fields: Vec<Ty> = self
                             .ctxt
                             .adt_def(*def)
@@ -265,8 +265,8 @@ impl Build<'_, '_> {
 
     /// A callable of `want` is used as one of `have`: the bounds from `asked` on are those of
     /// `want`. Who calls it shows the same ones of `have` only.
-    pub(super) fn note_swaps(&mut self, asked: usize, have: Ty, want: Ty) {
-        if self.placeholders.is_empty() || self.edges.len() == asked {
+    pub(super) fn note_swaps(&mut self, asked: usize, have: Ty, want: Ty, now: bool) {
+        if self.edges.len() == asked || now && self.placeholders.is_empty() {
             return;
         }
         let (haves, wants) = (vars_of(self.tcx(), have), vars_of(self.tcx(), want));
@@ -274,10 +274,28 @@ impl Build<'_, '_> {
             return;
         }
         let at = |v: u32| (wants.iter().zip(&haves)).filter(move |pair| *pair.0 == v);
+        self.noted.push(asked..self.edges.len());
         for &(long, short) in &self.edges[asked..] {
             for (_, &any) in at(short) {
                 let others = at(long).map(|(_, &other)| (long, short, other, any));
-                self.swaps.extend(others);
+                if !now {
+                    self.later.extend(others.clone());
+                }
+                if !self.placeholders.is_empty() {
+                    self.swaps.extend(others);
+                }
+            }
+        }
+    }
+
+    /// Puts `other` in place of `short` in what `note_swaps` noted: the same bound asked
+    /// elsewhere, as by the type of a call's result, stays.
+    fn exchange(&mut self, new: &FxHashMap<(u32, u32), u32>) {
+        for range in &self.noted {
+            for edge in &mut self.edges[range.clone()] {
+                if let Some(&other) = new.get(edge) {
+                    edge.1 = other;
+                }
             }
         }
     }
@@ -321,11 +339,57 @@ impl Build<'_, '_> {
                 kept.insert(by);
             }
         }
-        for edge in &mut self.edges {
-            if let Some(&other) = new.get(edge) {
-                edge.1 = other;
+        self.exchange(&new);
+    }
+
+    /// `x: fn(&'a V<'b>)` used as itself relies on `'b: 'a`, which its caller shows, not the body
+    /// it is in. Where that is missing, the lifetimes of the two types are asked to fit instead,
+    /// as in `swap`; if that does not hold either, nothing changes.
+    pub(super) fn leave_to_caller(&mut self, graph: Graph) -> Graph {
+        let later = std::mem::take(&mut self.later);
+        if later.is_empty() {
+            return graph;
+        }
+        let mut graph = graph;
+        let missing = |build: &Self, graph: &mut Graph| {
+            let mut found: FxHashSet<(u32, u32)> = FxHashSet::default();
+            for from in 1..build.universals {
+                let reached = graph.reach(from, &|_| false).into_iter().map(|to| to.0);
+                found.extend(reached.map(|to| (from, to)).filter(|&(from, to)| {
+                    let asked = to < build.universals || build.placeholders.contains(&to);
+                    asked && to != from && !build.known.contains(&(from, to))
+                }));
+            }
+            found
+        };
+        let before = missing(self, &mut graph);
+        if before.is_empty() {
+            return graph;
+        }
+        let edges: FxHashSet<(u32, u32)> = self.edges.iter().copied().collect();
+        let mut new: FxHashMap<(u32, u32), u32> = FxHashMap::default();
+        // What a new edge relies on stays.
+        let mut kept: FxHashSet<(u32, u32)> = FxHashSet::default();
+        for (long, short, other, any) in later {
+            let (own, by) = ((long, short), (any, short));
+            if (any == short || any == STATIC || edges.contains(&by))
+                && !kept.contains(&own)
+                && !new.contains_key(&by)
+                && !new.contains_key(&own)
+            {
+                new.insert(own, other);
+                kept.insert(by);
             }
         }
+        let old = self.edges.clone();
+        self.exchange(&new);
+        let mut changed = self.graph();
+        let after = missing(self, &mut changed);
+        if after.len() < before.len() && after.is_subset(&before) {
+            return changed;
+        }
+        self.edges = old;
+        graph
     }
 
     pub(super) fn solve(&mut self) -> Graph {
@@ -373,18 +437,18 @@ impl Build<'_, '_> {
         out
     }
 
-    /// Which lifetimes that a bound `F: Fn(&T) -> &U` of a value's type binds `from` outlives:
-    /// it has to outlive a `v` of the body, and who calls the `F` shows `v: any`. Not by way of
+    /// Which lifetimes that a `fn` type or a bound `F: Fn(&T) -> &U` binds `from` outlives: it
+    /// has to outlive a `v` of the body, and who calls the `F` shows `v: any`. Not by way of
     /// another such one, as two that are equal would show each other.
     pub(super) fn shown(&self, graph: &mut Graph, from: u32) -> FxHashSet<u32> {
-        if self.own_bounds.is_empty() {
+        if self.placeholders.is_empty() {
             return FxHashSet::default();
         }
         let own = |v: u32| self.placeholders.contains(&v);
         let reached = graph.reach(from, &own).into_iter().map(|to| to.0);
         let longs: FxHashSet<u32> = reached.filter(|&v| v != from && !own(v)).collect();
         (self.known.iter())
-            .filter(|(long, any)| self.own_bounds.contains(any) && longs.contains(long))
+            .filter(|(long, any)| own(*any) && longs.contains(long))
             .map(|&(_, any)| any)
             .collect()
     }

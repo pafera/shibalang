@@ -2,6 +2,7 @@
 
 use shiba_ast::Symbol;
 use shiba_diag::{codes, Code, Diagnostic, ErrorSink, Fix};
+use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{
     DefId, DefKind, EnumDef, ExprKind, FieldDef as HirField, FloatTy, FnSig as HirSig, HirExpr,
     HirTraitRef, HirType, IntTy, ItemKind, PrimTy, Res, StructDef, TypeKind, UintTy, VariantKind,
@@ -9,8 +10,8 @@ use shiba_hir::{
 };
 use shiba_span::Span;
 use shiba_types::{
-    FloatTy as TyFloat, Folder, GenericArg, IntTy as TyInt, Region, Substs, TraitRef, Ty, TyCtxt,
-    TyKind, UintTy as TyUint,
+    fold_ty, FloatTy as TyFloat, Folder, GenericArg, IntTy as TyInt, Region, Substs, TraitRef, Ty,
+    TyCtxt, TyFlags, TyKind, UintTy as TyUint,
 };
 
 use crate::binding::Binding;
@@ -332,6 +333,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                 self.elide_static = enclosing;
                 self.in_fn = in_fn;
                 self.slots = slots;
+                let output = self.elided_result(owner, inputs, &lowered, output);
                 self.ctxt.tcx().intern(TyKind::FnPtr(lowered, output))
             }
             TypeKind::Dyn(refs, bound) => {
@@ -590,6 +592,19 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             .collect()
     }
 
+    /// `<Self as Trait>::name` with the lifetimes `own`, in the impl that defines it as `id`.
+    fn item_of_impl(&self, id: DefId, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
+        let reference = self.ctxt.impl_trait_ref(self.ctxt.pkg().def(id).parent?)?;
+        let mut args = vec![GenericArg::Ty(reference.self_ty)];
+        args.extend(reference.substs.0.iter().copied());
+        args.extend_from_slice(own);
+        Some(self.ctxt.tcx().intern(TyKind::Projection {
+            trait_: reference.trait_,
+            substs: Substs::new(args),
+            name,
+        }))
+    }
+
     /// The type an associated type names in the impl that defines it.
     ///
     /// `Self::Output` inside `impl Add for X` is the `type Output = …` of that
@@ -625,6 +640,14 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                         above: self.ctxt.lifetimes_above(data.parent),
                         regions: self.item_regions(owner, id, args, span),
                     };
+                    // One left out would be read as the callable's own in there.
+                    if own.regions.contains(&GenericArg::Region(Region::Erased))
+                        && own.inside_callable(self.ctxt, ty)
+                    {
+                        if let Some(item) = self.item_of_impl(id, name, &own.regions) {
+                            return item;
+                        }
+                    }
                     return own.fold_ty(self.ctxt.tcx(), ty);
                 }
             }
@@ -1463,11 +1486,103 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     .collect(),
             );
         }
+        // `Fn(&'a T) -> &U`.
+        if let (
+            Some("Fn" | "FnMut" | "FnOnce"),
+            [input, _],
+            [GenericArg::Ty(taken), GenericArg::Ty(given)],
+        ) = (
+            self.ctxt.lang_name(reference.trait_),
+            &reference.args[..],
+            &substs.0[..],
+        ) {
+            let given = self.elided_result(owner, std::slice::from_ref(input), &[*taken], *given);
+            substs = Substs::new(vec![GenericArg::Ty(*taken), GenericArg::Ty(given)]);
+        }
         TraitRef {
             trait_: reference.trait_,
             self_ty,
             substs,
         }
+    }
+
+    /// The result of a `fn` type or an `Fn` bound with a lifetime for each one left out, where
+    /// no parameter leaves one out: the only one that the parameters write, or `'static`. Here,
+    /// as `Self` and other types may bring lifetimes that were not written.
+    fn elided_result(&mut self, owner: DefId, inputs: &[HirType], taken: &[Ty], output: Ty) -> Ty {
+        struct Written(Vec<Symbol>);
+        impl<'hir> Visitor<'hir> for Written {
+            fn walk_type(&mut self, ty: &'hir HirType) {
+                match &ty.kind {
+                    TypeKind::FnPtr(..) => return,
+                    TypeKind::Lifetime(name)
+                    | TypeKind::Ref(Some(name), ..)
+                    | TypeKind::Dyn(_, Some(name)) => self.0.push(*name),
+                    _ => {}
+                }
+                walk::ty(self, ty);
+            }
+        }
+        struct Fill<'a, 'pkg> {
+            ctxt: &'a GlobalCtxt<'pkg>,
+            region: Region,
+            left_out: bool,
+        }
+        impl Folder for Fill<'_, '_> {
+            fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                match tcx.kind_ref(ty) {
+                    _ if !tcx.flags(ty).intersects(TyFlags::ERASED) => ty,
+                    TyKind::FnPtr(..) => ty,
+                    TyKind::Dyn(refs, bindings, region)
+                        if refs.iter().any(|bound| {
+                            matches!(
+                                self.ctxt.lang_name(bound.trait_),
+                                Some("Fn" | "FnMut" | "FnOnce")
+                            )
+                        }) =>
+                    {
+                        let region = self.fold_region(tcx, *region);
+                        tcx.intern(TyKind::Dyn(refs.clone(), bindings.clone(), region))
+                    }
+                    _ => fold_ty(self, tcx, ty),
+                }
+            }
+
+            fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+                if region != Region::Erased {
+                    return region;
+                }
+                self.left_out = true;
+                self.region
+            }
+        }
+        let tcx = self.ctxt.tcx();
+        if !tcx.flags(output).intersects(TyFlags::ERASED) {
+            return output;
+        }
+        let mut result = Fill {
+            ctxt: self.ctxt,
+            region: Region::Erased,
+            left_out: false,
+        };
+        for &ty in taken {
+            result.fold_ty(tcx, ty);
+        }
+        if result.left_out {
+            return output;
+        }
+        let mut written = Written(Vec::new());
+        for input in inputs {
+            written.walk_type(input);
+        }
+        let regions: Vec<Region> = (written.0.into_iter())
+            .map(|name| self.region(owner, inputs[0].span, Some(name)))
+            .collect();
+        result.region = match regions[..] {
+            [one, ref rest @ ..] if rest.iter().all(|&other| other == one) => one,
+            _ => Region::Static,
+        };
+        result.fold_ty(tcx, output)
     }
 
     /// The where-clauses of a definition, as trait obligations: those on
@@ -1619,6 +1734,48 @@ fn has_supertrait(pkg: &shiba_hir::Package, trait_: DefId, wanted: DefId, depth:
 pub(crate) struct OwnLifetimes {
     pub(crate) above: u32,
     pub(crate) regions: Vec<GenericArg>,
+}
+
+impl OwnLifetimes {
+    /// Whether one of them is inside a `fn` type or an `Fn` bound of `ty`.
+    fn inside_callable(&self, ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+        let tcx = ctxt.tcx();
+        let mut stack = vec![(ty, false)];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some((ty, inside)) = stack.pop() {
+            if !tcx.flags(ty).intersects(TyFlags::RE_PARAM) || !seen.insert((ty, inside)) {
+                continue;
+            }
+            let own = |region: &Region| matches!(region, Region::Param(at) if *at >= self.above);
+            let named = |substs: &Substs| {
+                (substs.0.iter())
+                    .any(|arg| matches!(arg, GenericArg::Region(region) if own(region)))
+            };
+            let here = match tcx.kind_ref(ty) {
+                TyKind::Ref(region, ..) => own(region),
+                TyKind::Dyn(refs, _, region) => {
+                    own(region) || refs.iter().any(|bound| named(&bound.substs))
+                }
+                TyKind::Adt(_, substs) | TyKind::Projection { substs, .. } => named(substs),
+                _ => false,
+            };
+            if inside && here {
+                return true;
+            }
+            let binds = match tcx.kind_ref(ty) {
+                TyKind::FnPtr(..) => true,
+                TyKind::Dyn(refs, ..) => refs.iter().any(|bound| {
+                    matches!(
+                        ctxt.lang_name(bound.trait_),
+                        Some("Fn" | "FnMut" | "FnOnce")
+                    )
+                }),
+                _ => false,
+            };
+            stack.extend(ty.walk(tcx).map(|part| (part, inside || binds)));
+        }
+        false
+    }
 }
 
 impl Folder for OwnLifetimes {

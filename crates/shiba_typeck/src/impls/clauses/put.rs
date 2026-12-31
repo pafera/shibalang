@@ -2,13 +2,12 @@
 
 use rustc_hash::FxHashMap;
 use shiba_ast::Symbol;
-use shiba_hir::{DefId, DefKind};
+use shiba_hir::DefId;
 use shiba_types::{fold_ty, Folder, GenericArg, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::binding::Binding;
 use crate::global::GlobalCtxt;
 use crate::infer::InferCtxt;
-use crate::lower::OwnLifetimes;
 use crate::solve::Solver;
 
 /// Puts the impl's arguments in place of the trait's parameters.
@@ -42,36 +41,12 @@ impl ToImpl<'_, '_> {
         Named::put(self.ctxt, &solver, self.impl_env, ty)
     }
 
-    /// The impl's value for the associated type `name` of the trait or of a
-    /// supertrait, which another impl for the same type may define.
-    fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
-        let pkg = self.ctxt.pkg();
-        if let Some(value) = self.ctxt.impl_assoc_ty(self.impl_id, name) {
-            let mut own = OwnLifetimes {
-                above: self.ctxt.lifetimes_above(Some(self.impl_id)),
-                regions: own.to_vec(),
-            };
-            let value = own.fold_ty(self.ctxt.tcx(), value);
-            return Some(self.put(value));
-        }
-        super::super::solved();
-        let infcx = InferCtxt::new(self.ctxt.tcx());
-        let closures = FxHashMap::default();
-        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
-        let elaborated = crate::check::elaborate(self.ctxt, vec![self.reference.clone()]);
-        // `elaborate` lists a bound's supertraits before the bound itself, so
-        // the whole list is worth a look: `Self::Item` is declared on
-        // `Iterator`, not on `DoubleEndedIterator`.
-        elaborated.iter().find_map(|bound| {
-            let declares = pkg.children(bound.trait_).iter().any(|&child| {
-                let data = pkg.def(child);
-                data.kind == DefKind::AssocType && data.name == name
-            });
-            if !declares {
-                return None;
-            }
-            solver.assoc_type_in(bound, name, own, self.impl_env)
-        })
+    fn assoc_value(&self, of: &TraitRef, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
+        let at = (self.impl_id, self.impl_env, &self.impl_bindings[..]);
+        let same = |index: usize, region| self.reference.substs.region(index) == Some(region);
+        let of = (self.reference, of);
+        let value = super::super::assoc_value(self.ctxt, at, of, same, (name, own))?;
+        Some(self.put(value))
     }
 }
 
@@ -90,8 +65,9 @@ impl Folder for ToImpl<'_, '_> {
                 return ty;
             };
             if substs.ty(0) == Some(self.reference.self_ty) {
-                let own = self.ctxt.split_projection(trait_, name, &substs).1;
-                if let Some(value) = self.assoc_value(name, own) {
+                let (args, own) = self.ctxt.split_projection(trait_, name, &substs);
+                let of = super::super::bound_of(trait_, args);
+                if let Some(value) = of.and_then(|of| self.assoc_value(&of, name, own)) {
                     return value;
                 }
             }
@@ -110,7 +86,9 @@ impl Folder for ToImpl<'_, '_> {
         }
         // An associated type the opaque-parameter lowering named; anything
         // else is one of the impl's own parameters, which stays as it is.
-        self.assoc_value(name, &[]).unwrap_or(ty)
+        super::super::declares(self.ctxt, self.reference, name)
+            .and_then(|of| self.assoc_value(&of, name, &[]))
+            .unwrap_or(ty)
     }
 }
 

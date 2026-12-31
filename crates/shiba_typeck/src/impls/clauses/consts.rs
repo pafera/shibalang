@@ -76,7 +76,7 @@ pub(in crate::impls) fn check(
 
     let mut relation = Relation::new(ctxt);
     let own = (0..ctxt.lifetimes_above(Some(item))).map(Region::Param);
-    relation.declare(item, &Own(own.collect()));
+    relation.declare(item, item, &Own(own.collect()));
     let header = reference.substs.tys().chain([reference.self_ty]);
     relation.know(header.collect(), reference, &env);
     relation.gives(known, want);

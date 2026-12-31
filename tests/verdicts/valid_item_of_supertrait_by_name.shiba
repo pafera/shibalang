@@ -1,0 +1,7 @@
+//! rust: ok
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; fn n(&self) -> <Self as Tr>::X; }
+struct S<'a> { r: &'a str }
+impl<'a> Sup for S<'a> { type X = &'a str; }
+impl<'a> Tr for S<'a> { type X = u8; fn m(&self) -> &'a str { self.r } fn n(&self) -> u8 { 1 } }
+fn main() {}

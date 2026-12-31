@@ -1,0 +1,11 @@
+//! rust: E0276
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct S {}
+trait Tr { fn m<'a: 'static, 'b, T: Sh>(&self, x: &'a str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b; }
+impl Tr for S {
+    fn m<'a: 'static, 'b, T: Sh>(&self, x: &'static str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b, T: 'b { Box::new(t) }
+}
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; let s = "hello ".repeat(8); z.m("a", V { r: &s }, &K) }
+fn main() { let r = g(S {}); let over = "XXXXXX".repeat(8); println!("{} {}", r.sh(), over.len()); }

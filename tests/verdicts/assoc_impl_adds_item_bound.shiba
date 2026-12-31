@@ -1,5 +1,4 @@
 //! rust: E0276
-//! known: accepted: `T::O: 's` of an impl's method is not compared with the trait's
 trait As { type O; }
 trait Keep<'s> { fn keep<T: As>(&self, by: &'s str, item: T); }
 struct K;

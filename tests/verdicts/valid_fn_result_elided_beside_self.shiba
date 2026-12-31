@@ -1,0 +1,5 @@
+//! rust: ok
+struct V<'b> { r: &'b str }
+trait Tr { fn m<'b>(&'b self) -> fn(&'b Self) -> &str; }
+impl Tr for V<'_> { fn m<'b>(&'b self) -> fn(&'b Self) -> &'b str { |x| "a" } }
+fn main() {}

@@ -1,0 +1,5 @@
+//! rust: error
+struct Q<'q> { s: &'q str }
+fn out<'x, 'z>(_q: &'z str, _r: &'x u8) -> fn() -> Q<'z> { loop {} }
+fn b<'a, 'b>(q: &'a str, r: &'b u8) -> fn() -> Q<'b> { let f = out(q, r); f }
+fn main() { let _ = b; let _ = Q { s: "" }.s; }

@@ -24,7 +24,8 @@ fn boxed<'a>(f: fn(&Row<'a>, &'a str) -> &str) {
 // What the function gives back is `'static`, the `&str` in it too: no short borrow goes in.
 fn cell(f: fn() -> &mut &str) {
     let s = "own".to_string()
-    *f() = s.as_str() //~ E0805 27:12
+    *f() = s.as_str()
+//~ E0810 27:5
 }
 
 fn main() {}

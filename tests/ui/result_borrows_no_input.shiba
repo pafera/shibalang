@@ -13,7 +13,7 @@ fn generic(v: &String) -> &'static String { through(fn() { v }) }
 fn call(f: &dyn Fn() -> &String) -> &'static String { f() }
 
 fn object(v: &String) -> &'static String { call(&fn() { v }) }
-//~ E0805 15:49
+//~ E0805 15:44
 
 fn takes_static<'a>(v: &'a str) -> Box<dyn Fn(&'static str) -> &str + 'a> { Box::new(move fn(_) { v }) }
 //~ E0805 18:77

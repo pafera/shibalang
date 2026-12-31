@@ -10,7 +10,6 @@ use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, T
 
 use super::facts::Facts;
 use super::put::{Named, ToImpl};
-use super::regions::{bound_sig, calls, names_lifetimes};
 use super::variances::{regions_of, variances};
 use crate::global::{FnSig, GlobalCtxt};
 use crate::infer::InferCtxt;
@@ -48,6 +47,119 @@ pub(in crate::impls) fn check(
         return;
     }
 
+    let related = relate(ctxt, (id, wanted, method), reference, (want, have));
+    let Related {
+        mut relation,
+        pairs,
+        inputs,
+        impl_env,
+        ..
+    } = related;
+
+    // A caller has shown that the trait's types are well-formed.
+    let lent = lent_types(ctxt, want);
+    let shown = pairs.iter().enumerate();
+    let shown = shown.filter(|(index, _)| !lent.contains(index));
+    let mut known: Option<Vec<Ty>> = Some(
+        (shown.map(|(_, pair)| pair.0))
+            .chain([reference.self_ty])
+            .chain(reference.substs.tys())
+            .collect(),
+    );
+    for (index, &(given, taken)) in pairs.iter().enumerate() {
+        if given == taken || given.has_error(tcx) || taken.has_error(tcx) {
+            continue;
+        }
+        if index < inputs {
+            relation.gives(given, taken);
+        } else {
+            relation.gives(taken, given);
+        }
+        if relation.holds() {
+            continue;
+        }
+        if let Some(types) = known.take() {
+            relation.know(types, reference, &impl_env);
+            if relation.holds() {
+                continue;
+            }
+        }
+        let data = ctxt.pkg().def(method);
+        let written = ctxt.fn_sig(method).map_or(taken, |sig| {
+            sig.inputs.get(index).copied().unwrap_or(sig.output)
+        });
+        let of_trait = ctxt.pkg().def(reference.trait_).name;
+        let (what, wrong) = if index == inputs {
+            (
+                "the return type".to_string(),
+                format!("which may not live as long as the trait `{of_trait}` promises"),
+            )
+        } else {
+            let wrong = format!("whose lifetime the trait `{of_trait}` does not require");
+            match (want.has_self, index) {
+                (true, 0) => ("the receiver".to_string(), wrong),
+                (has_self, _) => (
+                    format!("parameter {}", index + usize::from(!has_self)),
+                    wrong,
+                ),
+            }
+        };
+        let message = format!(
+            "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, {wrong}",
+            written.display(tcx),
+        );
+        sink.emit(
+            Diagnostic::error(codes::E0805, data.span, message)
+                .with_span(ctxt.pkg().def(wanted).span, "the trait declares it here"),
+        );
+        return;
+    }
+}
+
+/// The types of an impl's method and of the trait's, in the impl's terms.
+pub(super) struct Related<'a, 'pkg> {
+    pub(super) relation: Relation<'a, 'pkg>,
+    /// What each lifetime of the trait's method is, and of the impl's.
+    pub(super) theirs: Own,
+    pub(super) ours: Own,
+    /// The trait's type and the impl's: the parameters, then the result.
+    pub(super) pairs: Vec<(Ty, Ty)>,
+    pub(super) inputs: usize,
+    /// Each a lifetime of the trait's method and the impl's in its place, where the result is an
+    /// `impl B`, which is not compared.
+    same: Option<Vec<(Region, Region)>>,
+    impl_env: Vec<TraitRef>,
+}
+
+impl Related<'_, '_> {
+    /// Whether the impl's signature is a subtype of the trait's when `types` are well-formed.
+    pub(super) fn holds(&mut self, types: Vec<Ty>, reference: &TraitRef) -> bool {
+        self.relation.know(types, reference, &self.impl_env);
+        for (index, &(given, taken)) in self.pairs.iter().enumerate() {
+            if index < self.inputs {
+                self.relation.gives(given, taken);
+            } else {
+                self.relation.gives(taken, given);
+            }
+        }
+        match &self.same {
+            Some(same) => same.iter().for_each(|&(theirs, ours)| {
+                self.relation.region(theirs, ours, Var::Inv);
+            }),
+            None => self.relation.never(),
+        }
+        self.relation.holds()
+    }
+}
+
+/// The two signatures with a name for each lifetime. Nothing is related yet.
+pub(super) fn relate<'a, 'pkg>(
+    ctxt: &'a GlobalCtxt<'pkg>,
+    (id, wanted, method): (DefId, DefId, DefId),
+    reference: &TraitRef,
+    (want, have): (&FnSig, &FnSig),
+) -> Related<'a, 'pkg> {
+    let tcx = ctxt.tcx();
     let mut relation = Relation::new(ctxt);
     let above = ctxt.generics_of(reference.trait_).lifetimes.len() as u32;
     let theirs = (0..ctxt.lifetimes_above(Some(wanted)))
@@ -73,8 +185,8 @@ pub(in crate::impls) fn check(
             _ => (u32::MAX, region),
         })
         .collect();
-    relation.declare(wanted, &theirs);
-    relation.declare(method, &ours);
+    relation.declare(wanted, wanted, &theirs);
+    relation.declare(method, id, &ours);
 
     let want_inputs = want
         .inputs
@@ -147,63 +259,25 @@ pub(in crate::impls) fn check(
         pairs.push(put(want_sig.1, have_sig.1));
     }
 
-    // A caller has shown that the trait's types are well-formed.
-    let lent = lent_types(ctxt, want);
-    let shown = pairs.iter().enumerate();
-    let shown = shown.filter(|(index, _)| !lent.contains(index));
-    let mut known: Option<Vec<Ty>> = Some(
-        (shown.map(|(_, pair)| pair.0))
-            .chain([reference.self_ty])
-            .chain(reference.substs.tys())
-            .collect(),
-    );
-    for (index, &(given, taken)) in pairs.iter().enumerate() {
-        if given == taken || given.has_error(tcx) || taken.has_error(tcx) {
-            continue;
-        }
-        if index < inputs {
-            relation.gives(given, taken);
-        } else {
-            relation.gives(taken, given);
-        }
-        if relation.holds() {
-            continue;
-        }
-        if let Some(types) = known.take() {
-            relation.know(types, reference, &impl_env);
-            if relation.holds() {
-                continue;
-            }
-        }
-        let data = ctxt.pkg().def(method);
-        let written = ctxt.fn_sig(method).map_or(taken, |sig| {
-            sig.inputs.get(index).copied().unwrap_or(sig.output)
-        });
-        let of_trait = ctxt.pkg().def(reference.trait_).name;
-        let (what, wrong) = if index == inputs {
-            (
-                "the return type".to_string(),
-                format!("which may not live as long as the trait `{of_trait}` promises"),
-            )
-        } else {
-            let wrong = format!("whose lifetime the trait `{of_trait}` does not require");
-            match (want.has_self, index) {
-                (true, 0) => ("the receiver".to_string(), wrong),
-                (has_self, _) => (
-                    format!("parameter {}", index + usize::from(!has_self)),
-                    wrong,
-                ),
-            }
-        };
-        let message = format!(
-            "`impl` method signature doesn't match `trait` method signature: {what} is `{}`, {wrong}",
-            written.display(tcx),
-        );
-        sink.emit(
-            Diagnostic::error(codes::E0805, data.span, message)
-                .with_span(ctxt.pkg().def(wanted).span, "the trait declares it here"),
-        );
-        return;
+    let same = if opaque {
+        let theirs = theirs
+            .0
+            .get(ctxt.lifetimes_above(ctxt.pkg().scope_parent(wanted)) as usize..);
+        let ours = ours.0.get(own_from as usize..);
+        (theirs.zip(ours))
+            .filter(|(theirs, ours)| theirs.len() == ours.len())
+            .map(|(theirs, ours)| theirs.iter().copied().zip(ours.iter().copied()).collect())
+    } else {
+        Some(Vec::new())
+    };
+    Related {
+        relation,
+        theirs,
+        ours,
+        pairs,
+        inputs,
+        same,
+        impl_env,
     }
 }
 
@@ -215,6 +289,12 @@ fn stricter(ctxt: &GlobalCtxt<'_>, wanted: DefId, method: DefId) -> bool {
     let (own, of_trait) = (above(method), above(wanted));
     let theirs = ctxt.declared_outlives(wanted);
     let to_trait = |index: u32| index.checked_sub(own).map(|index| index + of_trait);
+    let of_impl = ctxt.pkg().scope_parent(method);
+    let of_impl = of_impl.map_or_else(Vec::new, |id| ctxt.declared_static(id));
+    let adds = |long: &u32| *long < own && !of_impl.contains(long);
+    if ctxt.declared_static(method).iter().any(adds) {
+        return true;
+    }
     (ctxt.declared_outlives(method).into_iter()).any(|(long, short)| {
         match (to_trait(long), to_trait(short)) {
             (Some(long), Some(short)) => long != short && !theirs.contains(&(long, short)),
@@ -279,7 +359,9 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
 
     fn kind(&self, region: Region) -> Kind {
         match region {
-            Region::Infer(RegionVar(index)) => self.kinds[index as usize],
+            Region::Infer(RegionVar(index)) => {
+                (self.kinds.get(index as usize).copied()).unwrap_or(Kind::Fixed(0))
+            }
             _ => Kind::Fixed(0),
         }
     }
@@ -294,21 +376,25 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
         }
     }
 
-    /// The bounds that `of` and the items around it declare on their lifetimes: known, but for
-    /// those of the impl's method, which a caller has not shown.
-    pub(super) fn declare(&mut self, of: DefId, own: &Own) {
+    /// The bounds that `of` and the items around it declare on their lifetimes: known where `by`
+    /// declares them too, and otherwise asked for, as a caller has not shown them.
+    pub(super) fn declare(&mut self, of: DefId, by: DefId, own: &Own) {
         let at = |index: u32| own.0[index as usize];
-        let edges = (self.ctxt.declared_outlives(of).into_iter())
-            .map(|(long, short)| (at(long), at(short)))
-            .chain(
-                (self.ctxt.declared_static(of).into_iter()).map(|long| (at(long), Region::Static)),
-            );
-        for (long, short) in edges.collect::<Vec<_>>() {
-            let free = |region| matches!(self.kind(region), Kind::Free(_));
-            if free(long) || free(short) {
-                self.need(long, short);
-            } else {
+        let declared = |of: DefId| -> Vec<Edge> {
+            (self.ctxt.declared_outlives(of).into_iter())
+                .map(|(long, short)| (at(long), at(short)))
+                .chain(
+                    (self.ctxt.declared_static(of).into_iter())
+                        .map(|long| (at(long), Region::Static)),
+                )
+                .collect()
+        };
+        let shown = declared(by);
+        for (long, short) in declared(of) {
+            if shown.contains(&(long, short)) {
                 self.given.insert((long, short));
+            } else {
+                self.need(long, short);
             }
         }
     }
@@ -420,9 +506,16 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
 
     fn region(&mut self, sub: Region, sup: Region, at: Var) {
         // Without a name, a `fn` type around binds it: both are in the same place.
-        if sub == Region::Erased || sup == Region::Erased {
-            return;
-        }
+        let sub = if sub == Region::Erased {
+            Region::UNNAMED
+        } else {
+            sub
+        };
+        let sup = if sup == Region::Erased {
+            Region::UNNAMED
+        } else {
+            sup
+        };
         if matches!(at, Var::Co | Var::Inv) {
             self.need(sub, sup);
         }
@@ -490,8 +583,14 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             | (TyKind::Opaque(_, _, xs), TyKind::Opaque(_, _, ys)) => {
                 self.exact(&xs.0, &ys.0, level);
             }
-            _ => {}
+            // Not known to be one type.
+            _ => self.never(),
         }
+    }
+
+    /// What cannot be compared does not hold.
+    fn never(&mut self) {
+        self.needs.push((Region::UNNAMED, Region::Static));
     }
 
     fn argument(&mut self, sub: &GenericArg, sup: &GenericArg, at: Var, level: u32) {
@@ -513,8 +612,11 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
     /// Two callables, whose elided lifetimes are their own: those of the one that is asked for
     /// are any, those of the one that is given are chosen to fit.
     fn callable(&mut self, sub: &Sig, sup: &Sig, at: Var, inputs: Var, level: u32) {
-        if sub.0.len() != sup.0.len() || at == Var::Bi {
+        if at == Var::Bi {
             return;
+        }
+        if sub.0.len() != sup.0.len() {
+            return self.never();
         }
         let level = level + 1;
         for (used, one, other) in [(Var::Co, sub, sup), (Var::Contra, sup, sub)] {
@@ -533,6 +635,97 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             };
             self.relate(one.1, other.1, output, level);
         }
+    }
+
+    /// The trait says that `long` outlives `short`.
+    pub(super) fn shown(&mut self, long: Region, short: Region) {
+        if long != Region::Erased && short != Region::Erased {
+            self.given.insert((long, short));
+        }
+    }
+
+    /// Whether what `need` adds holds; it is left out when not.
+    pub(super) fn attempt(&mut self, need: impl FnOnce(&mut Self)) -> bool {
+        let before = self.needs.len();
+        need(self);
+        let holds = self.holds();
+        if !holds {
+            self.needs.truncate(before);
+        }
+        holds
+    }
+
+    /// `long` has to outlive `short`.
+    pub(super) fn outlives(&mut self, long: Region, short: Region) {
+        self.region(long, short, Var::Co);
+    }
+
+    /// `a` and `b` are one type.
+    pub(super) fn same(&mut self, a: Ty, b: Ty) {
+        self.relate(a, b, Var::Inv, 0);
+    }
+
+    /// Whether `want` holding makes the impl's bound `have` hold, the lifetimes too.
+    pub(super) fn same_bound(&mut self, want: &TraitRef, have: &TraitRef) -> bool {
+        self.attempt(|relation| {
+            relation.same(want.self_ty, have.self_ty);
+            relation.arguments(want, have);
+        })
+    }
+
+    /// The arguments of a bound that holds, `want`, for those of `have`.
+    pub(super) fn arguments(&mut self, want: &TraitRef, have: &TraitRef) {
+        // What takes a `&str` takes a `&'static str`.
+        if calls(self.ctxt, want) {
+            if let (Some(want), Some(have)) =
+                (bound_sig(self.ctxt, want), bound_sig(self.ctxt, have))
+            {
+                return self.callable(&want, &have, Var::Co, Var::Contra, 0);
+            }
+        }
+        if want.substs.0.len() != have.substs.0.len() {
+            return self.never();
+        }
+        self.exact(&want.substs.0, &have.substs.0, 0);
+    }
+
+    /// Whether the `fn` type `ty` is called with what `have`, an `Fn` bound, says.
+    pub(super) fn called(&mut self, ty: Ty, have: &TraitRef) -> bool {
+        let TyKind::FnPtr(inputs, output) = self.ctxt.tcx().kind(ty) else {
+            return false;
+        };
+        let Some(want) = bound_sig(self.ctxt, have) else {
+            return false;
+        };
+        self.attempt(|relation| {
+            relation.callable(&(inputs, output), &want, Var::Co, Var::Contra, 0);
+        })
+    }
+
+    /// A lifetime chosen to fit.
+    pub(super) fn choose(&mut self) -> Region {
+        self.fresh(Kind::Free(0))
+    }
+
+    /// `bound` of the trait's or the impl's method with a name for each lifetime. One that is
+    /// left out is only itself: the trait's clause has it in the same place, or none does.
+    pub(super) fn bound(&mut self, own: &Own, bound: &TraitRef) -> TraitRef {
+        let tcx = self.ctxt.tcx();
+        let mut put = Own(own.0.clone());
+        let bound = put.fold_trait_ref(tcx, bound.clone());
+        let mut name = Name {
+            ctxt: self.ctxt,
+            next: || Region::UNNAMED,
+            behind: None,
+        };
+        if calls(self.ctxt, &bound) {
+            // Those of an `Fn` bound are its own.
+            return TraitRef {
+                self_ty: name.fold_ty(tcx, bound.self_ty),
+                ..bound
+            };
+        }
+        name.fold_trait_ref(tcx, bound)
     }
 
     /// Whether some choice of the free lifetimes meets all needs, for any fixed ones of which
@@ -820,4 +1013,29 @@ impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
             _ => region,
         }
     }
+}
+
+/// Whether `ty` names a lifetime, written or left out. Long types mostly do not.
+pub(super) fn names_lifetimes(tcx: &TyCtxt, ty: Ty) -> bool {
+    tcx.flags(ty)
+        .intersects(TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::ERASED)
+}
+
+/// The signature an `Fn`-family bound names.
+pub(super) fn bound_sig(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> Option<Sig> {
+    let mut tys = bound.substs.tys();
+    let (args, output) = (tys.next()?, tys.next()?);
+    let inputs = match ctxt.tcx().kind(args) {
+        TyKind::Tuple(items) => items,
+        TyKind::Unit => Vec::new(),
+        _ => vec![args],
+    };
+    Some((inputs, output))
+}
+
+pub(super) fn calls(ctxt: &GlobalCtxt<'_>, bound: &TraitRef) -> bool {
+    matches!(
+        ctxt.lang_name(bound.trait_),
+        Some("Fn" | "FnMut" | "FnOnce")
+    )
 }

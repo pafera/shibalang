@@ -1,0 +1,7 @@
+//! rust: ok
+//! known: refused: that a trait's `type O: 'l` outlives `'l` is not kept
+trait It<'l> { type O: 'l; }
+trait Tr { fn m<'a, T: It<'a>>(&self, t: T, k: &'a u8); }
+struct K;
+impl Tr for K { fn m<'a, T: It<'a>>(&self, _t: T, _k: &'a u8) where T::O: 'a {} }
+fn main() {}

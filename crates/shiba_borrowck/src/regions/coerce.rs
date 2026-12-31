@@ -518,6 +518,13 @@ impl Build<'_, '_> {
         Some(substs.subst(self.tcx(), declared))
     }
 
+    /// Leaves out the edges from `from` on.
+    pub(super) fn forget(&mut self, from: usize) {
+        self.edges.truncate(from);
+        self.spans.truncate(from);
+        self.noted.retain(|range| range.end <= from);
+    }
+
     /// The types `parts` of a const's impl are well formed where the const is read. What
     /// the impl around the body says holds for that: `T: 'b` in `impl<'b, T> H<'b, T>` with a
     /// `&'b T` in `H`. The rest of the body may not use it, nor the bounds a const's impl
@@ -546,8 +553,7 @@ impl Build<'_, '_> {
         let around = self.own(around);
         let around = self.normalize(around);
         self.assume_formed(around);
-        self.edges.truncate(asked);
-        self.spans.truncate(asked);
+        self.forget(asked);
         self.close();
         // Asked again, as a projection has a name now: `T::I: 'b`, not `T: 'b`.
         for &part in parts {
@@ -555,8 +561,7 @@ impl Build<'_, '_> {
             self.well_formed(part, false);
         }
         let holds = (self.edges[asked..].iter()).all(|demand| self.known.contains(demand));
-        self.edges.truncate(asked);
-        self.spans.truncate(asked);
+        self.forget(asked);
         // One without an end is not looked for again.
         if !self.endless {
             self.gaps.truncate(gaps);

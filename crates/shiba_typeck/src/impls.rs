@@ -823,36 +823,83 @@ struct ToImpl<'a, 'pkg> {
     own: Vec<Ty>,
 }
 
-impl ToImpl<'_, '_> {
-    /// The impl's value for the associated type `name` of the trait or of a
-    /// supertrait, which another impl for the same type may define.
-    fn assoc_value(&self, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
-        let pkg = self.ctxt.pkg();
-        if let Some(value) = self.ctxt.impl_assoc_ty(self.impl_id, name) {
-            let mut own = OwnLifetimes {
-                above: self.ctxt.lifetimes_above(Some(self.impl_id)),
-                regions: own.to_vec(),
-            };
-            return Some(own.fold_ty(self.ctxt.tcx(), value));
-        }
-        solved();
-        let infcx = InferCtxt::new(self.ctxt.tcx());
-        let closures = FxHashMap::default();
-        let solver = Solver::new(self.ctxt, &infcx, &closures).with_bindings(&self.impl_bindings);
-        let elaborated = crate::check::elaborate(self.ctxt, vec![self.reference.clone()]);
-        // `elaborate` lists a bound's supertraits before the bound itself, so
-        // the whole list is worth a look: `Self::Item` is declared on
-        // `Iterator`, not on `DoubleEndedIterator`.
-        elaborated.iter().find_map(|bound| {
-            let declares = pkg.children(bound.trait_).iter().any(|&child| {
-                let data = pkg.def(child);
-                data.kind == DefKind::AssocType && data.name == name
-            });
-            if !declares {
-                return None;
-            }
-            solver.assoc_type_in(bound, name, own, self.impl_env)
+/// What the impl `impl_id` for `reference` gives for the associated type `name` of `of`, with
+/// the lifetimes `own` for its own: its own `type name`, but only where `of` is `reference`, as
+/// a supertrait may have one of that name too. Any other is what the impl of `of` says. `same`
+/// tells whether a lifetime argument of `of` is the one of `reference` at that index.
+fn assoc_value(
+    ctxt: &GlobalCtxt<'_>,
+    (impl_id, env, bindings): (DefId, &[TraitRef], &[Binding]),
+    (reference, of): (&TraitRef, &TraitRef),
+    same: impl Fn(usize, Region) -> bool,
+    (name, own): (Symbol, &[GenericArg]),
+) -> Option<Ty> {
+    if of.trait_ == reference.trait_
+        && of.self_ty == reference.self_ty
+        && of.substs.tys().eq(reference.substs.tys())
+        && (regions(&of.substs).enumerate()).all(|(index, region)| same(index, region))
+    {
+        let value = ctxt.impl_assoc_ty(impl_id, name)?;
+        let mut own = OwnLifetimes {
+            above: ctxt.lifetimes_above(Some(impl_id)),
+            regions: own.to_vec(),
+        };
+        return Some(own.fold_ty(ctxt.tcx(), value));
+    }
+    solved();
+    let infcx = InferCtxt::new(ctxt.tcx());
+    let closures = FxHashMap::default();
+    let solver = Solver::new(ctxt, &infcx, &closures).with_bindings(bindings);
+    solver.assoc_type_in(of, name, own, env)
+}
+
+/// The trait of an associated type `name` that is written without one: `reference`'s or the
+/// first supertrait that has it.
+fn declares(ctxt: &GlobalCtxt<'_>, reference: &TraitRef, name: Symbol) -> Option<TraitRef> {
+    let pkg = ctxt.pkg();
+    let has = |bound: &TraitRef| {
+        pkg.children(bound.trait_).iter().any(|&child| {
+            let data = pkg.def(child);
+            data.kind == DefKind::AssocType && data.name == name
         })
+    };
+    if has(reference) {
+        return Some(reference.clone());
+    }
+    let elaborated = crate::check::elaborate(ctxt, vec![reference.clone()]);
+    elaborated.into_iter().find(has)
+}
+
+/// The arguments of a projection as those of a bound on its type.
+fn bound_of(trait_: DefId, args: &[GenericArg]) -> Option<TraitRef> {
+    let (GenericArg::Ty(self_ty), rest) = args.split_first()? else {
+        return None;
+    };
+    Some(TraitRef {
+        trait_,
+        self_ty: *self_ty,
+        substs: shiba_types::Substs::new(rest.to_vec()),
+    })
+}
+
+fn regions(substs: &shiba_types::Substs) -> impl Iterator<Item = Region> + '_ {
+    substs.0.iter().filter_map(|arg| match arg {
+        GenericArg::Region(region) => Some(*region),
+        GenericArg::Ty(_) => None,
+    })
+}
+
+impl ToImpl<'_, '_> {
+    fn assoc_value(&self, of: &TraitRef, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
+        let at = (self.impl_id, self.impl_env, &self.impl_bindings[..]);
+        // The lifetimes are erased after.
+        assoc_value(
+            self.ctxt,
+            at,
+            (self.reference, of),
+            |_, _| true,
+            (name, own),
+        )
     }
 }
 
@@ -871,8 +918,9 @@ impl Folder for ToImpl<'_, '_> {
                 return ty;
             };
             if substs.ty(0) == Some(self.reference.self_ty) {
-                let own = self.ctxt.split_projection(trait_, name, &substs).1;
-                if let Some(value) = self.assoc_value(name, own) {
+                let (args, own) = self.ctxt.split_projection(trait_, name, &substs);
+                let of = bound_of(trait_, args);
+                if let Some(value) = of.and_then(|of| self.assoc_value(&of, name, own)) {
                     return value;
                 }
             }
@@ -896,7 +944,9 @@ impl Folder for ToImpl<'_, '_> {
         }
         // An associated type the opaque-parameter lowering named; anything
         // else is one of the impl's own parameters, which stays as it is.
-        self.assoc_value(name, &[]).unwrap_or(ty)
+        declares(self.ctxt, self.reference, name)
+            .and_then(|of| self.assoc_value(&of, name, &[]))
+            .unwrap_or(ty)
     }
 }
 

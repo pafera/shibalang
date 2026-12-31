@@ -1,0 +1,8 @@
+//! rust: E0310
+trait Sh { fn sh(&self) -> usize; }
+struct K;
+trait Tr { fn m<'a, T: Sh>(&self, t: T, k: &'a u8, all: &mut Vec<Box<dyn Sh>>) -> Option<&'a T>; }
+impl Tr for K {
+    fn m<'a, T: Sh>(&self, t: T, _k: &'a u8, all: &mut Vec<Box<dyn Sh>>) -> Option<&'static T> { all.push(Box::new(t)); None }
+}
+fn main() {}

@@ -100,10 +100,6 @@ pub(super) struct Build<'a, 'pkg> {
     /// Universal regions: numbered below this, and placeholders.
     universals: u32,
     placeholders: FxHashSet<u32>,
-    /// Those of them that a bound of a value's own type binds. See `Build::shown`.
-    own_bounds: FxHashSet<u32>,
-    /// Whether such a bound is asked now.
-    of_value: bool,
     /// The `Self` of the trait impl whose method the body is, and how many lifetimes the impl
     /// has, while the signature is read.
     impl_self: Option<(Ty, u32)>,
@@ -116,6 +112,10 @@ pub(super) struct Build<'a, 'pkg> {
     /// `(long, short, other, any)`: what a call asks, `long: short`, holds as well when
     /// `long: other`, `other: any` and `any: short` do. See `Build::swap`.
     swaps: Vec<(u32, u32, u32, u32)>,
+    /// The same of a callable that is not called here. See `Build::leave_to_caller`.
+    later: Vec<(u32, u32, u32, u32)>,
+    /// The edges that these two are of.
+    noted: Vec<std::ops::Range<usize>>,
     edges: Vec<(u32, u32)>,
     spans: Vec<Span>,
     span: Span,

@@ -1,0 +1,10 @@
+//! rust: E0637
+struct K { r: &'static str }
+trait Make<T>: Sized { fn mk<I: Iterator<Item = T>>(i: I) -> Self; }
+impl Make<&str> for K { fn mk<I: Iterator<Item = &str>>(mut i: I) -> Self { K { r: i.next().unwrap() } } }
+fn go<T, C: Make<T>>(t: T) -> C { C::mk(vec![t].into_iter()) }
+fn main() {
+    let r: K;
+    { let s = "hello ".repeat(9); r = go(s.as_str()); }
+    println!("{}", r.r);
+}

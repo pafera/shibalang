@@ -1,0 +1,11 @@
+//! rust: E0308
+trait L<'l> { fn l(&self) -> &'l str; }
+struct V<'b> { r: &'b str }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct S {}
+trait Tr { fn m<'a: 'static, 'b, T: L<'b>>(&self, x: &'a str, t: T, b: &'b str) -> &'static str where 'b: 'b; }
+impl Tr for S {
+    fn m<'a: 'static, 'b, T: L<'static>>(&self, x: &'static str, t: T, b: &'b str) -> &'static str where 'b: 'b { t.l() }
+}
+fn h<Z: Tr>(z: Z) -> &'static str { let s = "hello ".repeat(8); z.m("a", V { r: &s }, &s) }
+fn main() { let r = h(S {}); let over = "XXXXXX".repeat(8); println!("{} {}", r, over.len()); }

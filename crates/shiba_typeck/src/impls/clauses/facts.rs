@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashSet;
 use shiba_ast::Symbol;
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::global::GlobalCtxt;
 
@@ -12,8 +12,6 @@ pub(super) struct Facts {
     pub(super) regions: FxHashSet<(Region, Region)>,
     pub(super) params: FxHashSet<(u32, Region)>,
     pub(super) aliases: FxHashSet<(Ty, Region)>,
-    /// The types were too many to look at each: a fact may be missing.
-    pub(super) cut: bool,
 }
 
 impl Facts {
@@ -54,12 +52,14 @@ impl Facts {
         // Bounded: a polymorphically recursive struct expands without end.
         let mut seen = FxHashSet::default();
         let mut stack = types;
+        let open = TyFlags::REGION | TyFlags::RE_PARAM | TyFlags::PARAM | TyFlags::PROJECTION;
         while let Some(ty) = stack.pop() {
-            if !seen.insert(ty) {
+            // One without lifetimes and parameters says nothing.
+            if !tcx.flags(ty).intersects(open) || !seen.insert(ty) {
                 continue;
             }
+            // A clause that needs a fact from there is refused.
             if seen.len() > 512 {
-                self.cut = true;
                 return;
             }
             match tcx.kind(ty) {

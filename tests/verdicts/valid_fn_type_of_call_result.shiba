@@ -1,0 +1,6 @@
+//! rust: ok
+struct Q<'q> { s: &'q str }
+trait Tr { fn m<'a>(&self, p0: [Self; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) where Self: Sized; }
+impl Tr for &Q<'_> { fn m<'a>(&self, p0: [Self; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) { loop {} } }
+fn call<'a, 'n, 'o>(s: &'a &'n Q<'o>, p0: [&'n Q<'o>; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) { s.m(p0) }
+fn main() {}

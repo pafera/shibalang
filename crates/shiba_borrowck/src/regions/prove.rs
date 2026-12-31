@@ -161,13 +161,6 @@ impl Build<'_, '_> {
         self.bound_items(def, substs);
     }
 
-    /// [`Self::require`] of the struct or enum `def` that a value has.
-    pub(super) fn require_of_value(&mut self, def: DefId, substs: &Substs) {
-        let of_value = std::mem::replace(&mut self.of_value, true);
-        self.require(def, substs, 0);
-        self.of_value = of_value;
-    }
-
     /// The part of [`Self::require`] that names no type.
     pub(super) fn require_lifetimes(&mut self, def: DefId, substs: &Substs) {
         let region = |index: u32| substs.region(index as usize).map(var);
@@ -233,7 +226,7 @@ impl Build<'_, '_> {
                 }
                 TyKind::Adt(def, substs) if declares(self.ctxt, def) => {
                     let asked = self.edges.len();
-                    self.require_of_value(def, &substs);
+                    self.require(def, &substs, 0);
                     let own = self.edges[asked..].iter().zip(&self.spans[asked..]);
                     self.asked
                         .extend(own.map(|(&(_, short), &at)| (at, short, def)));
@@ -360,8 +353,8 @@ impl Build<'_, '_> {
             self.implied(ty);
             let asked = self.edges.len();
             self.well_formed(ty, false);
-            self.known.extend(self.edges.drain(asked..));
-            self.spans.truncate(asked);
+            self.known.extend(self.edges[asked..].iter().copied());
+            self.forget(asked);
             let mut inside: Vec<Ty> = ty.walk(tcx).collect();
             if let TyKind::Adt(def, substs) = tcx.kind(ty) {
                 let adt = self.ctxt.adt_def(def);

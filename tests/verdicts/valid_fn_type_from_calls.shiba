@@ -1,0 +1,10 @@
+//! rust: ok
+struct Q<'q> { s: &'q str }
+struct H<'h> { f: fn(Q<'h>) }
+fn any<'x, 'y, 'z>() -> fn(Q<'z>) { loop {} }
+fn out<'x, 'z>(_q: &'z str, _r: &'x u8) -> fn() -> Q<'z> { loop {} }
+fn held<'x, 'z>(_q: &'z str, _r: &'x u8) -> H<'z> { loop {} }
+fn a<'a>() -> fn(Q<'a>) { let f = any(); f }
+fn b<'a, 'b>(q: &'a str, r: &'b u8) -> fn() -> Q<'a> { out(q, r) }
+fn c<'a, 'b>(q: &'a str, r: &'b u8) -> fn(Q<'a>) { let h = held(q, r); h.f }
+fn main() { let _ = (a, b, c); let _ = Q { s: "" }.s; }

@@ -234,42 +234,42 @@ impl FromIterator<char> for String {
     }
 }
 
-impl FromIterator<&char> for String {
-    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &char> {
-        let mut items: Vec<&char> = Vec::new()
+impl<'a> FromIterator<&'a char> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &'a char> {
+        let mut items: Vec<&'a char> = Vec::new()
         for item in iter {
             items.push(item)
         }
         Self::from_items(items)
     }
-    fn from_items(items: Vec<&char>) -> String {
+    fn from_items(items: Vec<&'a char>) -> String {
         let mut out = String::new()
         for c in items {
             out.push(*c)
         }
         out
     }
-    fn from_source<S>(source: S) -> Self where S: IterExt<&char> {
+    fn from_source<S>(source: S) -> Self where S: IterExt<&'a char> {
         Self::from_items(source.into_items())
     }
 }
 
-impl FromIterator<&str> for String {
-    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &str> {
-        let mut items: Vec<&str> = Vec::new()
+impl<'a> FromIterator<&'a str> for String {
+    fn from_iter<I>(iter: I) -> Self where I: IntoIterator<Item = &'a str> {
+        let mut items: Vec<&'a str> = Vec::new()
         for item in iter {
             items.push(item)
         }
         Self::from_items(items)
     }
-    fn from_items(items: Vec<&str>) -> String {
+    fn from_items(items: Vec<&'a str>) -> String {
         let mut out = String::new()
         for text in items {
             out.push_str(text)
         }
         out
     }
-    fn from_source<S>(source: S) -> Self where S: IterExt<&str> {
+    fn from_source<S>(source: S) -> Self where S: IterExt<&'a str> {
         Self::from_items(source.into_items())
     }
 }

@@ -1,5 +1,4 @@
 //! rust: E0308
-//! known: accepted: lifetimes are not compared where an associated type is inside an `Fn` bound
 struct K;
 trait Id { type O; }
 impl<'x> Id for &'x str { type O = &'x str; }

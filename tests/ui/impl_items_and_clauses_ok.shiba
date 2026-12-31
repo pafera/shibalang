@@ -1,0 +1,158 @@
+// The valid ones beside those of `impl_items_and_clauses`.
+use std::convert::AsRef
+
+struct V<'b> { r: &'b str }
+
+struct K
+
+trait Sh {
+    fn sh(&self) -> usize
+}
+
+trait As {
+    type O
+}
+
+trait L<'l> {
+    fn l(&self) -> &'l str
+}
+
+trait Sup {
+    type X
+}
+
+impl<'b> Sup for V<'b> {
+    type X = &'b str
+}
+
+trait OfSuper: Sup {
+    type X
+    fn m(&self) -> <Self as Sup>::X
+    fn n(&self) -> <Self as OfSuper>::X
+    fn c<T>(&self, t: T) where T: AsRef<<Self as Sup>::X>
+}
+
+impl<'b> OfSuper for V<'b> {
+    type X = u8
+    fn m(&self) -> &'b str {
+        self.r
+    }
+    fn n(&self) -> u8 {
+        1
+    }
+    fn c<T>(&self, t: T) where T: AsRef<&'b str> {}
+}
+
+trait OtherArgument<A> {
+    type X
+    fn m(&self) -> <Self as OtherArgument<u8>>::X where Self: OtherArgument<u8>
+}
+
+impl OtherArgument<u8> for K {
+    type X = u8
+    fn m(&self) -> u8 {
+        1
+    }
+}
+
+impl OtherArgument<u16> for K {
+    type X = u16
+    fn m(&self) -> u8 {
+        1
+    }
+}
+
+trait Outlives {
+    fn m<'a, T>(&self, t: T, by: &'a u8) where T: 'a, T: As
+    fn n<'a, T>(&self, t: Option<&'a T::O>) where T: As
+}
+
+impl Outlives for V<'_> {
+    fn m<'a, T>(&self, t: T, by: &'a u8) where T::O: 'a, Vec<T>: 'a, T: As {}
+    fn n<'a, T>(&self, t: Option<&'a T::O>) where T::O: 'a, T: As {}
+}
+
+// What a clause of the other impl says a parameter of it is.
+trait Any {}
+
+impl<T, U> Any for T where T: Iterator<Item = U> {}
+
+trait ByBlanket {
+    fn m<'a, T>(&self, t: T, by: &'a str) where T: Iterator<Item = &'a str>
+}
+
+impl ByBlanket for V<'_> {
+    fn m<'a, T>(&self, t: T, by: &'a str) where T: Any, T: Iterator<Item = &'a str> {}
+}
+
+trait ResultRelies {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> Option<&'a T> where T: 'static
+}
+
+impl ResultRelies for K {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> Option<&'static T> where T: 'static {
+        None
+    }
+}
+
+// Who calls these shows that `Self` outlives the lifetime of the call.
+trait Gives: Sized {
+    const F: fn(&Self) -> &str
+    fn boxed(&self) -> Box<dyn Fn(&Self) -> &str>
+    fn pointer(&self) -> fn(&Self) -> &str
+    fn maybe(&self) -> Box<dyn Fn(Option<&Self>) -> &str>
+    fn by<F>(&self, f: F) -> usize where F: Fn(&Self) -> &str
+    fn same<'a>(&self, f: fn(&'a Self)) -> fn(&'a Self)
+}
+
+fn text<'a>(v: &'a V<'_>) -> &'a str {
+    v.r
+}
+
+impl Gives for V<'_> {
+    const F: fn(&Self) -> &str = text
+    fn boxed(&self) -> Box<dyn Fn(&Self) -> &str> {
+        Box::new(fn(s) { s.r })
+    }
+    fn pointer(&self) -> fn(&Self) -> &str {
+        text
+    }
+    fn maybe(&self) -> Box<dyn Fn(Option<&Self>) -> &str> {
+        Box::new(fn(s) { s.unwrap().r })
+    }
+    fn by<F>(&self, f: F) -> usize where F: Fn(&Self) -> &str {
+        f(self).len()
+    }
+    fn same<'a>(&self, f: fn(&'a Self)) -> fn(&'a Self) {
+        f
+    }
+}
+
+struct Named<'h> { r: &'h str }
+
+impl<'h> Gives for Named<'h> {
+    const F: fn(&Self) -> &str = fn(s) { s.r }
+    fn boxed(&self) -> Box<dyn Fn(&Self) -> &str> {
+        Box::new(fn(s) { s.r })
+    }
+    fn pointer(&self) -> fn(&Self) -> &str {
+        fn(s) { s.r }
+    }
+    fn maybe(&self) -> Box<dyn Fn(Option<&Self>) -> &str> {
+        Box::new(fn(s) { s.unwrap().r })
+    }
+    fn by<F>(&self, f: F) -> usize where F: Fn(&Self) -> &str {
+        f(self).len()
+    }
+    fn same<'a>(&self, f: fn(&'a Self)) -> fn(&'a Self) {
+        f
+    }
+}
+
+impl<'h> Named<'h> {
+    fn own(&self) -> Box<dyn Fn(&Self) -> &str> {
+        Box::new(fn(s) { s.r })
+    }
+}
+
+fn main() {}

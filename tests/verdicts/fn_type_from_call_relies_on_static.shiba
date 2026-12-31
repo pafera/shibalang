@@ -1,0 +1,9 @@
+//! rust: E0521
+// The body of `m` takes `'h: 'static` from its result's type.
+struct V<'q> { s: &'q str }
+trait T { fn m(&self, keep: Box<dyn Fn(&'static str)>) -> fn(&'static Self); }
+impl<'h> T for V<'h> {
+    fn m(&self, keep: Box<dyn Fn(&'h str)>) -> fn(&'static Self) { keep(self.s); |_| () }
+}
+fn call<'h>(v: V<'h>, keep: Box<dyn Fn(&'static str)>) { v.m(keep); }
+fn main() { let _ = call; }

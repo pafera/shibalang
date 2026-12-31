@@ -1,0 +1,208 @@
+// What an impl's method gets from an item of another trait, a clause that the trait lacks, or
+// its own types. Each trait's name says what is wrong.
+struct V<'b> { r: &'b str }
+
+struct W<T>(T)
+
+struct K
+
+trait Sh {
+    fn sh(&self) -> usize
+}
+
+trait As {
+    type O
+}
+
+trait L<'l> {
+    fn l(&self) -> &'l str
+}
+
+trait Lv<'x>: 'x {}
+
+impl<'x, T> Lv<'x> for T where T: 'x {}
+
+trait Vl<'x> {}
+
+impl<'x, T> Vl<'x> for T where Vec<T>: 'x {}
+
+// The supertrait's `X`, not the trait's.
+trait Sup {
+    type X
+}
+
+impl<'b> Sup for V<'b> {
+    type X = &'static str
+}
+
+trait OfSuper: Sup {
+    type X
+    fn m(&self) -> <Self as Sup>::X
+}
+
+impl<'b> OfSuper for V<'b> {
+    type X = &'b str
+    fn m(&self) -> &'b str {
+//~ E0805 45:5
+        self.r
+    }
+}
+
+trait PutsInSuper: Sup {
+    type X
+    fn m(&self, all: &mut Vec<<Self as Sup>::X>)
+}
+
+impl<'b> PutsInSuper for V<'b> {
+    type X = &'b str
+    fn m(&self, all: &mut Vec<&'b str>) {
+//~ E0805 58:5
+        all.push(self.r)
+    }
+}
+
+trait ConstOfSuper: Sup {
+    type X
+    const F: fn(&Self) -> <Self as Sup>::X
+}
+
+impl<'b> ConstOfSuper for V<'b> {
+    type X = &'b str
+    const F: fn(&Self) -> &'b str = fn(s) { s.r }
+//~ E0805 71:14
+}
+
+// The `X` for `u8`, not for `u16`.
+trait OtherArgument<A> {
+    type X
+    fn m(&self) -> <Self as OtherArgument<u8>>::X where Self: OtherArgument<u8>
+}
+
+impl<'b> OtherArgument<u8> for V<'b> {
+    type X = &'static str
+    fn m(&self) -> &'static str {
+        "a"
+    }
+}
+
+impl<'b> OtherArgument<u16> for V<'b> {
+    type X = &'b str
+    fn m(&self) -> &'b str {
+//~ E0805 90:5
+        self.r
+    }
+}
+
+// `Self::X<'a>` does not show `T: 'a`, also not in a result.
+trait Lends {
+    type X<'x>
+    fn m<'a, U>(&self, by: &'a u8, x: Option<Self::X<'a>>, u: U)
+}
+
+impl<T> Lends for W<T> {
+    type X<'x> = &'x T
+    fn m<'a, U>(&self, by: &'a u8, x: Option<Self::X<'a>>, u: U) where U: 'a {}
+//~ E0756 104:5
+}
+
+trait LendsResult {
+    type X<'x>
+    fn m<'a>(&self, by: &'a u8) -> Option<Self::X<'a>>
+}
+
+impl<T> LendsResult for W<T> {
+    type X<'x> = &'x T
+    fn m<'a>(&self, by: &'a u8) -> Option<Self::X<'a>> where T: 'a {
+//~ E0756 115:5
+        None
+    }
+}
+
+trait ItemOutlives {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> &'a u8 where T: As
+}
+
+impl ItemOutlives for K {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> &'a u8 where T::O: 'a, T: As {
+//~ E0756 126:5
+        by
+    }
+}
+
+// An impl for all types asks for more itself.
+trait ByBlanket {
+    fn m<T>(&self, t: T) where T: Sh
+}
+
+impl ByBlanket for K {
+    fn m<T>(&self, t: T) where T: Lv<'static>, T: Sh {}
+//~ E0805 138:5
+}
+
+trait ByBlanketOfWhole {
+    fn m<T>(&self, t: T) where T: Sh
+}
+
+impl ByBlanketOfWhole for K {
+    fn m<T>(&self, t: T) where T: Vl<'static>, T: Sh {}
+//~ E0805 147:5
+}
+
+// Beside a header without a name, and beside `'a: 'static`.
+trait UnderElided {
+    fn m<'b, T>(&self, t: T, by: &'b str) where T: L<'b>
+}
+
+impl UnderElided for V<'_> {
+    fn m<'b, T>(&self, t: T, by: &'b str) where T: L<'static> {}
+//~ E0805 157:5
+}
+
+trait BesideStatic {
+    fn m<'a: 'static, 'b, T>(&self, x: &'a str, t: T, by: &'b str) -> &'static str where T: L<'b>
+}
+
+impl BesideStatic for K {
+    fn m<'a: 'static, 'b, T>(
+//~ E0805 166:5
+        &self,
+        x: &'static str,
+        t: T,
+        by: &'b str,
+    ) -> &'static str where T: L<'static> {
+        t.l()
+    }
+}
+
+// The body takes what the types of the method say as given.
+trait ResultRelies {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> Option<&'a T> where T: Sh
+}
+
+impl ResultRelies for K {
+    fn m<'a, T>(&self, t: T, by: &'a u8) -> Option<&'static T> where T: Sh {
+//~ E0805 183:5
+        None
+    }
+}
+
+trait ParameterRelies {
+    fn m<T>(&self, t: T, f: fn(&T)) where T: Sh
+}
+
+impl ParameterRelies for K {
+    fn m<T>(&self, t: T, f: fn(&'static T)) where T: Sh {}
+//~ E0805 194:5
+}
+
+// A clause that leaves a lifetime out holds for any, the trait's for one.
+trait ForAny<T> {
+    fn m<I>(i: I) where I: Iterator<Item = T>
+}
+
+impl ForAny<&str> for K {
+    fn m<I>(i: I) where I: Iterator<Item = &str> {}
+//~ E0805 204:5
+}
+
+fn main() {}

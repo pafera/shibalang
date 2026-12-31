@@ -1,0 +1,5 @@
+//! rust: ok
+struct V<'b> { r: &'b str }
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &str>; }
+impl<'h> Tr for V<'h> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+fn main() {}

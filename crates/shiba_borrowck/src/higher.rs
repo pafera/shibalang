@@ -3,7 +3,7 @@
 //! `for<'x> F: Fn(&'x str) -> T`. The callee's body takes a `T` to hold
 //! nothing of `'x` (`call_flow`); a caller must not pick one that does.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_diag::{codes, Diagnostic, ErrorSink};
 use shiba_hir::{DefId, DefKind};
 use shiba_sir::{
@@ -11,7 +11,7 @@ use shiba_sir::{
 };
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use crate::dataflow::Location;
 
@@ -298,6 +298,45 @@ fn copy_errors(tcx: &TyCtxt, blanked: Ty, ty: Ty) -> Ty {
     tcx.intern(out)
 }
 
+/// The locals that get the result of a call, or a copy of one.
+fn of_calls(body: &Body) -> FxHashSet<Local> {
+    let mut found = FxHashSet::default();
+    let mut copies: Vec<(Local, Local)> = Vec::new();
+    for block in &body.blocks {
+        if let Terminator::Call { dest, .. } = &block.term {
+            found.insert(dest.local);
+        }
+        for stmt in &block.stmts {
+            if let Stmt::Assign(to, Rvalue::Use(Operand::Copy(from) | Operand::Move(from))) = stmt {
+                copies.push((from.local, to.local));
+            }
+        }
+    }
+    let mut grew = !found.is_empty() && !copies.is_empty();
+    while grew {
+        grew = false;
+        for &(from, to) in &copies {
+            grew |= found.contains(&from) && found.insert(to);
+        }
+    }
+    // Those of the signature have their names from it.
+    found.retain(|local| local.0 > body.arg_count as u32);
+    found
+}
+
+/// Leaves out each lifetime's name. In the type of a call's result it is the callee's, which says
+/// nothing here: the regions of the body tell which it is.
+struct Unnamed;
+
+impl Folder for Unnamed {
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Param(_) => Region::Erased,
+            _ => region,
+        }
+    }
+}
+
 /// Each value of a `fn` type that promises more than the callable it
 /// is made from does (typeck equates the two up to lifetimes).
 pub fn check_fn_types(
@@ -376,13 +415,20 @@ pub fn check_fn_types(
     for (local, found) in &mut items {
         *found = found.filter(|&item| !wrong(body.local(*local).ty, item));
     }
+    let of_call = of_calls(body);
     let ty_of = |operand: &Operand| match operand {
         Operand::Copy(place) | Operand::Move(place) => items
             .get(&place.local)
             .copied()
             .flatten()
             .filter(|_| place.proj.is_empty())
-            .unwrap_or_else(|| place.ty(body, ctxt)),
+            .unwrap_or_else(|| {
+                let ty = place.ty(body, ctxt);
+                if of_call.contains(&place.local) {
+                    return Unnamed.fold_ty(ctxt.tcx(), ty);
+                }
+                ty
+            }),
         Operand::Const(constant) => item(operand).unwrap_or(constant.ty),
     };
     let tcx = ctxt.tcx();

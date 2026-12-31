@@ -446,7 +446,7 @@ impl Build<'_, '_> {
             if asks {
                 let asked = self.edges.len();
                 self.well_formed(want, false);
-                self.note_swaps(asked, have, want);
+                self.note_swaps(asked, have, want, now);
             }
             self.sub(have, want);
         }

@@ -45,6 +45,9 @@ pub(crate) fn solve(
     build.close();
     build.dump();
     let mut graph = build.solve();
+    if closure.is_none() {
+        graph = build.leave_to_caller(graph);
+    }
     let mut errors: Vec<(Span, String)> = Vec::new();
     let universal = |v: u32| v < build.universals;
     // Regions of the signature (a closure's go to its summary).
