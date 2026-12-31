@@ -103,6 +103,8 @@ struct Output {
     elided: [Region; 2],
     /// The `'_` of the impl's header; `None` where the impl says `Self`.
     header: Option<Region>,
+    /// Whether the impl's header has one.
+    unnamed: bool,
 }
 
 impl<'a, 'pkg> Regions<'a, 'pkg> {
@@ -295,7 +297,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
             (TyKind::FnPtr(xs, x), TyKind::FnPtr(ys, y)) => {
                 self.callable(&(xs, x, false), &(ys, y, false), flip);
             }
-            (TyKind::Dyn(xs, _, x), TyKind::Dyn(ys, _, y)) => {
+            (TyKind::Dyn(xs, of_x, x), TyKind::Dyn(ys, of_y, y)) => {
                 let elided = match (self.within.take(), self.result) {
                     // The references are compared.
                     (Some(_), _) if x == Region::Erased && y == Region::Erased => None,
@@ -331,9 +333,37 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
                         self.relate(a, b, !flip);
                     }
                 }
+                for (name, x) in &of_x {
+                    if let Some((_, y)) = of_y.iter().find(|(other, _)| other == name) {
+                        self.binding(*x, *y, flip);
+                    }
+                }
             }
             _ => {}
         }
+    }
+
+    /// `Item = &'a str` of a `dyn`: the lifetimes are the same. An elided one is what it is
+    /// around the `dyn`.
+    fn binding(&mut self, want: Ty, have: Ty, flip: bool) {
+        let tcx = self.ctxt.tcx();
+        let (mut want, mut have) = (want, have);
+        let left_out = |ty| tcx.flags(ty).intersects(TyFlags::ERASED);
+        if left_out(want) || left_out(have) {
+            let ([x, y], callable) = self.objects;
+            let elided = match self.result {
+                // The two may be the header's.
+                Some(result) if result.unnamed && left_out(want) && left_out(have) => return,
+                Some(result) => Some(callable.unwrap_or(result.elided)),
+                None if self.inferred => return,
+                None => callable,
+            };
+            let elided = elided.map_or([None, None], |[x, y]| [Some(x), Some(y)]);
+            want = Bind::fold(&mut self.next, x, elided[0], tcx, want).0;
+            have = Bind::fold(&mut self.next, y, elided[1], tcx, have).0;
+        }
+        self.relate(want, have, flip);
+        self.relate(want, have, !flip);
     }
 
     fn region(&mut self, want: Region, have: Region, flip: bool, both: bool) {
@@ -463,6 +493,12 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         elided.retain(|region| {
             matches!(region, Region::Infer(RegionVar(mark)) if mark % 2 == 1 && *mark < OWN_MARKS)
         });
+        // They are one lifetime.
+        let one = self.node(theirs_elided, true);
+        for &region in &elided {
+            let region = self.node(region, true);
+            self.given.extend([(region, one), (one, region)]);
+        }
         elided.push(theirs_elided);
         for source in sources(&theirs) {
             let source = self.node(source, true);
@@ -482,6 +518,7 @@ impl<'a, 'pkg> Regions<'a, 'pkg> {
         self.result = Some(Output {
             elided: [theirs_elided, ours_elided],
             header,
+            unnamed,
         });
         self.relate(want, have, true);
         self.result = None;
@@ -684,6 +721,7 @@ pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
         Region::Param(index) => index < above,
         other => other == Region::Static,
     };
+    let lifetimes = TyFlags::REGION | TyFlags::ERASED;
     let mut stack = vec![sig.output];
     while let Some(ty) = stack.pop() {
         let chosen = match tcx.kind(ty) {
@@ -693,7 +731,10 @@ pub fn chosen_result(ctxt: &GlobalCtxt<'_>, method: DefId) -> bool {
                 .any(|arg| matches!(arg, GenericArg::Region(region) if is_traits(*region))),
             _ => false,
         };
-        if chosen {
+        // `Item = &str` stays what it is, unlike the `&str` of a tuple.
+        let bound = matches!(tcx.kind_ref(ty), TyKind::Dyn(_, bindings, _)
+            if (bindings.iter()).any(|&(_, ty)| tcx.flags(ty).intersects(lifetimes)));
+        if chosen || bound {
             return true;
         }
         stack.extend(ty.walk(tcx));
