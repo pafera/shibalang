@@ -86,7 +86,6 @@ fn emit_all(
             optimize: false,
             lto: false,
             sources: shiba_span::SourceMap::new(),
-            kept_closures: rustc_hash::FxHashSet::default(),
             kept_statics: Vec::new(),
             calling_statics: Vec::new(),
             overflow_checks: true,

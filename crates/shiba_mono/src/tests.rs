@@ -673,10 +673,9 @@ fn main() {
             map.insert(def, lowered.body);
             map.extend(lowered.closures);
         }
-        let kept = rustc_hash::FxHashSet::default();
-        let (shared, sink) = crate::collect_instances_keeping(ctxt, &roots(ctxt), &map, &kept);
+        let (shared, sink) = crate::collect_instances_from(ctxt, &roots(ctxt), &map);
         assert!(sink.is_empty(), "{:#?}", sink.diagnostics());
-        let (owned, sink) = crate::collect_instances_keeping(ctxt, &roots(ctxt), map, &kept);
+        let (owned, sink) = crate::collect_instances_from(ctxt, &roots(ctxt), map);
         assert!(sink.is_empty(), "{:#?}", sink.diagnostics());
         assert!(shared.len() > 5, "{shared:#?}");
         assert_eq!(format!("{shared:?}"), format!("{owned:?}"));

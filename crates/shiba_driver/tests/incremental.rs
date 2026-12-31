@@ -1658,6 +1658,35 @@ fn main() {
     assert_eq!(stats.invalidated, 1, "{stats:?}");
 }
 
+/// Whether a call by value drops its closure after is known also for one that another function
+/// returns, which this build may not have lowered yet.
+#[test]
+fn a_returned_closure_called_once_rebuilds_partially() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let before = "\
+struct Noisy { id: i64 }
+
+impl Drop for Noisy {
+    fn drop(&mut self) { println(\"drop {}\", self.id) }
+}
+
+fn once<F>(f: F) -> i64 where F: FnOnce(i64) -> i64 {
+    f(1)
+}
+
+fn make(noisy: Noisy) -> impl Fn(i64) -> i64 {
+    move fn(x) { x + noisy.id }
+}
+
+fn main() {
+    println(\"{}\", once(make(Noisy { id: 7 })))
+}
+";
+    stays_partial(before, &before.replacen("f(1)", "f(2)", 1));
+}
+
 /// Two functions of one name in a file have their line in their keys. When an edit above moves
 /// them, their closures still are what the last check found.
 #[test]
