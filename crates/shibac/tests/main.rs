@@ -70,6 +70,7 @@ mod pool;
 mod primer;
 mod probes;
 mod progress;
+mod resources;
 mod run_diag_stderr;
 mod rv_likely_fixes;
 mod target_dir;

@@ -11,6 +11,7 @@ mod manifest;
 mod plan;
 pub mod registry;
 mod resolve;
+mod resources;
 pub mod semver;
 mod solve;
 
@@ -30,6 +31,7 @@ pub use resolve::{
     enable_features, resolve, resolve_in, resolve_with, Locked, Package, Pinned, ResolveOptions,
     Source,
 };
+pub use resources::Resource;
 pub use semver::{Version, VersionReq};
 
 #[cfg(test)]

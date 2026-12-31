@@ -34,6 +34,7 @@ mod port;
 mod primer;
 mod record;
 mod report;
+mod resources;
 mod settle;
 mod sizes;
 mod stopped;

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::resources::{self, Resource};
 use crate::semver::{Version, VersionReq};
 use serde::Deserialize;
 use shiba_diag::{codes, Diagnostic, ErrorSink};
@@ -40,6 +41,8 @@ pub struct Manifest {
     pub zig_deps: Vec<FFIDep>,
     /// The Rust crates `[dependencies.rust]` names (SPEC §8.3).
     pub rust_deps: Vec<RustDep>,
+    /// `[resources]`: what a build puts beside the program.
+    pub resources: Vec<Resource>,
 }
 
 /// The `[package]` table.
@@ -711,6 +714,7 @@ impl Manifest {
             go_deps,
             zig_deps,
             rust_deps,
+            resources: resources::read(raw.resources, id, &mut sink),
         };
         if sink.has_errors() {
             return (None, sink);
@@ -1288,6 +1292,8 @@ struct RawManifest {
     lints: BTreeMap<String, String>,
     #[serde(default)]
     bin: Vec<RawBin>,
+    #[serde(default)]
+    resources: resources::Raw,
     #[serde(default, rename = "windows")]
     _windows: Option<RawWindows>,
 }

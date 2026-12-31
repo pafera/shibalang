@@ -11,6 +11,7 @@ use shiba_pkg::MANIFEST;
 use crate::cli::Globals;
 use crate::context::Context;
 use crate::report::{Report, Status};
+use crate::resources;
 
 /// The hello world every new program starts as.
 const MAIN: &str = "fn main() {\n    println(\"hello, world\")\n}\n";
@@ -95,6 +96,14 @@ pub fn build(ctx: &Context, lib_type: Option<&str>, bin: Option<&str>, sizes: bo
         && ctx.script.is_none()
         && !src.join("main.shiba").is_file()
         && src.join("lib.shiba").is_file();
+    let beside = if emit == Emit::Exe && !lib_only {
+        match resources::plan(ctx) {
+            Ok(plan) => plan,
+            Err(report) => return report,
+        }
+    } else {
+        Vec::new()
+    };
     let _building = (emit != Emit::Check).then(|| crate::target_lock::hold(&ctx.out_dir));
     let reports = programs_in_parallel(ctx, targets, |ctx, last| {
         let emit = if lib_only && ctx.bin.borrow().is_none() {
@@ -134,6 +143,7 @@ pub fn build(ctx: &Context, lib_type: Option<&str>, bin: Option<&str>, sizes: bo
         }
     }
     let mut report = built.unwrap_or_else(|| Report::usage("the package has no program to build"));
+    put_beside(ctx, &beside, &mut report);
     // Measured after the link, because the objects are what it reads and
     // a failed build has none worth measuring.
     if sizes && report.status == Status::Ok {
@@ -319,6 +329,17 @@ fn merge_diagnostics(
             diag.severity != shiba_diag::Severity::Warning || !seen.contains(&site(diag))
         }));
     all.sources = sources;
+}
+
+/// Copy the root package's `[resources]` beside the programs that were built.
+fn put_beside(ctx: &Context, beside: &[resources::Copy], report: &mut Report) {
+    if report.status != Status::Ok {
+        return;
+    }
+    if let Err(failed) = resources::copy(ctx, beside) {
+        report.status = failed.status;
+        merge_diagnostics(report, failed.diagnostics, failed.sources);
+    }
 }
 
 /// Whether the package has a program of its own beside its `[[bin]]`s: a
@@ -765,7 +786,12 @@ pub fn run(ctx: &Context, bin: Option<&str>, args: &[String]) -> Report {
     *ctx.bin.borrow_mut() = target;
     // Runs of one script share a build dir; build one at a time.
     let build = ctx.script.as_ref().and_then(|_| build_lock(&ctx.root));
+    let beside = match resources::plan(ctx) {
+        Ok(plan) => plan,
+        Err(report) => return report,
+    };
     let mut report = ctx.compile(Emit::Exe);
+    put_beside(ctx, &beside, &mut report);
     drop(build);
     *ctx.bin.borrow_mut() = None;
     if report.status != Status::Ok {
