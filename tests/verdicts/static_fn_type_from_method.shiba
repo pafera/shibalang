@@ -1,0 +1,6 @@
+//! rust: error
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
+fn stat<T: 'static>(t: T) {}
+fn f(s: &str) { let q = Q { r: s }; stat(q.m()); }
+fn main() {}

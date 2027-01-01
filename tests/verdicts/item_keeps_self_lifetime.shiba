@@ -1,0 +1,6 @@
+//! rust: error
+trait Tp { type Y; }
+struct Sf<'s>(&'s str);
+impl<'s> Tp for Sf<'s> { type Y = fn(&'s str) -> &'s str; }
+fn f<'a, 'b>(v: <Sf<'a> as Tp>::Y) -> fn(&'b str) -> &'b str { v }
+fn main() {}

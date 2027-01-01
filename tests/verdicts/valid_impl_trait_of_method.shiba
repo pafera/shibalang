@@ -1,0 +1,8 @@
+//! rust: ok
+use std::cell::RefCell;
+use std::rc::Rc;
+type Reg<T> = Rc<RefCell<Vec<T>>>;
+struct Hub<'h> { name: &'h String }
+impl<'h> Hub<'h> { fn own<'b>(&self, r: Reg<&'b String>) -> impl Fn(&'b String) { println!("{}", self.name); move |s| { r.borrow_mut().push(s) } } }
+fn go(long: Reg<&'static String>) { let n = "n".to_string(); let hub = Hub { name: &n }; let put = hub.own(long.clone()); }
+fn main() {}

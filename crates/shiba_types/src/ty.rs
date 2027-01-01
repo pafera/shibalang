@@ -324,6 +324,10 @@ impl Region {
     /// A lifetime that nothing names, inside a `fn` type: `Erased` would read
     /// there as one of that type's own, for any caller to choose.
     pub const UNNAMED: Region = Region::Infer(RegionVar(u32::MAX));
+
+    /// One that the type checker does not know yet where it stands: `UNNAMED` inside a `fn`
+    /// type and `Erased` elsewhere. No type keeps it.
+    pub const OPEN: Region = Region::Infer(RegionVar(u32::MAX - 1));
 }
 
 /// An inference variable standing for a type.

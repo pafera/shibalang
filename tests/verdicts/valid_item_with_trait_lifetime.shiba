@@ -1,0 +1,9 @@
+//! rust: ok
+use std::cell::Cell;
+trait Tl<'x> { type X; }
+struct R;
+impl<'x> Tl<'x> for R { type X = fn(&'x str) -> &'x str; }
+fn f<'a>(v: Vec<<R as Tl<'a>>::X>) -> fn(&'a str) -> &'a str { let mut v = v; v.pop().unwrap() }
+fn g<'a>(v: <R as Tl<'a>>::X) -> fn(&'a str) -> &'a str { let c = move || v; c() }
+fn h<'a>(c: &Cell<Option<<R as Tl<'a>>::X>>, v: <R as Tl<'a>>::X) { c.set(Some(v)) }
+fn main() {}

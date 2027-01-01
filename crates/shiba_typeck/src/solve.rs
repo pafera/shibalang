@@ -161,9 +161,8 @@ pub struct Solver<'a, 'pkg> {
     defaults: RefCell<Option<((Symbol, bool), NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
-    /// What a lifetime is that the match with an impl does not decide. In a signature it is an
-    /// elided one; in a body it is to be inferred, as an erased one in a `fn` type is that
-    /// type's own.
+    /// What a lifetime is that the match with an impl does not decide: an elided one in a
+    /// signature, and `OPEN` in a body, as an erased one in a `fn` type is that type's own.
     open: Region,
     /// The associated types that [`Self::normalize`] is replacing, each met in the last.
     expanding: RefCell<Vec<Ty>>,
@@ -270,7 +269,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     /// For the types of a body, whose lifetimes borrowck infers.
     #[must_use]
     pub fn in_body(mut self) -> Solver<'a, 'pkg> {
-        self.open = Region::UNNAMED;
+        self.open = Region::OPEN;
         self
     }
 
@@ -1611,7 +1610,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         // A type has no binder: `fn(&'a str) -> &'a str` with the
                         // enclosing fn's `'a` looks the same as a bound one.
                         Region::Param(_) => own.contains(&region),
-                        Region::UNNAMED => !own.is_empty(),
+                        // Borrowck asks it of the lifetime that this stands for.
+                        Region::UNNAMED | Region::OPEN => true,
                         Region::Infer(_) => false,
                     })
             }
@@ -2140,16 +2140,21 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             .0
             .iter()
             .map(|arg| match *arg {
-                GenericArg::Ty(ty) => GenericArg::Ty(substs.subst(tcx, ty)),
+                GenericArg::Ty(ty) => GenericArg::Ty(placed(self.ctxt, substs.subst(tcx, ty))),
                 GenericArg::Region(Region::Param(index)) => {
-                    GenericArg::Region(substs.region(index as usize).unwrap_or(Region::Erased))
+                    let region = substs.region(index as usize);
+                    GenericArg::Region(
+                        region
+                            .filter(|&r| r != Region::OPEN)
+                            .unwrap_or(Region::Erased),
+                    )
                 }
                 GenericArg::Region(region) => GenericArg::Region(region),
             })
             .collect();
         TraitRef {
             trait_: predicate.trait_,
-            self_ty: substs.subst(tcx, predicate.self_ty),
+            self_ty: placed(self.ctxt, substs.subst(tcx, predicate.self_ty)),
             substs: Substs::new(args),
         }
     }
@@ -2179,6 +2184,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         }
         match self.select(reference, param_env).ok()? {
             ImplSource::Impl(id, substs) => {
+                let substs = self.with_lifetimes(id, substs, reference);
                 (self.ctxt).impl_assoc_value(id, Symbol::intern(name), &substs, own)
             }
             // A bound parameter's associated type is what its where-clause
@@ -2210,6 +2216,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let ImplSource::Impl(id, _) = self.select(reference, param_env).ok()? else {
             return self.assoc_type_at(reference, name.as_str(), own, param_env);
         };
+        let (mut types, regions) = self.header_match(id, reference)?;
+        self.infer_from_predicates(id, &mut types, param_env);
+        let substs = self.substs_with(id, &types, &regions);
+        self.ctxt.impl_assoc_value(id, name, &substs, own)
+    }
+
+    /// What `reference` gives for the parameters and the lifetimes of the impl `id`.
+    fn header_match(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+    ) -> Option<(Vec<Option<Ty>>, Vec<Option<Region>>)> {
         let header = self.ctxt.impl_trait_ref(id)?;
         let generics = self.ctxt.generics_of(id);
         let mut regions = vec![None; generics.lifetimes.len()];
@@ -2228,9 +2246,33 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
             }
         }
-        self.infer_from_predicates(id, &mut types, param_env);
-        let substs = self.substs_with(id, &types, &regions);
-        self.ctxt.impl_assoc_value(id, name, &substs, own)
+        Some((types, regions))
+    }
+
+    /// `substs`, with which the impl `id` was selected for `reference`, with the lifetimes that
+    /// `reference` has, which selection leaves out.
+    fn with_lifetimes(&self, id: DefId, substs: Substs, reference: &TraitRef) -> Substs {
+        let tcx = self.tcx();
+        let named = |ty: Ty| tcx.flags(ty).intersects(TyFlags::REGION);
+        let shown = (reference.substs.0.iter()).any(|arg| match *arg {
+            GenericArg::Ty(ty) => named(ty),
+            GenericArg::Region(region) => region != Region::Erased,
+        });
+        let has = !self.ctxt.generics_of(id).lifetimes.is_empty();
+        if !shown && !named(reference.self_ty) && !(has && self.open != Region::Erased) {
+            return substs;
+        }
+        let Some((types, regions)) = self.header_match(id, reference) else {
+            return substs;
+        };
+        let erased = |ty: Ty| crate::impls::Erase.fold_ty(tcx, ty);
+        let types: Vec<Option<Ty>> = (substs.tys().zip(types))
+            .map(|(found, given)| {
+                let given = given.filter(|&given| erased(given) == erased(found));
+                Some(given.unwrap_or(found))
+            })
+            .collect();
+        self.substs_with(id, &types, &regions)
     }
 
     /// `Output` of an operator on an open number literal and its own type:
@@ -5569,4 +5611,52 @@ pub(crate) fn in_rust_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId, name: Symbol
 /// Whether `trait_` is `#[not_prelude]`: its methods need it in scope.
 pub(crate) fn is_not_prelude(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> bool {
     (ctxt.pkg().def(trait_).attrs.iter()).any(|attr| attr.name.name.as_str() == "not_prelude")
+}
+
+/// `ty` with each `OPEN` lifetime as what it is where it stands.
+pub(crate) fn placed(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
+    struct Placed<'x, 'pkg> {
+        ctxt: &'x GlobalCtxt<'pkg>,
+        in_fn: bool,
+    }
+    impl Folder for Placed<'_, '_> {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if !tcx.flags(ty).intersects(TyFlags::REGION) {
+                return ty;
+            }
+            let outside = self.in_fn;
+            let own = match tcx.kind_ref(ty) {
+                TyKind::FnPtr(..) => {
+                    self.in_fn = true;
+                    None
+                }
+                TyKind::Dyn(refs, _, region) => {
+                    let name = |id| self.ctxt.lang_name(id);
+                    self.in_fn |= (refs.iter())
+                        .any(|one| matches!(name(one.trait_), Some("Fn" | "FnMut" | "FnOnce")));
+                    (*region == Region::OPEN).then_some(())
+                }
+                _ => None,
+            };
+            let out = shiba_types::fold_ty(self, tcx, ty);
+            self.in_fn = outside;
+            // How long a `dyn Fn` lasts is not of the calls.
+            match (own, tcx.kind(out)) {
+                (Some(()), TyKind::Dyn(refs, bindings, _)) => {
+                    let region = self.fold_region(tcx, Region::OPEN);
+                    tcx.intern(TyKind::Dyn(refs, bindings, region))
+                }
+                _ => out,
+            }
+        }
+
+        fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
+            match region {
+                Region::OPEN if self.in_fn => Region::UNNAMED,
+                Region::OPEN => Region::Erased,
+                region => region,
+            }
+        }
+    }
+    Placed { ctxt, in_fn: false }.fold_ty(ctxt.tcx(), ty)
 }

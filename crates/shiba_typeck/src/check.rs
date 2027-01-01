@@ -1139,8 +1139,8 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
     /// `ty` with every associated type the body decides replaced by what it
     /// names, so no later stage sees a projection it cannot lay out.
     fn normalize(&self, ty: Ty) -> Ty {
-        self.solver()
-            .normalize(self.infcx.resolve(ty), &self.param_env)
+        let ty = self.infcx.resolve(ty);
+        crate::solve::placed(self.ctxt, self.solver().normalize(ty, &self.param_env))
     }
 
     /// The obligation `self_ty: name<args>`, if the package defines `name`.
@@ -1563,33 +1563,42 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
 
     /// Resolve every type recorded, so later stages never see a variable.
     fn finish_results(mut self) -> TypeckResults {
-        let infcx = &self.infcx;
+        let (ctxt, infcx) = (self.ctxt, &self.infcx);
+        let resolve = |ty: Ty| crate::solve::placed(ctxt, infcx.resolve(ty));
+        let resolve_substs = |substs: &Substs| {
+            let args = substs.0.iter().map(|&arg| match arg {
+                GenericArg::Ty(ty) => GenericArg::Ty(resolve(ty)),
+                GenericArg::Region(Region::OPEN) => GenericArg::Region(Region::Erased),
+                region @ GenericArg::Region(_) => region,
+            });
+            Substs::new(args.collect())
+        };
         self.results.defaulted = infcx.defaulted();
         self.results.searched = infcx.searched.take().into_iter().collect();
         for ty in self.results.expr_ty.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in self.results.pat_ty.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in &mut self.results.local_ty {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in &mut self.results.hidden {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for resolution in self.results.method_resolutions.values_mut() {
-            resolution.substs = infcx.resolve_substs(&resolution.substs);
+            resolution.substs = resolve_substs(&resolution.substs);
         }
         for (_, substs) in self.results.trait_consts.values_mut() {
-            *substs = infcx.resolve_substs(substs);
+            *substs = resolve_substs(substs);
         }
         for (params, ret) in self.results.closure_sigs.values_mut() {
-            *params = infcx.resolve_tys(params);
-            *ret = infcx.resolve(*ret);
+            *params = params.iter().map(|&ty| resolve(ty)).collect();
+            *ret = resolve(*ret);
         }
         // The returned call's closure result is the return type's.
-        let fn_ret = infcx.resolve(self.ret_ty);
+        let fn_ret = resolve(self.ret_ty);
         let tcx = self.ctxt.tcx();
         for &(def, call) in &self.tail_closures {
             let Some(&call_ty) = self.results.expr_ty.get(&call) else {
@@ -1606,20 +1615,20 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             }
         }
         for ty in self.results.unsized_from.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in self.results.view_from.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in self.results.ref_coerced_from.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for ty in self.results.reified_from.values_mut() {
-            *ty = infcx.resolve(*ty);
+            *ty = resolve(*ty);
         }
         for (source, target, _) in &mut self.results.overloaded_derefs {
-            *source = infcx.resolve(*source);
-            *target = infcx.resolve(*target);
+            *source = resolve(*source);
+            *target = resolve(*target);
         }
         // A projection the body decided is replaced by what it names, so
         // lowering and codegen never meet one.
@@ -1652,7 +1661,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             *ty = normalize(*ty);
         }
         for ty in self.results.closure_binds.values_mut().flatten() {
-            ty.1 = normalize(binds(self.ctxt, infcx, ty.1));
+            ty.1 = normalize(crate::solve::placed(ctxt, binds(ctxt, infcx, ty.1)));
         }
         self.results.closure_kinds = closures;
         self.results.closure_sigs = sigs;
@@ -1715,7 +1724,7 @@ fn binds(ctxt: &GlobalCtxt<'_>, infcx: &InferCtxt<'_, '_>, ty: Ty) -> Ty {
         }
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
             match region {
-                Region::Erased if self.filled => Region::UNNAMED,
+                Region::Erased | Region::OPEN if self.filled => Region::UNNAMED,
                 region => region,
             }
         }

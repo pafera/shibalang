@@ -1,0 +1,5 @@
+//! rust: ok
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
+fn stat<T: 'static>(t: T) {}
+fn main() { let q = Q { r: "a" }; stat(q.m()); }

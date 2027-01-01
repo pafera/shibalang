@@ -556,14 +556,15 @@ impl Bounds<'_, '_, '_> {
                 let none = Substs::empty();
                 return (impls.into_iter()).any(|id| self.impl_holds(id, &none, bound, depth));
             }
-            TyKind::Adt(def, substs) => {
-                // One that holds its `T` by a raw pointer says nothing of it.
-                let args = substs.tys().map(part);
-                let variants = ctxt.adt_def(def).map_or(&[][..], |adt| &adt.variants);
-                let fields = (variants.iter().flat_map(|variant| &variant.fields))
-                    .map(|field| part(substs.subst(tcx, field.ty)));
-                args.chain(fields).collect()
-            }
+            // Its fields decide, as for `auto_trait`: `Mutex<T>` may be `Sync` where `T` is not.
+            TyKind::Adt(def, substs) => match ctxt.adt_def(def) {
+                Some(adt) if !ctxt.is_lang(def, "PhantomData") => {
+                    (adt.variants.iter().flat_map(|variant| &variant.fields))
+                        .map(|field| part(substs.subst(tcx, field.ty)))
+                        .collect()
+                }
+                _ => substs.tys().map(part).collect(),
+            },
             _ => return !names_lifetimes(tcx, bound.self_ty),
         };
         // A type that holds itself. What was found by it is as wrong as it is.

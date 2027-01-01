@@ -1,0 +1,6 @@
+//! rust: error
+trait Tl<'x> { type X; fn mk(&self, x: Self::X) -> Self::X { x } }
+struct R;
+impl<'x> Tl<'x> for R { type X = fn(&'x str) -> &'x str; }
+fn f<'a, 'b>(v: <R as Tl<'a>>::X) -> fn(&'b str) -> &'b str { R.mk(v) }
+fn main() {}

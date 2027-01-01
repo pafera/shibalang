@@ -400,7 +400,7 @@ impl Checker<'_, '_> {
             .parent
             .filter(|&parent| pkg.def(parent).kind == DefKind::Trait);
         let ty = self.subst_projections(trait_, substs, ty).unwrap_or(ty);
-        substs.subst(self.tcx(), ty)
+        crate::solve::placed(self.ctxt, substs.subst(self.tcx(), ty))
     }
 
     /// `ty` with each associated type of `trait_` replaced by its value for

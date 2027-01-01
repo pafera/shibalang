@@ -1,0 +1,8 @@
+//! rust: ok
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
+struct Shared<T>(Arc<Mutex<T>>);
+struct Me;
+trait Tr<'a> { fn m(t: Shared<Cell<&'a str>>); }
+impl<'a> Tr<'a> for Me { fn m(t: Shared<Cell<&'a str>>) where Shared<Cell<&'a str>>: Sync {} }
+fn main() {}
