@@ -50,7 +50,9 @@ use crate::Options;
 /// 18: how large the types of the clean bodies may be, without an error's part.
 ///
 /// 19: the user's files are in the keys of what they hold, not in every one.
-pub const CACHE_FORMAT: u32 = 19;
+///
+/// 20: no impl hangs on a type that a `cfg` may remove.
+pub const CACHE_FORMAT: u32 = 20;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -1330,7 +1332,8 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     let mut uses = Uses::default();
     let mut bound: FxHashSet<Symbol> = FxHashSet::default();
     // The struct, enum and trait names an impl may hang on, and those
-    // declared twice (an error), which none may.
+    // declared twice (an error), which none may. Nor on one that a `cfg` may remove: the
+    // impl is then on another type, which a glob gives.
     let mut types: FxHashSet<(Symbol, bool)> = FxHashSet::default();
     let mut twice: FxHashSet<(Symbol, bool)> = FxHashSet::default();
     for item in &file.items {
@@ -1353,7 +1356,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         } else if let ast::ItemKind::Import(decl) = &item.kind {
             bound.insert(decl.module_name());
         } else if let Some(name) = type_name(item) {
-            if !types.insert(name) {
+            if !types.insert(name) || shiba_resolve::cfg::may_go(item) {
                 twice.insert(name);
             }
         }

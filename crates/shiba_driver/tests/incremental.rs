@@ -2090,6 +2090,35 @@ fn build_only(dir: &Path, files: Files) -> (Outcome, IncrementalStats) {
     build_with(dir, files, true)
 }
 
+/// An impl on a type that a `cfg` removes is on the one that a glob gives, whose users name
+/// nothing of it.
+#[test]
+fn an_impl_on_a_type_that_a_cfg_removes_reaches_the_other() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let x = "pub struct T {}\npub fn mk() -> T { T {} }\n";
+    let b = "pub use x::T as S\n";
+    let t = "pub trait Go { fn go(&self) -> i64 { 1 } }\n";
+    let main = "use t::Go\nfn main() { let t = x::mk()\n println(\"end\") }\n";
+    let goes = "use t::Go\nfn main() { println(\"{}\", x::mk().go()) }\n";
+    for gone in ["cfg(test)", "test", "bench"] {
+        let a = &format!("use t::Go\nuse b::*\n#[{gone}] struct S {{}}\n");
+        let drops =
+            format!("{a}impl Drop for S {{ fn drop(&mut self) {{ println(\"drop\") }} }}\n");
+        let does = format!("{a}impl Go for S {{}}\n");
+        for (main, one) in [(main, drops.as_str()), (goes, &does)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            for a in [one, a.as_str(), one] {
+                let files = [("main", main), ("a", a), ("b", b), ("t", t), ("x", x)];
+                let (outcome, _) = build_only(dir.path(), &files);
+                assert!(outcome.run.is_some() || a != one, "{outcome:?}");
+                assert_eq!(outcome, clean_with(&files, true), "{a}");
+            }
+        }
+    }
+}
+
 /// A file with items is in the keys of what names them: one more, or one less, checks no body
 /// of another file again.
 #[test]

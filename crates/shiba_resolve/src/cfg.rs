@@ -447,6 +447,18 @@ fn predicate(expr: &Expr) -> Option<AttrArg> {
     }
 }
 
+/// Whether `attr` may remove what it is on. `#[test]` and `#[bench]` are `#[cfg(test)]` as well,
+/// on any item.
+fn removes(attr: &Attr) -> bool {
+    matches!(attr.name.name.as_str(), "cfg" | "test" | "bench")
+}
+
+/// Whether some configuration leaves `item` out.
+#[must_use]
+pub fn may_go(item: &Item) -> bool {
+    item.attrs.iter().any(removes)
+}
+
 /// Whatever `attrs` keeps; the rest is dropped from `list`.
 fn retain<T: HasAttrs>(list: &mut Vec<T>, config: &Config, sink: &mut ErrorSink) {
     let mut kept = Vec::with_capacity(list.len());
@@ -455,16 +467,13 @@ fn retain<T: HasAttrs>(list: &mut Vec<T>, config: &Config, sink: &mut ErrorSink)
         // This walk reaches every node that carries attributes, so the closed
         // set of SPEC §7 is checked here too.
         crate::attrs::check(value.attrs(), config.in_std, T::VARIANT, sink);
-        for attr in value.attrs() {
-            let name = attr.name.name.as_str();
-            // `#[test]` and `#[bench]` are `#[cfg(test)]` as well, as in rustc's
-            // test harness: neither is part of a normal build, which keeps
-            // `shibac build` free of them without the harness stripping them,
-            // and keeps the privacy relaxation for test modules out of it.
-            if (name == "test" || name == "bench") && !config.test {
-                keep = false;
-            }
-            if name != "cfg" {
+        for attr in value.attrs().iter().filter(|attr| removes(attr)) {
+            // `#[test]` and `#[bench]`, as in rustc's test harness, are no part
+            // of a normal build, which keeps `shibac build` free of them without
+            // the harness stripping them, and keeps the privacy relaxation for
+            // test modules out of it.
+            if attr.name.name.as_str() != "cfg" {
+                keep = keep && config.test;
                 continue;
             }
             if let Some(answer) = enabled(attr, config, sink) {
