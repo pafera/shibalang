@@ -776,12 +776,14 @@ impl Build<'_, '_> {
     /// make it hold for `ty` or a part of it, as `unsafe impl<T: 'static> Send for W<T>` does.
     pub(super) fn auto_holds(&mut self, trait_: DefId, ty: Ty, depth: u32) {
         /// A type can hold ever larger ones of itself.
-        const MOST: usize = 2048;
-        let (ctxt, tcx) = (self.ctxt, self.tcx());
-        // One within the other, as of a type that holds itself, is asked once.
+        const MOST: usize = 1 << 14;
+        // What an impl asks waits here as well, so a long way through the types is not deep.
         let outermost = self.auto_asked.is_empty();
-        let mut stack = vec![(trait_, ty)];
-        while let Some((trait_, ty)) = stack.pop() {
+        self.auto_next.push((trait_, ty));
+        if !outermost {
+            return;
+        }
+        while let Some((trait_, ty)) = self.auto_next.pop() {
             if !self.regions(ty) || !self.auto_asked.insert((trait_, ty)) {
                 continue;
             }
@@ -790,46 +792,88 @@ impl Build<'_, '_> {
                 break;
             }
             match self.select(trait_, ty, &[]) {
-                Some(ImplSource::Impl(..)) => {
+                Some(ImplSource::Builtin(_)) => self.auto_parts(trait_, ty),
+                Some(ImplSource::Impl(..) | ImplSource::Param(_)) => {
                     self.holds(trait_, ty, &[], &[], depth + 1);
                 }
-                Some(ImplSource::Builtin(_)) => match tcx.kind(ty) {
-                    TyKind::Ref(_, mutability, inner) => {
-                        let sync = (!mutability.is_mut())
-                            .then(|| ctxt.first_named("Sync", DefKind::Trait))
-                            .flatten();
-                        stack.push((sync.unwrap_or(trait_), inner));
-                    }
-                    TyKind::Tuple(items) => {
-                        stack.extend(items.into_iter().map(|ty| (trait_, ty)));
-                    }
-                    TyKind::Array(item, _) | TyKind::Slice(item) => stack.push((trait_, item)),
-                    TyKind::Closure(_, substs) => {
-                        stack.extend(substs.ty(0).map(|ty| (trait_, ty)));
-                    }
-                    TyKind::Adt(def, substs) if ctxt.is_lang(def, "PhantomData") => {
-                        stack.extend(substs.ty(0).map(|ty| (trait_, ty)));
-                    }
-                    TyKind::Adt(def, substs) => {
-                        let fields: Vec<Ty> = (ctxt.adt_def(def).iter())
-                            .flat_map(|adt| &adt.variants)
-                            .flat_map(|variant| &variant.fields)
-                            .map(|field| field.ty)
-                            .collect();
-                        for field in fields {
-                            let field = self.put(field, &substs);
-                            let field = self.normalize(field);
-                            stack.push((trait_, field));
-                        }
-                    }
-                    _ => {}
-                },
                 _ => {}
             }
         }
-        if outermost {
-            self.auto_asked.clear();
+        self.auto_next.clear();
+        self.auto_asked.clear();
+    }
+
+    /// The types that make `ty: Send` or `: Sync` hold, where no impl does.
+    fn auto_parts(&mut self, trait_: DefId, ty: Ty) {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let parts = match tcx.kind(ty) {
+            TyKind::Ref(_, mutability, inner) => {
+                let sync = (!mutability.is_mut())
+                    .then(|| ctxt.first_named("Sync", DefKind::Trait))
+                    .flatten();
+                self.auto_next.push((sync.unwrap_or(trait_), inner));
+                return;
+            }
+            TyKind::Tuple(items) => items,
+            TyKind::Array(item, _) | TyKind::Slice(item) => vec![item],
+            TyKind::Closure(_, substs) => substs.ty(0).into_iter().collect(),
+            TyKind::Adt(def, substs) if ctxt.is_lang(def, "PhantomData") => {
+                substs.ty(0).into_iter().collect()
+            }
+            TyKind::Adt(def, substs) => {
+                let fields: Vec<Ty> = (ctxt.adt_def(def).iter())
+                    .flat_map(|adt| &adt.variants)
+                    .flat_map(|variant| &variant.fields)
+                    .map(|field| field.ty)
+                    .collect();
+                (fields.into_iter())
+                    .map(|field| {
+                        let field = self.put(field, &substs);
+                        self.normalize(field)
+                    })
+                    .collect()
+            }
+            TyKind::Opaque(def, index, substs) => {
+                let Some(hidden) = ctxt.hidden_ty(def, index) else {
+                    return;
+                };
+                vec![self.hidden_at(hidden, &substs)]
+            }
+            _ => return,
+        };
+        self.auto_next
+            .extend(parts.into_iter().map(|ty| (trait_, ty)));
+    }
+
+    /// The type `hidden` behind an `impl Trait` that has `substs`. A lifetime of it that is
+    /// not known is one of those that the `impl Trait` captures, so each of them outlives it.
+    fn hidden_at(&mut self, hidden: Ty, substs: &Substs) -> Ty {
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        let captured = regions_in(substs);
+        let mut next = self.next;
+        let first = next;
+        let ty = with_captures(ctxt, hidden);
+        let ty = map(ctxt, ty, Site::Inferred, false, &mut |region| {
+            let known = match region {
+                Region::Static => Some(infer(STATIC)),
+                // As in `opaque_bounds`.
+                Region::Param(index) => captured.get(2 + index as usize).copied(),
+                _ => None,
+            };
+            known.unwrap_or_else(|| {
+                next += 1;
+                infer(next - 1)
+            })
+        });
+        self.next = next;
+        for unknown in first..next {
+            for &long in &captured {
+                self.outlives(var(long), unknown);
+            }
         }
+        let types = Substs(substs.tys().map(GenericArg::Ty).collect());
+        let ty = types.subst(tcx, ty);
+        self.normalize(ty)
     }
 
     /// The arguments `args` of a bound `self_ty: trait_` at `substs`, an elided

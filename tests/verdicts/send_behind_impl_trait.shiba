@@ -1,0 +1,10 @@
+//! rust: error
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
+struct W<T>(T, *const u8);
+unsafe impl<T: 'static> Send for W<T> {}
+trait Go { fn go(self) where Self: Send + Sized; }
+struct P<R>(W<fn() -> R>, R);
+impl<R> Go for P<R> { fn go(self) where Self: Send {} }
+fn hide<'a>(s: &'a str) -> impl Go + 'a { let q = Q { r: s }; P(W(q.m(), &0), q) }
+fn main() { let s = String::from("a"); hide(&s).go(); }

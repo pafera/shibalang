@@ -1,0 +1,10 @@
+//! rust: ok
+trait Tp { type Y; }
+struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = &'s str; }
+type Cb = fn(<S<'_> as Tp>::Y);
+trait Ru { fn ru(&self); }
+impl Ru for fn(&str) { fn ru(&self) { self("a") } }
+fn v(y: &str) {}
+fn k(q: &dyn Fn(<std::str::Lines<'_> as Iterator>::Item), c: Cb, y: &str) { q(y); c(y); c.ru(); }
+fn main() { let c: Cb = v; let d: fn(&str) = c; k(&|y| {}, d, "x"); }

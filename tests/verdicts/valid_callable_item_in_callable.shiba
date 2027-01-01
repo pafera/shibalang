@@ -1,0 +1,7 @@
+//! rust: ok
+trait Tp { type Y; }
+struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = fn(&'s str); }
+fn k(q: &dyn Fn(<S<'_> as Tp>::Y)) {}
+fn g() { k(&|y| {}); }
+fn main() {}

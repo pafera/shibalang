@@ -1,0 +1,7 @@
+//! rust: error
+trait Tp { type Y; }
+struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = &'s str; }
+type Cb = fn(<S<'_> as Tp>::Y);
+fn k(y: &'static str) {}
+fn main() { let c: Cb = k; }

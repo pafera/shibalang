@@ -1,0 +1,12 @@
+//! rust: ok
+use std::thread;
+trait Go { fn go(&self) -> usize; }
+struct P<'a>(&'a str, Vec<&'a str>);
+impl<'a> Go for P<'a> { fn go(&self) -> usize { self.0.len() + self.1.len() } }
+fn hide<'a>(s: &'a str) -> impl Go + 'a { P(s, vec![s]) }
+fn open<'a>(s: &'a str) -> impl Go + Send + 'a { P(s, vec![s]) }
+fn main() {
+    let s = String::from("a");
+    let (a, b) = (hide(&s), open(&s));
+    thread::scope(|t| { t.spawn(move || a.go() + b.go()); });
+}

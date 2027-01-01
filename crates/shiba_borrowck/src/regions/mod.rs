@@ -78,6 +78,8 @@ pub(super) struct Build<'a, 'pkg> {
     proved_at: Span,
     /// What `auto_holds` is asking.
     auto_asked: rustc_hash::FxHashSet<(DefId, Ty)>,
+    /// What it still has to ask.
+    auto_next: Vec<(DefId, Ty)>,
     /// The regions of the elided lifetimes in a bound's arguments, once per
     /// statement for the same bound on the same type.
     elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,

@@ -1,0 +1,6 @@
+//! rust: error
+struct V<'v>(&'v str, *const u8);
+unsafe impl Send for V<'static> {}
+impl<'v> V<'v> { fn go(self) where Self: Send {} }
+fn ca<'a>(s: V<'a>) where V<'static>: Send { s.go(); }
+fn main() {}

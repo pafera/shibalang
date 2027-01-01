@@ -1,0 +1,9 @@
+//! rust: ok
+//! known: an elided lifetime of an alias in a `fn` type reads as that type's own
+type A<'z> = fn(&'z str);
+trait Tp { type Y; }
+struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = fn(&'s str); }
+trait M { fn m(&self, v: <S<'_> as Tp>::Y); }
+impl M for u8 { fn m(&self, v: A<'_>) {} }
+fn main() {}

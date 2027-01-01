@@ -169,8 +169,11 @@ pub struct Solver<'a, 'pkg> {
     no_end: Cell<Option<(DefId, Symbol)>>,
     /// What the outermost of those calls has replaced so far, and with which bounds: each
     /// binding's arguments name the associated types before it again.
-    replaced: RefCell<FxHashMap<Ty, Ty>>,
+    replaced: RefCell<FxHashMap<(Ty, bool), Ty>>,
     replaced_with: Cell<Option<*const TraitRef>>,
+    /// The type being replaced stands in a `fn` type or a `dyn Fn`, whose own an elided
+    /// lifetime is.
+    in_callable: Cell<bool>,
     /// As `memo_age`, for `replaced`.
     replaced_age: Cell<u64>,
     /// How often one was left as it is because it needs itself.
@@ -233,6 +236,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             no_end: Cell::new(None),
             replaced: RefCell::default(),
             replaced_with: Cell::new(None),
+            in_callable: Cell::new(false),
             replaced_age: Cell::new(0),
             cycles: Cell::new(0),
             reveal: None,
@@ -2109,10 +2113,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let mut args = Vec::with_capacity(generics.lifetimes.len() + generics.params.len());
         for index in 0..generics.lifetimes.len() {
             let known = regions.get(index).copied().flatten();
-            let region = known
-                .filter(|&known| known != Region::Erased)
-                .unwrap_or(Region::OPEN);
-            args.push(GenericArg::Region(region));
+            args.push(GenericArg::Region(known.unwrap_or(Region::OPEN)));
         }
         for index in 0..generics.params.len() {
             let ty = bindings
@@ -2179,7 +2180,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         match self.select(reference, param_env).ok()? {
             ImplSource::Impl(id, substs) => {
                 let substs = self.with_lifetimes(id, substs, reference);
-                (self.ctxt).impl_assoc_value(id, Symbol::intern(name), &substs, own)
+                self.impl_value(id, Symbol::intern(name), substs, own)
             }
             // A bound parameter's associated type is what its where-clause
             // binds it to: `D: Deref<Target = String>` gives `String`.
@@ -2214,8 +2215,34 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let (mut types, regions) = self.header_match(id, reference)?;
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
-        let found = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
+        let found = self.impl_value(id, name, substs, own)?;
         Some(placed(self.ctxt, found))
+    }
+
+    /// What the impl `id` has for `name` at `substs`. An elided lifetime of `substs` is of
+    /// where the associated type stands, so in a `fn` type of the impl's it is an outside one,
+    /// unless that is in a `fn` type as well:
+    /// `<S<'_> as Tp>::Y` is no `for<'x> fn(&'x str)` where `Y` is `fn(&'s str)`.
+    fn impl_value(
+        &self,
+        id: DefId,
+        name: Symbol,
+        mut substs: Substs,
+        own: &[GenericArg],
+    ) -> Option<Ty> {
+        let mut elided = false;
+        for arg in &mut substs.0 {
+            if !self.in_callable.get() && *arg == GenericArg::Region(Region::Erased) {
+                *arg = GenericArg::Region(Region::HERE);
+                elided = true;
+            }
+        }
+        let found = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
+        Some(if elided {
+            settled(self.ctxt, found, Region::HERE)
+        } else {
+            found
+        })
     }
 
     /// What `reference` gives for the parameters and the lifetimes of the impl `id`.
@@ -2456,8 +2483,9 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
                 let solver = self.solver;
                 let same = solver.replaced_with.get() == Some(self.param_env.as_ptr());
-                let key = (solver.replaced_age.get(), ty);
-                if let Some(&known) = solver.replaced.borrow().get(&ty).filter(|_| same) {
+                let place = (ty, solver.in_callable.get());
+                let key = (solver.replaced_age.get(), place);
+                if let Some(&known) = solver.replaced.borrow().get(&place).filter(|_| same) {
                     solver.ctxt.replay("a replaced type", key);
                     return known;
                 }
@@ -2467,14 +2495,18 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 drop(keeping);
                 // One cut short in a cycle is only right inside of it.
                 if same && solver.cycles.get() == before {
-                    solver.replaced.borrow_mut().insert(ty, found);
+                    solver.replaced.borrow_mut().insert(place, found);
                 }
                 found
             }
         }
         impl Normalizer<'_, '_, '_> {
             fn replace(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+                let outside = self.solver.in_callable.get();
+                let callable = is_callable(self.solver.ctxt, ty);
+                self.solver.in_callable.set(outside || callable);
                 let ty = shiba_types::fold_ty(self, tcx, ty);
+                self.solver.in_callable.set(outside);
                 let TyKind::Projection {
                     trait_,
                     substs,
@@ -5611,8 +5643,25 @@ type HeaderMatch = (Vec<Option<Ty>>, Vec<Option<Region>>);
 
 /// `ty` with each `OPEN` lifetime as what it is where it stands.
 pub(crate) fn placed(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
+    settled(ctxt, ty, Region::OPEN)
+}
+
+/// Whether `ty` is a `fn` type or a `dyn Fn`.
+fn is_callable(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
+    let calls =
+        |one: &TraitRef| matches!(ctxt.lang_name(one.trait_), Some("Fn" | "FnMut" | "FnOnce"));
+    match ctxt.tcx().kind_ref(ty) {
+        TyKind::FnPtr(..) => true,
+        TyKind::Dyn(refs, ..) => refs.iter().any(calls),
+        _ => false,
+    }
+}
+
+/// `ty` with each `mark` as `UNNAMED` in a `fn` type and erased elsewhere.
+fn settled(ctxt: &GlobalCtxt<'_>, ty: Ty, mark: Region) -> Ty {
     struct Placed<'x, 'pkg> {
         ctxt: &'x GlobalCtxt<'pkg>,
+        mark: Region,
         in_fn: bool,
     }
     impl Folder for Placed<'_, '_> {
@@ -5626,11 +5675,9 @@ pub(crate) fn placed(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
                     self.in_fn = true;
                     None
                 }
-                TyKind::Dyn(refs, _, region) => {
-                    let name = |id| self.ctxt.lang_name(id);
-                    self.in_fn |= (refs.iter())
-                        .any(|one| matches!(name(one.trait_), Some("Fn" | "FnMut" | "FnOnce")));
-                    (*region == Region::OPEN).then_some(())
+                TyKind::Dyn(_, _, region) => {
+                    self.in_fn |= is_callable(self.ctxt, ty);
+                    (*region == self.mark).then_some(())
                 }
                 _ => None,
             };
@@ -5639,7 +5686,7 @@ pub(crate) fn placed(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
             // How long a `dyn Fn` lasts is not of the calls.
             match (own, tcx.kind(out)) {
                 (Some(()), TyKind::Dyn(refs, bindings, _)) => {
-                    let region = self.fold_region(tcx, Region::OPEN);
+                    let region = self.fold_region(tcx, self.mark);
                     tcx.intern(TyKind::Dyn(refs, bindings, region))
                 }
                 _ => out,
@@ -5648,11 +5695,12 @@ pub(crate) fn placed(ctxt: &GlobalCtxt<'_>, ty: Ty) -> Ty {
 
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
             match region {
-                Region::OPEN if self.in_fn => Region::UNNAMED,
-                Region::OPEN => Region::Erased,
-                region => region,
+                region if region != self.mark => region,
+                _ if self.in_fn => Region::UNNAMED,
+                _ => Region::Erased,
             }
         }
     }
-    Placed { ctxt, in_fn: false }.fold_ty(ctxt.tcx(), ty)
+    let in_fn = false;
+    Placed { ctxt, mark, in_fn }.fold_ty(ctxt.tcx(), ty)
 }
