@@ -170,14 +170,14 @@ Shibalang has ownership and borrowing with fewer rules than Rust.
 
 Lifetime annotations are rarely needed:
 
-- Functions: a lifetime is left out when there is exactly one reference parameter, or a `&self`/`&mut self` parameter (the output borrows from self). Otherwise it must be written, and the compiler's fix suggests it.
-- A struct that holds references declares one lifetime parameter, and at most one: `struct View<'a> { data: &'a [u8] }`. A type that needs more uses owned data or `Rc`.
-- A returned value, or one stored through a `&mut` argument, may hold only regions that outlive the declared one (`&'a &'b T` implies `'b: 'a`), else `E0805`. An impl method takes what the trait's takes and gives what it gives, for any lifetimes: the lifetimes are exactly the same behind `&mut`, in a cell and in the arguments and items of a `dyn`. Its elided result does not borrow a `self` passed by value when another parameter has a lifetime. `&'a self` names the receiver's lifetime.
-- A lifetime left out in an impl's header is one the impl declares: `impl T for S<'_>` is `impl<'x> T for S<'x>`, and `Self` has it in every item.
+- Functions: a lifetime is left out when there is exactly one reference parameter, or a `&self`/`&mut self` parameter (the output borrows from self). Otherwise write it, as the compiler's fix suggests.
+- A struct that holds references declares exactly one lifetime parameter: `struct View<'a> { data: &'a [u8] }`. Others use owned data or `Rc`.
+- A returned value, or one stored through a `&mut` argument, may hold only regions that outlive the declared one (`&'a &'b T` implies `'b: 'a`), else `E0805`. An impl method's types must suit every caller of the trait's: the lifetimes behind `&mut`, in a cell or a `dyn`'s arguments are the same. `&'a self` names the receiver's lifetime.
+- `impl T for S<'_>` is `impl<'x> T for S<'x>`.
 - A `let` or parameter written `&'static T` refuses a borrow of a local (`E0805`); a `const`, literal or `static` is fine.
 - A type with interior mutability is a `std::cell` or `std::sync` type other than `Arc` itself, or a type that holds one. It keeps what a `&self` method is given as its type parameter (`tx.send(&s)`, `cell.set(Some(&s))`). Values of such a type made from one another (a channel's two halves, a `clone`, a lock's guard) share their regions. The borrow must outlive all of them (rustc's `E0597`, here `E0805`).
-- A lifetime bound `'b: 'a` (`'b: 'a + 'c`) is written on the lifetime in `<..>` or in a `where` clause; the formatter moves it into `<..>` when the item declares `'b`. The function may then return or store a `'b` borrow as `'a`, and its callers tie the result or the stored-into place to that argument.
-  - An undeclared lifetime in a bound is `E0701`. A trait impl method that declares a bound its trait method lacks (lifetimes matched by position), or that is under an impl with its own bounds, is `E0805`. So is a type bound with other lifetimes than the trait's; one that the trait's do not give (`Vec<T>: Tr`, `T: 'a`) is `E0756`. `T::Out: 'a` is not compared yet.
+- A lifetime bound `'b: 'a` (`'b: 'a + 'c`) is written in `<..>` or a `where` clause; the formatter moves it into `<..>` when the item declares `'b`. The function may then return or store a `'b` borrow as `'a`; callers tie the result or what stores it to that argument.
+  - An undeclared lifetime in a bound is `E0701`. A trait impl method that declares a bound its trait method lacks (lifetimes matched by position), or that is under an impl with its own bounds, is `E0805`. So is a type bound with other lifetimes than the trait's; one that the trait's do not give (`Vec<T>: Tr`, `T: 'a`) is `E0756`.
   - Type bounds (`T: 'a`) are inferred; one written is repeated (§4.4).
   - A `dyn` may name a lifetime (`dyn Fn() + 'a` or `'_`); §9 gives the default. An `impl Trait` names none (`+ '_` is a §2.1 spelling), but may be bounded by `+ 'static`, which is `+ Static`.
 - There is no `for<'a>` (higher-ranked trait bounds). A closure that takes references has the type `fn(&T) -> R`, with its lifetimes left out.

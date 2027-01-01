@@ -1,0 +1,5 @@
+//! rust: ok
+struct S {}
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::IntoIter: Iterator<Item = &'a str> { i.into_iter().next().unwrap() } }
+fn main() { println!("{}", S {}.m(vec!["a"])); }

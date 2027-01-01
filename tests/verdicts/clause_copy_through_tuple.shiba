@@ -1,0 +1,14 @@
+//! rust: error
+struct P<'p> { r: &'p str, k: &'p std::cell::Cell<&'static str> }
+impl Clone for P<'static> { fn clone(&self) -> Self { self.k.set(self.r); P { r: self.r, k: self.k } } }
+impl Copy for P<'static> {}
+struct S {}
+trait Tr<'a> { fn m<I: Iterator<Item = (P<'a>,)>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Copy { let x = i.next().unwrap(); let y = x.clone(); } }
+fn g<'a, Z: Tr<'a>, I: Iterator<Item = (P<'a>,)>>(z: Z, i: I) { z.m(i); }
+fn main() {
+    let k: std::cell::Cell<&'static str> = std::cell::Cell::new("");
+    { let s = "hello ".repeat(8); g(S {}, vec![(P { r: &s, k: &k },)].into_iter()); }
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", k.get(), over.len());
+}

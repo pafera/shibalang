@@ -324,14 +324,27 @@ fn of_calls(body: &Body) -> FxHashSet<Local> {
     found
 }
 
-/// Leaves out each lifetime's name. In the type of a call's result it is the callee's, which says
-/// nothing here: the regions of the body tell which it is.
-struct Unnamed;
+/// Takes each lifetime's name for one that is not known here. In the type of a call's result it is
+/// the callee's, which says nothing of the body's own: the regions of the body tell which it is.
+/// Not `Erased`, which in a `fn` type is one that its callers choose.
+struct Unknown;
 
-impl Folder for Unnamed {
+impl Folder for Unknown {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
-            Region::Param(_) => Region::Erased,
+            Region::Param(index) => shiba_typeck::unknown_region(index),
+            _ => region,
+        }
+    }
+}
+
+/// Those that are not known, for a message.
+struct Shown;
+
+impl Folder for Shown {
+    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+        match region {
+            Region::Infer(_) => Region::UNNAMED,
             _ => region,
         }
     }
@@ -425,7 +438,7 @@ pub fn check_fn_types(
             .unwrap_or_else(|| {
                 let ty = place.ty(body, ctxt);
                 if of_call.contains(&place.local) {
-                    return Unnamed.fold_ty(ctxt.tcx(), ty);
+                    return Unknown.fold_ty(ctxt.tcx(), ty);
                 }
                 ty
             }),
@@ -510,7 +523,7 @@ pub fn check_fn_types(
                     format!(
                         "lifetime may not live long enough: `{}` promises more than `{}` does",
                         want.display(tcx),
-                        have.display(tcx)
+                        Shown.fold_ty(tcx, have).display(tcx)
                     ),
                 )
                 .with_label(

@@ -902,11 +902,14 @@ pub fn sources_in(ctxt: &GlobalCtxt<'_>, self_: Ty, above: u32, ty: Ty) -> Ty {
                     let written = self.ctxt.split_projection(trait_, name, &substs).1.len();
                     let of_trait = substs.0.len() - written;
                     for (index, arg) in substs.0.iter_mut().enumerate() {
-                        if let GenericArg::Region(region) = arg {
-                            let inside = std::mem::replace(&mut self.inside, index < of_trait);
-                            *region = self.fold_region(tcx, *region);
-                            self.inside = inside;
-                        }
+                        let inside = std::mem::replace(&mut self.inside, index < of_trait);
+                        *arg = match *arg {
+                            GenericArg::Region(region) => {
+                                GenericArg::Region(self.fold_region(tcx, region))
+                            }
+                            GenericArg::Ty(ty) => GenericArg::Ty(self.fold_ty(tcx, ty)),
+                        };
+                        self.inside = inside;
                     }
                     tcx.intern(TyKind::Projection {
                         trait_,

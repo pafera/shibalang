@@ -388,6 +388,18 @@ impl Build<'_, '_> {
         }
     }
 
+    /// A lifetime that the function `def` is called with. One of an impl is from the type of the
+    /// receiver, which may have the name that another function gave it: the receiver itself tells
+    /// which it is.
+    fn callee_region(&mut self, def: DefId, region: Region) -> Region {
+        let pkg = self.ctxt.pkg();
+        let parent = pkg.def(def).parent;
+        if parent.is_some_and(|id| pkg.def(id).kind == DefKind::Impl) {
+            return infer(self.fresh());
+        }
+        self.own_region(region)
+    }
+
     pub(super) fn operand_ty(&mut self, operand: &Operand) -> Ty {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.place_ty(place),
@@ -404,7 +416,9 @@ impl Build<'_, '_> {
                         let mut ty_index = 0usize;
                         for arg in &substs.0 {
                             out.push(match *arg {
-                                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                                GenericArg::Region(r) => {
+                                    GenericArg::Region(self.callee_region(*def, r))
+                                }
                                 GenericArg::Ty(ty) => {
                                     let index = ty_index;
                                     ty_index += 1;
@@ -430,7 +444,9 @@ impl Build<'_, '_> {
                         let mut out = Vec::new();
                         for arg in &substs.0 {
                             out.push(match *arg {
-                                GenericArg::Region(r) => GenericArg::Region(self.own_region(r)),
+                                GenericArg::Region(r) => {
+                                    GenericArg::Region(self.callee_region(*def, r))
+                                }
                                 GenericArg::Ty(ty) => GenericArg::Ty(self.renumber(ty)),
                             });
                         }

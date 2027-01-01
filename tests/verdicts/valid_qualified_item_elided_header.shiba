@@ -1,0 +1,7 @@
+//! rust: ok
+struct V<'q> { r: &'q str }
+trait Sup { type Y; }
+trait Tr: Sup { fn m(p: &<Self as Sup>::Y) -> &<Self as Sup>::Y; }
+impl Sup for V<'_> { type Y = String; }
+impl Tr for V<'_> { fn m(p: &<Self as Sup>::Y) -> &String { p } }
+fn main() { println!("{}", <V<'_> as Tr>::m(&String::from("a"))); }

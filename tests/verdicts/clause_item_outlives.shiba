@@ -1,0 +1,6 @@
+//! rust: error
+trait As { type Out; }
+struct S {}
+trait Tr { fn m<'a, T: As>(&self, t: T, k: &'a u8); }
+impl Tr for S { fn m<'a, T: As>(&self, t: T, k: &'a u8) where T::Out: 'a {} }
+fn main() {}

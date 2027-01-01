@@ -1,0 +1,6 @@
+//! rust: ok
+struct E<'a>(&'a mut String); impl<'a> E<'a> { fn new(b: &'a mut String) -> E<'a> { E(b) } }
+trait Wr { fn w(&mut self, s: &str); }
+impl Wr for E<'_> { fn w(&mut self, s: &str) { self.0.push_str(s) } }
+fn f<'t>(s: &'t str, b: &mut String) { E::new(b).w(s); b.push_str("x"); }
+fn main() { let mut b = String::new(); f("a", &mut b); println!("{b}"); }

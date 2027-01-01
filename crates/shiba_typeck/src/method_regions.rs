@@ -36,6 +36,17 @@ impl Node {
 /// The bit of a mark for a lifetime chosen to fit.
 const CHOSEN: u32 = 1 << 30;
 
+/// From here on, `unknown_region` numbers its marks: even, as those of a callable's own, and past
+/// any of these.
+const UNKNOWN: u32 = 1 << 26;
+
+/// A lifetime of a callable's type that the body it is in tells, here only by its number. It fits
+/// any, as the regions of the body are compared as well.
+#[must_use]
+pub fn unknown_region(index: u32) -> Region {
+    Region::Infer(RegionVar(CHOSEN | (UNKNOWN + 2 * index)))
+}
+
 /// Collects what the lifetimes of the parameters must outlive.
 pub(crate) struct Regions<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,

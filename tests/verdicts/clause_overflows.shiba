@@ -1,0 +1,8 @@
+//! rust: error
+struct S {}
+struct D<T> { t: T }
+trait Q { fn q(&self) -> &'static str; }
+impl<T> Q for T where D<T>: Q { fn q(&self) -> &'static str { "" } }
+trait Tr { fn m<T>(&self, t: T); }
+impl Tr for S { fn m<T>(&self, t: T) where T: Q {} }
+fn main() {}

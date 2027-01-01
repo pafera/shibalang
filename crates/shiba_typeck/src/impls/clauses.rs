@@ -61,7 +61,8 @@ pub(super) fn check(
         let types: Vec<Ty> = types.filter(named).copied().collect();
         let mut relied = Facts::default();
         relied.implied(ctxt, types);
-        if relied.params.is_empty() && relied.aliases.is_empty() && relied.regions.is_empty() {
+        let none = relied.params.is_empty() && relied.aliases.is_empty();
+        if none && relied.regions.is_empty() && !relied.cut {
             return;
         }
     }
@@ -201,7 +202,8 @@ pub(super) fn check(
         let bound = of_method(&mut bounds.relation, written);
         // `I::Item: Tr` is `u8: Tr` where the trait says `I: Iterator<Item = u8>`.
         let named = map(&bound, by_trait);
-        if named != bound && !bounds.lacks(&named) && bounds.holds(&named, 0) {
+        let other = named != bound && !bounds.lacks(&named);
+        if other && bounds.holds(&named, 0) {
             continue;
         }
         let shown = format!("`{}: {}`", bound.self_ty.display(tcx), bound.display(tcx));
@@ -211,7 +213,12 @@ pub(super) fn check(
                 format!("`{name}` has the bound {shown}, which the trait's `{of_trait}` does not");
             return report(codes::E0756, message);
         }
-        if !bounds.holds(&bound, 0) {
+        // `I::Item: Send` shows no lifetime, but what it is may have one that the impl asks for.
+        let holds = match other {
+            true => bounds.said(&bound),
+            false => bounds.holds(&bound, 0),
+        };
+        if !holds {
             let message = format!(
                 "`{name}` has the bound {shown} with other lifetimes than the trait's `{of_trait}`"
             );
@@ -285,7 +292,10 @@ pub(super) fn check(
     let between = bounds.relation.attempt(|relation| {
         (relied.regions.iter()).for_each(|&(long, short)| relation.outlives(long, short));
     });
-    if !between || !(relies.into_iter()).all(|(ty, short)| holds(&mut bounds, ty, short)) {
+    if relied.cut
+        || !between
+        || !(relies.into_iter()).all(|(ty, short)| holds(&mut bounds, ty, short))
+    {
         let message = format!(
             "the types of `{name}` rely on a lifetime bound that those of the trait's `{of_trait}` \
              do not show"
@@ -425,6 +435,13 @@ impl Bounds<'_, '_, '_> {
             )
     }
 
+    /// Whether a clause says `bound`, with its lifetimes.
+    fn said(&mut self, bound: &TraitRef) -> bool {
+        let same = erased(self.ctxt.tcx(), bound);
+        (self.env.iter().zip(&self.erased))
+            .any(|(one, plain)| *plain == same && self.relation.same_bound(one, bound))
+    }
+
     /// Whether `bound` is shown to hold with its lifetimes. That it does without them is the
     /// other check's to say.
     fn holds(&mut self, bound: &TraitRef, depth: u32) -> bool {
@@ -448,10 +465,8 @@ impl Bounds<'_, '_, '_> {
         if plain && self.erased.contains(&same) {
             return true;
         }
-        for (one, plain) in self.env.iter().zip(&self.erased) {
-            if *plain == same && self.relation.same_bound(one, bound) {
-                return true;
-            }
+        if self.said(bound) {
+            return true;
         }
         match self.solver.select(&same, &self.erased) {
             Ok(ImplSource::Impl(id, args)) => {
@@ -481,7 +496,10 @@ impl Bounds<'_, '_, '_> {
                     .any(|one| self.relation.same_bound(one, bound))
             }
             Ok(ImplSource::Builtin(rule)) => plain || self.parts_hold(rule, bound, depth),
-            Ok(ImplSource::Closure(_) | ImplSource::Deferred) | Err(_) => plain,
+            Ok(ImplSource::Closure(_) | ImplSource::Deferred)
+            | Err(SelectionError::NotImplemented) => plain,
+            // Not found out.
+            Err(SelectionError::Ambiguous | SelectionError::Overflow) => false,
         }
     }
 
@@ -507,23 +525,34 @@ impl Bounds<'_, '_, '_> {
             TyKind::Ref(..) | TyKind::Ptr(..) | TyKind::FnPtr(..) | TyKind::Dyn(..) => return true,
             TyKind::Tuple(items) => items.into_iter().map(part).collect(),
             TyKind::Array(item, _) | TyKind::Slice(item) => vec![part(item)],
+            // `impl Copy for P<'static>` says it, not the fields.
+            TyKind::Adt(def, _) if matches!(rule, BuiltinImpl::Copy | BuiltinImpl::Clone) => {
+                let impls = ctxt.impls_of_trait_for(bound.trait_, def).to_vec();
+                let none = Substs::empty();
+                return (impls.into_iter()).any(|id| self.impl_holds(id, &none, bound, depth));
+            }
             TyKind::Adt(def, substs) => {
                 // One that holds its `T` by a raw pointer says nothing of it.
                 let args = substs.tys().map(part);
                 let variants = ctxt.adt_def(def).map_or(&[][..], |adt| &adt.variants);
                 let fields = (variants.iter().flat_map(|variant| &variant.fields))
                     .map(|field| part(substs.subst(tcx, field.ty)));
-                // A type that holds itself.
-                self.held.insert(bound.clone());
                 args.chain(fields).collect()
             }
             _ => return false,
         };
-        parts.iter().all(|part| {
+        // A type that holds itself. What was found by it is as wrong as it is.
+        let before = self.held.clone();
+        self.held.insert(bound.clone());
+        let holds = parts.iter().all(|part| {
             let put = |ty: Ty| Named::put(ctxt, &self.solver, &self.env, ty);
             let part = map(part, put);
             !names_lifetimes(tcx, part.self_ty) || self.holds(&part, depth + 1)
-        })
+        });
+        if !holds {
+            self.held = before;
+        }
+        holds
     }
 
     /// Whether the impl `id`, which gives `bound` without lifetimes, does so with them.
@@ -654,6 +683,13 @@ impl Bounds<'_, '_, '_> {
             };
             values.push((bound.clone(), found.unwrap_or_else(itself)));
         }
+        // `I::IntoIter: Iterator<Item = I::Item>`, with the lifetimes of what `I::Item` is.
+        let named: Vec<(TraitRef, Ty)> = (values.iter())
+            .map(|(of, ty)| (of, Named::put(self.ctxt, &self.solver, &self.env, *ty), ty))
+            .filter(|(_, named, ty)| named != *ty)
+            .map(|(of, named, _)| (of.clone(), named))
+            .collect();
+        values.extend(named);
         // Two names may be of one type.
         let plain = |ty: Ty| {
             let plain = Erase.fold_ty(tcx, ty);

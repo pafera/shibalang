@@ -12,6 +12,8 @@ pub(super) struct Facts {
     pub(super) regions: FxHashSet<(Region, Region)>,
     pub(super) params: FxHashSet<(u32, Region)>,
     pub(super) aliases: FxHashSet<(Ty, Region)>,
+    /// Types were left out, as there are too many: more may be known, or relied on.
+    pub(super) cut: bool,
 }
 
 impl Facts {
@@ -58,8 +60,8 @@ impl Facts {
             if !tcx.flags(ty).intersects(open) || !seen.insert(ty) {
                 continue;
             }
-            // A clause that needs a fact from there is refused.
             if seen.len() > 512 {
+                self.cut = true;
                 return;
             }
             match tcx.kind(ty) {

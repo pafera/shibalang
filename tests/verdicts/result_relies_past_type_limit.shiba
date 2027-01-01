@@ -1,0 +1,10 @@
+//! rust: error
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct Grow<T> { p: *const Grow<(T,)>, q: *const T }
+struct S {}
+trait Tr { fn m<'a, T: Sh>(&self, t: T, k: &'a u8) -> (Option<&'a T>, Box<dyn Sh>, Option<Grow<T>>); }
+impl Tr for S { fn m<'a, T: Sh>(&self, t: T, k: &'a u8) -> (Option<&'static T>, Box<dyn Sh>, Option<Grow<T>>) { (None, Box::new(t), None) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; let s = "hello ".repeat(8); let (a, b, c) = z.m(V { r: &s }, &K); b }
+fn main() { let r = g(S {}); let over = "XXXXXX".repeat(8); println!("{} {}", r.sh(), over.len()); }

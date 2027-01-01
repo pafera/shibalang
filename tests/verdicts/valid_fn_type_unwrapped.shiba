@@ -1,0 +1,3 @@
+//! rust: ok
+fn f<'a>(g: Option<fn(&str) -> &'a str>) -> fn(&str) -> &'a str { g.unwrap() }
+fn main() { println!("{}", f(Some(|_| "a"))("b")); }

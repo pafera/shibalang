@@ -1,0 +1,8 @@
+//! rust: error
+struct P<'p> { r: &'p str, q: *const u8 }
+unsafe impl Send for P<'static> {}
+struct W<'w> { p: P<'w> }
+struct S {}
+trait Tr<'a> { fn m<I: Iterator<Item = W<'a>>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, i: I) where I::Item: Send {} }
+fn main() {}
