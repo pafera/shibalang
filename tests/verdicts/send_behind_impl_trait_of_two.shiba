@@ -1,0 +1,7 @@
+//! rust: error
+struct W<'v>(&'v str, *const u8);
+unsafe impl Send for W<'static> {}
+fn send<T: Send>(t: T) {}
+fn h<'a, 'b>(a: &'a str, b: &'b str) -> impl Sized { W(b, &0) }
+fn bad(t: &str) { send(h("", t)); }
+fn main() {}

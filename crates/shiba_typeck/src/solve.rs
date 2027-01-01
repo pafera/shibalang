@@ -2219,30 +2219,32 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         Some(placed(self.ctxt, found))
     }
 
-    /// What the impl `id` has for `name` at `substs`. An elided lifetime of `substs` is of
-    /// where the associated type stands, so in a `fn` type of the impl's it is an outside one,
-    /// unless that is in a `fn` type as well:
-    /// `<S<'_> as Tp>::Y` is no `for<'x> fn(&'x str)` where `Y` is `fn(&'s str)`.
+    /// What the impl `id` has for `name` at `substs`, and at `own` for the lifetimes that the
+    /// associated type declares. An elided one of them is of where the associated type stands,
+    /// so in a `fn` type of the impl's it is an outside one, unless that is in a `fn` type as
+    /// well: `<S<'_> as Tp>::Y` is no `for<'x> fn(&'x str)` where `Y` is `fn(&'s str)`.
     fn impl_value(
         &self,
         id: DefId,
         name: Symbol,
-        mut substs: Substs,
+        substs: Substs,
         own: &[GenericArg],
     ) -> Option<Ty> {
-        let mut elided = false;
-        for arg in &mut substs.0 {
-            if !self.in_callable.get() && *arg == GenericArg::Region(Region::Erased) {
-                *arg = GenericArg::Region(Region::HERE);
-                elided = true;
-            }
+        let elided = |arg: &GenericArg| *arg == GenericArg::Region(Region::Erased);
+        if self.in_callable.get() || !substs.0.iter().chain(own).any(elided) {
+            return self.ctxt.impl_assoc_value(id, name, &substs, own);
         }
-        let found = self.ctxt.impl_assoc_value(id, name, &substs, own)?;
-        Some(if elided {
-            settled(self.ctxt, found, Region::HERE)
-        } else {
-            found
-        })
+        let here = |arg: &GenericArg| {
+            if elided(arg) {
+                GenericArg::Region(Region::HERE)
+            } else {
+                *arg
+            }
+        };
+        let substs = Substs::new(substs.0.iter().map(here).collect());
+        let own: Vec<GenericArg> = own.iter().map(here).collect();
+        let found = self.ctxt.impl_assoc_value(id, name, &substs, &own)?;
+        Some(settled(self.ctxt, found, Region::HERE))
     }
 
     /// What `reference` gives for the parameters and the lifetimes of the impl `id`.

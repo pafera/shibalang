@@ -1,0 +1,15 @@
+//! rust: error
+trait M { type I<'a>; fn mk() -> Self::I<'static>; fn t(&self, y: Self::I<'_>) -> &'static str; }
+struct B;
+fn st(s: &'static str) -> &'static str { s }
+impl M for B {
+    type I<'a> = fn(&'a str) -> &'static str;
+    fn mk() -> Self::I<'static> { st }
+    fn t(&self, y: Self::I<'_>) -> &'static str {
+        let g: fn(&str) -> &'static str = y;
+        let s = String::from("a");
+        g(&s)
+    }
+}
+fn f<T: M>(b: T) -> &'static str { b.t(T::mk()) }
+fn main() { f(B); }

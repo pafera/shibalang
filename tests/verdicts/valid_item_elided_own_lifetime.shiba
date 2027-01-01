@@ -1,0 +1,12 @@
+//! rust: ok
+//! known: refused: shibac does not call a value whose type is an associated type of an elided lifetime
+trait M { type I<'a>; fn mk() -> Self::I<'static>; fn t(&self, y: Self::I<'_>) -> usize; }
+struct B;
+fn st(s: &'static str) -> usize { s.len() }
+impl M for B {
+    type I<'a> = fn(&'a str) -> usize;
+    fn mk() -> Self::I<'static> { st }
+    fn t(&self, y: Self::I<'_>) -> usize { let g = y; g("a") }
+}
+fn f<T: M>(b: T) -> usize { b.t(T::mk()) }
+fn main() { f(B); }

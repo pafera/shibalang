@@ -1,0 +1,22 @@
+//! rust: ok
+fn send<T: Send>(t: T) {}
+struct Q<'q>(&'q str);
+fn h0<'a>(s: &'a str) -> impl Sized + 'a { Q(s) }
+fn h1<'a>(s: &'a str) -> impl Sized + 'a { (h0(s), h0(s)) }
+fn h2<'a>(s: &'a str) -> impl Sized + 'a { (h1(s), h1(s)) }
+fn h3<'a>(s: &'a str) -> impl Sized + 'a { (h2(s), h2(s)) }
+fn h4<'a>(s: &'a str) -> impl Sized + 'a { (h3(s), h3(s)) }
+fn h5<'a>(s: &'a str) -> impl Sized + 'a { (h4(s), h4(s)) }
+fn h6<'a>(s: &'a str) -> impl Sized + 'a { (h5(s), h5(s)) }
+fn h7<'a>(s: &'a str) -> impl Sized + 'a { (h6(s), h6(s)) }
+fn h8<'a>(s: &'a str) -> impl Sized + 'a { (h7(s), h7(s)) }
+fn h9<'a>(s: &'a str) -> impl Sized + 'a { (h8(s), h8(s)) }
+fn h10<'a>(s: &'a str) -> impl Sized + 'a { (h9(s), h9(s)) }
+fn h11<'a>(s: &'a str) -> impl Sized + 'a { (h10(s), h10(s)) }
+fn h12<'a>(s: &'a str) -> impl Sized + 'a { (h11(s), h11(s)) }
+fn h13<'a>(s: &'a str) -> impl Sized + 'a { (h12(s), h12(s)) }
+fn h14<'a>(s: &'a str) -> impl Sized + 'a { (h13(s), h13(s)) }
+fn h15<'a>(s: &'a str) -> impl Sized + 'a { (h14(s), h14(s)) }
+fn h16<'a>(s: &'a str) -> impl Sized + 'a { (h15(s), h15(s)) }
+fn f(t: &str) { send(h16(t)); }
+fn main() {}

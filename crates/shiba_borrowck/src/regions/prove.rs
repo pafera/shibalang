@@ -845,32 +845,26 @@ impl Build<'_, '_> {
             .extend(parts.into_iter().map(|ty| (trait_, ty)));
     }
 
-    /// The type `hidden` behind an `impl Trait` that has `substs`. A lifetime of it that is
-    /// not known is one of those that the `impl Trait` captures, so each of them outlives it.
+    /// The type `hidden` behind an `impl Trait` that has `substs`. Typeck does not tell which
+    /// lifetimes it has, also where it names one, as that can be one of a function called. So
+    /// each is the same unknown one, which all that the `impl Trait` captures outlive.
     fn hidden_at(&mut self, hidden: Ty, substs: &Substs) -> Ty {
         let (ctxt, tcx) = (self.ctxt, self.tcx());
-        let captured = regions_in(substs);
-        let mut next = self.next;
-        let first = next;
-        let ty = with_captures(ctxt, hidden);
-        let ty = map(ctxt, ty, Site::Inferred, false, &mut |region| {
-            let known = match region {
-                Region::Static => Some(infer(STATIC)),
-                // As in `opaque_bounds`.
-                Region::Param(index) => captured.get(2 + index as usize).copied(),
-                _ => None,
-            };
-            known.unwrap_or_else(|| {
-                next += 1;
-                infer(next - 1)
-            })
-        });
-        self.next = next;
-        for unknown in first..next {
-            for &long in &captured {
-                self.outlives(var(long), unknown);
-            }
+        let unknown = self.fresh();
+        for long in regions_in(substs) {
+            self.outlives(var(long), unknown);
         }
+        let ty = with_captures(ctxt, hidden);
+        let ty = map(
+            ctxt,
+            ty,
+            Site::Inferred,
+            false,
+            &mut |region| match region {
+                Region::Static => infer(STATIC),
+                _ => infer(unknown),
+            },
+        );
         let types = Substs(substs.tys().map(GenericArg::Ty).collect());
         let ty = types.subst(tcx, ty);
         self.normalize(ty)
