@@ -2158,6 +2158,299 @@ fn a_new_file_checks_no_other_body() {
     }
 }
 
+/// So is an inline module, as one with tests, which has the names around it: it grows and goes,
+/// and no other body is checked again, also in a file with an impl on another's type.
+#[test]
+fn an_inline_module_checks_no_other_body() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "use a::v\nfn main() { println(\"{}\", a::f(&v())) }\n";
+    let a = "use b::T\npub trait Go { fn go(&self) -> i64 }\n\
+             impl Go for T { fn go(&self) -> i64 { self.x } }\n\
+             pub fn v() -> T { T { x: 1 } }\npub fn f(t: &T) -> i64 { t.go() }\n";
+    let b = "pub struct T { pub x: i64 }\n";
+    let with = |more: &str| {
+        format!(
+            "{a}mod tests {{ use super::*\n struct S {{ x: i64 }}\n\
+             impl Clone for S {{ fn clone(&self) -> S {{ S {{ x: 2 }} }} }}\n\
+             fn v() -> i64 {{ 4 }}\n{more} }}\n"
+        )
+    };
+    let one = with("fn one() -> i64 { S { x: 1 }.x }");
+    let two = with("fn one() -> i64 { S { x: 1 }.x }\n fn two() -> i64 { 2 }");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (first, _) = build_only(dir.path(), &[("main", main), ("a", a), ("b", b)]);
+    assert!(first.run.is_some(), "{first:?}");
+    // Its first `v` has the name of another, which `main` calls: a test more changes neither.
+    let root = format!("{main}mod t {{ use super::*\n fn three() -> i64 {{ 3 }} }}\n");
+    let steps = [
+        (main, one.as_str(), (4, 3)),
+        (main, &two, (1, 7)),
+        (main, &one, (0, 7)),
+        (main, a, (1, 3)),
+        (&root, a, (1, 4)),
+        (main, a, (0, 4)),
+    ];
+    for (main, a, checked) in steps {
+        let files = [("main", main), ("a", a), ("b", b)];
+        let (outcome, stats) = build_only(dir.path(), &files);
+        assert_eq!(outcome, clean_with(&files, true));
+        assert!(outcome.run.is_some(), "{outcome:?}");
+        assert_eq!(stats.dropped, None, "{stats:?}");
+        assert_eq!((stats.checked, stats.skipped), checked, "{stats:?}");
+    }
+}
+
+/// What an edit of an inline module does to others: each step is as a clean build.
+#[test]
+fn an_edit_of_an_inline_module_reaches_what_it_changes() {
+    if crate::pool::filtered() {
+        return;
+    }
+    let main = "use a::Area\nfn main() { println(\"{}\", a::mk().twice()) }\n";
+    let area = "pub trait Area { fn area(&self) -> i64\n\
+                fn twice(&self) -> i64 { self.area() * 2 } }\n";
+    let on = |module: &str| format!("{area}{module}\npub fn mk() -> m::S {{ m::S {{ x: 1 }} }}\n");
+    let own = |extra: &str| {
+        on(&format!(
+            "pub mod m {{ use super::Area\n pub struct S {{ pub x: i64 }}\n\
+             impl Area for S {{ fn area(&self) -> i64 {{ self.x }}\n{extra} }} }}"
+        ))
+    };
+    let far = |extra: &str| {
+        format!(
+            "{area}pub struct S {{ pub x: i64 }}\npub fn mk() -> S {{ S {{ x: 1 }} }}\n\
+             mod m {{ use super::*\n impl Area for S {{ fn area(&self) -> i64 {{ self.x }}\n{extra} }} }}\n"
+        )
+    };
+    let drops = |text: &str| {
+        format!(
+            "pub struct S {{ pub x: i64 }}\npub fn mk() -> S {{ S {{ x: 1 }} }}\n\
+             mod m {{ use super::S\n impl Drop for S {{ fn drop(&mut self) {{ {text} }} }} }}\n"
+        )
+    };
+    let dropped = drops("println(\"drop\")");
+    let kept = "pub struct S { pub x: i64 }\npub fn mk() -> S { S { x: 1 } }\n";
+    let end = "fn main() { let s = a::m::mk()\n println(\"end\") }\n";
+    let holds = "pub mod m { use x::*\n pub struct S { pub t: T }\n pub fn mk() -> S { S { t: new() } } }\n";
+    let named = |name: &str| {
+        format!(
+            "pub use {name}::k\nmod {name} {{ pub struct S {{ x: i64 }}\n\
+             pub fn k() -> i64 {{ println(\"{{}}\", std::any::type_name::<S>())\n S {{ x: 1 }}.x }} }}\n"
+        )
+    };
+    let renames = "pub mod m { use x::T as Q\n use x::new\n pub struct S { pub t: Q }\n\
+                   pub fn mk() -> S { S { t: new() } } }\n";
+    let tries = "use std::num::ParseIntError\n#[derive(Debug, Clone)] struct D { v: Vec<i64> }\n\
+                 fn f() -> Result<i64, ParseIntError> { let x: i64 = \"3\".parse()?\n Ok(x) }\n\
+                 fn main() { for x in (D { v: vec![1] }).clone().v { println(\"{:?} {}\", f(), x) } }\n";
+    let quiet = "pub struct T { pub v: i64 }\npub fn new() -> T { T { v: 1 } }\n";
+    let loud = format!("{quiet}impl Drop for T {{ fn drop(&mut self) {{ println(\"drop\") }} }}\n");
+    let seven = "fn twice(&self) -> i64 { 7 }";
+    let field = "fn main() { let s = a::mk()\n println(\"{}\", s.x) }\n";
+    let small = on("pub mod m { pub struct S { pub x: u8 } }");
+    let wide = on("pub mod m { pub struct S { pub x: i64 } }");
+    let length = "use a::m::N\nfn main() { println(\"{}\", [0u8; N].len()) }\n";
+    let long = |n: i64| format!("pub mod m {{ pub const N: usize = {n} }}\n");
+    let alias = "fn main() { println(\"{}\", a::m::f()) }\n";
+    let aliased =
+        |ty: &str| format!("pub mod m {{ type A = {ty}\n pub fn f() -> A {{ -1 as A }} }}\n");
+    let hidden = "fn main() { println(\"{}\", a::k()) }\n";
+    let call = "pub fn k() -> i64 { b::f() }\n";
+    let hides = format!("{call}mod b {{ pub fn f() -> i64 {{ 1 }} }}\n");
+    let glob = "use a::*\nfn main() { println(\"{}\", v()) }\n";
+    let from = |name: &str| format!("pub use m::*\nmod m {{ pub use {name}::f as v }}\n");
+    let two = "pub fn f() -> i64 { 2 }\n";
+    let three = "pub fn f() -> i64 { 3 }\n";
+    let not_std = "mod std { pub mod cmp { pub fn max(a: i64, b: i64) -> i64 { 9 } } }\n";
+    let max = "pub fn k() -> i64 { std::cmp::max(1, 2) }\n";
+    let other_max = format!("{max}{not_std}");
+    let size = "fn main() { let s = a::S { x: 1, y: 2 }\n\
+                println(\"{}\", size_of_val(&(&s).clone())) }\n";
+    let clones = "pub trait Clone { fn clone(&self) -> Self }\n";
+    let derives = "#[derive(Clone)] pub struct S { pub x: i64, pub y: i64 }\n";
+    let inner_std = format!("{derives}mod std {{ pub mod clone {{ pub use q::* }} }}\n");
+    let real_std = format!("{derives}mod std {{ pub mod clone {{ pub use r::* }} }}\n");
+    let field_of = "fn main() { let s = x::mk()\n println(\"{}\", s.x) }\n";
+    let under = |more: &str| {
+        format!("pub use x::S\nmod m {{ use super::*\n #[cfg(test)] struct S {{}}\n{more} }}\n")
+    };
+    let under_drop = under("impl Drop for S { fn drop(&mut self) { println(\"drop\") } }");
+    let under_none = under("");
+    let (plain, over) = (own(""), own(seven));
+    let (far_plain, far_over) = (far(""), far(seven));
+    let (four, five) = (long(4), long(5));
+    let (wide_alias, narrow_alias) = (aliased("i64"), aliased("i32"));
+    let (from_b, from_c) = (from("b"), from("c"));
+    let pair = |one: &str, other: &str| {
+        format!("pub mod {one} {{ pub const K: i64 = 1 }}\npub mod {other} {{ pub const K: i64 = 2 }}\n")
+    };
+    let (in_order, swapped) = (pair("m", "w"), pair("w", "m"));
+    let reads = "fn main() { println(\"{} {}\", a::m::K, a::w::K) }\n";
+    let viewed = "fn main() { println(\"{}\", size_of_val(&a::S { x: 1 }.to_json_brief())) }\n";
+    let view = "#[derive(Serialize)] #[json(view(brief(x)))] pub struct S { pub x: i64 }\n\
+                mod std { pub mod json { pub use v::{Value, Object}\n pub use v::Ser as Serialize }\n\
+                pub mod string { pub use r::String } }\n";
+    let value = |pad: &str| {
+        format!(
+            "pub trait Ser {{ fn to_json(&self) -> Value }}\n\
+             impl Ser for i64 {{ fn to_json(&self) -> Value {{ Value::Null }} }}\n\
+             pub enum Value {{ Null, Object(Object) }}\npub struct Object {{ pad: {pad} }}\n\
+             impl Object {{ pub fn new() -> Object {{ Object {{ pad: 0 }} }}\n\
+             pub fn insert(&mut self, k: String, v: Value) {{}} }}\n"
+        )
+    };
+    let (narrow, broad) = (value("u8"), value("i64"));
+    let string = "pub use std::string::String\n";
+    let steps: [(&str, Files, Files); 19] = [
+        (
+            "a type that only a derive names, through such a `std`",
+            &[("main", viewed), ("a", view), ("v", &narrow), ("r", string)],
+            &[("main", viewed), ("a", view), ("v", &broad), ("r", string)],
+        ),
+        (
+            "a `std` that a derive goes through",
+            &[("main", size), ("a", derives), ("q", clones)],
+            &[("main", size), ("a", &inner_std), ("q", clones)],
+        ),
+        (
+            "where such a `std` leads",
+            &[
+                ("main", size),
+                ("a", &inner_std),
+                ("q", clones),
+                ("r", "pub use std::clone::Clone\n"),
+            ],
+            &[
+                ("main", size),
+                ("a", &real_std),
+                ("q", clones),
+                ("r", "pub use std::clone::Clone\n"),
+            ],
+        ),
+        (
+            "such a `std` in a file",
+            &[("main", size), ("a/mod", derives), ("q", clones)],
+            &[
+                ("main", size),
+                ("a/mod", derives),
+                ("a/std", "pub mod clone { pub use q::* }\n"),
+                ("q", clones),
+            ],
+        ),
+        (
+            "an impl on a type that a `cfg` removes",
+            &[("main", field_of), ("a", &under_none), ("x", kept)],
+            &[("main", field_of), ("a", &under_drop), ("x", kept)],
+        ),
+        (
+            "two change their names",
+            &[("main", reads), ("a", &in_order)],
+            &[("main", reads), ("a", &swapped)],
+        ),
+        (
+            "an impl on its own type",
+            &[("main", main), ("a", &plain)],
+            &[("main", main), ("a", &over)],
+        ),
+        (
+            "an impl on another type",
+            &[("main", main), ("a", &far_plain)],
+            &[("main", main), ("a", &far_over)],
+        ),
+        (
+            "a `Drop` for another type",
+            &[("main", field), ("a", kept)],
+            &[("main", field), ("a", &dropped)],
+        ),
+        (
+            "what another file gives to a glob in it",
+            &[
+                ("main", end),
+                ("a", holds),
+                ("b", quiet),
+                ("c", &loud),
+                ("x", "pub use b::{T, new}\n"),
+            ],
+            &[
+                ("main", end),
+                ("a", holds),
+                ("b", quiet),
+                ("c", &loud),
+                ("x", "pub use c::{T, new}\n"),
+            ],
+        ),
+        (
+            "the type of a field",
+            &[("main", field), ("a", &wide)],
+            &[("main", field), ("a", &small)],
+        ),
+        (
+            "a constant in a length",
+            &[("main", length), ("a", &four)],
+            &[("main", length), ("a", &five)],
+        ),
+        (
+            "an alias",
+            &[("main", alias), ("a", &wide_alias)],
+            &[("main", alias), ("a", &narrow_alias)],
+        ),
+        (
+            "it hides a file",
+            &[("main", hidden), ("a", call), ("b", two)],
+            &[("main", hidden), ("a", &hides), ("b", two)],
+        ),
+        (
+            "a `use` in it, through a glob",
+            &[("main", glob), ("a", &from_b), ("b", two), ("c", three)],
+            &[("main", glob), ("a", &from_c), ("b", two), ("c", three)],
+        ),
+        (
+            "a `use` in it has another name",
+            &[
+                ("main", end),
+                ("a", renames),
+                ("b", quiet),
+                ("c", &loud),
+                ("x", "pub use b::{T, new}\n"),
+            ],
+            &[
+                ("main", end),
+                ("a", renames),
+                ("b", quiet),
+                ("c", &loud),
+                ("x", "pub use c::{T, new}\n"),
+            ],
+        ),
+        (
+            "it is called `std`, and is of another file",
+            &[("main", tries), ("a", "")],
+            &[("main", tries), ("a", not_std)],
+        ),
+        (
+            "it has another name, and its items the same text",
+            &[("main", hidden), ("a", &named("m"))],
+            &[("main", hidden), ("a", &named("n"))],
+        ),
+        (
+            "it is called `std`",
+            &[("main", hidden), ("a", max)],
+            &[("main", hidden), ("a", &other_max)],
+        ),
+    ];
+    for (what, before, after) in steps {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (first, second) = (clean_with(before, true), clean_with(after, true));
+        assert!(first.run.is_some(), "{what}: {first:?}");
+        assert!(second.run.is_some(), "{what}: {second:?}");
+        for (files, clean) in [(before, &first), (after, &second), (before, &first)] {
+            let (outcome, stats) = build_only(dir.path(), files);
+            assert_eq!(&outcome, clean, "{what}: {stats:?}");
+        }
+    }
+}
+
 /// What a file that comes, goes or moves does to the others: each step is as a clean build.
 #[test]
 fn a_file_edit_reaches_what_it_changes() {

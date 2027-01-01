@@ -52,7 +52,9 @@ use crate::Options;
 /// 19: the user's files are in the keys of what they hold, not in every one.
 ///
 /// 20: no impl hangs on a type that a `cfg` may remove.
-pub const CACHE_FORMAT: u32 = 20;
+///
+/// 21: most inline modules are in the keys of what they hold too.
+pub const CACHE_FORMAT: u32 = 21;
 
 /// A 256-bit key digest, written as hex in the manifest.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -574,6 +576,8 @@ pub struct Scopes {
     chains: FxHashMap<DefId, Vec<u32>>,
     /// The modules a file holds: its own and the inline ones.
     held: FxHashMap<FileId, Vec<DefId>>,
+    /// Those without the inline ones: its own, and those of its blocks.
+    outer: FxHashMap<FileId, Vec<DefId>>,
     modules: Vec<Bound>,
     /// The hash of each module's path.
     paths: Vec<Key>,
@@ -584,6 +588,9 @@ pub struct Scopes {
     /// The path that a panic in each file prints, where a copy of the tree elsewhere prints
     /// another: outside the package's folder.
     printed: FxHashMap<FileId, String>,
+    /// Whether `std` may be another than the real one in some module: what a `derive` or `?` names
+    /// there is in no text.
+    other_std: bool,
     /// Per name, the hash of the paths of the modules called so.
     called: FxHashMap<u64, Key>,
     /// The dependencies that each package lists, and the names it has for them.
@@ -610,7 +617,8 @@ impl Scopes {
         }
         for (&module, files) in &own {
             // Not a file that has only the path of another one's module, or of an inline one. The
-            // module of a file without items or comments has no place.
+            // module of a file without items or comments has no span: it is the file's if no other
+            // file has it.
             let span = package.def(module).span;
             let one = files.len() == 1 && span == Span::DUMMY;
             for &file in files.iter().filter(|&&file| one || span.file == file) {
@@ -646,11 +654,18 @@ impl Scopes {
             let path = finish(site_names(package, module));
             called.entry(name).or_default().push(path);
         }
+        let is_user = |def: DefId| {
+            let file = package.def(def).span.file;
+            own.contains_key(&def) || own.values().flatten().any(|&other| other == file)
+        };
+        let of_std = |&&module: &&DefId| package.def(module).name.as_str() == "std";
+        scopes.other_std = found.iter().filter(of_std).any(|&module| is_user(module));
         let called = called.into_iter();
         scopes.called = called.map(|(name, at)| (name, sorted_key(at))).collect();
         for &module in &found {
             let mut chain = Vec::new();
             let mut file = None;
+            let mut inline = false;
             let mut at = Some(module);
             while let Some(id) = at {
                 let next = index.len() as u32;
@@ -659,11 +674,20 @@ impl Scopes {
                     scopes.paths.push(finish(site_names(package, id)));
                     next
                 }));
-                file = file.or_else(|| own.get(&id));
+                if file.is_none() {
+                    file = own.get(&id);
+                    // Of the last one before the file's own.
+                    if file.is_none() {
+                        inline = !package.def(id).is_block();
+                    }
+                }
                 at = package.def(id).parent;
             }
             for &file in file.into_iter().flatten() {
                 scopes.held.entry(file).or_default().push(module);
+                if !inline {
+                    scopes.outer.entry(file).or_default().push(module);
+                }
             }
             scopes.chains.insert(module, chain);
         }
@@ -677,6 +701,9 @@ impl Scopes {
             });
             let name = name_hash(bound.name.as_str().as_bytes());
             let real = name_hash(target.name.as_str().as_bytes());
+            if bound.name.as_str() == "std" {
+                scopes.other_std |= real != name || is_user(bound.target);
+            }
             // A trait in scope also gives its items' names.
             let items = match target.kind {
                 DefKind::Trait => package.children(bound.target),
@@ -732,6 +759,12 @@ impl Scopes {
             .chain(exported.flatten())
     }
 
+    /// The modules in which an item of `file` may look a name up, or an `inline` module.
+    fn within(&self, file: FileId, inline: bool) -> impl Iterator<Item = &DefId> {
+        let modules = if inline { &self.held } else { &self.outer };
+        modules.get(&file).into_iter().flatten()
+    }
+
     /// The chain of the module `def` is in, past a block's hidden one.
     fn chain(&self, package: &Package, def: DefId) -> &[u32] {
         let mut at = Some(def);
@@ -745,17 +778,17 @@ impl Scopes {
         &[]
     }
 
-    /// What `mentions` resolve to in any module of `file`, and which modules are called like those
+    /// What `mentions` resolve to in the modules of `file`, and which modules are called like those
     /// in `hidden`: a new one may hide what a name, or the start of a path, was.
     fn mentioned(
         &self,
-        file: FileId,
+        (file, inline): (FileId, bool),
         mentions: &[(u64, bool)],
         hidden: impl Iterator<Item = u64>,
     ) -> Key {
         let mut found: Vec<Key> = Vec::new();
         found.extend(hidden.filter_map(|name| self.called.get(&name)));
-        for module in self.held.get(&file).into_iter().flatten() {
+        for module in self.within(file, inline) {
             for &(name, tail) in mentions {
                 for binding in self.bindings(&self.chains[module], name, tail) {
                     found.push(binding.key);
@@ -765,11 +798,13 @@ impl Scopes {
         sorted_key(found)
     }
 
-    /// What `std` is bound to: a name in no text is looked up there.
-    fn std(&self) -> Key {
-        let name = name_hash(b"std");
-        let bound = self.modules.iter().filter_map(|table| table.get(&name));
-        sorted_key(bound.map(|binding| binding.key).collect())
+    /// What every path of every module comes to.
+    fn all(&self) -> Key {
+        let tables = self.paths.iter().zip(&self.modules).map(|(path, table)| {
+            let bound = table.values().map(|binding| binding.key);
+            chain_key([*path, sorted_key(bound.collect())])
+        });
+        sorted_key(tables.collect())
     }
 
     /// Which package each of `files`, sorted by path, is in, and what the manifests list: an
@@ -875,6 +910,8 @@ struct ItemInterface {
     head: Option<u32>,
     /// Its text is in the file's structure too, which every key has.
     coarse: bool,
+    /// Whether it is an inline module or in one, where other `use`s count.
+    inline: bool,
 }
 
 /// A file's part of the interface. A std file is one opaque hash in
@@ -897,6 +934,8 @@ pub struct FileInterface {
     loose: Vec<(u64, bool)>,
     /// Those of `coarse` that a new module may hide.
     hidden: Vec<u64>,
+    /// Whether an inline module mentions some of them.
+    inline: bool,
 }
 
 impl FileInterface {
@@ -938,6 +977,7 @@ impl FileInterface {
             && self.coarse == other.coarse
             && self.loose == other.loose
             && self.hidden == other.hidden
+            && self.inline == other.inline
             && self.items.len() == other.items.len()
             && self.items.iter().zip(&other.items).all(|(a, b)| {
                 a.own == b.own
@@ -1112,6 +1152,37 @@ fn type_name(item: &ast::Item) -> Option<(Symbol, bool)> {
     }
 }
 
+/// Whether who uses anything of an inline module has a name in it: it has no alias or `import`,
+/// and its impls are on types that it declares beside them, whatever a `cfg` says.
+fn is_plain(decl: &ast::ModDecl) -> bool {
+    let named = |name: (Symbol, bool)| {
+        let mut of_name = (decl.items.iter()).filter(|item| type_name(item) == Some(name));
+        of_name
+            .next()
+            .is_some_and(|item| !shiba_resolve::cfg::may_go(item))
+            && of_name.next().is_none()
+    };
+    let bound = |name: Symbol| {
+        decl.items.iter().any(|item| match &item.kind {
+            ast::ItemKind::Use(decl) => (decl.list.iter().flatten())
+                .chain(&decl.alias)
+                .chain(decl.path.last())
+                .any(|ident| ident.name == name),
+            _ => false,
+        })
+    };
+    decl.items.iter().all(|item| match &item.kind {
+        ast::ItemKind::Import(_) | ast::ItemKind::TypeAlias(_) => false,
+        ast::ItemKind::Mod(decl) => is_plain(decl),
+        ast::ItemKind::Impl(decl) => head(&decl.self_ty).is_some_and(|name| {
+            !decl.generics.types().any(|ident| ident.name == name.0)
+                && !bound(name.0)
+                && named(name)
+        }),
+        _ => true,
+    })
+}
+
 /// `bytes[lo..hi]` with the `cuts` (sorted) taken out.
 fn kept(lo: usize, hi: usize, cuts: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -1168,6 +1239,8 @@ struct FileItems<'a> {
     written: Vec<(usize, u64)>,
     /// What [`Inner`] finds, sorted.
     inner: Vec<(usize, usize)>,
+    /// The header of the plain inline module whose items it adds, if any.
+    module: Option<u32>,
     /// How many items so far had each content (by `FxHash`), so equal
     /// ones differ.
     seen: FxHashMap<u64, u32>,
@@ -1181,6 +1254,83 @@ impl FileItems<'_> {
         spans.walk_item(item);
         spans.0.sort_unstable();
         kept(lo, hi.min(self.bytes.len()), &spans.0)
+    }
+
+    fn range(&self, item: &ast::Item) -> (usize, usize) {
+        let end = self.bytes.len();
+        (
+            (item.span.lo as usize).min(end),
+            (item.span.hi as usize).min(end),
+        )
+    }
+
+    /// Adds an impl on a type declared beside it: a trait's as one item, which it returns, an
+    /// inherent one as its header and its members.
+    fn hung(&mut self, item: &ast::Item, decl: &ast::ImplDecl) -> Option<u32> {
+        let range = self.range(item);
+        if decl.trait_.is_some() {
+            let segments = self.text(item, range.0, range.1);
+            return Some(self.push("trait impl", range, &segments, answers(item)));
+        }
+        // The header ends where the members begin.
+        let mut end = decl.self_ty.span.hi as usize;
+        for bound in &decl.where_ {
+            end = end.max(bound.span.hi as usize);
+        }
+        // `where 'b: 'static` is kept with the generics.
+        for (_, short) in &decl.generics.outlives {
+            end = end.max(short.span.hi as usize);
+        }
+        let end = end.clamp(range.0, range.1);
+        let header = self.push("impl", (range.0, end), &[(range.0, end)], Vec::new());
+        for member in &decl.members {
+            let member_range = self.range(member);
+            let segments = self.text(member, member_range.0, member_range.1);
+            let index = self.push("member", member_range, &segments, answers(member));
+            self.items[index as usize].parent = Some(header);
+        }
+        None
+    }
+
+    /// Adds a plain inline module ([`is_plain`]): a header with its `use`s, which each of its
+    /// items has as its parent, and these as those of a file.
+    fn module(&mut self, item: &ast::Item, decl: &ast::ModDecl) {
+        let range = self.range(item);
+        let is_use = |item: &&ast::Item| matches!(item.kind, ast::ItemKind::Use(_));
+        let end = (decl.items.iter())
+            .map(|item| self.range(item).0)
+            .min()
+            .unwrap_or(range.1);
+        let mut segments = vec![(range.0, end)];
+        segments.extend(
+            decl.items
+                .iter()
+                .filter(is_use)
+                .map(|item| self.range(item)),
+        );
+        let header = self.push("module", (range.0, end), &segments, Vec::new());
+        let outer = self.module.replace(header);
+        let mut declared: FxHashMap<(Symbol, bool), u32> = FxHashMap::default();
+        let mut heads: Vec<(u32, (Symbol, bool))> = Vec::new();
+        for item in decl.items.iter().filter(|item| !is_use(item)) {
+            match &item.kind {
+                ast::ItemKind::Mod(decl) => self.module(item, decl),
+                ast::ItemKind::Impl(decl) => {
+                    let index = self.hung(item, decl);
+                    heads.extend(index.zip(head(&decl.self_ty)));
+                }
+                _ => {
+                    let range = self.range(item);
+                    let segments = self.text(item, range.0, range.1);
+                    let index = self.push("item", range, &segments, answers(item));
+                    declared.extend(type_name(item).map(|name| (name, index)));
+                }
+            }
+        }
+        for (index, on) in heads {
+            self.items[index as usize].head = declared.get(&on).copied();
+        }
+        self.module = outer;
     }
 
     /// The names `segments` mention, each once, with whether it is ever a tail.
@@ -1300,8 +1450,9 @@ impl FileItems<'_> {
             names,
             mentions,
             hidden,
-            parent: None,
+            parent: self.module,
             head: None,
+            inline: self.module.is_some() || tag == "mod",
         });
         index
     }
@@ -1312,7 +1463,8 @@ impl FileItems<'_> {
 /// block and trait impl, and per inherent impl a header and one item per
 /// member. An impl is an item only when its self type is a struct or enum
 /// (or `dyn` trait) this file declares by a one-segment name; any other is
-/// structure, as are `import`s.
+/// structure, as are `import`s. The items of an inline module are too, below
+/// a header with its `use`s, or all of it is structure ([`is_plain`]).
 #[must_use]
 pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> FileInterface {
     if std {
@@ -1378,6 +1530,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     let mut builder = FileItems {
         written: written.names,
         inner: inner.parts,
+        module: None,
         bytes,
         path: path.as_os_str().as_encoded_bytes(),
         uses,
@@ -1392,6 +1545,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
     let mut coarse: Vec<(u64, bool)> = Vec::new();
     let mut loose: Vec<(u64, bool)> = Vec::new();
     let mut hidden: Vec<u64> = Vec::new();
+    let mut inline = false;
     let mut heads: Vec<(u32, (Symbol, bool))> = Vec::new();
     let mut blocks: Vec<(usize, usize)> = Vec::new();
     let mut declared: FxHashMap<(Symbol, bool), u32> = FxHashMap::default();
@@ -1400,6 +1554,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         // And so is a block that declares types.
         if shiba_resolve::declares_types(item) {
             structure.push(builder.content("block", &[range]));
+            inline |= matches!(item.kind, ast::ItemKind::Mod(_));
             blocks.push(range);
             hidden.extend(builder.may_hide(&builder.text(item, range.0, range.1)));
             let names = builder.mentions(&[range]);
@@ -1413,11 +1568,13 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
             ast::ItemKind::Import(_) => {
                 structure.push(builder.content("import", &[range]));
             }
-            // An inline module is coarse: any edit outside its bodies, which have keys of
-            // their own, is structure. Its items' users read what that text mentions.
+            ast::ItemKind::Mod(decl) if is_plain(decl) => builder.module(item, decl),
+            // Others may use what is in it and name nothing of it: structure. Its items' users
+            // read what that text mentions.
             ast::ItemKind::Mod(_) => {
                 let segments = builder.text(item, range.0, range.1);
                 structure.push(builder.content("mod", &segments));
+                inline = true;
                 hidden.extend(builder.may_hide(&segments));
                 let names = builder.mentions(&segments);
                 if shiba_resolve::declares_impl(item) {
@@ -1456,28 +1613,8 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
                     builder.push("header", range, &[(range.0, end)], Vec::new());
                     continue;
                 };
-                if decl.trait_.is_some() {
-                    let segments = builder.text(item, range.0, range.1);
-                    let index = builder.push("trait impl", range, &segments, answers(item));
+                if let Some(index) = builder.hung(item, decl) {
                     heads.push((index, on));
-                    continue;
-                }
-                // The header ends where the members begin.
-                let mut end = decl.self_ty.span.hi as usize;
-                for bound in &decl.where_ {
-                    end = end.max(bound.span.hi as usize);
-                }
-                // `where 'b: 'static` is kept with the generics.
-                for (_, short) in &decl.generics.outlives {
-                    end = end.max(short.span.hi as usize);
-                }
-                let end = end.clamp(range.0, range.1);
-                let header = builder.push("impl", (range.0, end), &[(range.0, end)], Vec::new());
-                for member in &decl.members {
-                    let member_range = span(member);
-                    let segments = builder.text(member, member_range.0, member_range.1);
-                    let index = builder.push("member", member_range, &segments, answers(member));
-                    builder.items[index as usize].parent = Some(header);
                 }
             }
             _ => {
@@ -1529,6 +1666,7 @@ pub fn file_interface(path: &Path, text: &str, file: &ast::File, std: bool) -> F
         coarse,
         loose,
         hidden,
+        inline,
     }
 }
 
@@ -1685,14 +1823,17 @@ impl Deps {
             structure.update(file.structure);
             structure.update(
                 scopes
-                    .mentioned(*id, &file.coarse, file.hidden.iter().copied())
+                    .mentioned(
+                        (*id, file.inline),
+                        &file.coarse,
+                        file.hidden.iter().copied(),
+                    )
                     .0,
             );
             if let Some(read) = includes.get(id).filter(|_| !file.loose.is_empty()) {
                 structure.update(read);
             }
         }
-        structure.update(scopes.std().0);
         let wiring = scopes.wiring(files.iter().map(|file| file.0));
         structure.update(scopes.listed.0);
         let mut base = Vec::with_capacity(files.len());
@@ -1716,7 +1857,7 @@ impl Deps {
                 let all = item.mentions.iter().map(|mention| mention.0);
                 let all = all.filter(|_| item.hidden.is_none());
                 let hidden = all.chain(item.hidden.iter().flatten().copied());
-                let mentioned = scopes.mentioned(*id, &item.mentions, hidden);
+                let mentioned = scopes.mentioned((*id, item.inline), &item.mentions, hidden);
                 let mut key = chain_key([item.own, place, mentioned, header]);
                 // The text of `const A: &str = include_str("a.txt")` does not say what
                 // it is, and other files read it. Every item of such a file: an include
@@ -1732,6 +1873,11 @@ impl Deps {
             }
         }
         let surface = finish(hasher);
+        if scopes.other_std {
+            structure.update(scopes.all().0);
+            structure.update(wiring.0);
+            structure.update(surface.0);
+        }
         let mut answering: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
         for (index, item) in all.iter().enumerate() {
             for &name in &item.names {
@@ -1746,7 +1892,7 @@ impl Deps {
                     if let Some(items) = answering.get(&name) {
                         adj[node].extend(items);
                     }
-                    for module in scopes.held.get(id).into_iter().flatten() {
+                    for module in scopes.within(*id, item.inline) {
                         for binding in scopes.bindings(&scopes.chains[module], name, tail) {
                             for items in binding.renamed.iter().filter_map(|to| answering.get(to)) {
                                 adj[node].extend(items);
@@ -1797,7 +1943,7 @@ impl Deps {
         for (id, _, file) in &files {
             for &(name, tail) in &file.loose {
                 loose.extend(names.get(&name).map(|key| (name, *key)));
-                for module in scopes.held.get(id).into_iter().flatten() {
+                for module in scopes.within(*id, file.inline) {
                     for binding in scopes.bindings(&scopes.chains[module], name, tail) {
                         for to in &binding.renamed {
                             loose.extend(names.get(to).map(|key| (*to, *key)));
@@ -1848,6 +1994,9 @@ impl Deps {
                     coarse.insert((base + local) as u32);
                     mentions[base + local].extend(named());
                 }
+            }
+            if scopes.other_std {
+                coarse.extend(0..all.len() as u32);
             }
             // `loose` has the names behind a rename too.
             let held = loose.iter().filter_map(|(name, _)| answering.get(name));
