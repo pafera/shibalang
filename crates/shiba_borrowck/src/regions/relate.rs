@@ -375,7 +375,7 @@ impl Build<'_, '_> {
             let (mut own, mut seen) = (Vec::new(), Vec::new());
             let ty = map(self.ctxt, input, Site::Plain, false, &mut |region| {
                 let region = match region {
-                    Region::Erased => {
+                    Region::Erased | Region::UNNAMED => {
                         elided.push(next);
                         next += 1;
                         infer(next - 1)
@@ -454,7 +454,7 @@ impl Build<'_, '_> {
             false,
             &mut |region| match region {
                 Region::Erased if lone.is_some() => lone.unwrap_or(region),
-                Region::Erased => {
+                Region::Erased | Region::UNNAMED => {
                     result.push(next);
                     next += 1;
                     infer(next - 1)

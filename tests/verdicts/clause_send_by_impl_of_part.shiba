@@ -1,0 +1,8 @@
+//! rust: error
+trait G<'a> {}
+struct Sn<T>(T, *const u8);
+unsafe impl<T: G<'static>> Send for Sn<T> {}
+struct Me;
+trait Go { fn go<'a, T: G<'a>>(x: T, k: &'a str); }
+impl Go for Me { fn go<'a, T: G<'a>>(x: T, k: &'a str) where Option<(Sn<T>, u8)>: Send {} }
+fn main() {}

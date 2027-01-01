@@ -8,7 +8,7 @@ use shiba_hir::visit::{walk, Visitor};
 use shiba_hir::{DefId, DefKind, HirType, Res, TypeKind};
 use shiba_types::{Folder, GenericArg, Region, RegionVar, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
-use super::facts::Facts;
+use super::facts::{Facts, FEW};
 use super::put::{Named, ToImpl};
 use super::variances::{regions_of, variances};
 use crate::global::{FnSig, GlobalCtxt};
@@ -402,7 +402,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
     /// What an impl for `reference` may assume: `types` are well-formed, and what it says holds.
     pub(super) fn know(&mut self, types: Vec<Ty>, reference: &TraitRef, env: &[TraitRef]) {
         let mut facts = Facts::default();
-        facts.implied(self.ctxt, types);
+        facts.implied(self.ctxt, types, FEW);
         facts.said(self.ctxt, std::slice::from_ref(reference));
         facts.said(self.ctxt, env);
         self.given.extend(facts.regions);

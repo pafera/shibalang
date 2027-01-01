@@ -1133,6 +1133,7 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             .with_bindings(&self.bindings)
             .with_owner(self.owner)
             .with_scope(self.scope)
+            .in_body()
     }
 
     /// `ty` with every associated type the body decides replaced by what it

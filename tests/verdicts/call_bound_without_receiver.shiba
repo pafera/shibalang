@@ -1,0 +1,6 @@
+//! rust: error
+//! known: accepted: a bound of the impl on a lifetime that no type of the function names is not asked of the call
+struct E<'a>(Option<&'a str>);
+impl<'a> E<'a> { fn need() -> u8 where 'a: 'static { 1 } }
+fn g<'a>(x: &'a str) -> u8 { E::<'a>::need() }
+fn main() {}

@@ -1,0 +1,12 @@
+//! rust: ok
+trait As { type Out; }
+struct Me;
+trait Tr {
+    fn m<'b, I>(i: I) where I: Iterator<Item = &'b String>, I::Item: Clone;
+    fn n<'b, T>(t: T) where T: As<Out = &'b u8>, T::Out: std::fmt::Debug;
+}
+impl Tr for Me {
+    fn m<'b, I>(i: I) where I: Iterator<Item = &'b String>, I::Item: Clone {}
+    fn n<'b, T>(t: T) where T: As<Out = &'b u8>, T::Out: std::fmt::Debug {}
+}
+fn main() {}

@@ -1,0 +1,6 @@
+//! rust: error
+//! known: accepted: a method's bound on a lifetime of its impl is not asked of a call, and its body does not rely on it
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn st(&self) -> u8 where 'z: 'static { 1 } }
+fn call<'n>(p: &Q<'n>) -> u8 { p.st() }
+fn main() {}

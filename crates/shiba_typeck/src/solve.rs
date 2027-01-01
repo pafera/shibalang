@@ -161,6 +161,10 @@ pub struct Solver<'a, 'pkg> {
     defaults: RefCell<Option<((Symbol, bool), NamedMethods)>>,
     /// The search passed the limit: all of it is an overflow, as in rustc.
     overflowed: Cell<bool>,
+    /// What a lifetime is that the match with an impl does not decide. In a signature it is an
+    /// elided one; in a body it is to be inferred, as an erased one in a `fn` type is that
+    /// type's own.
+    open: Region,
     /// The associated types that [`Self::normalize`] is replacing, each met in the last.
     expanding: RefCell<Vec<Ty>>,
     /// They have no end: the rest is left as it is.
@@ -222,6 +226,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             auto_stack: RefCell::new(Vec::new()),
             auto_held: RefCell::default(),
             auto_known: RefCell::default(),
+            open: Region::Erased,
             memo: RefCell::default(),
             memo_env: Cell::new((std::ptr::null(), 0)),
             memo_age: Cell::new(0),
@@ -259,6 +264,13 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     #[must_use]
     pub fn with_bindings(mut self, bindings: &'a [Binding]) -> Solver<'a, 'pkg> {
         self.bindings = bindings;
+        self
+    }
+
+    /// For the types of a body, whose lifetimes borrowck infers.
+    #[must_use]
+    pub fn in_body(mut self) -> Solver<'a, 'pkg> {
+        self.open = Region::UNNAMED;
         self
     }
 
@@ -2095,7 +2107,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
     }
 
     /// The arguments of `def`, its own lifetimes taken from `regions` where
-    /// the match decided them and erased otherwise.
+    /// the match decided them and `open` otherwise.
     fn substs_with(
         &self,
         def: DefId,
@@ -2106,11 +2118,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         let generics = self.ctxt.generics_of(def);
         let mut args = Vec::with_capacity(generics.lifetimes.len() + generics.params.len());
         for index in 0..generics.lifetimes.len() {
-            let region = regions
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(Region::Erased);
+            let region = regions.get(index).copied().flatten().unwrap_or(self.open);
             args.push(GenericArg::Region(region));
         }
         for index in 0..generics.params.len() {

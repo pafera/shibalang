@@ -120,9 +120,11 @@ impl Build<'_, '_> {
             let mut region_args: Vec<shiba_types::Region> = Vec::new();
             for arg in &reference.substs.0 {
                 if let shiba_types::GenericArg::Region(region) = arg {
-                    region_args.push(match region {
-                        shiba_types::Region::Erased => infer(self.fresh()),
-                        region => *region,
+                    region_args.push(match *region {
+                        shiba_types::Region::Erased | shiba_types::Region::UNNAMED => {
+                            infer(self.fresh())
+                        }
+                        region => region,
                     });
                 }
             }

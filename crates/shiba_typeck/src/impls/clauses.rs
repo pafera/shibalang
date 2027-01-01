@@ -20,7 +20,7 @@ mod put;
 pub(super) mod signature;
 mod variances;
 
-use facts::{aliases, parts, Facts};
+use facts::{aliases, parts, Facts, FEW, MANY};
 use put::{Named, ToImpl};
 use signature::{names_lifetimes, Own, Relation};
 
@@ -60,7 +60,7 @@ pub(super) fn check(
         let types = have_sig.inputs.iter().chain([&have_sig.output]);
         let types: Vec<Ty> = types.filter(named).copied().collect();
         let mut relied = Facts::default();
-        relied.implied(ctxt, types);
+        relied.implied(ctxt, types, FEW);
         let none = relied.params.is_empty() && relied.aliases.is_empty();
         if none && relied.regions.is_empty() && !relied.cut {
             return;
@@ -85,10 +85,12 @@ pub(super) fn check(
         .collect();
     // What the impl's own types say, which its body takes as given.
     let mut relied = Facts::default();
-    let written = (related.pairs.iter().enumerate())
+    let pairs: Vec<(Ty, Ty)> = (related.pairs.iter().enumerate())
         .filter(|(index, pair)| !lent.contains(index) && pair.0 != pair.1)
-        .map(|(_, pair)| pair.1);
-    relied.implied(ctxt, written.collect());
+        .map(|(_, pair)| (pair.0, pair.1))
+        .collect();
+    let written = || pairs.iter().map(|pair| pair.1).collect();
+    relied.implied(ctxt, written(), FEW);
     let compares = related.holds(given.clone(), reference);
     let impl_env = crate::check::param_env(ctxt, id);
     let (theirs, ours) = (ctxt.generics_of(wanted), ctxt.generics_of(method));
@@ -148,9 +150,10 @@ pub(super) fn check(
     let own_env = crate::check::param_env(ctxt, method);
     let own_bindings = crate::check::body_bindings(ctxt, method);
     let own = Solver::new(ctxt, &infcx, &closures).with_bindings(&own_bindings);
+    // What a clause says of an associated type has the method's own lifetimes, as the clause has.
     let by_impl = |ty: Ty| Named::put(ctxt, &own, &own_env, ty);
     let of_method = |relation: &mut Relation<'_, '_>, bound: &TraitRef| {
-        map(&relation.bound(&ours, bound), by_impl)
+        relation.bound(&ours, &map(bound, by_impl))
     };
     let theirs = Solver::new(ctxt, &infcx, &closures).with_bindings(&known);
     // `T::Out: Tr` says it of `U` with `T: As<Out = U>`.
@@ -175,8 +178,8 @@ pub(super) fn check(
     let named: Vec<Ty> = (given.iter())
         .map(|&ty| Named::put(ctxt, &theirs, &env, ty))
         .collect();
-    facts.implied(ctxt, given);
-    facts.implied(ctxt, named);
+    let given: Vec<Ty> = given.into_iter().chain(named).collect();
+    facts.implied(ctxt, given.clone(), FEW);
     facts.said(ctxt, &env);
     for &(long, short) in &facts.regions {
         relation.shown(long, short);
@@ -214,9 +217,10 @@ pub(super) fn check(
             return report(codes::E0756, message);
         }
         // `I::Item: Send` shows no lifetime, but what it is may have one that the impl asks for.
-        let holds = match other {
-            true => bounds.said(&bound),
-            false => bounds.holds(&bound, 0),
+        let holds = if other {
+            bounds.said(&bound)
+        } else {
+            bounds.holds(&bound, 0)
         };
         if !holds {
             let message = format!(
@@ -258,6 +262,24 @@ pub(super) fn check(
         )
         .collect();
     outlive.sort_by_key(|&(ty, _)| parts(tcx, ty).0.is_empty());
+    if relied.cut {
+        relied = Facts::default();
+        let same = |relation: &mut Relation<'_, '_>| {
+            (pairs.iter()).all(|&(one, other)| {
+                relation.attempt(|relation| {
+                    relation.same(one, other);
+                })
+            })
+        };
+        // Types that are the trait's rely on nothing else.
+        if !same(&mut bounds.relation) {
+            relied.implied(ctxt, written(), MANY);
+            bounds.facts.implied(ctxt, given, MANY);
+            for &(long, short) in &bounds.facts.regions {
+                bounds.relation.shown(long, short);
+            }
+        }
+    }
     let mut relies: Vec<(Ty, Region)> = (relied.params.into_iter())
         .filter_map(|(index, short)| Some((param(ctxt, method, index)?, short)))
         .chain(relied.aliases)
@@ -495,7 +517,10 @@ impl Bounds<'_, '_, '_> {
                     .filter(|one| erased(tcx, one) == same)
                     .any(|one| self.relation.same_bound(one, bound))
             }
-            Ok(ImplSource::Builtin(rule)) => plain || self.parts_hold(rule, bound, depth),
+            // `(Of<T>, u8): Send` may be there by an impl for `T: Tr<'static>`.
+            Ok(ImplSource::Builtin(rule)) => {
+                plain && !depends(tcx, bound.self_ty) || self.parts_hold(rule, bound, depth)
+            }
             Ok(ImplSource::Closure(_) | ImplSource::Deferred)
             | Err(SelectionError::NotImplemented) => plain,
             // Not found out.
@@ -539,7 +564,7 @@ impl Bounds<'_, '_, '_> {
                     .map(|field| part(substs.subst(tcx, field.ty)));
                 args.chain(fields).collect()
             }
-            _ => return false,
+            _ => return !names_lifetimes(tcx, bound.self_ty),
         };
         // A type that holds itself. What was found by it is as wrong as it is.
         let before = self.held.clone();
@@ -547,7 +572,8 @@ impl Bounds<'_, '_, '_> {
         let holds = parts.iter().all(|part| {
             let put = |ty: Ty| Named::put(ctxt, &self.solver, &self.env, ty);
             let part = map(part, put);
-            !names_lifetimes(tcx, part.self_ty) || self.holds(&part, depth + 1)
+            let asks = names_lifetimes(tcx, part.self_ty) || depends(tcx, part.self_ty);
+            !asks || self.holds(&part, depth + 1)
         });
         if !holds {
             self.held = before;
@@ -733,6 +759,12 @@ fn map(bound: &TraitRef, put: impl Fn(Ty) -> Ty) -> TraitRef {
                 .collect(),
         ),
     }
+}
+
+/// Whether `ty` is not the same type for each use of the method.
+fn depends(tcx: &TyCtxt, ty: Ty) -> bool {
+    tcx.flags(ty)
+        .intersects(TyFlags::PARAM | TyFlags::PROJECTION)
 }
 
 /// `bound` without lifetimes.

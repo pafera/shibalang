@@ -650,10 +650,9 @@ impl Build<'_, '_> {
     /// `region` at `substs`, as [`Self::put`] does it.
     pub(super) fn put_region(&mut self, region: Region, substs: &Substs) -> Region {
         match region {
-            Region::Erased => infer(self.fresh()),
+            Region::Erased | Region::UNNAMED => infer(self.fresh()),
             Region::Param(index) => substs.region(index as usize).unwrap_or(infer(STATIC)),
             Region::Static => infer(STATIC),
-            Region::Infer(_) if region == Region::UNNAMED => infer(self.fresh()),
             Region::Infer(_) => region,
         }
     }
@@ -870,7 +869,9 @@ impl Build<'_, '_> {
         let substs = (own.substs.0.iter())
             .map(|arg| match *arg {
                 GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, &Substs::empty())),
-                GenericArg::Region(Region::Erased) => GenericArg::Region(infer(self.fresh())),
+                GenericArg::Region(Region::Erased | Region::UNNAMED) => {
+                    GenericArg::Region(infer(self.fresh()))
+                }
                 region @ GenericArg::Region(_) => region,
             })
             .collect();
@@ -893,7 +894,7 @@ impl Build<'_, '_> {
         let mut args = Vec::new();
         for region in regions_in(&bound.substs) {
             args.push(GenericArg::Region(match region {
-                Region::Erased => infer(self.fresh()),
+                Region::Erased | Region::UNNAMED => infer(self.fresh()),
                 region => region,
             }));
         }
@@ -1174,7 +1175,7 @@ impl Build<'_, '_> {
                             None => infer(STATIC),
                         },
                         Region::Static => infer(STATIC),
-                        Region::Erased => infer(self.fresh()),
+                        Region::Erased | Region::UNNAMED => infer(self.fresh()),
                         Region::Infer(var) => Region::Infer(var),
                     });
                 }

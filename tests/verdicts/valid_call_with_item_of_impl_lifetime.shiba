@@ -1,0 +1,8 @@
+//! rust: ok
+struct W<T> { t: T }
+trait Tl<'x> { type X; }
+impl<'x, T: 'x> Tl<'x> for W<T> { type X = &'x T; }
+struct S {}
+fn m<'a, T: 'a>(k: &'a u8, t: T, x: Option<<W<T> as Tl<'a>>::X>) {}
+fn g(t: u8) { let k = 1; m(&k, t, None); }
+fn main() {}

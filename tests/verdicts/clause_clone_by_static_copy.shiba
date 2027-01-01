@@ -1,0 +1,8 @@
+//! rust: error
+struct X<T>(T);
+impl<T: Copy + 'static> Clone for X<T> { fn clone(&self) -> Self { X(self.0) } }
+impl<T: Copy + 'static> Copy for X<T> {}
+struct Me;
+trait Go { fn go<T: Copy>(x: T); }
+impl Go for Me { fn go<T: Copy>(x: T) where X<T>: Clone {} }
+fn main() {}

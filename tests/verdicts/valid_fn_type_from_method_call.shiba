@@ -1,0 +1,16 @@
+//! rust: ok
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> {
+    fn m(self) -> Option<fn() -> Q<'z>> { None }
+    fn s(&self) -> fn() -> Q<'z> { loop {} }
+    fn e(&self) -> fn(&Q<'z>) { |_| {} }
+    fn b(&self) -> Box<dyn Fn() -> Q<'z> + 'z> { loop {} }
+}
+trait Tr<R> { type X; fn t(p: Self) -> Option<Self::X> where Self: Sized; }
+impl Tr<u8> for Q<'_> { type X = fn() -> Self; fn t(p: Self) -> Option<Self::X> { None } }
+fn a<'n>(p: Q<'n>) -> Option<fn() -> Q<'n>> { p.m() }
+fn b<'n>(p: &Q<'n>) -> fn() -> Q<'n> { p.s() }
+fn c<'n>(p: &Q<'n>) -> fn(&Q<'n>) { p.e() }
+fn d<'n>(p: &Q<'n>) -> Box<dyn Fn() -> Q<'n> + 'n> { p.b() }
+fn e<'n>(p: Q<'n>) -> Option<fn() -> Q<'n>> { <Q<'n> as Tr<u8>>::t(p) }
+fn main() {}

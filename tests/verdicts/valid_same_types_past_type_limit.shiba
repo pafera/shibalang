@@ -1,0 +1,6 @@
+//! rust: ok
+struct S;
+struct G1<T>(*const G1<(T, T)>, *const T);
+trait Tr { fn m<'a, T>(t: &'a T, g: &G1<&'a T>); }
+impl Tr for S { fn m<'a, T>(t: &'a T, g: &G1<&'a T>) {} }
+fn main() {}

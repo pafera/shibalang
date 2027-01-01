@@ -6,6 +6,10 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyK
 
 use crate::global::GlobalCtxt;
 
+/// How many types are looked at for each method, and where that was not enough.
+pub(super) const FEW: usize = 512;
+pub(super) const MANY: usize = 1 << 13;
+
 /// `'a: 'b`, `T: 'a` by parameter index, and `<T as Tr>::Out: 'a`, which says nothing of `T`.
 #[derive(Default)]
 pub(super) struct Facts {
@@ -47,8 +51,8 @@ impl Facts {
             .extend(params.into_iter().map(|(p, _)| (p, long)));
     }
 
-    /// What the well-formed `types` give: `&'a T` says that `T: 'a`.
-    pub(super) fn implied(&mut self, ctxt: &GlobalCtxt<'_>, types: Vec<Ty>) {
+    /// What the well-formed `types` give, and `most` types in them: `&'a T` says that `T: 'a`.
+    pub(super) fn implied(&mut self, ctxt: &GlobalCtxt<'_>, types: Vec<Ty>, most: usize) {
         let tcx = ctxt.tcx();
         let std = ctxt.lang_item("Copy").map(|id| ctxt.pkg().package_of(id));
         // Bounded: a polymorphically recursive struct expands without end.
@@ -60,7 +64,7 @@ impl Facts {
             if !tcx.flags(ty).intersects(open) || !seen.insert(ty) {
                 continue;
             }
-            if seen.len() > 512 {
+            if seen.len() > most {
                 self.cut = true;
                 return;
             }
