@@ -1,0 +1,24 @@
+//! rust: E0308
+//! at 16a44b976: new E0805; old E0805
+//! case: N12 where-clause with the item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m<T: Is<<Self as Sup>::X>>(&self, t: T) -> <Self as Sup>::X; }
+trait Is<T> { fn is(self) -> T; }
+impl<T> Is<T> for T { fn is(self) -> T { self } }
+impl<'a> Sup for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { type X = &'static str; fn m<T: Is<&'static str>>(&self, t: T) -> &'a str { t.is() } }
+struct Kp { v: RefCell<Vec<&'static str>> }
+
+fn main() {}

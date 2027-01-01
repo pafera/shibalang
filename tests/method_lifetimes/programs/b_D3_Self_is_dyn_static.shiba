@@ -1,0 +1,16 @@
+//! rust: E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: D3 Self is dyn + 'static
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait K { fn o(self: Box<Self>) -> Box<dyn Sh>; }
+impl K for dyn Sh { fn o(self: Box<Self>) -> Box<dyn Sh> { self } }
+fn main() { let r; { let s = long(); let b: Box<dyn Sh + '_> = Box::new(V { r: &s }); r = b.o(); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

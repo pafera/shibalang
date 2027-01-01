@@ -1,0 +1,6 @@
+//! rust: ok
+struct Lx<'i> { s: &'i str, p: usize }
+fn num<'i>(l: &mut Lx<'i>) -> Option<&'i str> { l.p += 1; Some(l.s) }
+fn rule<'i>(k: u8) -> Option<fn(&mut Lx<'i>) -> Option<&'i str>> { if k == 1 { Some(num) } else { None } }
+fn lex<'i>(s: &'i str) -> Option<&'i str> { let mut l = Lx { s: s, p: 0 }; let r = rule(1)?; r(&mut l) }
+fn main() { println!("{}", lex("abc").unwrap()); }

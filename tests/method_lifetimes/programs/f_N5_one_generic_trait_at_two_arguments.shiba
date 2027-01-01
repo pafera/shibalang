@@ -1,0 +1,23 @@
+//! rust: E0308
+//! at 16a44b976: new E0805; old E0805
+//! case: N5 one generic trait at two arguments
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Of<A> { type X; }
+trait Tr: Of<u8> + Of<u16> { fn m(&self) -> <Self as Of<u8>>::X; }
+impl<'a> Of<u8> for V<'a> { type X = &'static str; }
+impl<'a> Of<u16> for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { fn m(&self) -> <Self as Of<u16>>::X { self.r } }
+fn g<T: Tr + Of<u8, X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

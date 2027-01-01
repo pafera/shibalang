@@ -1,0 +1,54 @@
+pub struct V<'q> { r: &'q str }
+pub struct W<T> { t: T }
+pub trait Sup { type Y; }
+//# wrap, short names
+pub trait Tr: Sup { fn m(p0: &W<Self::Y>) -> &W<Self::Y>; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(p0: &W<Self::Y>) -> &W<V<'static>> { p0 } }
+//# wrap, qualified
+pub trait Tr: Sup { fn m(p0: &W<<Self as Sup>::Y>) -> &W<<Self as Sup>::Y>; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(p0: &W<<Self as Sup>::Y>) -> &W<V<'static>> { p0 } }
+//# no wrap, qualified
+pub trait Tr: Sup { fn m(p0: &<Self as Sup>::Y) -> &<Self as Sup>::Y; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(p0: &<Self as Sup>::Y) -> &V<'static> { p0 } }
+//# no wrap, qualified, V header
+pub trait Tr: Sup { fn m(p0: &<Self as Sup>::Y) -> &<Self as Sup>::Y; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &<Self as Sup>::Y) -> &V<'static> { p0 } }
+//# no wrap, short, V header
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# wrap, short, V header
+pub trait Tr: Sup { fn m(p0: &W<Self::Y>) -> &W<Self::Y>; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &W<Self::Y>) -> &W<V<'static>> { p0 } }
+//# wrap, short, named header
+pub trait Tr: Sup { fn m(p0: &W<Self::Y>) -> &W<Self::Y>; }
+impl<'z> Sup for V<'z> { type Y = V<'static>; }
+impl<'z> Tr for V<'z> { fn m(p0: &W<Self::Y>) -> &W<V<'static>> { p0 } }
+//# sized clause
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y where Self: Sized; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# sized clause, str
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y where Self: Sized; }
+impl Sup for V<'_> { type Y = String; }
+impl Tr for V<'_> { fn m(p0: &Self::Y) -> &String { p0 } }
+//# sized clause, V header
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y where Self: Sized; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# sized clause, V named header
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y where Self: Sized; }
+impl<'z> Sup for V<'z> { type Y = V<'static>; }
+impl<'z> Tr for V<'z> { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# wrap, V header, receiver
+pub trait Tr: Sup { fn m(&self, p0: &W<Self::Y>) -> &W<Self::Y>; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(&self, p0: &W<Self::Y>) -> &W<V<'static>> { loop {} } }
+//# own item
+pub trait Tr { type X; fn m(p0: &W<Self::X>) -> &W<Self::X>; }
+impl Tr for V<'_> { type X = V<'static>; fn m(p0: &W<Self::X>) -> &W<V<'static>> { p0 } }

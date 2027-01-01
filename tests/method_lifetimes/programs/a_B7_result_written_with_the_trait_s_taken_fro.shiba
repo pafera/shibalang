@@ -1,0 +1,14 @@
+//! rust: E0308
+//! at 16a44b976: new E0805; old E0805
+//! case: B7 result written with the trait's, taken from Self
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait P: Sized { fn pick(self, x: &str) -> &str; }
+struct S { s: String }
+impl<'a> P for &'a S { fn pick(self, x: &str) -> &'a str { &self.s } }
+fn main() { let x = long(); let r; { let k = S { s: long() }; r = (&k).pick(&x); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,19 @@
+//! rust: E0308
+//! at 16a44b976: new E0805; old E0805
+//! case: M1 item of a supertrait at another lifetime
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Sup<'t> { type Y; }
+trait Tr: Sup<'static> { fn m(&self) -> <Self as Sup<'static>>::Y; }
+struct S<'a> { r: &'a str }
+impl<'t, 'a> Sup<'t> for S<'a> { type Y = &'t str; }
+impl<'a> Tr for S<'a> { fn m(&self) -> &'a str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = <S as Tr>::m(&S { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

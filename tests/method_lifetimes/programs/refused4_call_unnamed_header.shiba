@@ -1,0 +1,9 @@
+//! rust: ok
+//! at 16a44b976: new E0805; old ok
+//! case: confirmed/refused4_call_unnamed_header
+// The call in `call` is refused; the base refuses it only when the impl's header names its lifetimes.
+struct Q<'q> { s: &'q str }
+trait Tr { fn m<'a>(&self, p0: [Self; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) where Self: Sized; }
+impl Tr for &Q<'_> { fn m<'a>(&self, p0: [Self; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) { loop {} } }
+fn call<'a, 'n, 'o>(s: &'a &'n Q<'o>, p0: [&'n Q<'o>; 2]) -> fn(Box<dyn Iterator<Item = Q<'a>> + 'a>) { s.m(p0) }
+fn main() {}

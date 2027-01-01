@@ -1,0 +1,16 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: D2 Self is &dyn
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait K { fn o(self) -> Box<dyn Fn() -> String>; }
+impl K for &dyn Sh { fn o(self) -> Box<dyn Fn() -> String> { Box::new(move || self.sh()) } }
+fn main() { let r; { let s = long(); let v = V { r: &s }; let d: &dyn Sh = &v; r = d.o(); }
+let j = junk(); println!("{} {}", r(), j.len()); }

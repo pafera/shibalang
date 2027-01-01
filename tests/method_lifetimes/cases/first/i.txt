@@ -1,0 +1,132 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# C1 constant's own type implies a bound
+trait Tr<'u> { const F: fn(Option<&'static &'u str>, &'u str) -> &'static str; }
+struct S {}
+impl<'u> Tr<'u> for S { const F: fn(Option<&'static &'u str>, &'u str) -> &'static str = |o, y| y; }
+fn main() { let r; { let s = long(); r = <S as Tr<'_>>::F(None, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# C2 constant's own type implies, impl alone
+trait Tr<'u> { const F: Option<fn(&'u str) -> &'static str>; }
+struct S {}
+struct Ow<'x, T: 'x> { f: fn(&'x T) }
+impl<'u> Tr<'u> for S { const F: Option<fn(&'u str) -> &'static str> = { fn k<'a, 'b>(o: Option<&'a &'b str>, y: &'b str) -> &'a str { y }
+Some(|y| k::<'static>(None, y)) }; }
+fn main() { let r; { let s = long(); r = <S as Tr<'_>>::F.unwrap()(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# C3 constant's reference to a shorter, given
+trait Tr<'u> { const C: &'static str; const F: Option<&'u V<'u>>; }
+struct S {}
+impl<'u> Tr<'u> for S { const C: &'static str = "a"; const F: Option<&'static V<'u>> = Some(&V { r: "a" }); }
+//# C4 item that is not well-formed, 'static, in a constant and a method
+trait Tr { type X; const N: Option<Self::X>; fn m(&self, x: Option<Self::X>) -> &'static str; }
+impl<'h> Tr for V<'h> { type X = &'static V<'h>; const N: Option<&'static V<'h>> = None; fn m(&self, x: Option<Self::X>) -> &'static str { self.r } }
+fn g<T: Tr>(t: T) -> &'static str { t.m(T::N) }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# C5 the same with an unnamed header
+trait Tr { type X; const N: Option<Self::X>; fn m(&self, x: Option<Self::X>) -> &'static str; }
+impl Tr for V<'_> { type X = &'static Self; const N: Option<&'static Self> = None; fn m(&self, x: Option<Self::X>) -> &'static str { self.r } }
+fn g<T: Tr>(t: T) -> &'static str { t.m(T::N) }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# C6 struct with T: 'static in an item
+trait Tr { type X; const N: Option<Self::X>; fn m(self, x: Option<Self::X>) -> Box<dyn Sh>; }
+struct St<T: 'static> { t: Option<T> }
+impl<T: Sh> Tr for W<T> { type X = St<T>; const N: Option<St<T>> = None; fn m(self, x: Option<Self::X>) -> Box<dyn Sh> { Box::new(self.t) } }
+fn g<T: Tr>(t: T) -> Box<dyn Sh> { t.m(T::N) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# C7 trait's method type needs 'static of its T
+trait Tr { fn m<T: Sh>(&self, x: Option<St<T>>, t: T) -> Box<dyn Sh>; }
+struct St<T: 'static> { t: Option<T> }
+struct S {}
+impl Tr for S { fn m<T: Sh>(&self, x: Option<St<T>>, t: T) -> Box<dyn Sh> { Box::new(t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(None, V { r: &s }) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# C8 &'static T in the trait's method
+trait Tr { fn m<T: Sh>(&self, x: Option<&'static T>, t: T) -> Box<dyn Sh>; }
+struct S {}
+impl Tr for S { fn m<T: Sh>(&self, x: Option<&'static T>, t: T) -> Box<dyn Sh> { Box::new(t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(None, V { r: &s }) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# C9 &'static T in the header
+trait Tr<A> { fn m<T>(&self, x: A) -> Box<dyn Sh>; }
+trait Mk<T> { fn mk(self, t: T) -> Box<dyn Sh>; }
+struct S {}
+impl<T: Sh> Mk<T> for Option<&'static T> { fn mk(self, t: T) -> Box<dyn Sh> { Box::new(t) } }
+fn g<T: Sh, Z: Mk<T>>(z: Z, t: T) -> Box<dyn Sh> { z.mk(t) }
+fn main() { let r; { let s = long(); r = g(None, V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# C10 dyn of a trait with an item Self
+trait Tr { type X: 'static; fn m(&self) -> Self::X; }
+impl<'h> Tr for V<'h> { type X = Option<fn(&'h str)>; fn m(&self) -> Self::X { None } }
+fn g<T: Tr>(t: T) -> Box<dyn std::any::Any> { Box::new(t.m()) }
+fn main() { let s = long(); let b = g(V { r: &s }); }
+//# C11 Any with an unnamed header
+trait Tr { fn m(self) -> Box<dyn std::any::Any>; }
+impl Tr for V<'_> { fn m(self) -> Box<dyn std::any::Any> { Box::new(self) } }
+//# C12 thread's 'static
+trait Tr { fn m(self); }
+impl Tr for V<'_> { fn m(self) { std::thread::spawn(move || { println!("{}", self.r); }); } }
+//# C13 'a: 'static with the parameter alone
+trait Tr { fn m<'a: 'static>(&self, x: &'a str) -> u8; }
+struct S {}
+impl Tr for S { fn m<'a: 'static>(&self, x: &'static str) -> u8 { 1 } }
+//# C14 binding with a stronger value where the trait has 'a: 'static
+trait Tr { fn m<'a: 'static, 'b, T: Iterator<Item = &'b str>>(&self, x: &'a str, t: T, b: &'b str) -> &'static str where 'b: 'b; }
+struct S {}
+impl Tr for S { fn m<'a: 'static, 'b, T: Iterator<Item = &'static str>>(&self, x: &'static str, t: T, b: &'b str) -> &'static str where 'b: 'b { let mut t = t; t.next().unwrap() } }
+fn g<Z: Tr>(z: Z) -> &'static str { let s = long(); z.m("a", Some(s.as_str()).into_iter(), &s) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r, j.len()); }
+//# C15 clause T: 'b where the trait has 'a: 'static
+trait Tr { fn m<'a: 'static, 'b, T: Sh>(&self, x: &'a str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b; }
+struct S {}
+impl Tr for S { fn m<'a: 'static, 'b, T: Sh>(&self, x: &'static str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b, T: 'b { Box::new(t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; let s = long(); z.m("a", V { r: &s }, &K) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# C16 closure type alone: E0195, turbofish names another lifetime
+trait Tr { fn m<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'b, 'a>(&self, x: &'b str, y: &'a str) -> &'b str { x } }
+//# C17 impl Trait against a parameter, two in another order
+trait Tr { fn m<A: Sh, B: Sh>(&self, a: A, b: B) -> A; }
+struct S {}
+impl Tr for S { fn m<B: Sh, A: Sh>(&self, a: B, b: A) -> B { a } }
+//# C18 E0207 item of a lifetime nobody binds
+trait Tr { type X; fn m(&self, x: Self::X) -> &'static str; }
+struct S {}
+impl<'a> Tr for S { type X = &'a str; fn m(&self, x: &'a str) -> &'static str { "a" } }
+fn main() { let s = long(); println!("{}", S {}.m(&s)); }
+//# C19 E0207 kept between two calls
+trait Tr { type X; fn put(&self, x: Self::X); fn get(&self) -> Self::X; }
+struct S<'q> { c: &'q RefCell<Vec<Box<dyn std::any::Any>>> }
+impl<'a, 'q> Tr for S<'q> { type X = &'a str; fn put(&self, x: &'a str) { } fn get(&self) -> &'a str { "a" } }
+//# C20 E0207 store in a generic holder
+trait Tr { type X; fn mk(&self) -> RefCell<Vec<Self::X>>; }
+struct S {}
+impl<'a> Tr for S { type X = &'a str; fn mk(&self) -> RefCell<Vec<&'a str>> { RefCell::new(Vec::new()) } }
+fn g<T: Tr>(t: &T, x: T::X) -> RefCell<Vec<T::X>> { let c = t.mk(); c.borrow_mut().push(x); c }
+fn main() { let c; { let s = long(); c = g(&S {}, s.as_str()); }
+let j = junk(); println!("{} {}", c.borrow()[0], j.len()); }
+//# C21 E0207 result read as 'static
+trait Tr { type X; fn id(&self, x: Self::X) -> Self::X; }
+struct S {}
+impl<'a> Tr for S { type X = &'a str; fn id(&self, x: &'a str) -> &'a str { x } }
+fn g<T: Tr<X = &'static str>>(t: &T, x: &'static str) -> &'static str { t.id(x) }
+fn main() { let r: &'static str; { let s = long(); let y: <S as Tr>::X = &s; r = S {}.id(y); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,18 @@
+//! rust: E0803
+//! at 16a44b976: new E0805; old E0805
+//! case: C2 item bound at a lifetime
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait A<'a> { fn get(&self) -> &'a str; }
+trait B { type X: A<'static>; fn x(&self) -> Self::X; }
+struct S<'a> { r: &'a str }
+impl<'a> A<'a> for S<'a> { fn get(&self) -> &'a str { self.r } }
+struct W<'a> { r: &'a str }
+impl<'a> B for W<'a> { type X = S<'a>; fn x(&self) -> S<'a> { S { r: self.r } } }
+fn g<T: B>(t: &T) -> &'static str { t.x().get() }
+fn main() { let r: &'static str; { let s = long(); r = g(&W { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,20 @@
+//! rust: E0309
+//! at 16a44b976: new E0805; old E0805
+//! case: U7 item without a lifetime of the trait's lent through the trait's
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr<'t> { type X; fn m(self, x: Option<Self::X>) -> Box<dyn Sh + 't>; }
+impl<'t, T: Sh> Tr<'t> for W<T> { type X = &'t T; fn m(self, x: Option<Self::X>) -> Box<dyn Sh + 't> { Box::new(self.t) } }
+fn g<Z: Tr<'static>>(z: Z) -> Box<dyn Sh> { z.m(None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

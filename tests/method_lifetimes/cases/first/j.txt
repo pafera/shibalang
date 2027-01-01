@@ -1,0 +1,59 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# S1 elided result of a fn type whose only lifetime is written, Self has more
+trait Tr { fn m<'b>(&'b self, f: fn(&'b Self) -> &str) -> &'static str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: fn(&'b Self) -> &'static str) -> &'static str { f(self) } }
+fn get<'x>(v: &'x V<'_>) -> &'x str { v.r }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = v.m(get); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# S2 the same with a boxed Fn
+trait Tr { fn m<'b>(&'b self, f: Box<dyn Fn(&'b Self) -> &str>) -> &'static str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: Box<dyn Fn(&'b Self) -> &'static str>) -> &'static str { f(self) } }
+fn get<'x>(v: &'x V<'_>) -> &'x str { v.r }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = v.m(Box::new(get)); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# S3 the same with a type parameter of the trait
+trait Tr<A> { fn m<'b>(&'b self, a: &'b A, f: fn(&'b A) -> &str) -> &'static str; }
+struct S {}
+impl<'h> Tr<V<'h>> for S { fn m<'b>(&'b self, a: &'b V<'h>, f: fn(&'b V<'h>) -> &'static str) -> &'static str { f(a) } }
+fn get<'x>(v: &'x V<'_>) -> &'x str { v.r }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = S {}.m(&v, get); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# S4 the same with an item
+trait Tr { type X; fn m<'b>(&'b self, a: &'b Self::X, f: fn(&'b Self::X) -> &str) -> &'static str; }
+struct S<'h> { r: &'h str }
+impl<'h> Tr for S<'h> { type X = V<'h>; fn m<'b>(&'b self, a: &'b V<'h>, f: fn(&'b V<'h>) -> &'static str) -> &'static str { f(a) } }
+fn get<'x>(v: &'x V<'_>) -> &'x str { v.r }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = S { r: "a" }.m(&v, get); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# S5 the same through a generic function
+trait Tr { fn m<'b>(&'b self, f: fn(&'b Self) -> &str) -> &'static str; fn get(&self) -> &str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: fn(&'b Self) -> &'static str) -> &'static str { f(self) }
+fn get(&self) -> &str { self.r } }
+fn g<T: Tr>(t: &T) -> &'static str { t.m(|x| x.get()) }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = g(&v); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# S6 a constant
+trait Tr: Sized { const F: fn(fn(&'static Self) -> &str) -> u8; }
+impl Tr for V<'_> { const F: fn(fn(&'static Self) -> &'static str) -> u8 = |f| 1; }
+//# S7 valid: elided result of a fn type, the only lifetime written
+trait Tr { fn m<'b>(&'b self) -> fn(&'b Self) -> &str; }
+impl Tr for V<'_> { fn m<'b>(&'b self) -> fn(&'b Self) -> &'b str { |x| "a" } }
+//# S8 valid: result elided from an item's elided lifetime
+trait Tr<'t> { type G<'g>; fn m(p0: Self::G<'_>) -> Option<&str>; }
+impl Tr<'static> for V<'_> { type G<'g> = W<Self>; fn m(p0: Self::G<'_>) -> Option<&str> { None } }
+//# S9 valid: an item that is a fn type, in a dyn
+trait Dd<T> { fn d(&self, t: T); }
+trait Tr { type G<'g>; fn m(&mut self, p0: &'static dyn Dd<Self::G<'_>>); }
+struct S {}
+impl Tr for S { type G<'g> = fn(&'g str); fn m(&mut self, p0: &'static dyn Dd<Self::G<'_>>) { } }

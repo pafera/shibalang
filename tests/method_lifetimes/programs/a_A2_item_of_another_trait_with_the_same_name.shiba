@@ -1,0 +1,17 @@
+//! rust: E0308
+//! at 16a44b976: new ok; old ok
+//! case: A2 item of another trait with the same name
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Oth { type X; }
+trait Tr where Self: Oth { type X; fn m(&self) -> <Self as Oth>::X; }
+struct S<'a> { r: &'a str }
+impl<'a> Oth for S<'a> { type X = &'static str; }
+impl<'a> Tr for S<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+fn g<T: Tr + Oth<X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() { let r: &'static str; { let s = long(); r = g(&S { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

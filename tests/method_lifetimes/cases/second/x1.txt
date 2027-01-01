@@ -1,0 +1,72 @@
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+struct V<'b> { r: &'b str }
+struct H<'h> { g: Box<dyn Fn(&str) -> &'h str + 'h> }
+fn p<'x>(s: &'x str) -> Box<dyn Fn(&str) -> &'x str + 'x> { Box::new(move |_a| s) }
+fn q<'x>(s: &'x str) -> impl Fn(&str) -> &'x str { move |_a| s }
+fn n<'x>(s: &'x str) -> Box<dyn Fn(&str) -> &'x str> { loop {} }
+fn o<'x>(s: &'x str) -> Option<Box<dyn Fn(&str) -> &'x str + 'x>> { Some(p(s)) }
+fn h<'x>(s: &'x str) -> H<'x> { H { g: p(s) } }
+fn fp<'x>(s: &'x str) -> fn(&str, V<'x>) -> &'x str { |_a, v| v.r }
+fn id<T>(t: T) -> T { t }
+//# dyn, block
+fn f() -> String { let r; { let s = long(); let g = p(&s); r = g("lit"); } String::from(r) }
+//# dyn, drop
+fn f() -> String { let s = long(); let g = p(&s); let r = g("lit"); drop(g); drop(s); String::from(r) }
+//# dyn, returned static
+fn f<'a>(s: &'a str) -> &'static str { let g = p(s); g("lit") }
+//# dyn, returned static direct
+fn f<'a>(s: &'a str) -> &'static str { p(s)("lit") }
+//# opaque, block
+fn f() -> String { let r; { let s = long(); let g = q(&s); r = g("lit"); } String::from(r) }
+//# opaque static
+fn f<'a>(s: &'a str) -> &'static str { q(s)("lit") }
+//# unboxed bound static
+fn f<'a>(s: &'a str) -> &'static str { n(s)("lit") }
+//# option
+fn f<'a>(s: &'a str) -> &'static str { let g = o(s).unwrap(); g("lit") }
+//# option block
+fn f() -> String { let r; { let s = long(); let g = o(&s).unwrap(); r = g("lit"); } String::from(r) }
+//# struct
+fn f<'a>(s: &'a str) -> &'static str { let g = h(s); (g.g)("lit") }
+//# id
+fn f<'a>(g: Box<dyn Fn(&str) -> &'a str + 'a>) -> &'static str { id(g)("lit") }
+//# id let
+fn f<'a>(g: Box<dyn Fn(&str) -> &'a str + 'a>) -> &'static str { let k = id(g); k("lit") }
+//# clone of Rc
+fn f<'a>(g: std::rc::Rc<dyn Fn(&str) -> &'a str + 'a>) -> &'static str { let k = g.clone(); k("lit") }
+//# unwrap
+fn f<'a>(g: Option<Box<dyn Fn(&str) -> &'a str + 'a>>) -> &'static str { g.unwrap()("lit") }
+//# vec index
+fn f<'a>(g: Vec<Box<dyn Fn(&str) -> &'a str + 'a>>) -> &'static str { g[0]("lit") }
+//# vec pop
+fn f<'a>(g: Vec<Box<dyn Fn(&str) -> &'a str + 'a>>) -> &'static str { let mut g = g; let k = g.pop().unwrap(); k("lit") }
+//# fn ptr
+fn f<'a>(s: &'a str) -> &'static str { let g = fp(s); g("lit", V { r: s }) }
+//# fn ptr unwrap
+fn f<'a>(s: &'a str, g: Option<fn(&str, V<'a>) -> &'a str>) -> &'static str { g.unwrap()("lit", V { r: s }) }
+//# stored to static
+fn f<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &str + 'a> { p(s) }
+//# stored to static let
+fn f<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &str + 'a> { let g = p(s); g }
+//# fn ptr to elided
+fn f<'a>(g: Option<fn(&str) -> &'a str>) -> fn(&str) -> &str { g.unwrap() }
+//# fn ptr to other
+fn f<'a>(g: Option<fn(&str) -> &'a str>) -> fn(&str) -> &'static str { g.unwrap() }
+//# passed
+fn u(g: Box<dyn Fn(&str) -> &str + '_>) -> &'static str { g("lit") }
+fn f<'a>(s: &'a str) -> &'static str { u(p(s)) }
+//# method
+struct M<'m> { s: &'m str }
+impl<'m> M<'m> { fn p(&self) -> Box<dyn Fn(&str) -> &'m str + 'm> { p(self.s) } }
+fn f<'a>(s: &'a str) -> &'static str { M { s: s }.p()("lit") }
+//# arg contra
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&mut Vec<&'x str>, &str) + 'x> { Box::new(move |v, _b| v.push(s)) }
+fn f<'a>(s: &'a str, v: &mut Vec<&'static str>) { c(s)(v, "") }
+//# arg contra let
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&mut Vec<&'x str>) + 'x> { Box::new(move |v| v.push(s)) }
+fn f<'a>(s: &'a str, v: &mut Vec<&'static str>) { let g = c(s); g(v) }
+//# cell param
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&std::cell::Cell<&'x str>) + 'x> { Box::new(move |v| v.set(s)) }
+fn f() -> String { let v = std::cell::Cell::new("lit"); { let s = long(); let g = c(&s); g(&v); } String::from(v.get()) }
+//# valid
+fn f<'a>(s: &'a str) -> &'a str { let g = p(s); let k = long(); g(&k) }

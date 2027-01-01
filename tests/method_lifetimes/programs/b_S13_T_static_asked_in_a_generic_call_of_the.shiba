@@ -1,0 +1,19 @@
+//! rust: E0310
+//! at 16a44b976: new E0756; old E0756
+//! case: S13 T: 'static asked in a generic call of the impl's method bound
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr { fn m<T: Sh>(x: T) -> Box<dyn Sh>; }
+struct S {}
+impl Tr for S { fn m<T: Sh + Any0>(x: T) -> Box<dyn Sh> { Box::new(x) } }
+trait Any0: 'static {}
+impl<T: 'static> Any0 for T {}
+fn g<X: Tr>() -> Box<dyn Sh> { let s = long(); X::m(V { r: &s }) }
+fn main() { let r = g::<S>(); let j = junk(); println!("{} {}", r.sh(), j.len()); }

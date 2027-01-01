@@ -1,0 +1,23 @@
+//! rust: error
+// The base refuses this one. The elided result of `fn(&'b Self) -> &str` is `&'b str`. After `Self = V<'_>` is put in,
+// the type names two lifetimes, and the result is taken for `'static`.
+struct V<'b> { r: &'b str }
+trait Tr {
+    fn m<'b>(&'b self, f: fn(&'b Self) -> &str) -> &'static str;
+    fn get(&self) -> &str;
+}
+impl Tr for V<'_> {
+    fn m<'b>(&'b self, f: fn(&'b Self) -> &'static str) -> &'static str { f(self) }
+    fn get(&self) -> &str { self.r }
+}
+fn g<T: Tr>(t: &T) -> &'static str { t.m(|x| x.get()) }
+fn main() {
+    let r;
+    {
+        let s = "hello ".repeat(8);
+        let v = V { r: &s };
+        r = g(&v);
+    }
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r, over.len());
+}

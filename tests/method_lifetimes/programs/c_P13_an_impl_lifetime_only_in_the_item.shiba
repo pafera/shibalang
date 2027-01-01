@@ -1,0 +1,20 @@
+//! rust: E0207
+//! at 16a44b976: new ok; old ok
+//! case: P13 an impl lifetime only in the item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr { type X; fn m(&self) -> Self::X; }
+struct S {}
+impl<'a> Tr for S { type X = &'a str; fn m(&self) -> &'a str { "s" } }
+
+fn main() {}

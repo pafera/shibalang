@@ -1,0 +1,79 @@
+struct S {}
+struct V<'b> { r: &'b str }
+trait Sh { fn sh(&self) -> String; }
+trait Lv<'l> { fn lv(self) -> &'l str; }
+trait Id { type O; fn id(self) -> Self::O; }
+//# blanket with IntoIter's item
+impl<'l, I> Lv<'l> for I where I: IntoIterator, I::IntoIter: Iterator<Item = &'l str> { fn lv(self) -> &'l str { self.into_iter().next().unwrap() } }
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'static str where I: Lv<'static> { i.lv() } }
+//# blanket with two-step item
+trait A2 { type P: Id; fn p(self) -> Self::P; }
+impl<'l, I: A2> Lv<'l> for I where I::P: Id<O = &'l str> { fn lv(self) -> &'l str { self.p().id() } }
+trait Tr { fn m<'a, I: A2>(&self, i: I) -> &'static str where I::P: Id<O = &'a str>; }
+impl Tr for S { fn m<'a, I: A2>(&self, i: I) -> &'static str where I::P: Id<O = &'a str>, I: Lv<'static> { i.lv() } }
+//# blanket by a free type
+impl<'l, I, T> Lv<'l> for (I, Option<T>) where I: Id<O = T>, T: Lv<'l> { fn lv(self) -> &'l str { self.0.id().lv() } }
+impl<'l> Lv<'l> for V<'l> { fn lv(self) -> &'l str { self.r } }
+trait Tr { fn m<'a, I: Id<O = V<'a>>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: Id<O = V<'a>>>(&self, i: I) -> &'static str where (I, Option<V<'a>>): Lv<'static> { (i, None).lv() } }
+//# blanket: value is a tuple of an item
+trait Q1 { type W; fn w(self) -> Self::W; }
+impl<'l, I> Lv<'l> for I where I: Q1<W = (u8, &'l str)> { fn lv(self) -> &'l str { self.w().1 } }
+trait Tr { fn m<'a, J: Id<O = &'a str>, I: Q1<W = (u8, J::O)>>(&self, i: I, j: J) -> &'static str; }
+impl Tr for S { fn m<'a, J: Id<O = &'a str>, I: Q1<W = (u8, J::O)>>(&self, i: I, j: J) -> &'static str where I: Lv<'static> { i.lv() } }
+//# blanket: fn binding
+impl<'l, F> Lv<'l> for F where F: Fn(u8) -> &'l str { fn lv(self) -> &'l str { self(1) } }
+trait Tr { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str where F: Lv<'static> { f.lv() } }
+//# blanket: FnOnce for Fn
+impl<'l, F> Lv<'l> for F where F: FnOnce(u8) -> &'l str { fn lv(self) -> &'l str { self(1) } }
+trait Tr { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str where F: Lv<'static> { f.lv() } }
+//# weaker Fn family with static
+trait Tr { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, F: Fn(u8) -> &'a str>(&self, f: F, s: &'a str) -> &'static str where F: FnOnce(u8) -> &'static str { f(1) } }
+//# blanket T: 'static through item
+trait St { fn st(self) -> &'static str; }
+impl<T: Id> St for T where T::O: 'static + Into<&'static str> { fn st(self) -> &'static str { self.id().into() } }
+trait Tr { fn m<'a, I: Id<O = &'a str>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: Id<O = &'a str>>(&self, i: I) -> &'static str where I: St { i.st() } }
+//# DoubleEnded item static
+trait Tr { fn m<'a, I: DoubleEndedIterator<Item = &'a str>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: DoubleEndedIterator<Item = &'a str>>(&self, i: I) -> &'static str where I: Iterator<Item = &'static str> { let mut i = i; i.next().unwrap() } }
+//# ref to iterator
+trait Tr { fn m<'a, I: Iterator<Item = &'a str>>(&self, i: &mut I) -> &'static str; }
+impl Tr for S { fn m<'a, I: Iterator<Item = &'a str>>(&self, i: &mut I) -> &'static str where Option<I>: IntoIterator<Item = &'static str> { "" } }
+//# concrete std impl: Vec
+trait Tr { fn m<'a>(&self, i: Vec<&'a str>) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, i: Vec<&'a str>) -> &'static str where Vec<&'a str>: IntoIterator<Item = &'static str> { i.into_iter().next().unwrap() } }
+//# concrete std impl: Iter
+trait Tr { fn m<'a>(&self, i: std::slice::Iter<'a, u8>) -> &'static u8; }
+impl Tr for S { fn m<'a>(&self, i: std::slice::Iter<'a, u8>) -> &'static u8 where std::slice::Iter<'a, u8>: Iterator<Item = &'static u8> { let mut i = i; i.next().unwrap() } }
+//# concrete Into static
+trait Tr { fn m<'a>(&self, i: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, i: &'a str) -> &'static str where &'a str: Into<&'static str> { i.into() } }
+//# generic Into static
+trait Tr { fn m<'a, T: Into<&'a str>>(&self, i: T, s: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, T: Into<&'a str>>(&self, i: T, s: &'a str) -> &'static str where T: Into<&'static str> { i.into() } }
+//# From for Into static
+trait Tr { fn m<'a, T>(&self, i: T, s: &'a str) -> &'static str where &'a str: From<T>; }
+impl Tr for S { fn m<'a, T>(&self, i: T, s: &'a str) -> &'static str where &'a str: From<T>, T: Into<&'static str> { i.into() } }
+//# From for Into ok
+trait Tr { fn m<'a, T>(&self, i: T, s: &'a str) -> &'a str where &'a str: From<T>; }
+impl Tr for S { fn m<'a, T>(&self, i: T, s: &'a str) -> &'a str where &'a str: From<T>, T: Into<&'a str> { i.into() } }
+//# closure bound: dyn static
+trait Tr { fn m<'a>(&self, i: &'a str) -> Box<dyn Sh>; }
+impl Tr for S { fn m<'a>(&self, i: &'a str) -> Box<dyn Sh> where Box<&'a str>: 'static { loop {} } }
+//# AsRef by where on array
+trait Tr { fn m<'a, T: AsRef<[&'a str]>>(&self, i: T) -> &'static str; }
+impl Tr for S { fn m<'a, T: AsRef<[&'a str]>>(&self, i: T) -> &'static str where T: AsRef<[&'static str]> { i.as_ref()[0] } }
+//# Extend static
+trait Tr { fn m<'a, T: Extend<&'static str>>(&self, i: &mut T, s: &'a str); }
+impl Tr for S { fn m<'a, T: Extend<&'static str>>(&self, i: &mut T, s: &'a str) where T: Extend<&'a str> { i.extend(vec![s]) } }
+//# Extend blanket &mut
+trait Tr { fn m<'a>(&self, i: &mut Vec<&'static str>, s: &'a str); }
+impl Tr for S { fn m<'a>(&self, i: &mut Vec<&'static str>, s: &'a str) where Vec<&'static str>: Extend<&'a str> { i.extend(vec![s]) } }
+//# PartialEq harmless
+trait Tr { fn m<'a, T: PartialEq<&'a str>>(&self, i: T, s: &'a str); }
+impl Tr for S { fn m<'a, T: PartialEq<&'a str>>(&self, i: T, s: &'a str) where T: PartialEq<&'static str> { } }

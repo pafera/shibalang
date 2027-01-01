@@ -1,0 +1,17 @@
+//! rust: E0308
+//! at 16a44b976: new E0805; old E0805
+//! case: N3 stores through an item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr { type X; fn m(&self, x: &mut Vec<Self::X>, y: &str); }
+struct S<'a> { r: &'a str }
+impl<'a> Tr for S<'a> { type X = &'a str; fn m(&self, x: &mut Vec<Self::X>, y: &'a str) { x.push(y); } }
+fn main() { let mut v = Vec::new(); { let s = long(); S { r: "a" }.m(&mut v, &s); }
+let j = junk(); println!("{} {}", v[0], j.len()); }

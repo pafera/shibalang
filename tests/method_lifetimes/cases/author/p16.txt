@@ -1,0 +1,62 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+struct P;
+struct Q<'a> { s: &'a str }
+struct Table<T> { take: fn(T) -> &'static str }
+struct Conv<A,B> { f: fn(A) -> B }
+struct W<T> { t: T }
+fn keep(q: Q<'static>) -> &'static str { q.s }
+fn keeps(q: &'static str) -> &'static str { q }
+fn loose(q: Q<'_>) -> &'static str { "x" }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); a.len() + b.len() + c.len() }
+fn heap() -> String { "a long enough string on the heap".to_string() }
+struct V<T> { take: fn(T) -> u8, look: fn(&T) -> u8 }
+//# D1 chain X of X = Self
+trait A { type X; } impl A for Q<'_> { type X = Self; } trait B2 { type Y; } impl<'a> B2 for Q<'a> { type Y = <Q<'a> as A>::X; }
+trait K: B2 { fn m(&self) -> Self::Y; } impl<'a> K for Q<'a> { fn m(&self) -> Q<'static> { Q { s: "" } } }
+fn bad<'a>(q: Q<'a>) -> <Q<'a> as B2>::Y { q } fn main() { }
+//# D2 method result shorter than X=Self
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K: A { fn m<'z>(&self, z: &'z str) -> Self::X; } impl<'a> K for Q<'a> { fn m<'z>(&self, z: &'z str) -> Q<'z> { Q { s: z } } }
+//# D3 X = Self param used longer
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K<'k>: A { fn m(&self, x: Self::X) -> Q<'k>; } impl<'k, 'a> K<'k> for Q<'a> { fn m(&self, x: Q<'k>) -> Q<'k> { x } }
+//# D4 hand-written static X in an invariant spot passed for Self
+trait A { type X; } impl A for Q<'_> { type X = Cell<Q<'static>>; }
+trait K: A { fn m(&self, x: Self::X); } impl<'a> K for Q<'a> { fn m(&self, x: Cell<Q<'a>>) { } }
+//# D5 header two parts: Self elided equal to T
+trait A<T> { type X; } impl A<Q<'_>> for Q<'_> { type X = Self; }
+trait K<'b> { type Y; fn m(&self) -> Self::Y; } impl<'a, 'b> K<'b> for Q<'a> { type Y = <Q<'a> as A<Q<'b>>>::X; fn m(&self) -> Q<'b> { panic!() } }
+//# D5b right
+trait A<T> { type X; } impl A<Q<'_>> for Q<'_> { type X = Self; }
+trait K<'b> { type Y; fn m(&self) -> Self::Y; } impl<'a, 'b> K<'b> for Q<'a> { type Y = <Q<'a> as A<Q<'b>>>::X; fn m(&self) -> Q<'a> { panic!() } }
+//# D6 bound on assoc type 'static
+trait A { type X: 'static; } impl A for Q<'_> { type X = Self; }
+//# D7 bound where Self::X: Trait static
+trait St {} impl St for Q<'static> {} trait A { type X: St; } impl A for Q<'_> { type X = Self; }
+//# D8 E0275-like
+trait A { type X; } impl A for Vec<&u8> { type X = Vec<Self>; } trait K: A { const C: Cell<Option<Self::X>>; } impl<'a> K for Vec<&'a u8> { const C: Cell<Option<Vec<Vec<&'a u8>>>> = Cell::new(None); }
+//# D9 where-clause equality via '_ header
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn need<'a, T: A<X = Q<'a>>>(t: T) -> Q<'a> where T: Into<Q<'a>> { t.into() } fn go(h: &str) -> Q<'static> { need::<Q<'_>>(Q { s: h }) }
+//# D10 equality fn need
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn need<T: A<X = Q<'static>>>(t: T) {} fn go(h: &str) { need(Q { s: h }) }
+//# D11 equality ok
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn need<'a, T: A<X = Q<'a>>>(t: T, h: &'a str) {} fn go<'a>(h: &'a str) { need(Q { s: h }, h) }
+//# D12 dyn X=Self coerced
+trait A { type X; fn get(&self) -> Option<Self::X>; } struct H<'a> { s: &'a str } impl A for &str { type X = Self; fn get(&self) -> Option<Self> { Some(*self) } } fn go(h: &str) -> &'static str { let d: Box<dyn A<X = &'static str> + '_> = Box::new(h); d.get().unwrap() }
+//# D13 projection in struct field
+trait A { type X; } impl A for Q<'_> { type X = Self; } struct F<T: A> { x: T::X } fn go<'a>(h: &'a str) -> F<Q<'static>> { let f: F<Q<'a>> = F { x: Q { s: h } }; f }
+//# D14 projection written
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn go<'a>(h: &'a str) -> <Q<'static> as A>::X { Q { s: h } }
+//# D15 projection into
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn go<'a>(x: <Q<'a> as A>::X) -> Q<'static> { x }
+//# D16 projection ok
+trait A { type X; } impl A for Q<'_> { type X = Self; } fn go<'a>(x: <Q<'a> as A>::X) -> Q<'a> { x }
+//# D17 IntoIterator for elided header
+struct Ws<'a> { v: Vec<&'a str> } struct It<'a> { v: Vec<&'a str> } impl<'a> Iterator for It<'a> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.v.pop() } } impl<'a> IntoIterator for Ws<'a> { type Item = &'a str; type IntoIter = It<'a>; fn into_iter(self) -> It<'a> { It { v: self.v } } } fn go(h: &str) -> usize { let mut n = 0; for w in (Ws { v: vec![h] }) { n += w.len(); } n } fn main() { println!("{}", go("abc")) }
+//# D18 Deref/Clone/Try style Output Self ok
+use std::ops::{Add, Mul, Neg}; #[derive(Clone, Copy)] struct M<'a> { s: &'a str, n: i32 } impl Add for M<'_> { type Output = Self; fn add(self, o: Self) -> Self { M { s: self.s, n: self.n + o.n } } } impl Mul<i32> for M<'_> { type Output = Self; fn mul(self, o: i32) -> Self { M { s: self.s, n: self.n * o } } } impl Neg for M<'_> { type Output = Self; fn neg(self) -> Self { M { s: self.s, n: -self.n } } } fn sum<T: Add<Output = T> + Copy>(a: T, b: T) -> T { a + b }
+fn main() { let h = heap(); let m = M { s: h.as_str(), n: 2 }; println!("{} {}", (-(sum(m, m) * 3)).n, (m + m).s) }
+//# D19 FromStr/TryFrom Err Self
+trait Pz: Sized { type Err; fn p(s: &str) -> Result<i32, Self::Err>; } impl Pz for Q<'_> { type Err = Option<Self>; fn p(s: &str) -> Result<i32, Self::Err> { Err(None) } } fn main() { println!("{}", <Q<'_> as Pz>::p("a").is_err()) }

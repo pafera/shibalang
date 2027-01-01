@@ -1,0 +1,162 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct S {}
+struct Deep<T> { t: T }
+//# param of an unsized item, relied through Box<&'static>
+trait Tr { fn m<T: Sh>(&self, t: T, k: Option<Box<&'static u8>>) -> Box<dyn Sh>; }
+impl Tr for S { fn m<T: Sh>(&self, t: T, k: Option<Box<&'static u8>>) -> Box<dyn Sh> where Deep<&'static T>: Sized { Box::new(t) } }
+//# relied by a struct's where clause
+struct Q<T> where T: 'static { t: Option<T> }
+trait Tr { fn m<T: Sh>(&self, t: T) -> (Box<dyn Sh>, Option<Deep<T>>); }
+impl Tr for S { fn m<T: Sh>(&self, t: T) -> (Box<dyn Sh>, Option<Deep<T>>) where Q<T>: Sized { (Box::new(t), None) } }
+//# relied by the clause's type args
+trait As<X> {}
+impl<X> As<X> for S {}
+trait Tr { fn m<T: Sh>(&self, t: T) -> Box<dyn Sh>; }
+impl Tr for S { fn m<T: Sh>(&self, t: T) -> Box<dyn Sh> where S: As<&'static T> { Box::new(t) } }
+//# relied by a binding's value
+trait It2 { type X; }
+trait Tr { fn m<T: Sh, I: It2>(&self, t: T, i: I) -> Box<dyn Sh>; }
+impl Tr for S { fn m<T: Sh, I: It2>(&self, t: T, i: I) -> Box<dyn Sh> where I: It2<X = Option<&'static T>> { Box::new(t) } }
+//# trait binding differs
+trait It2 { type X; }
+trait Tr { fn m<T: Sh, I: It2<X = Option<T>>>(&self, t: T, i: I) -> Box<dyn Sh>; }
+impl Tr for S { fn m<T: Sh, I: It2<X = Option<T>>>(&self, t: T, i: I) -> Box<dyn Sh> { Box::new(t) } }
+//# receiver Rc<Self>
+trait Tr { fn m(self: Rc<Self>, o: &mut Vec<&'static str>); }
+impl<'h> Tr for V<'h> { fn m(self: Rc<Self>, o: &mut Vec<&'h str>) { o.push(self.r) } }
+//# receiver Box<Self>, 'static
+trait Tr { fn m(self: Box<Self>) -> &'static str; }
+impl<'h> Tr for V<'h> { fn m(self: Box<V<'static>>) -> &'static str { self.r } }
+//# self typed V<'static>
+trait Tr { fn m(self) -> &'static str; }
+impl<'h> Tr for V<'h> { fn m(self: V<'static>) -> &'static str { self.r } }
+//# &mut Self typed
+trait Tr { fn m(&mut self) -> &'static str; }
+impl<'h> Tr for V<'h> { fn m(self: &mut V<'static>) -> &'static str { self.r } }
+//# param Self typed with static
+trait Tr { fn m(&self, o: Self) -> &'static str; }
+impl<'h> Tr for V<'h> { fn m(&self, o: V<'static>) -> &'static str { o.r } }
+//# header repeated
+struct T2<'x> { a: &'x str, b: &'x str }
+trait Tr { fn m(&self, o: Vec<Self>, k: Vec<Self>) -> &'static str; }
+impl<'h> Tr for T2<'h> { fn m(&self, o: Vec<T2<'h>>, k: Vec<T2<'static>>) -> &'static str { k[0].a } }
+//# default method body relying on Self::X with a static binding
+trait Tr { type X; fn m(&self, x: Self::X) -> &'static str where Self::X: Into<&'static str> { x.into() } }
+impl<'h> Tr for V<'h> { type X = &'h str; }
+fn g<'h>(v: V<'h>) -> &'static str { v.m(v.r) }
+//# item with same name as a param
+trait Tr<X> { type Y; fn m(&self, x: X) -> Self::Y; }
+impl<'h> Tr<&'h str> for S { type Y = &'static str; fn m(&self, x: &'h str) -> &'h str { x } }
+//# two impls at lifetimes by trait argument; item of the other
+trait Tr<X> { type Y; fn m(&self, x: X) -> <Self as Tr<u8>>::Y where Self: Tr<u8>; }
+impl<'h> Tr<u8> for V<'h> { type Y = &'static str; fn m(&self, x: u8) -> &'static str { "" } }
+impl<'h> Tr<&'h str> for V<'h> { type Y = &'h str; fn m(&self, x: &'h str) -> <Self as Tr<&'h str>>::Y { x } }
+//# item through Self as Tr<X> in a nested projection
+trait N { type O; } impl<'z> N for V<'z> { type O = &'z str; }
+trait Tr { type Y: N; fn m(&self) -> Option<<Self::Y as N>::O>; }
+impl<'h> Tr for V<'h> { type Y = V<'static>; fn m(&self) -> Option<&'h str> { Some(self.r) } }
+//# nested ok
+trait N { type O; } impl<'z> N for V<'z> { type O = &'z str; }
+trait Tr { type Y: N; fn m(&self) -> Option<<Self::Y as N>::O>; }
+impl<'h> Tr for V<'h> { type Y = V<'h>; fn m(&self) -> Option<&'h str> { Some(self.r) } }
+//# supertrait at other lifetimes
+trait Su<'s> { type O; } trait Tr<'t>: Su<'t> { fn m(&self) -> Self::O; }
+impl<'s> Su<'s> for V<'s> { type O = &'s str; }
+impl<'h> Tr<'h> for V<'h> { fn m(&self) -> &'h str { self.r } }
+//# supertrait twice with static
+trait Su<X> { type O; } trait Tr: Su<u8> + Su<u16> { fn m(&self) -> <Self as Su<u8>>::O; }
+impl<'z> Su<u8> for V<'z> { type O = &'static str; } impl<'z> Su<u16> for V<'z> { type O = &'z str; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <Self as Su<u16>>::O { self.r } }
+//# const of supertrait's item
+trait Tr { type X; const C: Option<fn(Self::X) -> &'static str>; }
+impl<'h> Tr for V<'h> { type X = &'h str; const C: Option<fn(&'static str) -> &'static str> = None; }
+//# const elided
+trait Tr { const C: fn(&str) -> &str; }
+impl Tr for S { const C: fn(&'static str) -> &str = |x| x; }
+//# const Self
+trait Tr: Sized { const C: fn(Self) -> &'static str; }
+impl<'h> Tr for V<'h> { const C: fn(V<'static>) -> &'static str = |x| x.r; }
+//# const with Cell
+trait Tr { const C: Option<Cell<&'static str>>; }
+impl<'h> Tr for V<'h> { const C: Option<Cell<&'h str>> = None; }
+//# dyn arg invariant through assoc
+trait Tr { type X; fn m(&self, k: &mut Vec<Self::X>); }
+impl<'h> Tr for V<'h> { type X = &'static str; fn m(&self, k: &mut Vec<&'h str>) { k.push(self.r) } }
+//# generic assoc with T: 'x lent
+trait Tr { type X<'x>; fn m<'x>(&'x self, k: &mut Vec<Self::X<'x>>); }
+impl<'h> Tr for V<'h> { type X<'x> = &'static str; fn m<'x>(&'x self, k: &mut Vec<&'x str>) { k.push(self.r) } }
+//# phantom variance: unused param struct with fn
+struct Ph<'p> { f: fn(&'p str) }
+trait Tr { fn m(&self, k: Ph<'static>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: Ph<'h>) { (k.f)(self.r) } }
+//# phantom variance, contra ok
+struct Ph<'p> { f: fn(&'p str) }
+trait Tr<'t> { fn m(&self, k: Ph<'t>); }
+impl<'h> Tr<'h> for V<'h> { fn m(&self, k: Ph<'static>) { } }
+//# raw pointers mut
+trait Tr { fn m(&self, k: *mut &'static str); }
+impl<'h> Tr for V<'h> { fn m(&self, k: *mut &'h str) { } }
+//# raw pointers const
+trait Tr { fn m(&self, k: *const &'static str); }
+impl<'h> Tr for V<'h> { fn m(&self, k: *const &'h str) { } }
+//# slices of Cell
+trait Tr { fn m(&self, k: &[Cell<&'static str>]); }
+impl<'h> Tr for V<'h> { fn m(&self, k: &[Cell<&'h str>]) { k[0].set(self.r) } }
+//# iterator of std: IterMut
+trait Tr { fn m(&self, k: std::slice::IterMut<'_, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::slice::IterMut<'_, &'h str>) { *k.next().unwrap() = self.r } }
+//# std: vec::Drain
+trait Tr { fn m(&self, k: std::vec::Drain<'_, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::vec::Drain<'_, &'h str>) { } }
+//# std: hash map ValuesMut
+trait Tr { fn m(&self, k: std::collections::hash_map::ValuesMut<'_, u8, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::collections::hash_map::ValuesMut<'_, u8, &'h str>) { *k.next().unwrap() = self.r } }
+//# std: hash map IterMut
+trait Tr { fn m(&self, k: std::collections::hash_map::IterMut<'_, u8, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::collections::hash_map::IterMut<'_, u8, &'h str>) { *k.next().unwrap().1 = self.r } }
+//# std: ChunksMut
+trait Tr { fn m(&self, k: std::slice::ChunksMut<'_, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::slice::ChunksMut<'_, &'h str>) { k.next().unwrap()[0] = self.r } }
+//# std: RefMut
+trait Tr { fn m(&self, k: std::cell::RefMut<'_, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::cell::RefMut<'_, &'h str>) { *k = self.r } }
+//# std: Rc<RefCell>
+trait Tr { fn m(&self, k: Rc<RefCell<&'static str>>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: Rc<RefCell<&'h str>>) { *k.borrow_mut() = self.r } }
+//# std: Option as_mut
+trait Tr { fn m(&self, k: Option<&mut &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: Option<&mut &'h str>) { *k.unwrap() = self.r } }
+//# std: mpsc Sender
+trait Tr { fn m(&self, k: std::sync::mpsc::Sender<&'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::sync::mpsc::Sender<&'h str>) { k.send(self.r); } }
+//# std: OnceCell
+trait Tr { fn m(&self, k: &std::cell::OnceCell<&'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: &std::cell::OnceCell<&'h str>) { k.set(self.r); } }
+//# std: Weak of cell
+trait Tr { fn m(&self, k: std::rc::Weak<Cell<&'static str>>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::rc::Weak<Cell<&'h str>>) { k.upgrade().unwrap().set(self.r); } }
+//# std: LinkedList / BTreeMap entry
+trait Tr { fn m(&self, k: std::collections::btree_map::Entry<'_, u8, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::collections::btree_map::Entry<'_, u8, &'h str>) { k.or_insert(self.r); } }
+//# std: hash Entry
+trait Tr { fn m(&self, k: std::collections::hash_map::Entry<'_, u8, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::collections::hash_map::Entry<'_, u8, &'h str>) { k.or_insert(self.r); } }
+//# std: Peekable
+trait Tr { fn m(&self, k: &mut std::iter::Peekable<std::vec::IntoIter<&'static str>>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: &mut std::iter::Peekable<std::vec::IntoIter<&'h str>>) { *k.peek_mut().unwrap() = self.r } }
+//# std: MutexGuard
+trait Tr { fn m(&self, k: std::sync::MutexGuard<'_, &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::sync::MutexGuard<'_, &'h str>) { *k = self.r } }
+//# std: LocalKey / Pin
+trait Tr { fn m(&self, k: std::pin::Pin<&mut &'static str>); }
+impl<'h> Tr for V<'h> { fn m(&self, mut k: std::pin::Pin<&mut &'h str>) { *k = self.r } }
+//# std: Wrapping / PhantomData fn
+trait Tr { fn m(&self, k: std::marker::PhantomData<fn(&'static str)>); }
+impl<'h> Tr for V<'h> { fn m(&self, k: std::marker::PhantomData<fn(&'h str)>) { } }

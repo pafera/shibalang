@@ -1,0 +1,36 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# L1 valid: call, result a fn type, unnamed header
+trait Tr { fn m<'a>(&'a self) -> fn(&'a str); }
+impl Tr for V<'_> { fn m<'a>(&'a self) -> fn(&'a str) { loop {} } }
+fn call<'a, 'n>(s: &'a V<'n>) -> fn(&'a str) { s.m() }
+//# L2 valid: the same, named header
+trait Tr { fn m<'a>(&'a self) -> fn(&'a str); }
+impl<'h> Tr for V<'h> { fn m<'a>(&'a self) -> fn(&'a str) { loop {} } }
+fn call<'a, 'n>(s: &'a V<'n>) -> fn(&'a str) { s.m() }
+//# L3 valid: inherent, unnamed header
+impl V<'_> { fn m<'a>(&'a self) -> fn(&'a str) { loop {} } }
+fn call<'a, 'n>(s: &'a V<'n>) -> fn(&'a str) { s.m() }
+//# L4 valid: inherent, no lifetime of the method in the self
+impl V<'_> { fn m<'a>(&self, x: &'a str) -> Box<dyn Fn(&'a str) -> bool> { loop {} } }
+fn call<'a, 'n>(s: &V<'n>, x: &'a str) -> Box<dyn Fn(&'a str) -> bool> { s.m(x) }
+//# L5 valid: a local use only
+trait Tr { fn m<'a>(&'a self) -> fn(&'a str); }
+impl Tr for V<'_> { fn m<'a>(&'a self) -> fn(&'a str) { |x| {} } }
+fn main() { let s = String::from("a"); let v = V { r: &s }; let f = v.m(); f("a"); f(&s); }
+//# L6 valid: static path of the header with a fn type
+impl V<'_> { fn mk() -> fn(u8) -> u8 { |x| x } }
+fn call() -> fn(u8) -> u8 { V::mk() }
+//# L7 valid: free function
+fn m<'a>(x: &'a V<'_>) -> fn(&'a str) { loop {} }
+fn call<'a, 'n>(s: &'a V<'n>) -> fn(&'a str) { m(s) }

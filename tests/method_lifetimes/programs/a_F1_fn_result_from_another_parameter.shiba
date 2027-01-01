@@ -1,0 +1,15 @@
+//! rust: error: `impl` item signature doesn't match `trait` item signature
+//! at 16a44b976: new ?; old ?
+//! case: F1 fn result from another parameter
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Tr { fn m(&self) -> for<'x, 'y> fn(&'x str, &'y str) -> &'x str; }
+struct S {}
+fn snd<'x, 'y>(a: &'x str, b: &'y str) -> &'y str { b }
+impl Tr for S { fn m(&self) -> for<'x, 'y> fn(&'x str, &'y str) -> &'y str { snd } }
+fn main() { let f: for<'x, 'y> fn(&'x str, &'y str) -> &'x str = S {}.m(); let r; let k = long(); { let s = long(); r = f(&k, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }

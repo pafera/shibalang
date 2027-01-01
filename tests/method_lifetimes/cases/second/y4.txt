@@ -1,0 +1,28 @@
+struct V<'b> { r: &'b str }
+fn ev<'x, 'y>(k: Option<&'y V<'x>>, s: &'x str) -> &'y str { s }
+trait K { type A; const C: Option<Self::A>; fn m(&self) -> &'static str; }
+trait K5<'k> { const C: Option<&'k Self>; }
+//# item
+impl<'z> K for V<'z> { type A = &'static V<'z>; const C: Option<Self::A> = None; fn m(&self) -> &'static str { "" } }
+fn f<'z>(s: &'z str) -> &'static str { ev(<V<'z> as K>::C, s) }
+//# item let
+impl<'z> K for V<'z> { type A = &'static V<'z>; const C: Option<Self::A> = None; fn m(&self) -> &'static str { "" } }
+fn f<'z>(s: &'z str) -> &'static str { let c = <V<'z> as K>::C; ev(c, s) }
+//# item in the impl
+impl<'z> K for V<'z> { type A = &'static V<'z>; const C: Option<Self::A> = None; fn m(&self) -> &'static str { ev(Self::C, self.r) } }
+//# item in the impl, elided header
+impl K for V<'_> { type A = &'static Self; const C: Option<Self::A> = None; fn m(&self) -> &'static str { ev(Self::C, self.r) } }
+//# item generic
+fn g<X: K>(x: &X) -> Option<X::A> { X::C }
+impl<'z> K for V<'z> { type A = &'static V<'z>; const C: Option<Self::A> = None; fn m(&self) -> &'static str { "" } }
+fn f<'z>(s: &'z str) -> &'static str { ev(g(&V { r: s }), s) }
+//# item only
+impl<'z> K for V<'z> { type A = &'static V<'z>; const C: Option<Self::A> = None; fn m(&self) -> &'static str { "" } }
+//# inherent
+impl<'z> V<'z> { const D: Option<&'static V<'z>> = None; fn n(&self) -> &'static str { ev(Self::D, self.r) } }
+//# inherent out
+impl<'z> V<'z> { const D: Option<&'static V<'z>> = None; }
+fn f<'z>(s: &'z str) -> &'static str { ev(V::<'z>::D, s) }
+//# lifetime of the trait
+impl<'z> K5<'static> for V<'z> { const C: Option<&'static V<'z>> = None; }
+fn f<'z>(s: &'z str) -> &'static str { ev(<V<'z> as K5<'static>>::C, s) }

@@ -1,0 +1,89 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+struct P;
+struct Q<'a> { s: &'a str }
+struct Table<T> { take: fn(T) -> &'static str }
+struct Conv<A,B> { f: fn(A) -> B }
+struct W<T> { t: T }
+fn keep(q: Q<'static>) -> &'static str { q.s }
+fn keeps(q: &'static str) -> &'static str { q }
+fn loose(q: Q<'_>) -> &'static str { "x" }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); a.len() + b.len() + c.len() }
+fn heap() -> String { "a long enough string on the heap".to_string() }
+struct V<T> { take: fn(T) -> u8, look: fn(&T) -> u8 }
+fn lk(q: &str) -> &'static str { "x" }
+//# B1 valid: HR param through X
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { fn m(&self, x: Self::X) -> &'static str; } impl K for &'static str { fn m(&self, x: fn(&str) -> &'static str) -> &'static str { let h = heap(); x(h.as_str()) } }
+fn go<T: K>(t: T, x: T::X) -> &'static str { t.m(x) }
+fn main() { println!("{}", go("s", lk)) }
+//# B2 valid: HR result through X
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { fn m(&self) -> Self::X; } impl K for &'static str { fn m(&self) -> fn(&str) -> &'static str { lk } }
+//# B3 regress: header &S
+struct Cfg { s: String } trait A { type X; } impl A for &Cfg { type X = fn(&Cfg) -> &'static str; }
+trait K: A { fn m(&self) -> Self::X; } fn ks(c: &'static Cfg) -> &'static str { c.s.as_str() }
+impl K for &'static Cfg { fn m(&self) -> fn(&'static Cfg) -> &'static str { ks } }
+fn go<T: K>(t: T) -> T::X { t.m() }
+fn main() { let g: &'static Cfg = Box::leak(Box::new(Cfg { s: heap() })); let f = go(g); let r = { let h = Cfg { s: heap() }; f(&h) }; println!("{} {}", r, junk()) }
+//# B4 regress: dyn Fn
+trait A { type X; } impl A for &str { type X = Box<dyn Fn(&str) -> &'static str>; }
+trait K: A { fn m(&self) -> Self::X; } impl K for &'static str { fn m(&self) -> Box<dyn Fn(&'static str) -> &'static str> { Box::new(keeps) } }
+fn go<T: K>(t: T) -> T::X { t.m() }
+fn main() { let f = go("s"); let h = heap(); let r = f(h.as_str()); drop(h); println!("{} {}", r, junk()); }
+//# B5 regress: dyn Fn &mut iterators in item
+trait A { type X; } impl A for &str { type X = fn(&mut Vec<&str>); }
+trait K: A { fn m(&self) -> Self::X; } fn p(x: &mut Vec<&'static str>) {} impl K for &'static str { fn m(&self) -> fn(&mut Vec<&'static str>) { p } }
+//# B6 where-clauses assoc = fn
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+fn need<T: A<X = fn(&'static str) -> &'static str>>(t: T) {} fn main() { need::<&'static str>("a") }
+//# B6b valid
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+fn need<T: A<X = fn(&str) -> &'static str>>(t: T) {} fn main() { need::<&'static str>("a") }
+//# B7 pre-existing Output=Self UAF
+use std::ops::Add; impl Add for Q<'_> { type Output = Self; fn add(self, o: Self) -> Self { o } }
+fn bad(a: &str) -> Q<'static> { Q { s: a } + Q { s: a } }
+fn main() { let h = heap(); let r = bad(h.as_str()); drop(h); println!("{} {}", r.s, junk()) }
+//# B7b named header
+use std::ops::Add; impl<'z> Add for Q<'z> { type Output = Self; fn add(self, o: Self) -> Self { o } }
+fn bad(a: &str) -> Q<'static> { Q { s: a } + Q { s: a } }
+//# B8 pre-existing T::X UAF
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl A for Q<'_> { type X = Self; fn conv(self) -> Self { self } }
+fn g<T: A>(t: T) -> T::X { t.conv() }
+fn bad(h: &str) -> Q<'static> { g(Q { s: h }) }
+fn main() { let h = heap(); let r = bad(h.as_str()); drop(h); println!("{} {}", r.s, junk()) }
+//# B8b named
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl<'z> A for Q<'z> { type X = Self; fn conv(self) -> Self { self } }
+fn g<T: A>(t: T) -> T::X { t.conv() }
+fn bad(h: &str) -> Q<'static> { g(Q { s: h }) }
+//# C1 Self::m table '_
+impl<'a> Q<'a> { fn m(self) -> u8 { 1 } fn r(&self) -> u8 { 1 } } trait K: Sized { const T: V<Self>; } impl K for Q<'_> { const T: V<Self> = V { take: Self::m, look: Self::r }; }
+//# C2 Self::m named header
+impl<'a> Q<'a> { fn m(self) -> u8 { 1 } fn r(&self) -> u8 { 1 } } trait K: Sized { const T: V<Self>; } impl<'a> K for Q<'a> { const T: V<Self> = V { take: Self::m, look: Self::r }; }
+//# C3 Q::m
+impl<'a> Q<'a> { fn m(self) -> u8 { 1 } fn r(&self) -> u8 { 1 } } trait K: Sized { const T: V<Self>; } impl K for Q<'_> { const T: V<Self> = V { take: Q::m, look: Q::r }; }
+//# C4 only &Self
+impl<'a> Q<'a> { fn r(&self) -> u8 { 1 } } struct L<T> { look: fn(&T) -> u8 } trait K: Sized { const T: L<Self>; } impl K for Q<'_> { const T: L<Self> = L { look: Self::r }; }
+//# C5 inherent const
+impl Q<'_> { fn r(&self) -> u8 { 1 } } struct L<T> { look: fn(&T) -> u8 } impl Q<'_> { const T: L<Self> = L { look: Self::r }; }
+//# C6 inherent const Table
+impl Q<'_> { fn m(self) -> &'static str { "x" } const T: Table<Self> = Table { take: Self::m }; }
+//# C7 struct no lifetime
+impl P { fn m(self) -> &'static str { "x" } const T: Table<Self> = Table { take: Self::m }; }
+//# C8 generic T W<T>
+impl<T> W<T> { fn m(self) -> &'static str { "x" } const T: Table<Self> = Table { take: Self::m }; }
+//# C9 Option fn(Self) Self::m
+impl Q<'_> { fn m(self) -> u8 { 1 } const F: fn(Self) -> u8 = Self::m; }
+//# C10 Conv in inherent
+fn id(q: Q<'_>) -> Q<'_> { q } impl Q<'_> { const T: Conv<Self, Self> = Conv { f: id }; }
+//# C11 tuple of Selfs in Table
+fn cmp(q: (Q<'_>, Q<'_>)) -> &'static str { "x" } trait K: Sized { const T: Table<(Self, Self)>; } impl K for Q<'_> { const T: Table<(Self, Self)> = Table { take: cmp }; }
+//# C12 same-lifetime pair (rust ok)
+struct Pr<T> { eq: fn(T, T) -> bool } fn eq<'a>(a: Q<'a>, b: Q<'a>) -> bool { true } trait K: Sized { const T: Pr<Self>; const U: Table<(Self, Self)>; } fn e2<'a>(a: (Q<'a>, Q<'a>)) -> &'static str { "x" } impl K for Q<'_> { const T: Pr<Self> = Pr { eq: eq }; const U: Table<(Self, Self)> = Table { take: e2 }; }
+//# C13 PhantomData both
+trait K: Sized { const T: (PhantomData<*mut Self>, PhantomData<fn(Self) -> Self>); } impl K for Q<'_> { const T: (PhantomData<*mut Self>, PhantomData<fn(Self) -> Self>) = (PhantomData, PhantomData); }
+//# C14 other const generic function call
+const fn mk<T>(f: fn(T) -> &'static str) -> Table<T> { Table { take: f } } impl Q<'_> { const T: Table<Self> = mk(loose); const U: Table<Self> = mk::<Self>(loose); }
+//# C15 as C14 bad
+const fn mk<T>(f: fn(T) -> &'static str) -> Table<T> { Table { take: f } } impl Q<'_> { const T: Table<Self> = mk(keep); }

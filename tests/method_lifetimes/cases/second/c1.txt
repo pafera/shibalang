@@ -1,0 +1,122 @@
+trait Sh { fn sh(&self) -> String; }
+trait D { fn s(&self) -> &str; }
+struct V<'b> { r: &'b str }
+impl D for V<'_> { fn s(&self) -> &str { self.r } }
+struct S {}
+//# fn(&'a dyn D) -> &str is 'a, given as own
+fn f<'a>(g: fn(&'a dyn D) -> &str, x: &'a dyn D) -> &'static str { g(x) }
+//# fn(&'a dyn D) -> &str valid
+fn f<'a>(g: fn(&'a dyn D) -> &str, x: &'a dyn D) -> &'a str { g(x) }
+//# fn(Box<dyn D>, &'a str) -> &str
+fn f<'a>(g: fn(Box<dyn D>, &'a str) -> &str, x: &'a str) -> &'a str { g(Box::new(V { r: "" }), x) }
+//# fn(&'a str) -> &str given a static one
+fn f<'a>(g: fn(&'a str) -> &str) -> fn(&'a str) -> &'static str { g }
+//# fn(&'a str) -> &str takes fn -> 'a
+fn f<'a>(g: fn(&'a str) -> &'a str) -> fn(&'a str) -> &str { g }
+//# Box<dyn Fn(&'a str) -> &str>
+fn f<'a>(g: Box<dyn Fn(&'a str) -> &str>) -> Box<dyn Fn(&'a str) -> &'static str + 'a> { g }
+//# impl Fn(&'a str) -> &str
+fn f<'a>(g: impl Fn(&'a str) -> &str, x: &'a str) -> &'static str { g(x) }
+//# impl Fn valid
+fn f<'a>(g: impl Fn(&'a str) -> &str, x: &'a str) -> &'a str { g(x) }
+//# where F: Fn(V<'a>) -> &str
+fn f<'a, F: Fn(V<'a>) -> &str>(g: F, x: V<'a>) -> &'static str { g(x) }
+//# F: Fn(V<'a>) -> V<'_>
+fn f<'a, F: Fn(V<'a>) -> V<'_>>(g: F, x: V<'a>) -> V<'static> { g(x) }
+//# nested: fn(&'a str) -> fn(&str) -> &str
+fn f<'a>(g: fn(&'a str) -> fn(&str) -> &str, x: &'a str) -> &'static str { let s = String::new(); g(x)(&s) }
+//# nested: fn(fn(&'a str) -> &str, &str) -> &str
+fn f<'a>(g: fn(fn(&'a str) -> &str, &str) -> &str) -> &'static str { let s = String::from("a"); g(|x| x, &s) }
+//# result Box<dyn Fn(&str)-> &str + '_>
+fn f<'a>(g: fn(&'a str) -> Box<dyn Fn(&str) -> &str + '_>, x: &'a str) -> Box<dyn Fn(&str) -> &str> { g(x) }
+//# result &dyn D
+fn f<'a>(g: fn(&'a str) -> &dyn D, x: &'a str) -> &'static dyn D { g(x) }
+//# Self in a trait with fn(&'b Self) -> &str, static Self
+trait Tr { fn m<'b>(&'b self) -> fn(&'b Self) -> &str; }
+impl Tr for V<'_> { fn m<'b>(&'b self) -> fn(&'b Self) -> &'b str { |x| x.r } }
+fn g<T: Tr>(t: &T) -> &'static str { t.m()(t) }
+//# trait promised 'b, impl gives longer
+trait Tr { fn m<'b>(&'b self) -> fn(&'b Self) -> &str; }
+impl Tr for V<'_> { fn m<'b>(&'b self) -> fn(&'b Self) -> &'static str { |x| "a" } }
+//# impl takes fn result as static
+trait Tr { fn m<'b>(&'b self, f: fn(&'b Self) -> &str) -> &'static str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: fn(&'b Self) -> &'static str) -> &'static str { f(self) } }
+//# same, dyn Fn
+trait Tr { fn m<'b>(&'b self, f: &dyn Fn(&'b Self) -> &str) -> &'static str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: &dyn Fn(&'b Self) -> &'static str) -> &'static str { f(self) } }
+//# same, F: Fn
+trait Tr { fn m<'b, F: Fn(&'b Self) -> &str>(&'b self, f: F) -> &'static str; }
+impl Tr for V<'_> { fn m<'b, F: Fn(&'b Self) -> &'static str>(&'b self, f: F) -> &'static str { f(self) } }
+//# same, impl Fn
+trait Tr { fn m<'b>(&'b self, f: impl Fn(&'b Self) -> &str) -> &'static str; }
+impl Tr for V<'_> { fn m<'b>(&'b self, f: impl Fn(&'b Self) -> &'static str) -> &'static str { f(self) } }
+//# same, Self::X<'b>
+trait Tr { type X<'x> where Self: 'x; fn m<'b>(&'b self, f: fn(Self::X<'b>) -> &str) -> &'static str; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x V<'h> where Self: 'x; fn m<'b>(&'b self, f: fn(Self::X<'b>) -> &'static str) -> &'static str { f(self) } }
+//# same, Self::X<'_>
+trait Tr { type X<'x> where Self: 'x; fn m(&self, f: fn(Self::X<'_>) -> &str) -> &'static str; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x V<'h> where Self: 'x; fn m(&self, f: fn(Self::X<'_>) -> &'static str) -> &'static str { f(self) } }
+//# same, Self::X<'_> result
+trait Tr { type X<'x> where Self: 'x; fn m(&self, f: fn(&str) -> Self::X<'_>) -> Self::X<'static>; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x V<'h> where Self: 'x; fn m(&self, f: fn(&str) -> Self::X<'static>) -> Self::X<'static> { f("") } }
+//# type param of the trait
+trait Tr<T> { fn m<'b>(&self, t: &'b T, f: fn(&'b T) -> &str) -> &'static str; }
+impl<'z> Tr<V<'z>> for S { fn m<'b>(&self, t: &'b V<'z>, f: fn(&'b V<'z>) -> &'static str) -> &'static str { f(t) } }
+//# item T::X
+trait As { type X; }
+trait Tr { fn m<'b, T: As>(&self, t: &'b T::X, f: fn(&'b T::X) -> &str) -> &'static str; }
+impl Tr for S { fn m<'b, T: As>(&self, t: &'b T::X, f: fn(&'b T::X) -> &'static str) -> &'static str { f(t) } }
+//# struct field
+struct F<'a, T> { f: fn(&'a T) -> &str }
+fn f<'a, 'z>(g: F<'a, V<'z>>, x: &'a V<'z>) -> &'static str { (g.f)(x) }
+//# struct field valid
+struct F<'a, T> { f: fn(&'a T) -> &str }
+fn f<'a, 'z>(g: F<'a, V<'z>>, x: &'a V<'z>) -> &'a str { (g.f)(x) }
+//# struct field made
+struct F<'a, T> { f: fn(&'a T) -> &str }
+fn f<'a, 'z>() -> F<'a, V<'z>> { F { f: |v| v.r } }
+//# type alias
+type Al<'a, T> = fn(&'a T) -> &str;
+fn f<'a, 'z>(g: Al<'a, V<'z>>, x: &'a V<'z>) -> &'static str { g(x) }
+//# type alias generic argument is a reference
+type Al<T> = fn(T, &str) -> &str;
+fn f<'a>(g: Al<&'a str>, x: &'a str) -> &'a str { let s = String::new(); g(x, &s) }
+//# struct with fn(T, &str) -> &str
+struct F<T> { f: fn(T, &str) -> &str }
+fn f<'a>(x: &'a str) -> F<&'a str> { F { f: |a, b| a } }
+//# generic fn param
+fn ap<T>(t: T, g: fn(T, &str) -> &str) -> usize { 1 }
+fn f<'a>(x: &'a str) { ap(x, |a, b| a); }
+//# generic Fn param
+fn ap<T, F: Fn(T, &str) -> &str>(t: T, g: F) -> usize { 1 }
+fn f<'a>(x: &'a str) { ap(x, |a, b| a); }
+//# generic fn param with Self
+trait Tr: Sized { fn ap(self, g: fn(Self, &str) -> &str) -> &'static str; }
+impl<'x> Tr for &'x str { fn ap(self, g: fn(&'x str, &str) -> &str) -> &'static str { loop {} } }
+fn f<'a>(x: &'a str) { x.ap(|a, b| a); }
+//# for<'c> binder
+fn f<'a>(g: for<'c> fn(&'a str, &'c str) -> &'c str, x: &'a str) -> &'a str { let s = String::new(); g(x, &s) }
+//# for binder shadows by name of the outer
+fn f<'a>(g: for<'c> fn(&'c str) -> &'c str, x: &'a str) -> &'static str { g(x) }
+//# for binder as fn('a)
+fn f<'a>(g: fn(&'a str) -> &'a str) -> for<'c> fn(&'c str) -> &'c str { g }
+//# const with fn type
+struct C<'a> { r: &'a str }
+impl<'a> C<'a> { const F: fn(&'a str) -> &str = |x| x; }
+fn f<'a>(x: &'a str) -> &'static str { (C::<'a>::F)(x) }
+//# const with fn type Self
+impl<'a> V<'a> { const F: fn(&'a Self) -> &str = |x| x.r; }
+fn f<'a>(x: &'a V<'a>) -> &'static str { (V::<'a>::F)(x) }
+//# trait const Self: 'static body
+trait K { const F: fn(Self) -> &'static str; }
+impl<'a> K for V<'a> { const F: fn(Self) -> &'static str = |x| x.r; }
+//# trait const, elided in the trait
+trait K { const F: fn(&Self) -> &str; }
+impl<'a> K for V<'a> { const F: fn(&Self) -> &'a str = |x| x.r; }
+fn f<T: K>(t: &T) -> &'static str { (T::F)(t) }
+//# trait const generic argument
+trait K<T> { const F: fn(T, &str) -> &str; }
+impl<'a> K<&'a str> for S { const F: fn(&'a str, &str) -> &str = |x, y| x; }
+//# static
+static F: fn(&str, &'static str) -> &str = |x, y| x;
+fn f<'a>(x: &'a str) -> &'static str { F(x, "") }

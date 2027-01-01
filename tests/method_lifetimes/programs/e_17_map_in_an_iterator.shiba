@@ -1,0 +1,9 @@
+//! rust: ok
+//! at 16a44b976: new ok; old ok
+//! case: 17 map in an iterator
+#![allow(dead_code)]
+struct V<'b> { r: &'b str }
+struct P {}
+impl V<'_> { fn m(v: &[Self]) -> Vec<&str> { v.iter().map(|a| a.r).collect() } }
+
+fn main() {}

@@ -1,0 +1,16 @@
+//! rust: E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: C6 impl for a boxed dyn, item is dyn 'static
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+trait K { type O; fn o(self) -> Self::O; }
+impl K for Box<dyn Sh> { type O = Box<dyn Sh + 'static>; fn o(self) -> Self::O { self } }
+struct S<'a> { r: &'a str }
+impl<'a> Sh for S<'a> { fn sh(&self) -> String { String::from(self.r) } }
+fn main() { let r: Box<dyn Sh + 'static>; { let s = long(); let b: Box<dyn Sh + '_> = Box::new(S { r: &s }); r = b.o(); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

@@ -1,0 +1,122 @@
+struct S {}
+struct V<'b> { r: &'b str }
+trait Su<X> { type O; fn o(&self) -> Self::O; }
+impl<'z> Su<u8> for V<'z> { type O = &'static str; fn o(&self) -> &'static str { "" } }
+impl<'z> Su<u16> for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+impl<'z> Su<Option<u16>> for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+impl<'z> Su<(u8, u16)> for V<'z> { type O = &'static str; fn o(&self) -> &'static str { "" } }
+impl<'z> Su<(u16, u8)> for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+//# swapped args
+trait Tr { fn m(&self) -> <Self as Su<(u8, u16)>>::O; }
+impl<'h> Tr for V<'h> where V<'h>: Su<(u8, u16)> { fn m(&self) -> <Self as Su<(u16, u8)>>::O { self.r } }
+//# u8 vs u16
+trait Tr: Su<u8> { fn m(&self) -> <Self as Su<u8>>::O; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <V<'h> as Su<u16>>::O { self.r } }
+//# trait generic arg
+trait Tr<X>: Su<X> { fn m(&self, x: X) -> <Self as Su<X>>::O; }
+impl<'h> Tr<u8> for V<'h> { fn m(&self, x: u8) -> <Self as Su<u16>>::O { self.r } }
+//# trait generic arg short name
+trait Tr<X>: Su<X> { fn m(&self, x: X) -> Self::O; }
+impl<'h> Tr<u8> for V<'h> { fn m(&self, x: u8) -> &'h str { self.r } }
+//# trait generic arg short name ok
+trait Tr<X>: Su<X> { fn m(&self, x: X) -> Self::O; }
+impl<'h> Tr<u16> for V<'h> { fn m(&self, x: u16) -> &'h str { self.r } }
+//# nested option
+trait Tr<X>: Su<Option<X>> + Su<u8> { fn m(&self, x: X) -> <Self as Su<u8>>::O; }
+impl<'h> Tr<u16> for V<'h> { fn m(&self, x: u16) -> <Self as Su<Option<u16>>>::O { self.r } }
+//# method's own param as the arg
+trait Tr { fn m<X>(&self, x: X) -> <Self as Su<u8>>::O where Self: Su<X> + Su<u8>; }
+impl<'h> Tr for V<'h> { fn m<X>(&self, x: X) -> <Self as Su<X>>::O where Self: Su<X> + Su<u8> { self.o() } }
+//# method's two params
+trait Tr { fn m<X, Y>(&self, x: X, y: Y) -> <Self as Su<X>>::O where Self: Su<X> + Su<Y>; }
+impl<'h> Tr for V<'h> { fn m<X, Y>(&self, x: X, y: Y) -> <Self as Su<Y>>::O where Self: Su<X> + Su<Y> { loop {} } }
+//# lifetime as the arg
+trait Lu<'l> { type O; }
+impl<'l, 'z> Lu<'l> for V<'z> { type O = &'l str; }
+trait Tr { fn m(&self) -> <Self as Lu<'static>>::O; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <Self as Lu<'h>>::O { self.r } }
+//# lifetime in a type arg
+trait Lt<X> { type O; }
+impl<'l, 'z> Lt<&'l u8> for V<'z> { type O = &'l str; }
+trait Tr { fn m(&self) -> <Self as Lt<&'static u8>>::O; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <Self as Lt<&'h u8>>::O { self.r } }
+//# lifetime in a type arg, by a rigid
+trait Lt<X> { type O; fn o(&self) -> Self::O; }
+trait Tr<T> { fn m<'a>(&self, t: T, a: &'a u8) -> <T as Lt<&'static u8>>::O where T: Lt<&'static u8> + Lt<&'a u8>; }
+impl<T> Tr<T> for S { fn m<'a>(&self, t: T, a: &'a u8) -> <T as Lt<&'a u8>>::O where T: Lt<&'static u8> + Lt<&'a u8> { loop {} } }
+//# self type of the item
+trait Nx { type O; }
+impl<'z> Nx for V<'z> { type O = &'z str; }
+trait Tr { fn m(&self) -> <V<'static> as Nx>::O; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <V<'h> as Nx>::O { self.r } }
+//# same trait names in two modules
+mod a { pub trait T { type O; } } mod b { pub trait T { type O; } }
+impl<'z> a::T for V<'z> { type O = &'static str; } impl<'z> b::T for V<'z> { type O = &'z str; }
+trait Tr { fn m(&self) -> <Self as a::T>::O where Self: a::T; }
+impl<'h> Tr for V<'h> { fn m(&self) -> <Self as b::T>::O where Self: a::T { self.r } }
+//# own item hides super's
+trait Hs { type O; } impl<'z> Hs for V<'z> { type O = &'z str; }
+trait Tr: Hs { type P; fn m(&self) -> Self::P; }
+impl<'h> Tr for V<'h> { type P = &'static str; fn m(&self) -> Self::O { self.r } }
+//# binding for the other argument
+trait Tr { fn m<'a, T: Su<u8, O = &'static str> + Su<u16, O = &'a str>>(&self, t: T, a: &'a u8) -> &'static str; }
+impl Tr for S { fn m<'a, T: Su<u8, O = &'a str> + Su<u16, O = &'static str>>(&self, t: T, a: &'a u8) -> &'static str { <T as Su<u16>>::o(&t) } }
+//# binding for the other argument used
+fn g<'a, T: Su<u8, O = &'static str> + Su<u16, O = &'a str>>(t: T, a: &'a u8) -> &'static str { <T as Su<u16>>::o(&t) }
+//# binding for the other argument used, projection
+fn g<'a, T: Su<u8, O = &'static str> + Su<u16, O = &'a str>>(t: T, a: &'a str) -> <T as Su<u8>>::O { a }
+//# valid mixed
+fn g<'a, T: Su<u8, O = &'static str> + Su<u16, O = &'a str>>(t: T, a: &'a str) -> <T as Su<u16>>::O { a }
+//# dyn with args
+trait Tr { fn m(&self) -> Box<dyn Su<u8, O = &'static str>>; }
+impl<'h> Tr for S { fn m(&self) -> Box<dyn Su<u16, O = &'static str>> { loop {} } }
+//# dyn binding lifetime
+trait Tr { fn m(&self) -> Box<dyn Su<u8, O = &'static str>>; }
+impl<'h> Tr for V<'h> { fn m(&self) -> Box<dyn Su<u8, O = &'h str>> { loop {} } }
+//# default item use
+trait Tr<X>: Su<X> { fn m(&self) -> Option<<Self as Su<X>>::O> { Some(self.o()) } }
+impl<'h> Tr<u16> for V<'h> {}
+fn g<'h>(v: V<'h>) -> Option<&'static str> { v.m() }
+//# caller through rigid
+fn k<X, T: Su<X>>(t: T, x: X) -> T::O { t.o() }
+fn g<'h>(v: V<'h>) -> &'static str { k(v, 1u16) }
+//# caller through rigid valid
+fn k<X, T: Su<X>>(t: T, x: X) -> T::O { t.o() }
+fn g<'h>(v: V<'h>) -> &'static str { k(v, 1u8) }
+//# d: elided in a clause, named impl
+trait Fr<A> { fn fr(a: A) -> Self; }
+trait Tr { fn m<T: Fr<&'static str>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: Fr<&str>>(&self, s: &str) -> Option<T> { Some(T::fr(s)) } }
+//# d: reverse
+trait Fr<A> { fn fr(a: A) -> Self; }
+trait Tr { fn m<T: Fr<&str>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: Fr<&'static str>>(&self, s: &str) -> Option<T> { None } }
+//# d: blanket over one lifetime
+trait Fr<A> { fn fr(a: A) -> Self; }
+trait Tr { fn m<'a, T: Fr<&'a str>>(&self, s: &'a str, k: &str) -> Option<T>; }
+impl Tr for S { fn m<'a, T: Fr<&'a str>>(&self, s: &'a str, k: &str) -> Option<T> where T: Fr<&str> { Some(T::fr(k)) } }
+//# d: impl only for static
+trait Fr<A> { fn fr(a: A) -> Self; } struct Z { z: &'static str }
+impl Fr<&'static str> for Z { fn fr(a: &'static str) -> Z { Z { z: a } } }
+trait Tr { fn m(&self, s: &str) -> Z; }
+impl Tr for S { fn m(&self, s: &str) -> Z where Z: Fr<&str> { Z::fr(s) } }
+//# d: caller needs hr
+trait Fr<A> { fn fr(a: A) -> Self; } struct Z { z: &'static str }
+impl Fr<&'static str> for Z { fn fr(a: &'static str) -> Z { Z { z: a } } }
+fn k<T: Fr<&str>>() -> T { let s = String::new(); T::fr(&s) }
+fn g() -> Z { k::<Z>() }
+//# d: caller needs hr of a borrowing type
+trait Fr<A> { fn fr(a: A) -> Self; }
+impl<'q> Fr<&'q str> for V<'q> { fn fr(a: &'q str) -> V<'q> { V { r: a } } }
+fn k<T: Fr<&str>>() -> T { let s = String::new(); T::fr(&s) }
+fn g<'z>() -> V<'z> { k::<V<'z>>() }
+//# d: collect of strs
+fn g(v: Vec<&str>) -> String { v.into_iter().collect() }
+//# d: collect generic
+fn k<'a, T: FromIterator<&'a str>>(v: Vec<&'a str>) -> T { v.into_iter().collect() }
+fn g(v: Vec<&str>) -> String { k(v) }
+//# d: collect of chars ref
+fn g(v: Vec<char>) -> String { v.iter().collect() }
+//# d: hr FromIterator
+fn k<T: FromIterator<&str>>(v: Vec<&str>) -> T { v.into_iter().collect() }
+fn g(v: Vec<&str>) -> String { k(v) }

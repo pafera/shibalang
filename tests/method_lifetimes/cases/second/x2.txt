@@ -1,0 +1,83 @@
+use std::cell::{Cell, RefCell};
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+struct V<'b> { r: &'b str }
+struct H<'h> { f: fn(&RefCell<Vec<&'h str>>, &'h str) }
+fn id<T>(t: T) -> T { t }
+fn bx<'x>(v: &'x RefCell<Vec<&'x str>>) -> Box<dyn Fn(&'x str) + 'x> { Box::new(move |s| v.borrow_mut().push(s)) }
+fn b2<'x, 'v>(v: &'v RefCell<Vec<&'x str>>) -> Box<dyn Fn(&'x str) + 'v> { Box::new(move |s| v.borrow_mut().push(s)) }
+fn op<'x, 'v>(v: &'v RefCell<Vec<&'x str>>) -> impl Fn(&'x str) + 'v { move |s| v.borrow_mut().push(s) }
+fn fp<'x>(v: &RefCell<Vec<&'x str>>) -> fn(&RefCell<Vec<&'x str>>, &'x str) { |v, s| v.borrow_mut().push(s) }
+fn hh<'x>(v: &RefCell<Vec<&'x str>>) -> H<'x> { H { f: |v, s| v.borrow_mut().push(s) } }
+//# boxed
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = b2(&v); let s = long(); g(&s); drop(g); drop(s); let n = v.borrow()[0].len(); n }
+//# boxed id
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = id(b2(&v)); let s = long(); g(&s); drop(g); drop(s); let n = v.borrow()[0].len(); n }
+//# boxed direct
+fn f() -> usize { let v = RefCell::new(Vec::new()); let s = long(); b2(&v)(&s); drop(s); let n = v.borrow()[0].len(); n }
+//# opaque
+fn f() -> usize { let v = RefCell::new(Vec::new()); let s = long(); op(&v)(&s); drop(s); let n = v.borrow()[0].len(); n }
+//# opaque let
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = op(&v); let s = long(); g(&s); drop(g); drop(s); let n = v.borrow()[0].len(); n }
+//# fn ptr
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = fp(&v); let s = long(); g(&v, &s); drop(s); let n = v.borrow()[0].len(); n }
+//# fn ptr id
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = id(fp(&v)); let s = long(); g(&v, &s); drop(s); let n = v.borrow()[0].len(); n }
+//# struct
+fn f() -> usize { let v = RefCell::new(Vec::new()); let g = hh(&v); let s = long(); (g.f)(&v, &s); drop(s); let n = v.borrow()[0].len(); n }
+//# param, boxed
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let g = b2(v); let s = long(); g(&s); }
+//# param, fn
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let g = fp(v); let s = long(); g(v, &s); }
+//# param, fn direct
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let s = long(); fp(v)(v, &s); }
+//# param, to hr fn
+fn f<'x>(v: &RefCell<Vec<&'x str>>) -> fn(&RefCell<Vec<&str>>, &str) { fp(v) }
+//# param, to hr fn let
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let g: fn(&RefCell<Vec<&'x str>>, &str) = fp(v); let s = long(); g(v, &s); }
+//# param, to hr box
+fn f<'x, 'v>(v: &'v RefCell<Vec<&'x str>>) -> Box<dyn Fn(&str) + 'v> { b2(v) }
+//# param, to hr box let
+fn f<'x, 'v>(v: &'v RefCell<Vec<&'x str>>) { let g: Box<dyn Fn(&str) + 'v> = b2(v); let s = long(); g(&s); }
+//# param, hr user
+fn u(g: impl Fn(&str)) { let s = long(); g(&s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { u(b2(v)); }
+//# param, hr user opaque
+fn u(g: impl Fn(&str)) { let s = long(); g(&s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { u(op(v)); }
+//# param, hr user let
+fn u(g: &dyn Fn(&str)) { let s = long(); g(&s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let g = b2(v); u(&*g); }
+//# param, hr user unwrap
+fn u(g: fn(&RefCell<Vec<&'static str>>, &str)) { }
+fn f(v: &RefCell<Vec<&'static str>>, o: Option<fn(&RefCell<Vec<&'static str>>, &'static str)>) { u(o.unwrap()); }
+//# param unwrap 'x
+fn u<'z>(v: &RefCell<Vec<&'z str>>, g: fn(&RefCell<Vec<&'z str>>, &str)) { let s = long(); g(v, &s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>, o: Option<fn(&RefCell<Vec<&'x str>>, &'x str)>) { u(v, o.unwrap()); }
+//# param clone 'x
+fn u<'z>(v: &RefCell<Vec<&'z str>>, g: fn(&RefCell<Vec<&'z str>>, &str)) { let s = long(); g(v, &s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>, o: fn(&RefCell<Vec<&'x str>>, &'x str)) { u(v, o.clone()); }
+//# param clone 'x, closure arg
+fn u<'z>(v: &RefCell<Vec<&'z str>>, g: impl Fn(&RefCell<Vec<&'z str>>, &str)) { let s = long(); g(v, &s); }
+fn f<'x>(v: &RefCell<Vec<&'x str>>, o: fn(&RefCell<Vec<&'x str>>, &'x str)) { u(v, id(o)); }
+//# field of a call
+fn f<'x>(v: &RefCell<Vec<&'x str>>) { let s = long(); let H { f: k } = hh(v); k(v, &s); }
+//# result mixes
+fn mk<'x>(k: Cell<&'x str>) -> fn(&Cell<&'x str>, &Cell<&'x str>) { |a, b| a.swap(b) }
+fn f<'x>(v: &Cell<&'x str>) { let s = long(); let w = Cell::new(s.as_str()); let g = mk(Cell::new("")); g(v, &w); }
+//# result mixes, upgraded
+fn mk<'x>(k: Cell<&'x str>) -> fn(&Cell<&'x str>, &Cell<&'x str>) { |a, b| a.swap(b) }
+fn f<'x>(k: Cell<&'x str>) -> fn(&Cell<&str>, &Cell<&str>) { mk(k) }
+//# result mixes, upgraded static
+fn f(k: Option<fn(&Cell<&'static str>, &Cell<&'static str>)>) -> fn(&Cell<&'static str>, &Cell<&str>) { k.unwrap() }
+//# result mixes, one
+fn f<'x>(k: Option<fn(&Cell<&'x str>, &Cell<&'x str>)>) -> fn(&Cell<&'x str>, &Cell<&str>) { k.unwrap() }
+//# result mixes, two
+fn f<'x, 'y>(k: Option<fn(&Cell<&'x str>, &Cell<&'x str>)>) -> fn(&Cell<&'x str>, &Cell<&'y str>) { k.unwrap() }
+//# result in two
+fn f<'x, 'y>(k: Option<fn(&'x str) -> &'y str>) -> fn(&'x str) -> &'x str { k.unwrap() }
+//# result in two, back
+fn f<'x, 'y>(k: Option<fn(&'x str) -> &'x str>) -> fn(&'x str) -> &'y str { k.unwrap() }
+//# result in two, all y
+fn f<'x, 'y>(k: Option<fn(&'x str) -> &'x str>) -> fn(&'y str) -> &'y str { k.unwrap() }
+//# result in two, el
+fn f<'x>(k: Option<fn(&'x str) -> &'x str>) -> fn(&str) -> &str { k.unwrap() }

@@ -1,0 +1,57 @@
+use std::any::Any as Dy;
+struct V<'b> { r: &'b str }
+trait Sh { fn sh(&self) -> String; }
+impl Sh for &str { fn sh(&self) -> String { String::from(*self) } }
+//# static item: body box
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+fn g<Z: H>(z: &Z) -> Box<dyn Sh> { Box::new(z.o()) }
+//# static item: impl
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+impl<'z> H for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+//# static item: default method
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; fn b(&self) -> Box<dyn Sh> { Box::new(self.o()) } }
+//# static item: need static
+fn need<T: 'static>(t: T) -> T { t }
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+fn g<Z: H>(z: &Z) -> Z::O { need(z.o()) }
+//# static item: Any
+trait H { type O: 'static; fn o(&self) -> Self::O; }
+fn g<Z: H>(z: &Z) -> Box<dyn Dy> { Box::new(z.o()) }
+//# static item: blanket
+trait St { fn st(self) -> Box<dyn Sh>; } impl<T: Sh + 'static> St for T { fn st(self) -> Box<dyn Sh> { Box::new(self) } }
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+fn g<Z: H>(z: &Z) -> Box<dyn Sh> { z.o().st() }
+//# static by a trait
+trait Sst: 'static { } impl Sst for u8 {}
+trait H { type O: Sst + Sh; fn o(&self) -> Self::O; }
+fn g<Z: H>(z: &Z) -> Box<dyn Sh> { Box::new(z.o()) }
+//# static by a trait, impl
+trait Sst: 'static { } impl<'z> Sst for &'z str {}
+//# static by a trait, param
+trait Sst: 'static { }
+fn g<Z: Sst + Sh>(z: Z) -> Box<dyn Sh> { Box::new(z) }
+//# static by a trait, method
+trait Sst: 'static + Sized { fn b(self) -> Box<dyn Dy> { Box::new(self) } }
+//# lifetime super
+trait Sl<'l>: 'l { } impl<'l, 'z> Sl<'l> for V<'z> {}
+//# lifetime super, body
+trait Sl<'l>: 'l + Sh { }
+fn g<'l, Z: Sl<'l>>(z: Z) -> Box<dyn Sh + 'l> { Box::new(z) }
+//# ref to item
+trait H<'l> { type O: 'l + Sh; fn o(&self) -> &'l Self::O; }
+impl<'l, 'z> H<'l> for V<'z> { type O = &'z str; fn o(&self) -> &'l &'z str { loop {} } }
+//# GAT bound
+trait H { type O<'l>: 'static; fn o<'l>(&'l self) -> Self::O<'l>; }
+impl<'z> H for V<'z> { type O<'l> = &'l str; fn o<'l>(&'l self) -> &'l str { self.r } }
+//# GAT bound body
+trait H { type O<'l>: 'static + Sh; fn o<'l>(&'l self) -> Self::O<'l>; }
+fn g<Z: H>(z: &Z) -> Box<dyn Sh> { Box::new(z.o()) }
+//# clause relies on the item bound
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+trait Tr { fn m<Z: H>(&self, z: &Z) -> Box<dyn Sh>; }
+impl<'z> Tr for V<'z> { fn m<Z: H>(&self, z: &Z) -> Box<dyn Sh> where Z::O: 'static { Box::new(z.o()) } }
+//# clause relies on the item bound 2
+trait H { type O: 'static + Sh; fn o(&self) -> Self::O; }
+impl<'z> H for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+fn g<Z: H>(z: &Z) -> Box<dyn Sh> where Z::O: 'static { Box::new(z.o()) }
+fn f<'z>(v: V<'z>) -> Box<dyn Sh> { g(&v) }

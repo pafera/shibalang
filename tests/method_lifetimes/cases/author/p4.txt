@@ -1,0 +1,96 @@
+#![allow(dead_code)]
+use std::fmt::Debug;
+type BI<T> = Box<dyn Iterator<Item = T>>;
+struct Q<'a> { s: &'a str }
+trait Src<A> { fn get(&self) -> A; }
+struct One<A> { a: A }
+impl<A: Copy> Src<A> for One<A> { fn get(&self) -> A { self.a } }
+struct S { s: String }
+//# U1 dyn trait arg static
+trait K { fn f(&self) -> Box<dyn Src<&'static str> + '_>; }
+impl K for S { fn f(&self) -> Box<dyn Src<&str> + '_> { Box::new(One { a: self.s.as_str() }) } }
+fn go<T: K>(t: T) -> &'static str { let b = t.f(); b.get() }
+fn main() { let r = go(S { s: "a long enough string on the heap".to_string() }); let z = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".to_string(); println!("{} {}", r, z.len()); }
+//# U1b same, impl names 'x
+trait K { fn f(&self) -> Box<dyn Src<&'static str> + '_>; }
+impl K for S { fn f<'x>(&'x self) -> Box<dyn Src<&'x str> + 'x> { Box::new(One { a: self.s.as_str() }) } }
+//# U1c trait arg param
+trait K { fn f(&self, x: &dyn Src<&str>); }
+impl K for S { fn f(&self, x: &dyn Src<&'static str>) {} }
+//# U1d trait arg param named
+trait K { fn f<'x>(&self, x: &dyn Src<&'x str>); }
+impl K for S { fn f(&self, x: &dyn Src<&'static str>) {} }
+//# U2 fn ptr param of BI in result
+trait K { fn f(&self) -> fn(BI<&str>) -> usize; }
+impl K for S { fn f<'x>(&'x self) -> fn(BI<&'x str>) -> usize { panic!() } }
+//# U2b hr vs Q<'a>
+trait K { fn f(&self) -> fn(BI<&str>) -> usize; }
+impl<'a> K for Q<'a> { fn f(&self) -> fn(BI<&'a str>) -> usize { panic!() } }
+//# U2c dyn Fn with BI param in result
+trait K { fn f(&self) -> Box<dyn Fn(BI<&str>) -> usize + '_>; }
+impl K for S { fn f<'x>(&'x self) -> Box<dyn Fn(BI<&'x str>) -> usize + 'x> { panic!() } }
+//# U2d reference: no dyn item
+trait K { fn f(&self) -> fn(&str) -> usize; }
+impl K for S { fn f<'x>(&'x self) -> fn(&'x str) -> usize { panic!() } }
+//# U2e fn &mut dyn param
+trait K { fn f(&self) -> fn(&mut dyn Iterator<Item=&str>) -> usize; }
+impl K for S { fn f<'x>(&'x self) -> fn(&mut dyn Iterator<Item=&'x str>) -> usize { panic!() } }
+//# V2 false refusals: fn ptr params with dyn item
+trait K { fn f(&self) -> fn(&mut dyn Iterator<Item=&'static str>) -> usize; }
+impl K for S { fn f(&self) -> fn(&mut dyn Iterator<Item=&str>) -> usize { panic!() } }
+//# V2b
+trait K { fn f(&self) -> Box<dyn Fn(BI<&'static str>)->usize>; }
+impl K for S { fn f(&self) -> Box<dyn Fn(BI<&str>)->usize> { panic!() } }
+//# V2c trait's own lifetime
+trait K<'a> { fn f(&self) -> fn(BI<&'a str>) -> usize; }
+impl<'a> K<'a> for S { fn f(&self) -> fn(BI<&str>) -> usize { panic!() } }
+//# V2d one more elided
+trait K { fn f(&self) -> fn(BI<&str>, BI<&str>) -> usize; }
+impl K for S { fn f(&self) -> fn(BI<&str>, BI<&str>) -> usize { panic!() } }
+//# U3 BI<Self> for Q<'_>, impl returns BI<Q<'_>>
+trait K: Sized { fn f(&self) -> Box<dyn Iterator<Item=Self> + '_>; }
+impl K for Q<'_> { fn f(&self) -> Box<dyn Iterator<Item=Q<'_>> + '_> { panic!() } }
+//# U4 K<&str>
+trait K<T> { fn f(&self) -> BI<T>; }
+impl K<&str> for S { fn f(&self) -> BI<&str> { panic!() } }
+//# U4b no dyn
+trait K<T> { fn f(&self) -> T; }
+impl K<&str> for S { fn f(&self) -> &str { panic!() } }
+//# U4c Vec
+trait K<T> { fn f(&self) -> Vec<T>; }
+impl K<&str> for S { fn f(&self) -> Vec<&str> { panic!() } }
+//# U4run
+trait K<T> { fn f(&self) -> Box<dyn Iterator<Item=T> + '_>; }
+impl K<&str> for S { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { Box::new(vec![self.s.as_str()].into_iter()) } }
+fn go<T: K<&'static str>>(t: T) -> &'static str { let mut b = t.f(); b.next().unwrap() }
+fn main() { let r = go(S { s: "a long enough string on the heap".to_string() }); let z = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".to_string(); println!("{} {}", r, z.len()); }
+//# U5 Q<'_> static item vs elided
+trait K { type X; fn f(&self) -> Box<dyn Iterator<Item=Self::X> + '_>; }
+impl K for Q<'_> { type X = Self; fn f(&self) -> Box<dyn Iterator<Item=Q<'_>> + '_> { panic!() } }
+//# U6 header '_ Self param
+trait K: Sized { fn f(&self, x: &mut dyn Iterator<Item=Self>); }
+impl K for Q<'_> { fn f(&self, x: &mut dyn Iterator<Item=Q<'_>>) { } }
+//# U6b header '_ Self param static
+trait K: Sized { fn f(&self, x: &mut dyn Iterator<Item=Self>); }
+impl K for Q<'_> { fn f(&self, x: &mut dyn Iterator<Item=Q<'static>>) { } }
+//# U7 param trait 'a, impl elided used as static
+trait K { fn f(&self, x: &mut dyn Iterator<Item=&str>, o: &mut Vec<&'static str>); }
+impl K for S { fn f<'x: 'x>(&self, x: &mut dyn Iterator<Item=&'x str>, o: &mut Vec<&'x str>) { } }
+//# U8 nested arg in Box
+trait K { fn f(&self) -> Vec<Option<Box<dyn Src<&'static str>>>>; }
+impl K for S { fn f(&self) -> Vec<Option<Box<dyn Src<&str>>>> { panic!() } }
+//# U9 trait arg struct lifetime
+trait K { fn f(&self) -> Box<dyn Src<Q<'static>>+'_>; }
+impl K for S { fn f(&self) -> Box<dyn Src<Q<'_>>+'_> { panic!() } }
+//# U10 dyn trait with lifetime param
+trait L<'a> { fn g(&self)->&'a str; } trait K { fn f(&self) -> Box<dyn L<'static>+'_>; }
+impl K for S { fn f(&self) -> Box<dyn L<'_>+'_> { panic!() } }
+//# U10b named
+trait L<'a> { fn g(&self)->&'a str; } trait K { fn f(&self) -> Box<dyn L<'static>+'_>; }
+impl K for S { fn f<'x>(&'x self) -> Box<dyn L<'x>+'x> { panic!() } }
+//# U10c param
+trait L<'a> { fn g(&self)->&'a str; } trait K { fn f(&self, x: &dyn L<'_>); }
+impl K for S { fn f(&self, x: &dyn L<'static>) { panic!() } }
+//# U10d ok
+trait L<'a> { fn g(&self)->&'a str; } trait K { fn f(&self, x: &dyn L<'_>)->Box<dyn L<'_>+'_>; }
+impl K for S { fn f(&self, x: &dyn L<'_>)->Box<dyn L<'_>+'_> { panic!() } }

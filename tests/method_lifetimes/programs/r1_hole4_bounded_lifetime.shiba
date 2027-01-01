@@ -1,0 +1,13 @@
+//! rust: error
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct S {}
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = "hello ".repeat(8); z.m(V { r: &s }) }
+fn main() {
+    let r = g(S {});
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r.sh(), over.len());
+}

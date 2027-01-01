@@ -1,0 +1,18 @@
+//! rust: E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: D5 dyn trait's default item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait K<'a> { type O; fn o(&self) -> &'a str; }
+struct S<'a> { r: &'a str }
+impl<'a> K<'a> for S<'a> { type O = &'a str; fn o(&self) -> &'a str { self.r } }
+fn up<'a, 'b>(b: Box<dyn K<'a, O = &'b str> + 'a>) -> &'b str { b.o() }
+fn main() { let r: &'static str; { let s = long(); r = up(Box::new(S { r: &s })); }
+let j = junk(); println!("{} {}", r, j.len()); }

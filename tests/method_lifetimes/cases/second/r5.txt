@@ -1,0 +1,19 @@
+struct V<'b> { r: &'b str }
+fn id<T>(t: T) -> T { t }
+fn p<'x>(s: &'x str) -> fn(V<'x>) -> &'static V<'x> { loop {} }
+//# id(p)
+fn f<'a>(s: &'a str) -> fn(V<'a>) -> &'static V<'a> { id(p(s)) }
+//# p
+fn f<'a>(s: &'a str) -> fn(V<'a>) -> &'static V<'a> { p(s) }
+//# id param
+fn f<'a>(g: fn(V<'a>) -> &'static V<'a>) -> fn(V<'a>) -> &'static V<'a> { id(g) }
+//# unwrap
+fn f<'a>(g: Option<fn(V<'a>) -> &'static V<'a>>) -> fn(V<'a>) -> &'static V<'a> { g.unwrap() }
+//# id, two names
+fn f<'a, 'b>(g: fn(V<'a>) -> &'b V<'a>) -> fn(V<'a>) -> &'b V<'a> { id(g) }
+//# id, parameter
+fn f<'a>(g: fn(&'static V<'a>)) -> fn(&'static V<'a>) { id(g) }
+//# id, no input
+fn f<'a>(g: fn() -> &'static V<'a>) -> fn() -> &'static V<'a> { id(g) }
+//# unwrap, parameter
+fn f<'a, 'b>(g: Option<fn(&'b V<'a>)>) -> fn(&'b V<'a>) { g.unwrap() }

@@ -1,0 +1,19 @@
+//! rust: E0310,E0597
+//! at 16a44b976: new E0748; old E0748
+//! case: D7 trait: 'static through a supertrait, blanket
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Q0: 'static {}
+trait Tr: Q0 { fn conv(&self) -> u8 { 1 } }
+impl<T> Q0 for T {}
+impl<T> Tr for T {}
+fn bx<T: Tr + Sh>(t: T) -> Box<dyn Sh> { Box::new(t) }
+struct V<'b> { r: &'b str }
+trait Sh { fn sh(&self) -> String; }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+fn main() { let r: Box<dyn Sh + 'static>; { let s = long(); r = bx(V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

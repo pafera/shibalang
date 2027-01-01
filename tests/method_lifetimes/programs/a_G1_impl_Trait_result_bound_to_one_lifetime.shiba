@@ -1,0 +1,16 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: G1 impl Trait result bound to one lifetime
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+impl Sh for &str { fn sh(&self) -> String { String::from(*self) } }
+trait Tr { fn m<'a>(&'a self, x: &str) -> impl Sh + 'a; }
+struct S {}
+impl Tr for S { fn m<'a>(&'a self, x: &str) -> impl Sh + 'a { x } }
+fn main() { let k = S {}; let r; { let s = long(); r = k.m(&s); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

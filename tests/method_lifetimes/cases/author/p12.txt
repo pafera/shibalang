@@ -1,0 +1,47 @@
+#![allow(dead_code)]
+use std::fmt::Debug;
+type BI<T> = Box<dyn Iterator<Item = T>>;
+struct Q<'a> { s: &'a str }
+trait Src<A> { fn get(&self) -> A; }
+struct One<A> { a: A }
+impl<A: Copy> Src<A> for One<A> { fn get(&self) -> A { self.a } }
+struct S { s: String }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); let d = "X".repeat(33); a.len() + b.len() + c.len() + d.len() }
+fn heap() -> S { S { s: "a long enough string on the heap".to_string() } }
+use std::cell::RefCell; use std::rc::Rc;
+//# J1 F14-like: result Fn with BI param
+trait M { fn m(&self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&str>) + '_>, &str); }
+impl M for S { fn m<'x>(&'x self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&'x str>) + 'x>, &'x str) { panic!() } }
+//# J2 dyn in type param of vec elided static, param side
+trait M { fn m(&self, v: Vec<Box<dyn Src<&str> + '_>>); }
+impl M for S { fn m(&self, v: Vec<Box<dyn Src<&'static str> + '_>>) { } }
+//# J3 dyn Tr<T> where header elided
+trait M<T> { fn m(&self) -> Box<dyn Src<T> + '_>; }
+impl M<&str> for S { fn m(&self) -> Box<dyn Src<&str> + '_> { panic!() } }
+//# J4 fn result returns dyn item
+trait M { fn m(&self) -> fn(&str) -> Box<dyn Iterator<Item=&'static str>>; }
+impl M for S { fn m(&self) -> fn(&str) -> Box<dyn Iterator<Item=&str>> { panic!() } }
+//# J5 param fn returning dyn item
+trait M { fn m(&self, f: fn(&str) -> Box<dyn Iterator<Item=&str>>); }
+impl M for S { fn m(&self, f: fn(&str) -> Box<dyn Iterator<Item=&'static str>>) { panic!() } }
+//# J6 impl Fn param
+trait M { fn m<F: Fn(&mut dyn Iterator<Item=&str>)>(&self, f: F); }
+impl M for S { fn m<F: Fn(&mut dyn Iterator<Item=&'static str>)>(&self, f: F) { panic!() } }
+//# J7 impl Fn param valid other way
+trait M { fn m<F: Fn(&mut dyn Iterator<Item=&'static str>)>(&self, f: F); }
+impl M for S { fn m<F: Fn(&mut dyn Iterator<Item=&'static str>)>(&self, f: F) { panic!() } }
+//# J8 bound dyn arg
+trait M { fn m<F: Src<Box<dyn Src<&'static str>>>>(&self, f: F); }
+impl M for S { fn m<'x, F: Src<Box<dyn Src<&'x str>>>>(&'x self, f: F) { panic!() } }
+//# J9 generics on type param with T= Box<dyn Iterator>
+trait M<T> { fn m(&self, t: T); }
+impl M<Box<dyn Iterator<Item=&'static str>>> for S { fn m(&self, t: Box<dyn Iterator<Item=&str>>) { panic!() } }
+//# J10 default generics receiving
+trait M { fn m(&self) -> Option<&dyn Fn(&mut dyn Iterator<Item=&'static str>)>; }
+impl M for S { fn m(&self) -> Option<&dyn Fn(&mut dyn Iterator<Item=&'static str>)> { panic!() } }
+//# J11 false refusal: trait 'static fn param; impl elided in Box<dyn Fn>
+trait M { fn m(&self) -> Box<dyn Fn(&mut dyn Iterator<Item=&'static str>)>; }
+impl M for S { fn m(&self) -> Box<dyn Fn(&mut dyn Iterator<Item=&str>)> { panic!() } }
+//# J12 same without dyn item
+trait M { fn m(&self) -> Box<dyn Fn(&'static str)>; }
+impl M for S { fn m(&self) -> Box<dyn Fn(&str)> { panic!() } }

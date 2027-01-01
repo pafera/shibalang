@@ -1,0 +1,16 @@
+//! rust: E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: N5 Cell of Self
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr: Sized { fn m(&self, y: &Cell<Option<Self>>); }
+impl Tr for V<'_> { fn m(&self, y: &Cell<Option<V<'_>>>) { y.set(Some(V { r: self.r })) } }
+fn main() { let c = Cell::new(None); { let s = long(); V { r: &s }.m(&c); }
+let j = junk(); println!("{} {}", c.take().unwrap().sh(), j.len()); }

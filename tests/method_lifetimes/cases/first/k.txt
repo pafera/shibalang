@@ -1,0 +1,62 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# K1 Self: 'a, result of the trait's own lifetime
+trait Tr<'u> { fn m<'a>(&self) -> &'u str where Self: 'a; }
+impl<'h, 'it> Tr<'it> for V<'h> { fn m<'a>(&self) -> &'a str where Self: 'a { self.r } }
+fn g<T: Tr<'static>>(t: T) -> &'static str { t.m() }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# K2 U: 'a, result 'static
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'a; }
+struct S {}
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(V { r: &s }) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# K3 U: 'a, result of the trait's lifetime
+trait Tr<'t> { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 't> where U: 'a; }
+struct S {}
+impl<'t> Tr<'t> for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+fn g<Z: Tr<'static>>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(V { r: &s }) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# K4 'b: 'a, result 'static
+trait Tr { fn m<'a, 'b>(&self, x: &'b str) -> &'static str where 'b: 'a; }
+struct S {}
+impl Tr for S { fn m<'a, 'b>(&self, x: &'b str) -> &'a str where 'b: 'a { x } }
+fn g<Z: Tr>(z: Z) -> &'static str { let s = long(); z.m(&s) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r, j.len()); }
+//# K5 as generated 3920
+trait Tr<'u> { fn m<'a>(&self, p: &'static str) -> Rc<&'u str> where Self: 'a; }
+impl<'h, 'it> Tr<'it> for &V<'h> { fn m<'a>(&self, p: &'a str) -> Rc<&'a str> where Self: 'a { Rc::new(self.r) } }
+fn g<T: Tr<'static>>(t: T) -> &'static str { *t.m("a") }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = g(&v); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# K6 as generated 889
+trait Tr<'u> { fn m<'a, U: Sh>(p0: Cell<&'u str>, u: U) -> fn(&'static str) -> Box<dyn Sh> where U: 'a, Self: Sized; }
+impl<'iu> Tr<'iu> for V<'_> { fn m<'a, U: Sh>(p0: Cell<&'iu str>, u: U) -> fn(&'iu str) -> Box<dyn Sh + 'a> where U: 'a { loop {} } }
+//# K7 invariant holder
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Cell<Box<dyn Sh>> where U: 'a; }
+struct S {}
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Cell<Box<dyn Sh + 'a>> where U: 'a { Cell::new(Box::new(u)) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(V { r: &s }).into_inner() }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# K8 parameter given 'static, U: 'a
+trait Tr { fn m<'a, U: Sh>(&self, k: &'static str, u: U) -> Box<dyn Sh> where U: 'a; }
+struct S {}
+impl Tr for S { fn m<'a, U: Sh>(&self, k: &'a str, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m("a", V { r: &s }) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

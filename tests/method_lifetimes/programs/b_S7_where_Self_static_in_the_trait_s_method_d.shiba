@@ -1,0 +1,16 @@
+//! rust: E0597
+//! at 16a44b976: new E0748; old E0748
+//! case: S7 where Self: 'static in the trait's method, default
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr: Sized + Sh { fn b(self) -> Box<dyn Sh> where Self: 'static { Box::new(self) } }
+impl Tr for V<'_> {}
+fn main() { let r; { let s = long(); r = V { r: &s }.b(); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

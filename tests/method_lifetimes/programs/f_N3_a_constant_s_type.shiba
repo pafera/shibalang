@@ -1,0 +1,22 @@
+//! rust: E0308
+//! at 16a44b976: new E0710; old E0710
+//! case: N3 a constant's type
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Sup { type X; }
+trait Tr: Sup { type X; const F: fn(<Self as Tr>::X) -> <Self as Sup>::X; fn x(&self) -> <Self as Tr>::X; }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; const F: fn(&'a str) -> &'a str = |x| x; fn x(&self) -> &'a str { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { (T::F)(t.x()) }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

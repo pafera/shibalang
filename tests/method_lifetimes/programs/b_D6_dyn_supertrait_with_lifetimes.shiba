@@ -1,0 +1,18 @@
+//! rust: E0803
+//! at 16a44b976: new E0805; old E0805
+//! case: D6 dyn supertrait with lifetimes
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait A<'a> { fn a(&self) -> &'a str; }
+trait B<'a>: A<'a> {}
+impl<'a> A<'a> for V<'a> { fn a(&self) -> &'a str { self.r } }
+impl<'a> B<'static> for V<'a> {}
+fn main() { let r: &'static str; { let s = long(); let b: Box<dyn B<'static> + '_> = Box::new(V { r: &s }); r = b.a(); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,118 @@
+use std::cell::{Cell, RefCell};
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct S {}
+//# clause on a generic associated value: X: L<'a> by a blanket impl of a pair
+trait M<'l> { fn l(&self) -> &'l str; }
+impl<'l, A: L<'l>, B> M<'l> for (A, B) { fn l(&self) -> &'l str { self.0.l() } }
+trait Tr { fn m<'a, T: L<'a>>(&self, t: T, k: &'a u8) -> &'static str; }
+impl Tr for S { fn m<'a, T: L<'a>>(&self, t: T, k: &'a u8) -> &'static str where (T, u8): M<'static> { (t, 1u8).l() } }
+//# blanket with where 'x: 'static
+trait M { fn l(&self) -> &'static str; }
+impl<'x: 'static> M for (&'x str,) { fn l(&self) -> &'static str { self.0 } }
+trait Tr { fn m<'a>(&self, t: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, t: &'a str) -> &'static str where (&'a str,): M { (t,).l() } }
+//# impl for a type with a repeated lifetime
+trait M { fn l(&self) -> &'static str; }
+impl<'x> M for (&'x str, &'static &'x u8) { fn l(&self) -> &'static str { self.0 } }
+trait Tr { fn m<'a>(&self, t: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, t: &'a str) -> &'static str where (&'a str, &'static &'a u8): M { loop {} } }
+//# binding through a blanket: IntoIterator
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'static str where I::IntoIter: Iterator<Item = &'static str> { i.into_iter().next().unwrap() } }
+//# binding through a blanket, valid
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::IntoIter: Iterator<Item = &'a str> { i.into_iter().next().unwrap() } }
+//# Fn clause by &F
+trait Tr { fn m<'a, F: Fn() -> &'a str>(&self, f: F) -> &'static str; }
+impl Tr for S { fn m<'a, F: Fn() -> &'a str>(&self, f: F) -> &'static str where for<'z> &'z F: Fn() -> &'static str { (&f)() } }
+//# AsRef
+trait Tr { fn m<'a, T: AsRef<V<'a>>>(&self, t: T) -> &'static str; }
+impl Tr for S { fn m<'a, T: AsRef<V<'static>>>(&self, t: T) -> &'static str { t.as_ref().r } }
+//# Into through From
+trait Tr { fn m<'a, T>(&self, t: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, T>(&self, t: &'a str) -> &'static str where &'a str: Into<&'static str> { t.into() } }
+//# Clone of cell of ref valid
+trait Tr { fn m<'a, T: Clone>(&self, t: T, k: &'a str) -> T; }
+impl Tr for S { fn m<'a, T: Clone>(&self, t: T, k: &'a str) -> T where (T, &'a str): Clone, Option<T>: Clone, Vec<T>: Clone { t } }
+//# binding of two traits of one item name
+trait A1<'l> { type X; } trait A2<'l> { type X; }
+trait Tr { fn m<'a, T: A1<'a, X = &'a str> + A2<'a, X = &'static str>>(&self, t: <T as A1<'a>>::X) -> &'static str; }
+impl Tr for S { fn m<'a, T: A1<'a, X = &'static str> + A2<'a, X = &'static str>>(&self, t: <T as A1<'a>>::X) -> &'static str { t } }
+//# binding of one trait at two lifetimes
+trait A1<'l> { type X; }
+trait Tr { fn m<'a, 'b, T: A1<'a, X = &'a str> + A1<'b, X = &'b str>>(&self, t: <T as A1<'a>>::X, k: &'b u8) -> &'b str; }
+impl Tr for S { fn m<'a, 'b, T: A1<'a, X = &'b str> + A1<'b, X = &'b str>>(&self, t: <T as A1<'a>>::X, k: &'b u8) -> &'b str { t } }
+//# binding left out in the impl but relied by a param type
+trait A1<'l> { type X; }
+trait Tr { fn m<'a, T: A1<'a, X = &'a str>>(&self, t: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, T: A1<'a>>(&self, t: T::X) -> &'static str where T::X: Into<&'static str> { t.into() } }
+//# header's own lifetime in a clause
+trait Tr<'t> { fn m<T: L<'t>>(&self, t: T) -> &'t str; }
+impl<'h> Tr<'h> for V<'h> { fn m<T: L<'static>>(&self, t: T) -> &'h str { t.l() } }
+//# other trait argument's header
+trait Tr<X> { fn m<T: Into<X>>(&self, t: T) -> X; }
+impl<'h> Tr<&'h str> for S { fn m<T: Into<&'static str>>(&self, t: T) -> &'h str { t.into() } }
+//# Self clause by header
+trait Tr { fn m(&self) -> &'static str where Self: Sized; }
+impl<'h> Tr for V<'h> { fn m(&self) -> &'static str where Self: L<'static> { self.l() } }
+//# Self clause by dyn upcast
+trait Up<'u>: L<'u> {}
+trait Tr { fn m<'a>(&self, t: Box<dyn Up<'a> + 'a>) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, t: Box<dyn Up<'a> + 'a>) -> &'static str where dyn Up<'a> + 'a: L<'static> { loop {} } }
+//# supertraits of the clause
+trait Up<'u>: L<'u> {}
+trait Tr { fn m<'a, T: Up<'a>>(&self, t: T) -> &'static str; }
+impl Tr for S { fn m<'a, T: L<'static>>(&self, t: T) -> &'static str { t.l() } }
+//# supertraits with a swapped argument
+trait L2<'x, 'y> { fn l2(&self) -> &'x str; }
+trait Up<'u, 'v>: L2<'v, 'u> {}
+trait Tr { fn m<'a, 'b, T: Up<'a, 'b>>(&self, t: T, k: &'a u8, j: &'b u8) -> &'a str; }
+impl Tr for S { fn m<'a, 'b, T: L2<'a, 'b>>(&self, t: T, k: &'a u8, j: &'b u8) -> &'a str { t.l2() } }
+//# supertraits with a swapped argument valid
+trait L2<'x, 'y> { fn l2(&self) -> &'x str; }
+trait Up<'u, 'v>: L2<'v, 'u> {}
+trait Tr { fn m<'a, 'b, T: Up<'a, 'b>>(&self, t: T, k: &'a u8, j: &'b u8) -> &'b str; }
+impl Tr for S { fn m<'a, 'b, T: L2<'b, 'a>>(&self, t: T, k: &'a u8, j: &'b u8) -> &'b str { t.l2() } }
+//# item bound from the trait
+trait Bo<'q> { type N: L<'q>; }
+trait Tr { fn m<'a, T: Bo<'a>>(&self, t: T::N) -> &'static str; }
+impl Tr for S { fn m<'a, T: Bo<'a>>(&self, t: T::N) -> &'static str where T::N: L<'static> { t.l() } }
+//# opaque argument
+trait Tr { fn m<'a>(&self, t: impl L<'a>) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, t: impl L<'static>) -> &'static str { t.l() } }
+//# opaque argument, elided
+trait Tr { fn m(&self, t: impl Iterator<Item = &'static str>, k: &str) -> &'static str; }
+impl Tr for S { fn m(&self, mut t: impl Iterator<Item = &'static str>, k: &str) -> &'static str { t.next().unwrap() } }
+//# elided in a trait's generic clause
+trait Tr { fn m<T: for<'z> L<'z>>(&self, t: T) -> &'static str; }
+impl Tr for S { fn m<T: L<'static>>(&self, t: T) -> &'static str { t.l() } }
+//# elided hr the other way
+trait Tr { fn m<T: L<'static>>(&self, t: T) -> String; }
+impl Tr for S { fn m<T: for<'z> L<'z>>(&self, t: T) -> String { let s = long(); String::from(t.l()) } }
+//# result type shows T: 'static by a struct
+struct St<T: 'static> { t: Option<&'static T> }
+trait Tr { type R<T>; fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> Self::R<T>; }
+impl Tr for S { type R<T> = u8; fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> u8 where Option<T>: Sized { 1 } }
+//# parameter type shows T: 'static, trait's differs by Self::X
+trait Tr<X> { type P; fn m(&self, p: Option<Self::P>, x: X, all: &mut Vec<Box<dyn Sh>>); }
+impl<X: Sh> Tr<X> for S { type P = &'static X; fn m(&self, p: Option<&'static X>, x: X, all: &mut Vec<Box<dyn Sh>>) { all.push(Box::new(x)); } }
+//# the item itself is not well formed, used generically
+trait Tr<X> { type P; fn m(&self, p: Option<Self::P>, x: X, all: &mut Vec<Box<dyn Sh>>); }
+impl<'q, X: Sh> Tr<X> for V<'q> { type P = &'q X; fn m(&self, p: Option<&'q X>, x: X, all: &mut Vec<Box<dyn Sh>>) { } }
+//# const generic length item relied
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: [&'b &'a u8; 0]) -> &'b str; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: [&'b &'a u8; 0]) -> &'b str { t } }
+//# swapped relied region
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: Option<&'a &'b u8>) -> &'b str; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: Option<&'b &'a u8>) -> &'b str { t } }
+//# fn type in a param relied
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'a &'b u8)) -> &'b str; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'b &'a u8)) -> &'b str { t } }
+//# fn type valid relied
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'b &'a u8)) -> &'b str; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'b &'a u8)) -> &'b str { t } }

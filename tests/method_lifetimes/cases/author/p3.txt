@@ -1,0 +1,211 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+use std::fmt::{Debug,Display};
+use std::collections::HashMap;
+struct P;
+struct Q<'a> { s: &'a str }
+struct W<T> { t: T }
+type BI<T> = Box<dyn Iterator<Item = T>>;
+trait Lend<A> { }
+trait T2 { type I; type J; }
+//# cp type u32/char
+trait K { fn f<const N: u32>(); } impl K for P { fn f<const N: char>() {} }
+//# cp type bool/u8
+trait K { fn f<const N: bool>(); } impl K for P { fn f<const N: u8>() {} }
+//# cp usize/u64
+trait K { fn f<const N: usize>(); } impl K for P { fn f<const N: u64>() {} }
+//# cp usize/isize self
+trait K { fn f<const N: usize>(&self); } impl K for P { fn f<const N: isize>(&self) {} }
+//# cp order
+trait K { fn f<T, const N: usize>(t: T); } impl K for P { fn f<const N: usize, T>(t: T) {} }
+//# cp order both const
+trait K { fn f<const M: u8, const N: usize>(); } impl K for P { fn f<const M: usize, const N: u8>() {} }
+//# cp ok renamed
+trait K { fn f<const M: u8, const N: usize>()->[u8;N]; } impl K for P { fn f<const A: u8, const B: usize>()->[u8;B] {[0;B]} }
+//# cp swapped same type
+trait K { fn f<const M: usize, const N: usize>()->[u8;N]; } impl K for P { fn f<const N: usize, const M: usize>()->[u8;N] {[0;N]} }
+//# cp in array arg
+trait K { fn f<const N: usize>(x: [u8;N])->usize; } impl K for P { fn f<const N: usize>(x: [u8;N])->usize {N} }
+//# cp async
+trait K { async fn f<const N: u32>(&self)->u32; } impl K for P { async fn f<const N: u8>(&self)->u32 {1} }
+//# cp async ok
+trait K { async fn f<const N: u32>(&self)->u32; } impl K for P { async fn f<const M: u32>(&self)->u32 {M} }
+//# cp impl trait param
+trait K { fn f<const N: usize>(x: impl Debug); } impl K for P { fn f<const N: usize>(x: impl Debug) {} }
+//# cp impl trait param mixed
+trait K { fn f<T: Debug>(x: T); } impl K for P { fn f(x: impl Debug) {} }
+//# cp trait param type mismatch in impl
+trait K<const N: usize> {} impl<const N: u8> K<N> for P {}
+//# cp trait param type mismatch concrete
+trait K<const N: char> {} impl K<1> for P {}
+//# cp trait param type mismatch bool
+trait K<const N: bool> { fn f() -> bool { N } } impl<const N: u8> K<N> for W<[u8; 2]> {}
+//# cp struct param mismatch
+struct S<const N: usize>; trait K {} impl<const N: u32> K for S<N> {}
+//# cp fn call forwards
+fn a<const N: usize>()->usize{N} fn b<const N: u8>()->usize { a::<N>() }
+//# cp default method calls
+trait K { fn f<const N: u32>()->u32; fn g()->u32 { Self::f::<7>() } } impl K for P { fn f<const N: u32>()->u32 {N} }
+//# cp assoc type param const
+trait K { type X<T>; } impl K for P { type X<const N: usize> = [u8;N]; }
+//# cp assoc missing param
+trait K { type X<T>; } impl K for P { type X = u8; }
+//# cp assoc extra lifetimes
+trait K { type X<'a>; } impl K for P { type X = u8; }
+//# cp assoc lifetimes ok
+trait K { type X<'a> where Self: 'a; } impl K for P { type X<'b> = &'b str; }
+//# cp assoc lifetimes and T
+trait K { type X<'a, T>; } impl K for P { type X<'b, U: 'b> = &'b U; }
+//# dyn box item elided self
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { Box::new(vec!["a"].into_iter()) } }
+//# dyn box item elided self vs static
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&'static str> + '_> { panic!() } }
+//# dyn box item static vs elided
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&'static str> + '_>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { panic!() } }
+//# dyn box item named
+trait K { fn f<'a>(&'a self) -> Box<dyn Iterator<Item=&'a str> + 'a>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { panic!() } }
+//# dyn box item named rev
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_>; } impl K for P { fn f<'a>(&'a self) -> Box<dyn Iterator<Item=&'a str> + 'a> { panic!() } }
+//# dyn box item '_
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&'_ str> + '_>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { panic!() } }
+//# dyn elided Q<'_>
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_>; } impl K for Q<'_> { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_> { panic!() } }
+//# dyn elided Q<'a> vs 'a
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&str> + '_>; } impl<'a> K for Q<'a> { fn f(&self) -> Box<dyn Iterator<Item=&'a str> + '_> { panic!() } }
+//# dyn 'static vs Q<'a> 'a
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&'static str>+'_>; } impl<'a> K for Q<'a> { fn f(&self) -> Box<dyn Iterator<Item=&'a str> + '_> { panic!() } }
+//# dyn type alias
+trait K { fn f(&self) -> BI<&str>; } impl K for P { fn f(&self) -> BI<&str> { panic!() } }
+//# dyn trait lifetime
+trait K<'a> { fn f(&self) -> BI<&'a str>; } impl<'a> K<'a> for Q<'a> { fn f(&self) -> BI<&'a str> { panic!() } }
+//# dyn trait lifetime static
+trait K<'a> { fn f(&self) -> BI<&'a str>; } impl<'a> K<'a> for Q<'a> { fn f(&self) -> BI<&'static str> { panic!() } }
+//# dyn trait lifetime wrong
+trait K<'a> { fn f(&self) -> BI<&'a str>; } impl<'a,'b> K<'a> for Q<'b> { fn f(&self) -> BI<&'b str> { panic!() } }
+//# dyn param static vs elided
+trait K { fn f(&self, x: BI<&str>); } impl K for P { fn f(&self, x: BI<&'static str>) {} }
+//# dyn param elided vs static
+trait K { fn f(&self, x: BI<&'static str>); } impl K for P { fn f(&self, x: BI<&str>) {} }
+//# dyn param elided both
+trait K { fn f(&self, x: BI<&str>); } impl K for P { fn f(&self, x: BI<&str>) {} }
+//# dyn param own named
+trait K { fn f<'a>(&self, x: BI<&'a str>)->&'a str; } impl K for P { fn f<'b>(&self, x: BI<&'b str>)->&'b str {""} }
+//# dyn param two named merged
+trait K { fn f<'a,'b>(&self, x: BI<&'a str>, y: BI<&'b str>); } impl K for P { fn f<'b>(&self, x: BI<&'b str>, y: BI<&'b str>) {} }
+//# dyn param two swapped
+trait K { fn f<'a,'b>(&self, x: BI<&'a str>, y: BI<&'b str>)->&'a str; } impl K for P { fn f<'a,'b>(&self, x: BI<&'b str>, y: BI<&'a str>)->&'a str {""} }
+//# dyn &mut param
+trait K { fn f(&self, x: &mut dyn Iterator<Item=&str>); } impl K for P { fn f(&self, x: &mut dyn Iterator<Item=&'static str>) {} }
+//# dyn &mut param ok
+trait K { fn f(&self, x: &mut dyn Iterator<Item=&str>)->usize; } impl K for P { fn f(&self, x: &mut dyn Iterator<Item=&str>)->usize {1} }
+//# dyn &mut param tuple
+trait K { fn f(&self, x: &mut dyn Iterator<Item=(&str,&str)>); } impl K for P { fn f<'a>(&self, x: &mut dyn Iterator<Item=(&'a str,&'a str)>) {} }
+//# dyn &mut param tuple rev
+trait K { fn f<'a>(&self, x: &mut dyn Iterator<Item=(&'a str,&'a str)>); } impl K for P { fn f(&self, x: &mut dyn Iterator<Item=(&str,&str)>) {} }
+//# dyn vec
+trait K { fn f(&self) -> Vec<BI<&'static str>>; } impl K for P { fn f(&self) -> Vec<BI<&str>> { panic!() } }
+//# dyn option
+trait K { fn f(&self) -> Option<BI<&'static str>>; } impl K for P { fn f(&self) -> Option<BI<&str>> { panic!() } }
+//# dyn fn ptr
+trait K { fn f(&self) -> fn(&str)->BI<&'static str>; } impl K for P { fn f(&self) -> fn(&str)->BI<&str> { panic!() } }
+//# dyn fn ptr ok
+trait K { fn f(&self) -> fn(&str)->BI<&str>; } impl K for P { fn f(&self) -> fn(&str)->BI<&str> { panic!() } }
+//# dyn fn ptr param
+trait K { fn f(&self) -> fn(BI<&'static str>); } impl K for P { fn f(&self) -> fn(BI<&str>) { panic!() } }
+//# dyn fn ptr param rev
+trait K { fn f(&self) -> fn(BI<&str>); } impl K for P { fn f(&self) -> fn(BI<&'static str>) { panic!() } }
+//# dyn nested dyn
+trait K { fn f(&self) -> BI<BI<&'static str>>; } impl K for P { fn f(&self) -> BI<BI<&str>> { panic!() } }
+//# dyn nested dyn ok
+trait K { fn f(&self) -> BI<BI<&str>>; } impl K for P { fn f(&self) -> BI<BI<&str>> { panic!() } }
+//# dyn nested dyn param
+trait K { fn f(&self, x: BI<BI<&str>>); } impl K for P { fn f(&self, x: BI<BI<&'static str>>) { panic!() } }
+//# dyn item is fn
+trait K { fn f(&self) -> BI<fn(&str)->&str>; } impl K for P { fn f(&self) -> BI<fn(&str)->&str> { panic!() } }
+//# dyn item is fn static
+trait K { fn f(&self) -> BI<fn(&str)->&'static str>; } impl K for P { fn f(&self) -> BI<fn(&str)->&str> { panic!() } }
+//# dyn item is fn static param
+trait K { fn f(&self) -> BI<fn(&str)>; } impl K for P { fn f(&self) -> BI<fn(&'static str)> { panic!() } }
+//# dyn two bindings
+trait K { fn f(&self) -> Box<dyn T2<I=&'static str, J=u8>>; } impl K for P { fn f(&self) -> Box<dyn T2<I=&str, J=u8>> { panic!() } }
+//# dyn two bindings 2nd
+trait K { fn f(&self) -> Box<dyn T2<I=u8, J=&'static str>>; } impl K for P { fn f(&self) -> Box<dyn T2<J=&str, I=u8>> { panic!() } }
+//# dyn two bindings order ok
+trait K { fn f(&self) -> Box<dyn T2<I=u8, J=&str>>; } impl K for P { fn f(&self) -> Box<dyn T2<J=&str, I=u8>> { panic!() } }
+//# dyn trait arg
+trait K { fn f(&self) -> Box<dyn Lend<&'static str>>; } impl K for P { fn f(&self) -> Box<dyn Lend<&str>> { panic!() } }
+//# dyn trait arg ok
+trait K { fn f(&self) -> Box<dyn Lend<&str>>; } impl K for P { fn f(&self) -> Box<dyn Lend<&str>> { panic!() } }
+//# dyn item Self assoc
+trait K { type X; fn f(&self) -> BI<Self::X>; } impl<'a> K for Q<'a> { type X = &'a str; fn f(&self) -> BI<&'a str> { panic!() } }
+//# dyn item Self assoc wrong
+trait K { type X; fn f(&self) -> BI<Self::X>; } impl<'a> K for Q<'a> { type X = &'static str; fn f(&self) -> BI<&'a str> { panic!() } }
+//# dyn item Self assoc elided wrong
+trait K { type X; fn f(&self) -> BI<Self::X>; } impl K for Q<'_> { type X = &'static str; fn f(&self) -> BI<&str> { panic!() } }
+//# dyn item Self assoc Self::X
+trait K { type X; fn f(&self) -> BI<Self::X>; } impl<'a> K for Q<'a> { type X = &'a str; fn f(&self) -> BI<Self::X> { panic!() } }
+//# dyn item Self
+trait K: Sized { fn f(&self) -> BI<Self>; } impl K for Q<'_> { fn f(&self) -> BI<Self> { panic!() } }
+//# dyn item Self Q<'a>
+trait K: Sized { fn f(&self) -> BI<Self>; } impl<'a> K for Q<'a> { fn f(&self) -> BI<Q<'a>> { panic!() } }
+//# dyn item Self Q<'_> written
+trait K: Sized { fn f(&self) -> BI<Self>; } impl<'a> K for Q<'a> { fn f(&self) -> BI<Q<'_>> { panic!() } }
+//# dyn item &Self
+trait K: Sized { fn f(&self) -> BI<&Self>; } impl<'a> K for Q<'a> { fn f(&self) -> BI<&Q<'a>> { panic!() } }
+//# dyn item &Self Q<'_>
+trait K: Sized { fn f(&self) -> BI<&Self>; } impl K for Q<'_> { fn f(&self) -> BI<&Self> { panic!() } }
+//# dyn item T
+trait K<T> { fn f(&self) -> BI<T>; } impl<'a> K<&'a str> for P { fn f(&self) -> BI<&'a str> { panic!() } }
+//# dyn item T elided
+trait K<T> { fn f(&self) -> BI<T>; } impl K<&str> for P { fn f(&self) -> BI<&str> { panic!() } }
+//# dyn item T static
+trait K<T> { fn f(&self) -> BI<T>; } impl K<&'static str> for P { fn f(&self) -> BI<&str> { panic!() } }
+//# dyn item arg elision one arg
+trait K { fn f(x: &str) -> BI<&str>; } impl K for P { fn f(x: &str) -> BI<&str> { panic!() } }
+//# dyn item arg elision one arg static
+trait K { fn f(x: &str) -> BI<&'static str>; } impl K for P { fn f(x: &str) -> BI<&str> { panic!() } }
+//# dyn item self vs arg
+trait K { fn f<'a>(&self, x: &'a str) -> BI<&'a str>; } impl K for P { fn f(&self, x: &str) -> BI<&str> { panic!() } }
+//# dyn impl trait result
+trait K { fn f(&self) -> impl Iterator<Item=&'static str>; } impl K for P { fn f(&self) -> impl Iterator<Item=&str> { vec![""].into_iter() } }
+//# dyn impl trait result BI
+trait K { fn f(&self) -> impl Iterator<Item=&str>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str>+'_> { panic!() } }
+//# async dyn static
+trait K { async fn f(&self) -> BI<&'static str>; } impl K for P { async fn f(&self) -> BI<&str> { panic!() } }
+//# async dyn ok
+trait K { async fn f(&self) -> BI<&str>; } impl K for P { async fn f(&self) -> BI<&str> { panic!() } }
+//# async param
+trait K { async fn f(&self, x: BI<&str>); } impl K for P { async fn f(&self, x: BI<&'static str>) { } }
+//# dyn Fn result dyn item
+trait K { fn f(&self) -> Box<dyn Fn(&str)->BI<&'static str>>; } impl K for P { fn f(&self) -> Box<dyn Fn(&str)->BI<&str>> { panic!() } }
+//# dyn Fn result dyn item ok
+trait K { fn f(&self) -> Box<dyn Fn(&str)->BI<&str>>; } impl K for P { fn f(&self) -> Box<dyn Fn(&str)->BI<&str>> { panic!() } }
+//# dyn Fn param dyn item
+trait K { fn f(&self, g: &dyn Fn(BI<&str>)); } impl K for P { fn f(&self, g: &dyn Fn(BI<&'static str>)) { } }
+//# dyn Fn param dyn item wrong
+trait K { fn f(&self, g: &dyn Fn(BI<&'static str>)); } impl K for P { fn f(&self, g: &dyn Fn(BI<&str>)) { } }
+//# dyn + Send
+trait K { fn f(&self) -> Box<dyn Iterator<Item=&'static str>+Send>; } impl K for P { fn f(&self) -> Box<dyn Iterator<Item=&str>+Send> { panic!() } }
+//# dyn boxed lifetimes generic T:'a
+trait K { fn f<'a, T: 'a>(&'a self, x: BI<&'a T>) -> BI<&'a T>; } impl K for P { fn f<'x, U: 'x>(&'x self, x: BI<&'x U>) -> BI<&'x U> { x } }
+//# bound where Item
+trait K { fn f<I>(&self, i: I) where I: Iterator<Item=&'static str>; } impl K for P { fn f<I>(&self, i: I) where I: Iterator<Item=&'static str> {} }
+//# bound where dyn item
+trait K { fn f<'a, I>(&self, i: I, a: &'a str) where I: Iterator<Item=BI<&'a str>>; } impl K for P { fn f<'a, I>(&self, i: I, a: &'a str) where I: Iterator<Item=BI<&'static str>> {} }
+//# receiver Box<Self>
+trait K { fn f<'a>(self: Box<Self>) -> BI<&'a str>; } impl K for P { fn f<'a>(self: Box<Self>) -> BI<&'a str> { panic!() } }
+//# Rc dyn
+trait K { fn f(&self) -> std::rc::Rc<dyn Iterator<Item=&'static str>>; } impl K for P { fn f(&self) -> std::rc::Rc<dyn Iterator<Item=&str>> { panic!() } }
+//# &dyn result
+trait K { fn f(&self) -> &dyn T2<I=&'static str, J=u8>; } impl K for P { fn f(&self) -> &dyn T2<I=&str,J=u8> { panic!() } }
+//# &dyn result ok
+trait K { fn f(&self) -> &dyn T2<I=&str, J=u8>; } impl K for P { fn f(&self) -> &dyn T2<I=&str,J=u8> { panic!() } }
+//# raw ptr dyn
+trait K { fn f(&self) -> *const dyn T2<I=&'static str, J=u8>; } impl<'a> K for Q<'a> { fn f(&self) -> *const dyn T2<I=&'a str,J=u8> { panic!() } }
+//# item with struct lifetimes
+trait K { fn f(&self) -> BI<Q<'static>>; } impl K for P { fn f(&self) -> BI<Q<'_>> { panic!() } }
+//# item with struct lifetimes ok
+trait K { fn f(&self) -> BI<Q<'_>>; } impl K for P { fn f(&self) -> BI<Q<'_>> { panic!() } }
+//# item with struct lifetimes elided no '_
+trait K { fn f(&self) -> BI<Q>; } impl K for P { fn f(&self) -> BI<Q<'_>> { panic!() } }

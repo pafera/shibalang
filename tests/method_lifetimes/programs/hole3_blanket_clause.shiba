@@ -1,0 +1,21 @@
+//! rust: E0310
+//! at 16a44b976: new ok; old ok
+//! case: confirmed/hole3_blanket_clause
+// `where T: Lv<'static>`, which the trait lacks, is held to follow from the blanket impl, whose `T: 'x` is not asked.
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Lv<'x>: 'x {}
+impl<'x, T: 'x> Lv<'x> for T {}
+struct S {}
+trait Tr { fn m<T: Sh>(&self, t: T) -> Box<dyn Sh>; }
+impl Tr for S { fn m<T: Sh>(&self, t: T) -> Box<dyn Sh> where T: Lv<'static> { Box::new(t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> {
+    let s = "hello ".repeat(8);
+    z.m(V { r: &s })
+}
+fn main() {
+    let r = g(S {});
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r.sh(), over.len());
+}

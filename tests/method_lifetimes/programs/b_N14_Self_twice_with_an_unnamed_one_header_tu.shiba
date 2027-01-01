@@ -1,0 +1,16 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: N14 Self twice with an unnamed one, header tuple
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr { fn m(&self); }
+impl Tr for (Cell<&str>, Cell<&str>) { fn m(&self) { self.0.set(self.1.get()) } }
+fn main() { let mut out = ""; { let s = long(); let t = (Cell::new("a"), Cell::new(s.as_str())); t.m(); }
+println!("{}", out); }

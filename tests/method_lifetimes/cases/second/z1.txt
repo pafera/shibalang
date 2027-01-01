@@ -1,0 +1,130 @@
+use std::cell::{Cell, RefCell};
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+struct E<'a>(&'a mut String);
+struct V<'b> { r: &'b str }
+struct K<'k> { k: RefCell<Vec<&'k str>> }
+struct T2<'k, T> { k: &'k T }
+trait Wr { fn w(&mut self, s: &str); }
+impl Wr for E<'_> { fn w(&mut self, s: &str) { self.0.push_str(s) } }
+trait G { fn g(&mut self) -> &mut String; }
+impl G for E<'_> { fn g(&mut self) -> &mut String { self.0 } }
+trait GI<'i> { fn gi(self) -> &'i mut String; }
+impl<'i> GI<'i> for E<'i> { fn gi(self) -> &'i mut String { self.0 } }
+trait Gs<'i> { fn gs(&self) -> &'i str; }
+impl<'z> Gs<'z> for V<'z> { fn gs(&self) -> &'z str { self.r } }
+trait It { type O; fn o(&self) -> Self::O; }
+impl<'z> It for V<'z> { type O = &'z str; fn o(&self) -> &'z str { self.r } }
+trait Pu<'i> { fn pu(&self, s: &'i str); }
+impl<'z> Pu<'z> for K<'z> { fn pu(&self, s: &'z str) { self.k.borrow_mut().push(s) } }
+trait Pt { type I; fn pt(&self, s: Self::I); }
+impl<'z> Pt for K<'z> { type I = &'z str; fn pt(&self, s: &'z str) { self.k.borrow_mut().push(s) } }
+trait Ob { fn ob(&self) -> Box<dyn Fn() -> usize + '_>; }
+impl Ob for V<'_> { fn ob(&self) -> Box<dyn Fn() -> usize + '_> { Box::new(move || self.r.len()) } }
+//# valid: given
+fn f<'t>(z: &'t u8, s: &str, b: &mut String) { E(b).w(s); b.push_str("x"); }
+//# valid: no lifetime
+fn f(z: &u8, s: &str, b: &mut String) { E(b).w(s); b.push_str("x"); }
+//# valid: two
+fn f<'t, 'u>(z: &'t u8, y: &'u u8, s: &str, b: &mut String) { E(b).w(s); b.push_str("x"); }
+//# mut used while lent
+fn f<'t>(z: &'t u8, b: &mut String) -> usize { let mut e = E(b); let g = e.g(); b.push_str("x"); g.len() }
+//# mut used while lent, gi
+fn f<'t>(z: &'t u8, b: &mut String) -> usize { let g = E(b).gi(); b.push_str("x"); g.len() }
+//# mut used while lent, gi, two
+fn f<'t, 'u>(z: &'t u8, y: &'u u8, b: &mut String) -> usize { let g = E(b).gi(); b.push_str("x"); g.len() }
+//# mut used while lent, generic
+fn k<'i, X: GI<'i>>(x: X) -> &'i mut String { x.gi() }
+fn f<'t>(z: &'t u8, b: &mut String) -> usize { let g = k(E(b)); b.push_str("x"); g.len() }
+//# valid gi
+fn f<'t>(z: &'t u8, b: &mut String) -> usize { let g = E(b).gi(); let n = g.len(); b.push_str("x"); n }
+//# gs drop
+fn f<'t>(z: &'t str) -> usize { let s = long(); let r = V { r: &s }.gs(); drop(s); r.len() }
+//# gs drop, two
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> usize { let s = long(); let r = V { r: &s }.gs(); drop(s); r.len() }
+//# gs return t
+fn f<'t>(z: &'t str) -> &'t str { let s = long(); V { r: &s }.gs() }
+//# gs return elided
+fn f<'t>(z: &'t str, y: &str) -> &'t str { V { r: y }.gs() }
+//# gs return u for t
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> &'t str { V { r: y }.gs() }
+//# gs return t for u
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> &'u str { V { r: z }.gs() }
+//# gs return static
+fn f<'t>(z: &'t str) -> &'static str { V { r: z }.gs() }
+//# gs qualified static
+fn f<'t>(z: &'t str) -> &'static str { let v = V { r: z }; <V<'_> as Gs<'static>>::gs(&v) }
+//# item drop
+fn f<'t>(z: &'t str) -> usize { let s = long(); let r = V { r: &s }.o(); drop(s); r.len() }
+//# item return t
+fn f<'t>(z: &'t str) -> &'t str { let s = long(); V { r: &s }.o() }
+//# item return u for t
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> &'t str { V { r: y }.o() }
+//# item static
+fn f<'t>(z: &'t str) -> &'static str { V { r: z }.o() }
+//# item generic
+fn k<X: It>(x: X) -> X::O { x.o() }
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> &'t str { k(V { r: y }) }
+//# pu short
+fn f<'t>(k: &K<'t>, z: &'t u8) { let s = long(); k.pu(&s); }
+//# pu short, two
+fn f<'u, 't>(k: &K<'t>, z: &'u str) { k.pu(z); }
+//# pu short, two rev
+fn f<'t, 'u>(k: &K<'t>, z: &'u str) { k.pu(z); }
+//# pu elided k
+fn f<'t>(k: &K<'_>, z: &'t str) { k.pu(z); }
+//# pu static k
+fn f<'t>(k: &K<'static>, z: &'t str) { k.pu(z); }
+//# pu drop
+fn f<'t>(z: &'t str) -> usize { let k = K { k: RefCell::new(Vec::new()) }; let s = long(); k.pu(&s); drop(s); let n = k.k.borrow()[0].len(); n }
+//# pt short
+fn f<'t>(k: &K<'t>, z: &'t u8) { let s = long(); k.pt(&s); }
+//# pt short, two
+fn f<'t, 'u>(k: &K<'t>, z: &'u str) { k.pt(z); }
+//# pt elided k
+fn f<'t>(k: &K<'_>, z: &'t str) { k.pt(z); }
+//# pt static k
+fn f<'t>(k: &K<'static>, z: &'t str) { k.pt(z); }
+//# pt drop
+fn f<'t>(z: &'t str) -> usize { let k = K { k: RefCell::new(Vec::new()) }; let s = long(); k.pt(&s); drop(s); let n = k.k.borrow()[0].len(); n }
+//# pu dyn
+fn f<'t, 'u>(k: &dyn Pu<'t>, z: &'u str) { k.pu(z); }
+//# pu dyn made
+fn f<'t, 'u>(k: &K<'t>, z: &'u str) { let d: &dyn Pu<'u> = k; d.pu(z); }
+//# pu dyn static made
+fn f<'u>(k: &K<'static>, z: &'u str) { let d: &dyn Pu<'_> = k; d.pu(z); }
+//# pt generic
+fn g<X: Pt>(k: &X, i: X::I) { k.pt(i) }
+fn f<'t, 'u>(k: &K<'t>, z: &'u str) { g(k, z); }
+//# gs dyn
+fn f<'t, 'u>(z: &'t str, y: &'u str) -> &'t str { let v = V { r: y }; let d: &dyn Gs<'_> = &v; d.gs() }
+//# gs dyn drop
+fn f<'t>(z: &'t str) -> usize { let s = long(); let r; let v = V { r: &s }; let d: &dyn Gs<'_> = &v; r = d.gs(); drop(s); r.len() }
+//# ob drop
+fn f<'t>(z: &'t str) -> usize { let s = long(); let v = V { r: &s }; let c = v.ob(); drop(s); c() }
+//# ob return
+fn f<'t>(z: &'t str) -> Box<dyn Fn() -> usize + 't> { let v = V { r: z }; v.ob() }
+//# w then dropped
+fn f<'t>(z: &'t u8) { let mut b = long(); let mut e = E(&mut b); e.w("a"); drop(b); e.w("b"); }
+//# w dyn then dropped
+fn f<'t>(z: &'t u8) { let mut b = long(); let mut e = E(&mut b); let d: &mut dyn Wr = &mut e; drop(b); d.w("b"); }
+//# valid w dyn
+fn f<'t>(z: &'t u8, b: &mut String) { { let d: &mut dyn Wr = &mut E(b); d.w("b"); }; b.push_str("x"); }
+//# valid w generic
+fn g<X: Wr>(mut x: X) { x.w("a") }
+fn f<'t>(z: &'t u8, b: &mut String) { g(E(b)); b.push_str("x"); }
+//# valid w static first
+fn f<'t>(z: &'t u8, b: &mut String) { let mut e = E(b); e.w("a"); e.w("b"); b.push_str("x"); }
+//# valid w qualified
+fn f<'t>(z: &'t u8, b: &mut String) { Wr::w(&mut E(b), "a"); b.push_str("x"); }
+//# valid in an impl with a lifetime
+struct Q<'q> { q: &'q str, b: String }
+impl<'q> Q<'q> { fn f(&mut self) { E(&mut self.b).w(self.q); self.b.push_str("x"); } }
+//# in an impl, kept
+struct Q<'q> { q: &'q str, b: String }
+impl<'q> Q<'q> { fn f(&mut self) -> usize { let g = E(&mut self.b).gi(); self.b.push_str("x"); g.len() } }
+//# in an impl, returned as q
+struct Q<'q> { q: &'q str, b: String }
+impl<'q> Q<'q> { fn f(&self) -> &'q str { V { r: &self.b }.gs() } }
+//# in an impl, returned as q, item
+struct Q<'q> { q: &'q str, b: String }
+impl<'q> Q<'q> { fn f(&self) -> &'q str { V { r: &self.b }.o() } }

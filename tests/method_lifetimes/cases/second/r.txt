@@ -1,0 +1,111 @@
+struct V<'b> { r: &'b str }
+struct S {}
+struct Any<T> { f: T }
+trait Bo<'q> { type N; }
+trait Sh { fn sh(&self) -> String; }
+//# fn: let then return
+fn p<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn f<'a>(s: &'a str) -> fn(&'a str, &str) -> &'a str { let g = p(s); g }
+//# fn: direct
+fn p<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn f<'a>(s: &'a str) -> fn(&'a str, &str) -> &'a str { p(s) }
+//# fn: method of a struct
+struct T<'t> { s: &'t str }
+impl<'t> T<'t> { fn p(&self) -> fn(&'t str, &str) -> &'t str { |a, _b| a } fn q(&self) -> fn(&'t str, &str) -> &'t str { self.p() } }
+//# fn: passed on
+fn p<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn u<'c>(g: fn(&'c str, &str) -> &'c str, s: &'c str) -> &'c str { g(s, "") }
+fn f<'a>(s: &'a str) -> &'a str { u(p(s), s) }
+//# fn: in a struct
+struct H<'h> { g: fn(&'h str, &str) -> &'h str }
+fn p<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn f<'a>(s: &'a str) -> H<'a> { H { g: p(s) } }
+//# fn: struct from a call, field out
+struct H<'h> { g: fn(&'h str, &str) -> &'h str }
+fn p<'x>(_s: &'x str) -> H<'x> { H { g: |a, _b| a } }
+fn f<'a>(s: &'a str) -> fn(&'a str, &str) -> &'a str { p(s).g }
+//# fn: Option
+fn p<'x>(_s: &'x str) -> Option<fn(&'x str, &str) -> &'x str> { None }
+fn f<'a>(s: &'a str) -> Option<fn(&'a str, &str) -> &'a str> { p(s) }
+//# fn: Vec push
+fn p<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn f<'a>(s: &'a str, v: &mut Vec<fn(&'a str, &str) -> &'a str>) { v.push(p(s)); }
+//# fn: three, result second
+fn p<'x>(_s: &'x str) -> fn(&str, &'x str, u8) -> &'x str { |a, b, _c| b }
+fn f<'a>(s: &'a str) -> fn(&str, &'a str, u8) -> &'a str { let g = p(s); g }
+//# fn: result named, inputs elided only
+fn p<'x>(s: &'x str) -> fn(&str) -> Option<&'x str> { |_a| None }
+fn f<'a>(s: &'a str) -> fn(&str) -> Option<&'a str> { let g = p(s); g }
+//# fn: result a V
+fn p<'x>(s: &'x str) -> fn(&str) -> V<'x> { |_a| V { r: "" } }
+fn f<'a>(s: &'a str) -> fn(&str) -> V<'a> { let g = p(s); g }
+//# fn: Box dyn
+fn p<'x>(s: &'x str) -> Box<dyn Fn(&str) -> &'x str + 'x> { Box::new(move |_a| s) }
+fn f<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &'a str + 'a> { let g = p(s); g }
+//# fn: used only
+fn p<'x>(s: &'x str) -> fn(&str) -> &'x str { |_a| "" }
+fn f<'a>(s: &'a str) -> &'a str { let g = p(s); let k = String::new(); g(&k) }
+//# fn: used after a copy
+fn p<'x>(s: &'x str) -> fn(&str) -> &'x str { |_a| "" }
+fn f<'a>(s: &'a str) -> &'a str { let g = p(s); let h = (g, 1); let k = String::new(); (h.0)(&k) }
+//# fn: vec next
+fn f<'a>(g: fn(&str) -> &'a str) -> fn(&str) -> &'a str { let v = vec![g]; v.into_iter().next().unwrap() }
+//# fn: clone
+fn f<'a>(g: fn(&str) -> &'a str) -> fn(&str) -> &'a str { let h = g.clone(); h }
+//# fn: id
+fn id<T>(t: T) -> T { t }
+fn f<'a>(g: fn(&str) -> &'a str) -> fn(&str) -> &'a str { id(g) }
+//# fn: unwrap
+fn f<'a>(g: Option<fn(&str) -> &'a str>) -> fn(&str) -> &'a str { g.unwrap() }
+//# fn: unwrap_or
+fn f<'a>(g: Option<fn(&str) -> &'a str>, h: fn(&str) -> &'a str) -> fn(&str) -> &'a str { g.unwrap_or(h) }
+//# fn: struct clone
+#[derive(Clone, Copy)]
+struct H<'h> { g: fn(&str) -> &'h str }
+fn f<'a>(g: H<'a>) -> H<'a> { let h = g.clone(); H { g: h.g } }
+//# fn: static result in 'static context
+fn p() -> fn(&str) -> &'static str { |_a| "" }
+fn f() -> fn(&str) -> &'static str { let g = p(); g }
+//# fn: get from a map
+fn f<'a>(m: &std::collections::HashMap<u8, fn(&str) -> &'a str>) -> fn(&str) -> &'a str { let g = *m.get(&1).unwrap(); g }
+//# fn: iter copied
+fn f<'a>(m: &[fn(&str) -> &'a str]) -> Vec<fn(&str) -> &'a str> { let v: Vec<_> = m.iter().copied().collect(); v }
+//# fn: assigned to a field
+struct H<'h> { g: fn(&str) -> &'h str }
+fn p<'x>(s: &'x str) -> fn(&str) -> &'x str { |_a| "" }
+fn f<'a>(h: &mut H<'a>, s: &'a str) { h.g = p(s); }
+//# fn: trait's method generic
+trait Mk<'m> { fn mk(&self) -> fn(&str) -> &'m str; }
+fn f<'a, M: Mk<'a>>(m: M) -> fn(&str) -> &'a str { let g = m.mk(); g }
+//# fn: trait's item
+trait Mk { type F; fn mk(&self) -> Self::F; }
+impl<'z> Mk for V<'z> { type F = fn(&str) -> &'z str; fn mk(&self) -> Self::F { |_a| "" } }
+fn f<'a>(m: V<'a>) -> fn(&str) -> &'a str { let g = m.mk(); g }
+//# clause: IntoIter
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::IntoIter: Iterator<Item = &'a str> { loop {} } }
+//# clause: IntoIter in the trait too
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::IntoIter: Iterator<Item = &'a str>; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::IntoIter: Iterator<Item = &'a str> { loop {} } }
+//# clause: IntoIter with no lifetime
+trait Tr { fn m<I: IntoIterator<Item = u8>>(&self, i: I) -> u8; }
+impl Tr for S { fn m<I: IntoIterator<Item = u8>>(&self, i: I) -> u8 where I::IntoIter: Iterator<Item = u8> { 1 } }
+//# clause: IntoIter by the trait's argument
+trait Tr<T> { fn m<I: IntoIterator<Item = T>>(&self, i: I); }
+impl<'a> Tr<&'a str> for S { fn m<I: IntoIterator<Item = &'a str>>(&self, i: I) where I::IntoIter: Iterator<Item = &'a str> { } }
+//# clause: IntoIter, no Item
+trait Tr<T> { fn m<I: IntoIterator<Item = T>>(&self, i: I); }
+impl<'a> Tr<&'a str> for S { fn m<I: IntoIterator<Item = &'a str>>(&self, i: I) where I::IntoIter: Iterator { } }
+//# clause: double ended
+trait Tr<T> { fn m<I: IntoIterator<Item = T>>(&self, i: I) where I::IntoIter: DoubleEndedIterator; }
+impl<'a> Tr<&'a str> for S { fn m<I: IntoIterator<Item = &'a str>>(&self, i: I) where I::IntoIter: DoubleEndedIterator<Item = &'a str> { } }
+//# clause: Item: AsRef
+trait Tr { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str; }
+impl Tr for S { fn m<'a, I: IntoIterator<Item = &'a str>>(&self, i: I) -> &'a str where I::Item: AsRef<str>, I::Item: Clone, I::Item: PartialEq { loop {} } }
+//# clause: own trait binding relation
+trait Pa { type A; type B: Pb<Out = Self::A>; } trait Pb { type Out; }
+trait Tr { fn m<'a, I: Pa<A = &'a str>>(&self, i: I) -> &'a str; }
+impl Tr for S { fn m<'a, I: Pa<A = &'a str>>(&self, i: I) -> &'a str where I::B: Pb<Out = &'a str> { loop {} } }
+//# types: fn relied both
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'b &'a u8)) -> &'b str; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, k: &'b u8, z: fn(&'b &'a u8)) -> &'b str { t } }

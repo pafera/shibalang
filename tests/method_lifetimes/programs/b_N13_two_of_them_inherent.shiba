@@ -1,0 +1,16 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: N13 two of them, inherent
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct T2<'a, 'b> { a: Cell<&'a str>, b: Cell<&'b str> }
+impl T2<'_, '_> { fn m(&self) { self.a.set(self.b.get()) } }
+fn f<'a>(a: &Cell<&'a str>) { let s = long(); let t = T2 { a: Cell::new(a.get()), b: Cell::new(&s) }; t.m(); a.set(t.a.get()); }
+fn main() { let a = Cell::new("x"); f(&a); let j = junk(); println!("{} {}", a.get(), j.len()); }

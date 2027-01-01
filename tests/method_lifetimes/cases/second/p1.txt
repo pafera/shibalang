@@ -1,0 +1,72 @@
+use std::cell::{Cell, RefCell};
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct W<T> { t: T }
+struct S {}
+//# plain-builtin: Clone of a tuple by a binding
+struct P<'p> { r: &'p str, c: &'p RefCell<Vec<&'static str>> }
+trait Keep { fn keep(&self); }
+impl Clone for P<'static> { fn clone(&self) -> Self { self.c.borrow_mut().push(self.r); P { r: self.r, c: self.c } } }
+trait Tr<'a> { fn m<I: Iterator<Item = (P<'a>,)>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Clone { let x = i.next().unwrap(); let y = x.clone(); } }
+//# plain-builtin: array
+struct P<'p> { r: &'p str }
+impl Clone for P<'static> { fn clone(&self) -> Self { P { r: self.r } } }
+trait Tr<'a> { fn m<I: Iterator<Item = [P<'a>; 1]>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Clone { let x = i.next().unwrap(); let y = x.clone(); } }
+//# plain-builtin: Option through an impl
+struct P<'p> { r: &'p str }
+impl Clone for P<'static> { fn clone(&self) -> Self { P { r: self.r } } }
+trait Tr<'a> { fn m<I: Iterator<Item = Option<P<'a>>>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Clone { } }
+//# plain-builtin: direct type
+struct P<'p> { r: &'p str }
+impl Clone for P<'static> { fn clone(&self) -> Self { P { r: self.r } } }
+trait Tr<'a> { fn m<I: Iterator<Item = P<'a>>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Clone { } }
+//# plain-builtin: Copy of a tuple
+struct P<'p> { r: &'p str }
+impl Clone for P<'static> { fn clone(&self) -> Self { P { r: self.r } } }
+impl Copy for P<'static> {}
+trait Tr<'a> { fn m<I: Iterator<Item = (P<'a>,)>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, mut i: I) where I::Item: Copy { } }
+//# plain-builtin: Send of a tuple
+struct P<'p> { r: &'p str, q: *const u8 }
+unsafe impl Send for P<'static> {}
+trait Tr<'a> { fn m<I: Iterator<Item = (P<'a>,)>>(&self, i: I); }
+impl<'a> Tr<'a> for S { fn m<I: Iterator>(&self, i: I) where I::Item: Send {} }
+//# plain-builtin: no projection, tuple
+struct P<'p> { r: &'p str }
+impl Clone for P<'static> { fn clone(&self) -> Self { P { r: self.r } } }
+trait Tr<'a> { fn m<U>(&self, i: (P<'a>, U)); }
+impl<'a> Tr<'a> for S { fn m<U>(&self, i: (P<'a>, U)) where (P<'a>,): Clone { } }
+//# opaque result: implied T: 'static
+trait Tr { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> impl Sized; }
+impl Tr for S { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> Option<&'static T> { all.push(Box::new(t)); None } }
+//# opaque result: implied 'a: 'b
+trait Tr { fn m<'a, 'b>(&self, t: &'a str, all: &mut Vec<&'b str>) -> impl Sized; }
+impl Tr for S { fn m<'a, 'b>(&self, t: &'a str, all: &mut Vec<&'b str>) -> Option<&'b &'a u8> { all.push(t); None } }
+//# opaque result: implied inside the impl's opaque
+trait Tr { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> impl Sized; }
+impl Tr for S { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> (impl Sized, Option<&'static T>) { all.push(Box::new(t)); (1, None) } }
+//# opaque nested in the trait's
+trait Tr { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> (impl Sized, u8); }
+impl Tr for S { fn m<T: Sh>(&self, t: T, all: &mut Vec<Box<dyn Sh>>) -> (Option<&'static T>, u8) { all.push(Box::new(t)); (None, 1) } }
+//# alias with a lifetime behind &, free function
+trait As { type O<'o>; }
+fn f<'a, 'b, T: As>(k: Option<&'a T::O<'b>>, s: &'b str) -> &'a str { s }
+//# alias of a trait with a lifetime behind &
+trait As<'o> { type O; }
+fn f<'a, 'b, T: As<'b>>(k: Option<&'a T::O>, s: &'b str) -> &'a str { s }
+//# alias on a type with a lifetime behind &
+trait As { type O; }
+fn f<'a, 'b>(k: Option<&'a <V<'b> as As>::O>, s: &'b str) -> &'a str where V<'b>: As { s }
+//# alias with a type argument behind &
+trait As { type O; }
+fn f<'a, T: As + Sh + 'a>(k: Option<&'static T::O>, s: T) -> Box<dyn Sh> { Box::new(s) }
+//# alias in a struct
+trait As { type O<'o>; }
+struct Hold<'a, X> { r: &'a X }
+fn f<'a, 'b, T: As>(k: Option<Hold<'a, T::O<'b>>>, s: &'b str) -> &'a str { s }

@@ -1,0 +1,14 @@
+//! rust: E0491
+//! at 16a44b976: new ok; old ok
+//! case: G11 GAT where Self: 'a missing
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Tr { type X<'a>; fn m<'a>(&'a self) -> Self::X<'a>; }
+struct V<'b> { r: &'b str }
+impl<'b> Tr for V<'b> { type X<'a> = &'a V<'b>; fn m<'a>(&'a self) -> &'a V<'b> { self } }
+
+fn main() {}

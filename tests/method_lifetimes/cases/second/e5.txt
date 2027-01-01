@@ -1,0 +1,123 @@
+use std::cell::Cell;
+struct S {}
+struct V<'b> { r: &'b str }
+struct Any<T> { f: T }
+fn id<T>(t: T) -> T { t }
+//# supertrait Fn
+trait MyF<'x>: Fn(&'x str) -> &'x str {}
+fn f<'x, F: MyF<'x>>(g: F, s: &'x str) -> &'static str { g(s) }
+//# supertrait Fn arg
+trait MyF: Fn(&'static str) -> u8 {}
+fn f<'x, F: MyF>(g: F, s: &'x str) -> u8 { g(s) }
+//# supertrait Fn through ref
+trait MyF: Fn(&'static str) -> u8 {}
+fn f<'x, F: MyF>(g: &F, s: &'x str) -> u8 { g(s) }
+//# supertrait of supertrait
+trait MyF: Fn(&'static str) -> u8 {} trait MyG: MyF {}
+fn f<'x, F: MyG>(g: &F, s: &'x str) -> u8 { (*g)(s) }
+//# item callee
+trait H { type F: Fn(&'static str) -> u8; fn h(&self) -> Self::F; }
+fn f<'x, X: H>(g: X, s: &'x str) -> u8 { g.h()(s) }
+//# item callee let
+trait H { type F: Fn(&'static str) -> u8; fn h(&self) -> Self::F; }
+fn f<'x, X: H>(g: X, s: &'x str) -> u8 { let k = g.h(); k(s) }
+//# item callee, result
+trait H<'x> { type F: Fn(&'x str) -> &'x str; fn h(&self) -> Self::F; }
+fn f<'x, X: H<'x>>(g: X, s: &'x str) -> &'static str { let k = g.h(); k(s) }
+//# item callee in where
+trait H { type F; fn h(&self) -> Self::F; }
+fn f<'x, X: H>(g: X, s: &'x str) -> u8 where X::F: Fn(&'static str) -> u8 { let k = g.h(); k(s) }
+//# iterator of callables
+fn f<'x, F: Fn(&'static str) -> u8, I: Iterator<Item = F>>(g: I, s: &'x str) -> u8 { let mut g = g; let k = g.next().unwrap(); k(s) }
+//# iterator of callables by where
+fn f<'x, I: Iterator>(g: I, s: &'x str) -> u8 where I::Item: Fn(&'static str) -> u8 { let mut g = g; let k = g.next().unwrap(); k(s) }
+//# iterator of callables by where for loop
+fn f<'x, I: Iterator>(g: I, s: &'x str) -> u8 where I::Item: Fn(&'static str) -> u8 { for k in g { return k(s); } 0 }
+//# two Fn bounds, second lax
+fn f<'x, F: Fn(&'x str) -> u8 + Fn(&'static str) -> u8>(g: F, s: &'x str) -> u8 { g(s) }
+//# two Fn bounds results
+fn f<'x, F: Fn(&'static str) -> &'static str + Fn(&'x str) -> &'x str>(g: F, s: &'x str) -> &'static str { g(s) }
+//# impl Fn result
+fn mk() -> impl Fn(&'static str) -> u8 { |s| 1 }
+fn f<'x>(s: &'x str) -> u8 { mk()(s) }
+//# impl Fn result ret
+fn mk<'y>(k: &'y str) -> impl Fn(&'y str) -> &'y str { |s| s }
+fn f<'x>(s: &'x str) -> &'static str { mk(s)(s) }
+//# impl Fn result in Option
+fn mk() -> Option<impl Fn(&'static str) -> u8> { Some(|s| 1) }
+fn f<'x>(s: &'x str) -> u8 { mk().unwrap()(s) }
+//# impl Fn returning impl Fn
+fn mk() -> impl Fn(u8) -> Box<dyn Fn(&'static str) -> u8> { |k| Box::new(|s| 1) }
+fn f<'x>(s: &'x str) -> u8 { mk()(1)(s) }
+//# impl Trait with item callee
+trait H { type F: Fn(&'static str) -> u8; fn h(&self) -> Self::F; }
+impl H for S { type F = fn(&'static str) -> u8; fn h(&self) -> Self::F { |s| 1 } }
+fn mk() -> impl H { S {} }
+fn f<'x>(s: &'x str) -> u8 { mk().h()(s) }
+//# FnMut
+fn f<'x, F: FnMut(&'static str)>(mut g: F, s: &'x str) { g(s) }
+//# FnMut cell
+fn f<'x, F: FnMut(&mut Vec<&'static str>)>(mut g: F, s: &'x str) -> &'x str { let mut v = vec![s]; g(&mut v); s }
+//# FnOnce cell
+fn f<'x>(g: Box<dyn FnOnce(&Cell<&'static str>)>, s: &'x str) { let v = Cell::new(s); g(&v); }
+//# dyn cell
+fn f<'x>(g: &dyn Fn(&Cell<&'static str>), s: &'x str) { let v = Cell::new(s); g(&v); }
+//# generic assoc dyn
+trait H { type A; fn h(&self) -> Box<dyn Fn(Self::A) -> u8>; }
+fn f<'x, X: H<A = &'static str>>(g: X, s: &'x str) -> u8 { g.h()(s) }
+//# generic assoc fn out
+trait H { type A; fn h(&self) -> fn(u8) -> Self::A; }
+fn f<'x, X: H<A = &'x str>>(g: X, s: &'x str) -> &'static str { g.h()(1) }
+//# call operator method
+fn f<'x>(g: Any<Any<fn(&'static str) -> u8>>, s: &'x str) -> u8 { (g.f.f)(s) }
+//# Option map with a static fn
+fn need(s: &'static str) -> u8 { 1 }
+fn f<'x>(s: &'x str) -> u8 { Some(s).map(need).unwrap() }
+//# iter map with a static fn
+fn need(s: &'static str) -> &'static str { s }
+fn f<'x>(s: &'x str) -> Vec<&'static str> { vec![s].into_iter().map(need).collect() }
+//# and_then, id
+fn need(s: &'static str) -> Option<&'static str> { Some(s) }
+fn f<'x>(s: &'x str) -> &'static str { Some(s).and_then(id(need)).unwrap() }
+//# unwrap_or_else
+fn f<'x>(s: &'x str, o: Option<&'static str>) -> &'static str { o.unwrap_or_else(|| s) }
+//# sort_by_key with statics
+fn need(s: &&'static str) -> &'static str { *s }
+fn f<'x>(s: &'x str) { let mut v = vec![s]; v.sort_by_key(need); }
+//# fold
+fn f<'x>(s: &'x str) -> &'static str { vec![s].into_iter().fold("", |a, b| b) }
+//# method item as fn
+impl V<'static> { fn st(self) -> &'static str { self.r } }
+fn f<'x>(s: &'x str) -> &'static str { let g = V::st; g(V { r: s }) }
+//# method item as fn, map
+impl V<'static> { fn st(self) -> &'static str { self.r } }
+fn f<'x>(s: &'x str) -> &'static str { Some(V { r: s }).map(V::st).unwrap() }
+//# method call on V static impl
+impl V<'static> { fn st(self) -> &'static str { self.r } }
+fn f<'x>(s: &'x str) -> &'static str { V { r: s }.st() }
+//# tuple struct ctor
+struct Ts(&'static str);
+fn f<'x>(s: &'x str) -> &'static str { Some(s).map(Ts).unwrap().0 }
+//# enum ctor turbofish
+fn f<'x>(s: &'x str) -> Option<&'static str> { let g = Some::<&'static str>; g(s) }
+//# turbofish
+fn f<'x>(s: &'x str) -> &'static str { id::<&'static str>(s) }
+//# turbofish as value
+fn f<'x>(s: &'x str) -> &'static str { let g = id::<&'static str>; g(s) }
+//# const fn ptr
+const G: fn(&'static str) -> &'static str = |x| x;
+fn f<'x>(s: &'x str) -> &'static str { G(s) }
+//# const fn ptr tied
+fn ev<'x, 'y>(k: Option<&'y &'x u8>, s: &'x str) -> &'y str { s }
+const G: fn(Option<&'static &'static u8>, &'static str) -> &'static str = ev;
+fn f<'x>(s: &'x str) -> &'static str { G(None, s) }
+//# static array of fns
+static G: [fn(&'static str) -> &'static str; 1] = [|x| x];
+fn f<'x>(s: &'x str) -> &'static str { G[0](s) }
+//# assoc const fn
+trait K { const G: fn(&'static str) -> &'static str; }
+fn f<'x, X: K>(s: &'x str) -> &'static str { (X::G)(s) }
+//# assoc const with item
+trait K { type A; const G: fn(Self::A) -> &'static str; }
+impl<'q> K for V<'q> { type A = &'q str; const G: fn(&'q str) -> &'static str = |x| ""; }
+fn f<'x>(s: &'x str) -> &'static str { (<V<'static> as K>::G)(s) }

@@ -1,0 +1,17 @@
+//! rust: E0803
+//! at 16a44b976: new E0805; old E0805
+//! case: C1 supertrait at a lifetime the impl does not give
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait A<'a> { fn get(&self) -> &'a str; }
+trait B: A<'static> {}
+struct S<'a> { r: &'a str }
+impl<'a> A<'a> for S<'a> { fn get(&self) -> &'a str { self.r } }
+impl<'a> B for S<'a> {}
+fn g<T: B>(t: &T) -> &'static str { t.get() }
+fn main() { let r: &'static str; { let s = long(); r = g(&S { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

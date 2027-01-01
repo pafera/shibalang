@@ -1,0 +1,65 @@
+#![allow(dead_code)]
+struct S {}
+struct Ob<'a, T: 'a> { a: &'a u8, b: T }
+struct Os<'a: 'static> { a: &'a u8 }
+//# E1 two refs, fn param
+trait K { fn m(&self, x: fn(&&u8, &u8, &u8)); } impl K for S { fn m(&self, x: fn(&&u8, &u8, &u8)) {} }
+//# E2 fn param relates unrelated
+trait K<'t> { fn m<'a, 'b>(&self, x: fn(&&u8), a: &'a u8, b: &'b u8) -> &'a u8; } impl<'t> K<'t> for S { fn m<'a, 'b>(&self, x: fn(&&u8), a: &'a u8, b: &'b u8) -> &'b u8 { b } }
+//# E3 fn(&&u8, &u8) ->
+trait K { fn m(&self, x: fn(Ob<'_, &u8>), y: &u8) -> &u8; } impl K for S { fn m<'s, 'y>(&'s self, x: fn(Ob<'_, &u8>), y: &'y u8) -> &'y u8 { y } }
+//# E4 fn param inner swap
+trait K { fn m(&self, x: fn(&&'static u8, fn(&u8))); } impl K for S { fn m(&self, x: fn(&&u8, fn(&u8))) {} }
+//# E5 fn in fn
+trait K { fn m(&self, x: fn(&&u8), y: fn(&u8, &u8) -> u8, z: fn(&u8) -> &'static u8); } impl K for S { fn m(&self, x: fn(&&u8), y: fn(&u8, &u8) -> u8, z: fn(&u8) -> &u8) {} }
+//# E7 static bound
+trait K { fn m<'a>(&self, x: fn(Os<'_>), a: &'a u8) -> &'static u8; } impl K for S { fn m<'a>(&self, x: fn(Os<'_>), a: &'a u8) -> &'a u8 { a } }
+//# E8 fn(fn) swap
+trait K { fn m(&self, x: fn(&&u8), y: fn(fn(&u8) -> &'static u8)); } impl K for S { fn m(&self, x: fn(&&u8), y: fn(fn(&u8) -> &u8)) {} }
+//# E9 fn(fn) swap other way
+trait K { fn m(&self, x: fn(&&u8), y: fn(fn(&u8) -> &u8)); } impl K for S { fn m(&self, x: fn(&&u8), y: fn(fn(&u8) -> &'static u8)) {} }
+//# E10 dyn Fn
+trait K { fn m(&self, x: Box<dyn Fn(&&u8)>, y: Box<dyn Fn(&u8, &u8) -> u8>, r: fn(&u8) -> u8) -> fn(&'static u8) -> u8; } impl K for S { fn m(&self, x: Box<dyn Fn(&&u8)>, y: Box<dyn Fn(&u8, &u8) -> u8>, r: fn(&u8) -> u8) -> fn(&u8) -> u8 { r } }
+//# L1 lent item
+trait K { type O<'x>; fn m<'a, 'x>(&self, o: Option<Self::O<'x>>, a: &'a u8, x: &'x u8) -> &'x u8; } impl<'t> K for &'t S { type O<'x> = &'x &'t u8; fn m<'a, 'x>(&self, o: Option<Self::O<'x>>, a: &'a u8, x: &'x u8) -> &'x u8 { x } }
+//# L4 implied by &'x &'a, no where
+struct R<'a> { r: &'a u8 }
+trait K { type O<'x>; fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'x u8; } impl<'a> K for R<'a> { type O<'x> = &'x &'a u8; fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'a u8 { self.r } }
+//# L5 fn holds it
+struct R<'a> { r: &'a u8 }
+trait K { type O<'x>; fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'x u8; } impl<'a> K for R<'a> { type O<'x> = fn(&'x &'a u8); fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'a u8 { self.r } }
+//# L6 written by trait
+struct R<'a> { r: &'a u8 }
+trait K<'a> { type O<'x>; fn m<'x>(&self, o: &'x &'a u8) -> &'x u8; } impl<'a> K<'a> for R<'a> { type O<'x> = u8; fn m<'x>(&self, o: &'x &'a u8) -> &'a u8 { self.r } }
+//# L7 through supertrait
+struct R<'a> { r: &'a u8 }
+trait J { type O<'x>; } trait K: J { fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'x u8; } impl<'a> J for R<'a> { type O<'x> = Option<fn(&'x &'a u8)>; } impl<'a> K for R<'a> { fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'a u8 { self.r } }
+//# L8 no own lifetime: valid
+struct R<'a> { r: &'a u8 }
+trait K<'x> { type O; fn m(&self, o: Option<Self::O>) -> &'x u8; } impl<'x, 'a> K<'x> for R<'a> { type O = &'x &'a u8; fn m(&self, o: Option<Self::O>) -> &'a u8 { self.r } }
+//# L9 result
+struct R<'a> { r: &'a u8 }
+trait K { type O<'x>; fn m<'x>(&self, p: &'x u8) -> (&'x u8, Option<Self::O<'x>>); } impl<'a> K for R<'a> { type O<'x> = fn(&'x &'a u8); fn m<'x>(&self, p: &'x u8) -> (&'a u8, Option<Self::O<'x>>) { (self.r, None) } }
+//# L10 trait arg
+struct R<'a> { r: &'a u8 }
+trait K { type O<'x>; fn m<'x>(&self, o: Option<Self::O<'x>>, r: &mut &'x u8); } impl<'a> K for R<'a> { type O<'x> = fn(&'x &'a u8); fn m<'x>(&self, o: Option<Self::O<'x>>, r: &mut &'x u8) { *r = self.r; } }
+//# U1 use of L4
+struct R<'a> { r: &'a u8 }
+trait K { type O<'x>; fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'x u8; } impl<'a> K for R<'a> { type O<'x> = &'x &'a u8; fn m<'x>(&self, o: Option<Self::O<'x>>) -> &'a u8 { self.r } }
+fn long<T: K>(t: &T) -> &'static u8 { t.m(None) }
+fn main() { let r; { let b = Box::new(7u8); r = long(&R { r: &b }); } let c = Box::new(9u8); println!("{}", r); }
+//# V1 the trait's own type shows it: valid
+trait K<'a> { type O<'x>; fn m<'x>(&self, o: Option<Self::O<'x>>, y: &'x &'a u8) -> &'x u8; } impl<'a> K<'a> for &'a S { type O<'x> = u8; fn m<'x>(&self, o: Option<Self::O<'x>>, y: &'x &'a u8) -> &'a u8 { *y } }
+//# V2 in one type with a projection: valid
+trait K<'a> { type O<'x>; fn m<'x>(&self, o: (Option<Self::O<'x>>, &'x &'a u8)) -> &'x u8; } impl<'a> K<'a> for &'a S { type O<'x> = u8; fn m<'x>(&self, o: (Option<Self::O<'x>>, &'x &'a u8)) -> &'a u8 { *o.1 } }
+//# V3 static struct
+trait K { fn m<'a>(&self, x: Os<'a>) -> &'static u8; } impl K for S { fn m<'a>(&self, x: Os<'a>) -> &'a u8 { x.a } }
+//# V4 static struct inside fn only
+trait K { fn m(&self, x: fn(Os<'_>), y: fn(fn() -> &'static u8)); } impl K for S { fn m(&self, x: fn(Os<'_>), y: fn(fn() -> &'static u8)) {} }
+//# L11 trait argument, no own lifetime
+struct R<'a> { r: &'a u8 }
+trait J<'x> { type O; } trait K: Sized { fn m<'x>(&self, o: Option<<Self as J<'x>>::O>) -> &'x u8 where Self: J<'x>; } impl<'x, 'a> J<'x> for R<'a> { type O = fn(&'x &'a u8); } impl<'a> K for R<'a> { fn m<'x>(&self, o: Option<<Self as J<'x>>::O>) -> &'a u8 where Self: J<'x> { self.r } }
+//# L12 GAT of a parameter's struct
+struct R<'a> { r: &'a u8 }
+struct F<'x, T: K> { o: Option<T::O<'x>> }
+trait K: Sized { type O<'x>; fn m<'x>(&self, o: F<'x, Self>) -> &'x u8; } impl<'a> K for R<'a> { type O<'x> = fn(&'x &'a u8); fn m<'x>(&self, o: F<'x, Self>) -> &'a u8 { self.r } }

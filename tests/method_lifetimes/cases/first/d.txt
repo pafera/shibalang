@@ -1,0 +1,109 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# U1 clause shown by a lent item only
+trait Tr { type X<'x>; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a>; }
+impl<T: Sh> Tr for W<T> { type X<'x> = &'x T; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a> where T: 'a { Box::new(self.t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; z.m(&K, None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U2 the same, the item has its bound
+trait Tr { type X<'x> where Self: 'x; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a>; }
+impl<T: Sh> Tr for W<T> { type X<'x> = &'x T where Self: 'x; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a> where T: 'a { Box::new(self.t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; z.m(&K, None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U3 no clause, the item has its bound
+trait Tr { type X<'x> where Self: 'x; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a>; }
+impl<T: Sh> Tr for W<T> { type X<'x> = &'x T where Self: 'x; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a> { Box::new(self.t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; z.m(&K, None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U4 clause Self: 'a shown by a lent item
+trait Tr { type X<'x>; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a>; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x V<'h>; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a> where Self: 'a { Box::new(self) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; z.m(&K, None) }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U5 clause T: 'static by a lent item with 'static
+trait Tr { type X<'x>; fn m(self, x: Option<Self::X<'static>>) -> Box<dyn Sh>; }
+impl<T: Sh> Tr for W<T> { type X<'x> = &'x T; fn m(self, x: Option<Self::X<'static>>) -> Box<dyn Sh> where T: 'static { Box::new(self.t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { z.m(None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U6 the clause on a bound's lifetimes
+trait Co<A> { fn co(&self, a: A) -> String; }
+impl<'h> Co<&'h str> for V<'h> { fn co(&self, a: &'h str) -> String { String::from(a) } }
+trait Tr { type X<'x>; fn m<'a, U: Co<&'a str>>(self, k: &'a u8, u: U, x: Option<Self::X<'a>>) -> String; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x &'h str; fn m<'a, U: Co<&'h str>>(self, k: &'a u8, u: U, x: Option<Self::X<'a>>) -> String { u.co(self.r) } }
+//# U7 item without a lifetime of the trait's lent through the trait's
+trait Tr<'t> { type X; fn m(self, x: Option<Self::X>) -> Box<dyn Sh + 't>; }
+impl<'t, T: Sh> Tr<'t> for W<T> { type X = &'t T; fn m(self, x: Option<Self::X>) -> Box<dyn Sh + 't> { Box::new(self.t) } }
+fn g<Z: Tr<'static>>(z: Z) -> Box<dyn Sh> { z.m(None) }
+fn main() { let r; { let s = long(); r = g(W { t: V { r: &s } }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# U8 default item with lifetimes
+trait Tr { type X; fn m(&self, x: &str) -> Self::X; fn n(&self, x: &str) -> Self::X { self.m(x) } }
+impl Tr for V<'_> { type X = &'static str; fn m(&self, x: &str) -> &'static str { "x" }
+fn n(&self, x: &str) -> <Self as Tr>::X { self.r } }
+//# U9 two impls for one type apart by lifetime
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl<'a> Tr for &'a V<'static> { type X = &'static str; fn m(&self) -> &'static str { self.r } }
+fn main() { let r; { let s = long(); r = (&V { r: &s }).m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# U10 the type of the closure's argument in an impl const
+trait Tr { type X; const F: fn(&str) -> Self::X; }
+impl Tr for V<'_> { type X = usize; const F: fn(&str) -> usize = |x| x.len(); }
+//# U11 fn item for a fn pointer through the method's result
+trait Tr { fn m<'a>(&self) -> fn(&'a str) -> &'a str; }
+fn id(x: &'static str) -> &'static str { x }
+impl Tr for V<'_> { fn m<'a>(&self) -> fn(&'a str) -> &'a str { id } }
+fn main() { let r; { let s = long(); r = V { r: "a" }.m()(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# U12 Drop
+struct Dp<'a> { r: &'a str, o: &'a Cell<&'static str> }
+trait Tr { fn put(&self, o: &Cell<&'static str>); }
+impl Tr for Dp<'_> { fn put(&self, o: &Cell<&str>) { } }
+//# U13 a dyn's item lifetimes through a reference
+trait Tr { fn m<'a>(&self, x: &'a dyn L<'a>) -> &'a str; }
+impl Tr for V<'_> { fn m<'a>(&self, x: &'a dyn L<'static>) -> &'static str { x.l() } }
+fn main() { let r: &str; { let s = long(); let v = V { r: &s }; let t = V { r: "a" }.m(&v).len(); println!("{}", t); } }
+//# U14 dyn covariant own lifetime behind mut
+trait Tr { fn m<'a>(&self, x: &mut Box<dyn Sh + 'a>, y: &'a str); }
+impl Tr for V<'_> { fn m<'a>(&self, x: &mut Box<dyn Sh + '_>, y: &'a str) { } }
+//# U15 dyn's own lifetime behind mut, shorter stored
+trait Tr { fn m<'a>(&self, x: &mut Box<dyn Sh>, y: &'a str); }
+impl Tr for V<'_> { fn m<'a>(&self, x: &mut Box<dyn Sh + 'a>, y: &'a str) { *x = Box::new(V { r: y }) } }
+fn main() { let mut b: Box<dyn Sh> = Box::new(V { r: "a" }); { let s = long(); V { r: "a" }.m(&mut b, &s); }
+let j = junk(); println!("{} {}", b.sh(), j.len()); }
+//# U16 &mut dyn
+trait Tr { fn m<'a>(&self, x: &'a mut dyn Sh) -> &'a mut (dyn Sh + 'static); }
+impl Tr for V<'_> { fn m<'a>(&self, x: &'a mut dyn Sh) -> &'a mut dyn Sh { x } }
+//# U17 item bound through two traits
+trait Out { type O; }
+impl<'a> Out for V<'a> { type O = &'a str; }
+trait Tr { type A: Out<O = &'static str>; fn m(&self) -> <Self::A as Out>::O; }
+impl<'a> Tr for V<'a> { type A = V<'static>; fn m(&self) -> <V<'a> as Out>::O { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = V { r: &s }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# U18 PhantomData like variance: contravariant header
+struct Ct<'a> { f: fn(&'a str) }
+trait Tr { fn m(&self) -> Self; }
+impl Tr for Ct<'_> { fn m(&self) -> Ct<'static> { Ct { f: |x| {} } } }
+//# U19 the trait's own Self in a nested fn of dyn
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &str>; }
+impl Tr for V<'_> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+//# U20 the same with 'static result
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &'static str>; }
+impl Tr for V<'_> { fn m(&self) -> Box<dyn Fn(&V<'static>) -> &'static str> { Box::new(|s| s.r) } }
+fn main() { let r: &'static str; { let s = long(); let v = V { r: &s }; r = v.m()(&v); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,17 @@
+//! rust: E0308
+//! at 16a44b976: new ok; old ok
+//! case: A3 same as A1 direct call
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; }
+struct S<'a> { r: &'a str }
+impl<'a> Sup for S<'a> { type X = &'static str; }
+impl<'a> Tr for S<'a> { type X = &'a str; fn m(&self) -> <Self as Tr>::X { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() { let r: &'static str; { let s = long(); r = g(&S { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

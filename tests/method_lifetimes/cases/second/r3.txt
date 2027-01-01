@@ -1,0 +1,38 @@
+use std::rc::Rc;
+pub struct V<'q> { r: &'q str }
+pub trait Sup { type Y; }
+//# as generated
+pub trait Tr: Sup { fn m(p0: &Rc<<Self as Sup>::Y>) -> &Rc<<Self as Sup>::Y> where Self: Sized; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &Rc<<Self as Sup>::Y>) -> &Rc<V<'static>> { p0 } }
+//# self short name
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# named header
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl<'z> Sup for V<'z> { type Y = V<'static>; }
+impl<'z> Tr for V<'z> { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# both written
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl Sup for V<'_> { type Y = V<'static>; }
+impl Tr for V<'_> { fn m(p0: &V<'static>) -> &V<'static> { p0 } }
+//# header without lifetimes
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(p0: &Self::Y) -> &V<'static> { p0 } }
+//# header without lifetimes, str
+pub trait Tr: Sup { fn m(p0: &Self::Y) -> &Self::Y; }
+impl Sup for u8 { type Y = &'static str; }
+impl Tr for u8 { fn m(p0: &Self::Y) -> &&'static str { p0 } }
+//# own item, no super
+pub trait Tr { type X; fn m(p0: &Self::X) -> &Self::X; }
+impl Tr for u8 { type X = V<'static>; fn m(p0: &Self::X) -> &V<'static> { p0 } }
+//# self receiver
+pub trait Tr: Sup { fn m(&self, p0: &Self::Y) -> &Self::Y; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m(&self, p0: &Self::Y) -> &V<'static> { loop {} } }
+//# named lifetime
+pub trait Tr: Sup { fn m<'a>(p0: &'a Self::Y) -> &'a Self::Y; }
+impl Sup for u8 { type Y = V<'static>; }
+impl Tr for u8 { fn m<'a>(p0: &'a Self::Y) -> &'a V<'static> { p0 } }

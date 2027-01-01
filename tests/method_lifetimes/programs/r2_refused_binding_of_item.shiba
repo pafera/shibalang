@@ -1,0 +1,10 @@
+//! rust: ok
+trait Pb { type Out; }
+trait Pa { type A; type B: Pb<Out = Self::A>; }
+trait Tr { fn m<'a, I: Pa<A = &'a str>>(&self, a: &'a str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'a, I: Pa<A = &'a str>>(&self, a: &'a str) -> &'a str where I::B: Pb<Out = &'a str> { a } }
+struct P {}
+impl Pb for P { type Out = &'static str; }
+impl Pa for P { type A = &'static str; type B = P; }
+fn main() { println!("{}", S {}.m::<P>("a")); }

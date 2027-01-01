@@ -1,0 +1,215 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+struct P;
+struct Q<'a> { s: &'a str }
+struct Table<T> { take: fn(T) -> &'static str }
+struct Conv<A,B> { f: fn(A) -> B }
+struct W<T> { t: T }
+fn keep(q: Q<'static>) -> &'static str { q.s }
+fn keeps(q: &'static str) -> &'static str { q }
+fn loose(q: Q<'_>) -> &'static str { "x" }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); a.len() + b.len() + c.len() }
+fn heap() -> String { "a long enough string on the heap".to_string() }
+//# A1 HR fn in assoc type, header &str, param
+trait A { type X; fn take(x: Self::X) -> &'static str; }
+impl A for &str { type X = fn(&str) -> &'static str; fn take(x: fn(&str) -> &'static str) -> &'static str { let h = heap(); x(h.as_str()) } }
+fn main() { let r = <&'static str as A>::take(keeps); let n = junk(); println!("{} {}", r, n); }
+//# A1b through generic
+trait A: Sized { type X; fn take(self, x: Self::X) -> &'static str; }
+impl A for &str { type X = fn(&str) -> &'static str; fn take(self, x: fn(&str) -> &'static str) -> &'static str { let h = heap(); x(h.as_str()) } }
+fn go<T: A>(t: T, x: T::X) -> &'static str { t.take(x) }
+fn main() { let r = go("s", keeps); let n = junk(); println!("{} {}", r, n); }
+//# A2 valid: use X as HR
+trait A { type X; }
+impl A for &str { type X = fn(&str) -> usize; }
+fn len(x: &str) -> usize { x.len() }
+fn use_it(f: <&'static str as A>::X) -> usize { let h = heap(); f(h.as_str()) }
+fn main() { println!("{}", use_it(len)) }
+//# A3 valid: dyn Fn X
+trait A { type X; }
+impl A for &str { type X = Box<dyn Fn(&str) -> usize>; }
+fn use_it(f: <&'static str as A>::X) -> usize { let h = heap(); f(h.as_str()) }
+fn main() { println!("{}", use_it(Box::new(|x: &str| x.len()))) }
+//# A3b unsound: dyn Fn X
+trait A { type X; }
+impl A for &str { type X = Box<dyn Fn(&str) -> &'static str>; }
+fn use_it(f: <&'static str as A>::X) -> &'static str { let h = heap(); f(h.as_str()) }
+fn main() { println!("{} {}", use_it(Box::new(|x: &'static str| x)), junk()) }
+//# A4 supertraits const with fn X
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { const C: Option<Self::X>; } impl<'a> K for &'a str { const C: Option<fn(&'a str) -> &'static str> = None; }
+//# A4b as A4 with static
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K { type Y; const C: <Self as K>::Y; } impl K for P { type Y = <&'static str as A>::X; const C: fn(&'static str) -> &'static str = keeps; }
+//# A4c valid HR
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { const C: Option<Self::X>; } impl<'a> K for &'a str { const C: Option<fn(&str) -> &'static str> = None; }
+//# A5 method through another impl's fn type
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { fn m(&self, x: Self::X) -> &'static str; } impl K for &'static str { fn m(&self, x: fn(&str) -> &'static str) -> &'static str { let h = heap(); x(h.as_str()) } }
+fn go<T: K>(t: T, x: T::X) -> &'static str { t.m(x) }
+fn main() { let r = go("s", keeps); let n = junk(); println!("{} {}", r, n); }
+//# A5b the impl takes the short one
+trait A { type X; } impl A for &str { type X = fn(&str) -> &'static str; }
+trait K: A { fn m(&self) -> Self::X; } impl K for &'static str { fn m(&self) -> fn(&'static str) -> &'static str { keeps } }
+fn go<T: K>(t: T) -> T::X { t.m() }
+fn main() { let f = go("s"); let h = heap(); let r = f(h.as_str()); drop(h); println!("{} {}", r, junk()); }
+//# A6 X = Self, lifetime longer
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl A for Q<'_> { type X = Self; fn conv(self) -> Self { self } }
+fn bad(h: &str) -> Q<'static> { let q = Q { s: h }; q.conv() }
+//# A6b generic
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl A for Q<'_> { type X = Self; fn conv(self) -> Self { self } }
+fn g<T: A>(t: T) -> T::X { t.conv() }
+fn bad(h: &str) -> Q<'static> { g(Q { s: h }) }
+//# A6c valid
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl A for Q<'_> { type X = Self; fn conv(self) -> Self { self } }
+fn g<T: A>(t: T) -> T::X { t.conv() }
+fn ok<'a>(h: &'a str) -> Q<'a> { g(Q { s: h }) }
+//# A7 X = Option<Self>
+trait A: Sized { type X; fn conv(self) -> Self::X; } impl A for Q<'_> { type X = Option<Self>; fn conv(self) -> Option<Self> { Some(self) } }
+fn g<T: A>(t: T) -> T::X { t.conv() }
+fn bad(h: &str) -> Option<Q<'static>> { g(Q { s: h }) }
+//# A8 supertraits method returning Self::X, X = Self
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K: A { fn m(&self) -> Self::X; } impl<'a> K for Q<'a> { fn m(&self) -> Q<'_> { Q { s: self.s } } }
+//# A8b
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K: A { fn m(&self) -> Self::X; } impl<'a> K for Q<'a> { fn m(&self) -> Q<'a> { Q { s: self.s } } }
+//# A8c static
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K: A { fn m(&self) -> Self::X; } impl<'a> K for Q<'a> { fn m(&self) -> Q<'static> { Q { s: "" } } }
+//# A8d param static
+trait A { type X; } impl A for Q<'_> { type X = Self; }
+trait K: A { fn m(&self, x: Self::X); } impl<'a> K for Q<'a> { fn m(&self, x: Q<'static>) { } }
+//# A8e param static type X static
+trait A { type X; } impl A for Q<'_> { type X = Q<'static>; }
+trait K: A { fn m(&self, x: Self::X); } impl<'a> K for Q<'a> { fn m(&self, x: Q<'static>) { } }
+//# A8f result
+trait A { type X; } impl A for Q<'_> { type X = Q<'static>; }
+trait K: A { fn m(&self) -> Self::X; } impl<'a> K for Q<'a> { fn m(&self) -> Q<'a> { Q { s: self.s } } }
+//# A8g const static
+trait A { type X; } impl A for Q<'_> { type X = Q<'static>; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a> K for Q<'a> { const C: Cell<Option<Q<'a>>> = Cell::new(None); }
+//# A8h const static ok
+trait A { type X; } impl A for Q<'_> { type X = Q<'static>; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a> K for Q<'a> { const C: Cell<Option<Q<'static>>> = Cell::new(None); }
+//# A9 header T elided inside arg of trait
+trait A<T> { type X; } impl A<&str> for P { type X = &'static str; }
+trait K<'a> { const C: Cell<Option<<P as A<&'a str>>::X>>; } impl<'a> K<'a> for P { const C: Cell<Option<&'static str>> = Cell::new(None); }
+//# A10 two lifetimes Self
+trait A { type X; } impl A for Two<'_, '_> { type X = Self; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a, 'b> K for Two<'a, 'b> { const C: Cell<Option<Two<'b, 'a>>> = Cell::new(None); }
+//# A10b ok
+trait A { type X; } impl A for Two<'_, '_> { type X = Self; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a, 'b> K for Two<'a, 'b> { const C: Cell<Option<Two<'a, 'b>>> = Cell::new(None); }
+//# A10c one written
+trait A { type X; } impl<'a> A for Two<'a, '_> { type X = Self; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a, 'b> K for Two<'a, 'b> { const C: Cell<Option<Two<'a, 'b>>> = Cell::new(None); }
+//# A11 generic T header W<&T>
+trait A { type X; } impl<T> A for W<&T> { type X = Self; }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a> K for W<&'a u8> { const C: Cell<Option<W<&'a u8>>> = Cell::new(None); }
+//# A11b other part
+trait A { type X; } impl<T> A for W<&T> { type X = (T, Self); }
+trait K: A { const C: Cell<Option<Self::X>>; } impl<'a> K for W<&'a u8> { const C: Cell<Option<(u8, W<&'a u8>)>> = Cell::new(None); }
+//# A12 X written with '_
+trait A { type X; } impl A for Q<'_> { type X = Q<'_>; }
+//# A13 fn(Self) X
+trait A { type X; } impl A for &str { type X = fn(Self) -> &'static str; }
+fn bad<'a>(h: &'a str) -> &'static str { let f: <&'a str as A>::X = keeps; f(h) }
+//# A13b fn(Self) X generic
+trait A: Sized { type X; fn call(self, x: Self::X) -> &'static str; } impl A for &str { type X = fn(Self) -> &'static str; fn call(self, x: fn(Self) -> &'static str) -> &'static str { x(self) } }
+fn g<T: A>(t: T, x: T::X) -> &'static str { t.call(x) }
+fn bad(h: &str) -> &'static str { g(h, keeps) }
+//# A13c PhantomData
+trait A: Sized { type X; fn call(self, x: Self::X) -> &'static str; } impl A for Q<'_> { type X = Table<Self>; fn call(self, x: Table<Self>) -> &'static str { (x.take)(self) } }
+fn g<T: A>(t: T, x: T::X) -> &'static str { t.call(x) }
+fn bad(h: &str) -> &'static str { g(Q { s: h }, Table { take: keep }) }
+//# A14 iterator Item = Self
+struct It<'a> { s: &'a str, n: u8 } impl Iterator for It<'_> { type Item = Self; fn next(&mut self) -> Option<Self> { if self.n == 0 { return None; } self.n = 0; Some(It { s: self.s, n: 0 }) } }
+fn bad(h: &str) -> Vec<It<'static>> { It { s: h, n: 1 }.collect() }
+//# A14b iterator Item = Self ok
+struct It<'a> { s: &'a str, n: u8 } impl Iterator for It<'_> { type Item = Self; fn next(&mut self) -> Option<Self> { if self.n == 0 { return None; } self.n = 0; Some(It { s: self.s, n: 0 }) } }
+fn ok<'a>(h: &'a str) -> Vec<It<'a>> { It { s: h, n: 1 }.collect() }
+//# A15 Add Output Self
+use std::ops::Add; impl Add for Q<'_> { type Output = Self; fn add(self, o: Self) -> Self { o } }
+fn bad<'a,'b>(a: Q<'a>, b: Q<'b>) -> Q<'a> { a + b }
+//# A15b
+use std::ops::Add; impl Add for Q<'_> { type Output = Self; fn add(self, o: Self) -> Self { o } }
+fn bad<'a>(a: Q<'a>, b: Q<'a>) -> Q<'static> { a + b }
+//# A15c ok
+use std::ops::Add; impl Add for Q<'_> { type Output = Self; fn add(self, o: Self) -> Self { o } }
+fn bad<'a>(a: Q<'a>, b: Q<'a>) -> Q<'a> { a + b }
+//# V1 inherent const table bad
+impl Q<'_> { const T: Table<Self> = Table { take: keep }; }
+//# V2 nested
+impl Q<'_> { const T: (u8, Option<Table<Self>>) = (1, Some(Table { take: keep })); }
+//# V3 array
+impl Q<'_> { const T: [Table<Self>; 1] = [Table { take: keep }]; }
+//# V4 slice ref
+impl Q<'_> { const T: &'static [Table<Q<'static>>] = &[Table { take: keep }]; }
+//# V5 reads other
+trait K: Sized { const T: Table<Self>; const U: Table<Self>; } const G: Table<Q<'static>> = Table { take: keep };
+impl K for Q<'_> { const T: Table<Self> = G; const U: Table<Self> = Table { take: loose }; }
+//# V6 reads other's static inherent
+impl Q<'static> { const S: Table<Q<'static>> = Table { take: keep }; } trait K: Sized { const T: Table<Self>; }
+impl K for Q<'_> { const T: Table<Self> = Q::<'static>::S; }
+//# V7 reads same trait's
+trait K: Sized { const T: Table<Self>; const U: Table<Self>; }
+impl K for Q<'_> { const T: Table<Self> = Table { take: loose }; const U: Table<Self> = <Self as K>::T; }
+//# V8 fn(Self)
+trait K: Sized { const T: fn(Self) -> &'static str; } impl K for Q<'_> { const T: fn(Self) -> &'static str = keep; }
+//# V8b fn(Self) &str
+trait K: Sized { const T: fn(Self) -> &'static str; } impl K for &str { const T: fn(Self) -> &'static str = keeps; }
+//# V9 Conv<Self,Self>
+fn id(q: Q<'_>) -> Q<'_> { q } trait K: Sized { const T: Conv<Self, Self>; } impl K for Q<'_> { const T: Conv<Self, Self> = Conv { f: id }; }
+//# V9b named
+fn id(q: Q<'_>) -> Q<'_> { q } trait K: Sized { const T: Conv<Self, Self>; } impl<'a> K for Q<'a> { const T: Conv<Self, Self> = Conv { f: id }; }
+//# V9c fn(Self)->Self
+fn id(q: Q<'_>) -> Q<'_> { q } trait K: Sized { const T: fn(Self) -> Self; } impl K for Q<'_> { const T: fn(Self) -> Self = id; }
+//# V9d struct with two T
+struct Vt<T> { new: fn(T) -> T, eq: fn(&T, &T) -> bool } fn id(q: Q<'_>) -> Q<'_> { q } fn eq(a: &Q<'_>, b: &Q<'_>) -> bool { true }
+trait K: Sized { const T: Vt<Self>; } impl K for Q<'_> { const T: Vt<Self> = Vt { new: id, eq: eq }; }
+//# V10 Self::method as value
+impl<'a> Q<'a> { fn m(self) -> &'static str { "x" } fn st(self) -> &'static str { "y" } } trait K: Sized { const T: Table<Self>; } impl K for Q<'_> { const T: Table<Self> = Table { take: Self::m }; }
+//# V11 const with value Self elided covariant
+trait K: Sized { const T: Self; const O: Option<Self>; const A: [Self; 2]; } impl K for Q<'_> { const T: Self = Q { s: "a" }; const O: Option<Self> = Some(Q { s: "b" }); const A: [Self; 2] = [Q { s: "c" }, Q { s: "d" }]; }
+fn main() { println!("{} {}", <Q<'static> as K>::T.s, <Q as K>::A[1].s) }
+//# V12 local short data unsound use
+trait K: Sized { const T: Table<Self>; } impl K for Q<'_> { const T: Table<Self> = Table { take: keep }; }
+fn go(h: &str) -> &'static str { (<Q<'_> as K>::T.take)(Q { s: h }) }
+fn main() { let h = heap(); let r = go(h.as_str()); drop(h); println!("{} {}", r, junk()) }
+//# V13 trait default
+trait K: Sized { const T: Option<Table<Self>> = None; const N: usize = 1; } impl K for Q<'_> {}
+fn main() { println!("{}", <Q<'static> as K>::N) }
+//# V14 use of inherent const with named lifetimes
+impl Q<'_> { const T: Table<Self> = Table { take: loose }; } fn go<'a>(h: &'a str) -> &'static str { (Q::<'a>::T.take)(Q { s: h }) }
+//# V15 read inherent const at two lifetimes
+impl Q<'_> { const Z: Self = Q { s: "z" }; } fn go() -> Q<'static> { Q::Z }
+//# V16 in-body Self::Z
+impl Q<'_> { const Z: Self = Q { s: "z" }; const ALL: [Self; 2] = [Self::Z, Self::Z]; const N: usize = 2; fn z() -> Self { Self::Z } fn l(&self) -> bool { self.s == Self::Z.s } }
+fn main() { println!("{} {}", Q::z().s, Q { s: "z" }.l()) }
+//# V17 read inherent const as static with Cell
+impl Q<'_> { const E: RefCell<Vec<Self>> = RefCell::new(Vec::new()); } fn go<'a>(h: &'a str) { let v = Q::<'a>::E; v.borrow_mut().push(Q { s: h }); }
+//# V18 match on elided consts
+#[derive(PartialEq, Eq, Clone, Copy)] struct T1<'a>(&'a str); impl T1<'_> { const A: Self = T1("a"); const B: T1<'static> = T1("b"); } fn f(t: T1<'_>) -> u8 { if t == T1::A { 1 } else if t == T1::B { 2 } else { 3 } }
+fn main() { let h = "b".to_string(); println!("{} {}", f(T1("a")), f(T1(h.as_str()))) }
+//# V19 slice of Self elided
+impl Q<'_> { const L: &'static [Q<'static>] = &[Q { s: "a" }]; const M: &'static [(&'static str, u8)] = &[("a", 1)]; } fn f(q: &Q<'_>) -> usize { Q::L.len() + Q::M.len() }
+fn main() { println!("{}", f(&Q { s: "a" })) }
+//# V20 generic W<&T> table
+struct Tb<T> { take: fn(T) -> u8 } fn bad(w: W<&'static u8>) -> u8 { 1 } trait K: Sized { const T: Tb<Self>; } impl K for W<&u8> { const T: Tb<Self> = Tb { take: bad }; }
+//# V21 fn &str self hr trait
+trait K { const C: fn(&str) -> usize; } fn f(x: &'static str) -> usize { 1 } impl K for &str { const C: fn(Self) -> usize = f; }
+//# V22 fn &str self hr trait loose
+trait K { const C: fn(&str) -> usize; } fn f(x: &str) -> usize { 1 } impl K for &str { const C: fn(Self) -> usize = f; }
+//# V23 trait fn(Self), impl fn(&str)
+trait K: Sized { const C: fn(Self) -> usize; } fn f(x: &str) -> usize { 1 } impl K for &str { const C: fn(&str) -> usize = f; }
+//# V24 dyn order in types
+use std::fmt::Debug; fn f(x: Box<dyn Debug + Send + Sync>) -> Box<dyn Debug + Sync + Send> { x } fn main() { println!("{:?}", f(Box::new(3))) }
+//# V25 dyn order dup & only
+use std::fmt::Debug; fn f(x: Box<dyn Sync + Debug + Send>) -> Box<dyn Debug + Send + Sync> { x } fn g(x: Box<dyn Send + Sync>) -> Box<dyn Sync + Send> { x } fn main() { println!("{:?}", f(Box::new(3))) }
+//# V26 dyn order impls overlap
+use std::fmt::Debug; trait A {} impl A for Box<dyn Debug + Send + Sync> {} impl A for Box<dyn Debug + Sync + Send> {}
+//# V27 dyn Send lost
+use std::fmt::Debug; fn f(x: Box<dyn Debug + Send>) -> Box<dyn Debug + Sync> { x }

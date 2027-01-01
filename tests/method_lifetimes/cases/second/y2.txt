@@ -1,0 +1,103 @@
+struct V<'b> { r: &'b str }
+struct S {}
+struct Any<T> { f: T }
+struct W<A, B, C> { f: fn(Option<A>, B) -> C }
+impl<A, B, C> W<A, B, C> { fn go(&self, b: B) -> C { (self.f)(None, b) } fn new(f: fn(Option<A>, B) -> C) -> Self { W { f: f } } }
+fn id<T>(t: T) -> T { t }
+fn ev<'x, 'y>(k: Option<&'y V<'x>>, s: &'x str) -> &'y str { s }
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let w: W<&'y V<'static>, &'x str, &'y str> = W { f: g }; w.go(s) }
+fn co<'x, 'y>(g: Option<fn(Option<&'y V<'x>>, &'x str) -> &'y str>, s: &'x str) -> &'y str { let w = W { f: g.unwrap() }; w.go(s) }
+fn ho<F>(f: F) -> F { f }
+//# direct
+fn f<'x>(s: &'x str) -> &'static str { c(ev, s) }
+//# let
+fn f<'x>(s: &'x str) -> &'static str { let k = c; k(ev, s) }
+//# let fn let
+fn f<'x>(s: &'x str) -> &'static str { let k = c; let e = ev; k(e, s) }
+//# id
+fn f<'x>(s: &'x str) -> &'static str { id(c)(ev, s) }
+//# none
+fn f<'x>(s: &'x str) -> &'static str { co(None, s) }
+//# none some
+fn f<'x>(s: &'x str) -> &'static str { co(Some(ev), s) }
+//# fn param
+fn f<'x>(s: &'x str, c: fn(fn(Option<&'static V<'x>>, &'x str) -> &'static str, &'x str) -> &'static str) -> &'static str { c(ev, s) }
+//# generic callee
+fn ap<A, B, C>(f: fn(A, B) -> C, a: A, b: B) -> C { f(a, b) }
+fn f<'x>(s: &'x str) -> &'static str { ap(c, ev, s) }
+//# generic callee, impl Fn
+fn ap<A, B, C>(f: impl Fn(Option<A>, B) -> C, b: B) -> C { f(None, b) }
+fn f<'x>(s: &'x str) -> &'static str { ap(co, s) }
+//# generic callee, None for the fn
+fn ap<A, B, C>(f: impl Fn(Option<A>, B) -> C, b: B) -> C { f(None, b) }
+fn f<'x>(s: &'x str) -> &'static str { let z = ap(co, s); z }
+//# trait method
+trait T<'y> { fn m<'x>(&self, g: Option<fn(Option<&'y V<'x>>, &'x str) -> &'y str>, s: &'x str) -> &'y str; }
+impl<'y> T<'y> for S { fn m<'x>(&self, g: Option<fn(Option<&'y V<'x>>, &'x str) -> &'y str>, s: &'x str) -> &'y str { co(g, s) } }
+fn f<'x>(s: &'x str) -> &'static str { S {}.m(Some(ev), s) }
+//# trait method, trait hides the fn
+trait T<'y, G> { fn m<'x>(&self, g: Option<G>, s: &'x str) -> &'y str; }
+impl<'y, 'z> T<'y, fn(Option<&'y V<'z>>, &'z str) -> &'y str> for S { fn m<'x>(&self, g: Option<fn(Option<&'y V<'z>>, &'z str) -> &'y str>, s: &'x str) -> &'y str { "" } }
+fn f<'x>(s: &'x str) -> &'static str { S {}.m(Some(ev), s) }
+//# self is the fn
+trait T<'y, 'x> { fn m(&self, s: &'x str) -> &'y str; }
+impl<'y, 'x> T<'y, 'x> for fn(Option<&'y V<'x>>, &'x str) -> &'y str { fn m(&self, s: &'x str) -> &'y str { let w = W { f: *self }; w.go(s) } }
+fn g<'y, 'x, Z: T<'y, 'x>>(z: Z, s: &'x str) -> &'y str { z.m(s) }
+fn f<'x>(s: &'x str) -> &'static str { let h: fn(Option<&'static V<'x>>, &'x str) -> &'static str = ev; g(h, s) }
+//# self is Any of the fn
+trait T<X, Y> { fn m(&self, s: X) -> Y; }
+impl<'y, 'x> T<&'x str, &'y str> for Any<fn(Option<&'y V<'x>>, &'x str) -> &'y str> { fn m(&self, s: &'x str) -> &'y str { let w = W { f: self.f }; w.go(s) } }
+fn g<X, Y, Z: T<X, Y>>(z: Z, s: X) -> Y { z.m(s) }
+fn f<'x>(s: &'x str) -> &'static str { g(Any { f: ev as fn(_, _) -> _ }, s) }
+//# self is Any of the fn, dyn
+trait T<X, Y> { fn m(&self, s: X) -> Y; }
+impl<'y, 'x> T<&'x str, &'y str> for Any<fn(Option<&'y V<'x>>, &'x str) -> &'y str> { fn m(&self, s: &'x str) -> &'y str { let w = W { f: self.f }; w.go(s) } }
+fn f<'x>(s: &'x str) -> &'static str { let d: Box<dyn T<&'x str, &'static str> + 'x> = Box::new(Any { f: ev as fn(_, _) -> _ }); d.m(s) }
+//# PhantomData impl
+trait T<X, Y> { fn m(&self, s: X) -> Y; }
+impl<'y, 'x> T<&'x str, &'y str> for Any<Option<fn(&'y V<'x>)>> { fn m(&self, s: &'x str) -> &'y str { let w: W<&'y V<'x>, &'x str, &'y str> = W { f: ev }; w.go(s) } }
+fn f<'x>(s: &'x str) -> &'static str { Any { f: None::<fn(&'static V<'x>)> }.m(s) }
+//# W of ev inside
+fn k<'x, 'y>(s: &'x str, t: &'y str) -> &'y str { let w = W { f: ev }; w.go(s) }
+//# W of ev inside, new
+fn k<'x, 'y>(s: &'x str, t: &'y str) -> &'y str { let w = W::new(ev); w.go(s) }
+//# W returned
+fn k<'x, 'y>() -> W<&'y V<'x>, &'x str, &'y str> { W { f: ev } }
+fn f<'x>(s: &'x str) -> &'static str { k().go(s) }
+//# W returned weak
+fn k<'x, 'y>() -> W<&'static V<'static>, &'x str, &'static str> { W { f: ev } }
+//# W weak of a param W
+fn k<'x, 'y>(w: W<&'y V<'x>, &'x str, &'y str>) -> W<&'y V<'static>, &'x str, &'y str> { W { f: w.f } }
+fn f<'x>(s: &'x str) -> &'static str { k(W { f: ev }).go(s) }
+//# W weak of a param W, subtyped
+fn k<'x, 'y>(w: W<&'y V<'x>, &'x str, &'y str>) -> W<&'y V<'static>, &'x str, &'y str> { w }
+fn f<'x>(s: &'x str) -> &'static str { k(W { f: ev }).go(s) }
+//# go of a param W
+fn k<'x, 'y>(w: &W<&'y V<'x>, &'x str, &'y str>, s: &'x str) -> &'y str { w.go(s) }
+fn f<'x>(s: &'x str) -> &'static str { k(&W { f: ev }, s) }
+//# method of a generic struct
+struct Gq<A, B, C> { w: Option<fn(Option<A>, B) -> C> }
+impl<'x, 'y> Gq<&'y V<'x>, &'x str, &'y str> { fn go(&self, s: &'x str) -> &'y str { let w = W { f: ev }; w.go(s) } }
+fn f<'x>(s: &'x str) -> &'static str { Gq::<&'static V<'x>, &'x str, &'static str> { w: None }.go(s) }
+//# method of a generic struct, infer
+struct Gq<A, B, C> { w: Option<fn(Option<A>, B) -> C> }
+impl<'x, 'y> Gq<&'y V<'x>, &'x str, &'y str> { fn go(&self, s: &'x str) -> &'y str { let w = W { f: self.w.unwrap() }; w.go(s) } }
+fn f<'x>(s: &'x str) -> &'static str { Gq { w: None }.go(s) }
+//# hidden in a trait item
+trait Hi { type A; type B; type C; fn w(&self) -> fn(Option<Self::A>, Self::B) -> Self::C; }
+fn g<Z: Hi>(z: Z, b: Z::B) -> Z::C { let w = W { f: z.w() }; w.go(b) }
+struct Zz<'x> { r: &'x str }
+impl<'x> Hi for Zz<'x> { type A = &'static V<'x>; type B = &'x str; type C = &'static str; fn w(&self) -> fn(Option<&'static V<'x>>, &'x str) -> &'static str { ev } }
+fn f<'x>(s: &'x str) -> &'static str { g(Zz { r: s }, s) }
+//# hidden in a trait item, no A
+trait Hi { type F; type B; fn w(&self) -> Self::F; fn r(&self, f: Self::F, b: Self::B) -> &'static str; }
+fn g<Z: Hi>(z: Z, b: Z::B) -> &'static str { z.r(z.w(), b) }
+struct Zz<'x> { r: &'x str }
+impl<'x> Hi for Zz<'x> { type F = fn(Option<&'static V<'x>>, &'x str) -> &'static str; type B = &'x str; fn w(&self) -> Self::F { ev } fn r(&self, f: Self::F, b: &'x str) -> &'static str { let w = W { f: f }; w.go(b) } }
+fn f<'x>(s: &'x str) -> &'static str { g(Zz { r: s }, s) }
+//# hidden in a trait item, only r
+trait Hi { type F; type B; fn r(&self, f: Option<Self::F>, b: Self::B) -> &'static str; }
+fn g<Z: Hi>(z: Z, b: Z::B) -> &'static str { z.r(None, b) }
+struct Zz<'x> { r: &'x str }
+impl<'x> Hi for Zz<'x> { type F = fn(Option<&'static V<'x>>, &'x str) -> &'static str; type B = &'x str; fn r(&self, f: Option<Self::F>, b: &'x str) -> &'static str { let w = W { f: f.unwrap_or(ev) }; w.go(b) } }
+fn f<'x>(s: &'x str) -> &'static str { g(Zz { r: s }, s) }

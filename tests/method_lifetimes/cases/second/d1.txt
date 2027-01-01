@@ -1,0 +1,44 @@
+struct S {}
+trait Fr<A> { fn fr(a: A) -> Self; }
+//# hr in trait, static in impl
+trait Tr { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: Fr<&'static str>>(&self, s: &str) -> Option<T> { None } }
+//# hr in trait, 'a in impl
+trait Tr { fn m<'a, T: FORFr<&HRstr>>(&self, s: &'a str) -> Option<T>; }
+impl Tr for S { fn m<'a, T: Fr<&'a str>>(&self, s: &'a str) -> Option<T> { None } }
+//# hr both
+trait Tr { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T> { None } }
+//# hr in trait, static extra
+trait Tr { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T> where T: Fr<&'static str> { None } }
+//# static in trait, hr in impl
+trait Tr { fn m<T: Fr<&'static str>>(&self, s: &str) -> Option<T>; }
+impl Tr for S { fn m<T: FORFr<&HRstr>>(&self, s: &str) -> Option<T> { Some(T::fr(s)) } }
+//# body static from hr
+fn k<T: FORFr<&HRstr>>() -> T { T::fr("") }
+fn f<T: FORFr<&HRstr>>() -> T { k() }
+//# calls static from hr
+fn k<T: Fr<&'static str>>() -> T { T::fr("") }
+fn f<T: FORFr<&HRstr>>() -> T { k::<T>() }
+//# hr FromIterator
+fn k<T: FORFromIterator<&HRstr>>(v: Vec<&str>) -> T { v.into_iter().collect() }
+fn g(v: Vec<&str>) -> String { k(v) }
+//# hr Extend
+fn k<T: FORExtend<&HRstr>>(t: &mut T, v: Vec<&str>) { t.extend(v) }
+fn g(v: Vec<&str>) { let mut s = String::new(); k(&mut s, v) }
+//# hr From
+fn k<T: FORFrom<&HRstr>>(v: &str) -> T { T::from(v) }
+fn g(v: &str) -> String { k(v) }
+//# hr From box
+fn k<T: FORFrom<&HRstr>>(v: &str) -> T { T::from(v) }
+fn g(v: &str) -> Box<str> { k(v) }
+//# hr PartialEq
+fn k<T: FORPartialEq<&HRstr>>(t: T, v: &str) -> bool { t == v }
+fn g(v: &str) -> bool { k(String::new(), v) }
+//# hr in a method: PartialEq
+trait Tr { fn m<T: FORPartialEq<&HRstr>>(&self, t: T) -> bool; }
+impl Tr for S { fn m<T: FORPartialEq<&HRstr>>(&self, t: T) -> bool { t == "" } }
+//# hr in a method: static from String
+trait Tr { fn m(&self); }
+impl Tr for S { fn m(&self) where String: FORFrom<&HRstr>, String: FORPartialEq<&HRstr>, String: FORExtend<&HRstr>, String: FORFromIterator<&HRstr> { } }

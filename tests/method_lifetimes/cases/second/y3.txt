@@ -1,0 +1,48 @@
+struct V<'b> { r: &'b str }
+trait Sup { type Y; }
+fn ev<'x, 'y>(k: Option<&'y V<'x>>, s: &'x str) -> &'y str { s }
+trait K { const C: Option<&'static Self>; }
+impl K for V<'_> { const C: Option<&'static Self> = None; }
+//# const as proof
+fn f<'z>(s: &'z str) -> &'static str { ev(<V<'z> as K>::C, s) }
+//# const as proof let
+fn f<'z>(s: &'z str) -> &'static str { let c = <V<'z> as K>::C; ev(c, s) }
+//# const as proof infer
+fn f<'z>(s: &'z str) -> &'static str { ev(V::C, s) }
+//# const as proof in the impl
+trait K2 { const C: Option<&'static Self>; fn m(&self) -> &'static str; }
+impl<'z> K2 for V<'z> { const C: Option<&'static Self> = None; fn m(&self) -> &'static str { ev(Self::C, self.r) } }
+//# const as proof generic
+trait K2<'z> { const C: Option<&'static Self>; fn s(&self) -> &'z str; }
+fn g<'z, X: K2<'z> + 'z>(x: X) -> Option<&'static X> { X::C }
+impl<'z> K2<'z> for V<'z> { const C: Option<&'static Self> = None; fn s(&self) -> &'z str { self.r } }
+fn f<'z>(s: &'z str) -> &'static str { ev(g(V { r: s }), s) }
+//# param as proof
+trait K3 { fn m(&mut self, p: Option<&'static Self>) -> &'static str; }
+impl<'z> K3 for V<'z> { fn m(&mut self, p: Option<&'static Self>) -> &'static str { ev(p, self.r) } }
+fn f<'z>(s: &'z str) -> &'static str { V { r: s }.m(None) }
+//# param as proof, caller generic
+trait K3 { fn m(&mut self, p: Option<&'static Self>) -> &'static str; }
+fn g<X: K3>(mut x: X) -> &'static str { x.m(None) }
+//# param as proof, elided header
+trait K3 { fn m(&mut self, p: Option<&'static Self>) -> &'static str; }
+impl K3 for V<'_> { fn m(&mut self, p: Option<&'static Self>) -> &'static str { ev(p, self.r) } }
+fn f<'z>(s: &'z str) -> &'static str { V { r: s }.m(None) }
+//# param as proof, dyn
+trait K3 { fn m(&self, p: Option<&'static V<'_>>) -> &'static str; }
+impl<'z> K3 for V<'z> { fn m(&self, p: Option<&'static V<'_>>) -> &'static str { ev(p, self.r) } }
+//# valid str header
+trait Tr: Sup { fn m(p: &<Self as Sup>::Y) -> &<Self as Sup>::Y; }
+impl<'z> Sup for V<'z> { type Y = String; }
+impl<'z> Tr for V<'z> { fn m(p: &<Self as Sup>::Y) -> &String { p } }
+//# valid self receiver
+trait Tr: Sup { fn m(&self) -> &<Self as Sup>::Y; }
+impl Sup for V<'_> { type Y = String; }
+impl Tr for V<'_> { fn m(&self) -> &String { loop {} } }
+//# valid with other param
+trait Tr: Sup { fn m(&self, p: &<Self as Sup>::Y) -> bool; }
+impl Sup for V<'_> { type Y = String; }
+impl Tr for V<'_> { fn m(&self, p: &String) -> bool { true } }
+//# inherent use
+impl Sup for V<'_> { type Y = String; }
+impl V<'_> { fn m(p: &<Self as Sup>::Y) -> &String { p } }

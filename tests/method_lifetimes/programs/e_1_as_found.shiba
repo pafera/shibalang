@@ -1,0 +1,10 @@
+//! rust: ok
+//! at 16a44b976: new E0805; old ok
+//! case: 1 as found
+#![allow(dead_code)]
+struct V<'b> { r: &'b str }
+struct P {}
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &str>; }
+impl Tr for V<'_> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+
+fn main() {}

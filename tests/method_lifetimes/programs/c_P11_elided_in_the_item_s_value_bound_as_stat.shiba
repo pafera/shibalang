@@ -1,0 +1,20 @@
+//! rust: E0637
+//! at 16a44b976: new E0805; old ok
+//! case: P11 elided in the item's value, bound as 'static
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl<'a> Tr for V<'a> { type X = V<'_>; fn m(&self) -> V<'a> { V { r: self.r } } }
+fn g<T: Tr<X = V<'static>>>(t: T) -> &'static str { t.m().r }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,27 @@
+struct E<'a>(&'a mut String);
+trait Wr { fn w(&mut self, s: &str); fn by(&self) -> usize; fn own(self) -> usize; }
+impl Wr for E<'_> { fn w(&mut self, s: &str) { self.0.push_str(s) } fn by(&self) -> usize { self.0.len() } fn own(self) -> usize { self.0.len() } }
+impl E<'_> { fn iw(&mut self) { self.0.push_str("s") } fn iby(&self) -> usize { 1 } }
+trait Nm { fn n(&mut self); } impl<'n> Nm for E<'n> { fn n(&mut self) { self.0.push_str("s") } }
+//# mut self
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).w("s"); b.push_str("x"); }
+//# ref self
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).by(); b.push_str("x"); }
+//# own self
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).own(); b.push_str("x"); }
+//# inherent mut
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).iw(); b.push_str("x"); }
+//# inherent ref
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).iby(); b.push_str("x"); }
+//# named header
+fn f<'t>(z: &'t u8, b: &mut String) { E(b).n(); b.push_str("x"); }
+//# let
+fn f<'t>(z: &'t u8, b: &mut String) { let mut e = E(b); e.w("s"); b.push_str("x"); }
+//# typed let
+fn f<'t>(z: &'t u8, b: &mut String) { let mut e: E<'_> = E(b); e.w("s"); b.push_str("x"); }
+//# local owner
+fn f<'t>(z: &'t u8) { let mut b = String::new(); E(&mut b).w("s"); b.push_str("x"); }
+//# explicit reborrow
+fn f<'t>(z: &'t u8, b: &mut String) { E(&mut *b).w("s"); b.push_str("x"); }
+//# explicit autoref
+fn f<'t>(z: &'t u8, b: &mut String) { let mut e = E(b); (&mut e).w("s"); b.push_str("x"); }

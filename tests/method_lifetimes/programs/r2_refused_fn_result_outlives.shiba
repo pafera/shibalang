@@ -1,0 +1,7 @@
+//! rust: ok
+struct V<'b> { r: &'b str }
+struct B<'h> { f: fn(&'h str) -> &'h str }
+fn id<T>(t: T) -> T { t }
+fn p<'x>(s: &'x str) -> fn(V<'x>) -> &'static B<'_> { |_v| loop {} }
+fn f<'a>(s: &'a str) -> fn(V<'a>) -> &'static B<'a> { id(p(s)) }
+fn main() { let g = f("a"); println!("ok"); }

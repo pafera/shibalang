@@ -1,0 +1,17 @@
+//! rust: E0195
+//! at 16a44b976: new E0805; old E0805
+//! case: S2 'a: 'static on an impl's method
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr { fn m<'a>(&self, x: &'a str) -> &'static str; }
+struct S {}
+impl Tr for S { fn m<'a: 'static>(&self, x: &'a str) -> &'static str { x } }
+fn main() { let r; { let s = long(); r = S {}.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }

@@ -1,0 +1,17 @@
+//! rust: E0195,E0309,E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: E5 through a trait with a lifetime
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait L<'x> { type O; }
+struct U<T> { t: T }
+impl<'x, T> L<'x> for U<T> { type O = &'x T; }
+trait Tr { fn m<'a, 'b>(&self, x: Option<<U<&'b str> as L<'a>>::O>, y: &'b str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'a, 'b>(&self, x: Option<<U<&'b str> as L<'a>>::O>, y: &'a str) -> &'a str { y } }
+fn main() { let r: &'static str; { let s = long(); r = S {}.m::<>(None, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }

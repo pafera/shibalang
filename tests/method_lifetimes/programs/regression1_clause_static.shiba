@@ -1,0 +1,22 @@
+//! rust: E0308
+//! at 16a44b976: new ok; old E0805
+//! case: confirmed/regression1_clause_static
+// The base refuses this one. `'a: 'static` in the trait: the parameters are no longer refused,
+// but the clauses are then "not compared", so `T: L<'static>` for the trait's `T: L<'b>` passes.
+trait L<'l> { fn l(&self) -> &'l str; }
+struct V<'b> { r: &'b str }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct S {}
+trait Tr { fn m<'a: 'static, 'b, T: L<'b>>(&self, x: &'a str, t: T, b: &'b str) -> &'static str where 'b: 'b; }
+impl Tr for S {
+    fn m<'a: 'static, 'b, T: L<'static>>(&self, x: &'static str, t: T, b: &'b str) -> &'static str where 'b: 'b { t.l() }
+}
+fn h<Z: Tr>(z: Z) -> &'static str {
+    let s = "hello ".repeat(8);
+    z.m("a", V { r: &s }, &s)
+}
+fn main() {
+    let r = h(S {});
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r, over.len());
+}

@@ -1,0 +1,16 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: N7 the same as an item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Tr: Sized { type F; fn m(&self) -> Self::F; }
+impl Tr for V<'_> { type F = fn(Self) -> Box<dyn Sh>; fn m(&self) -> Self::F { |v| Box::new(v) } }
+fn main() { let r; { let s = long(); let v = V { r: &s }; r = v.m()(V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

@@ -1,0 +1,77 @@
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+//# parser combinators
+type P<'i, T> = Box<dyn Fn(&'i str) -> Option<(T, &'i str)> + 'i>;
+fn ch<'i>(c: char) -> P<'i, char> { Box::new(move |s| { let f = s.chars().next()?; if f == c { Some((c, &s[1..])) } else { None } }) }
+fn many<'i, T: 'i>(p: P<'i, T>) -> P<'i, Vec<T>> { Box::new(move |s| { let mut v = Vec::new(); let mut r = s; while let Some((t, q)) = p(r) { v.push(t); r = q; } Some((v, r)) }) }
+fn run<'i>(s: &'i str) -> usize { let p = many(ch('a')); match p(s) { Some((v, _r)) => v.len(), None => 0 } }
+//# handler table
+struct App<'a> { h: HashMap<String, fn(&mut App<'a>, &str) -> Result<&'a str, String>>, name: &'a str }
+impl<'a> App<'a> { fn get(&self, k: &str) -> Option<fn(&mut App<'a>, &str) -> Result<&'a str, String>> { self.h.get(k).copied() }
+fn call(&mut self, k: &str) -> Result<&'a str, String> { let h = self.get(k).ok_or(String::from("no"))?; h(self, k) } }
+//# lookup in a fn table
+fn up(s: &str) -> &str { s }
+fn table() -> Vec<(&'static str, fn(&str) -> &str)> { vec![("up", up)] }
+fn find(n: &str) -> Option<fn(&str) -> &str> { table().into_iter().find(|t| t.0 == n).map(|t| t.1) }
+fn use_it<'a>(n: &str, s: &'a str) -> &'a str { let f = find(n).unwrap(); f(s) }
+//# static names by fn
+fn kind(k: u8) -> fn(&str) -> &'static str { if k == 0 { |_s| "a" } else { |_s| "b" } }
+fn name(k: u8, s: &str) -> &'static str { let f = kind(k); f(s) }
+//# static names by fn, twice
+fn kind(k: u8) -> Option<fn(&str) -> &'static str> { Some(|_s| "a") }
+fn name(k: u8, s: &str) -> &'static str { let f = kind(k).unwrap_or(|_s| "c"); f(s) }
+//# sorters
+fn by<'a>(r: bool) -> fn(&&'a str, &&'a str) -> std::cmp::Ordering { if r { |a, b| b.cmp(a) } else { |a, b| a.cmp(b) } }
+fn so<'a>(mut v: Vec<&'a str>) -> Vec<&'a str> { let c = by(true); v.sort_by(c); v }
+//# visitor
+trait Vis<'t> { type Out; fn leaf(&mut self, s: &'t str) -> Self::Out; fn node(&mut self, k: Vec<Self::Out>) -> Self::Out; }
+enum T<'t> { L(&'t str), N(Vec<T<'t>>) }
+impl<'t> T<'t> { fn acc<V: Vis<'t>>(&self, v: &mut V) -> V::Out { match self { T::L(s) => v.leaf(s), T::N(k) => { let o = k.iter().map(|x| x.acc(v)).collect(); v.node(o) } } } }
+struct Col {} impl<'t> Vis<'t> for Col { type Out = Vec<&'t str>; fn leaf(&mut self, s: &'t str) -> Vec<&'t str> { vec![s] } fn node(&mut self, k: Vec<Vec<&'t str>>) -> Vec<&'t str> { k.into_iter().flatten().collect() } }
+//# iterator impl with closures
+struct Sp<'s, F: Fn(char) -> bool> { s: &'s str, f: F }
+impl<'s, F: Fn(char) -> bool> Iterator for Sp<'s, F> { type Item = &'s str; fn next(&mut self) -> Option<&'s str> { if self.s.is_empty() { return None; } let i = self.s.find(|c| (self.f)(c)).unwrap_or(self.s.len()); let (a, b) = self.s.split_at(i); self.s = if b.is_empty() { b } else { &b[1..] }; Some(a) } }
+fn w<'s>(s: &'s str) -> Vec<&'s str> { Sp { s: s, f: |c| c == ' ' }.collect() }
+//# lazy getter trait
+trait Src { type Item<'a> where Self: 'a; fn get<'a>(&'a self, i: usize) -> Self::Item<'a>; }
+impl Src for Vec<String> { type Item<'a> = &'a str; fn get<'a>(&'a self, i: usize) -> &'a str { &self[i] } }
+fn first<S: Src>(s: &S) -> S::Item<'_> { s.get(0) }
+//# memo with a fn pointer
+struct Memo<'k, V> { f: fn(&'k str) -> V, m: HashMap<&'k str, V> }
+impl<'k, V: Clone> Memo<'k, V> { fn new(f: fn(&'k str) -> V) -> Self { Memo { f: f, m: HashMap::new() } } fn get(&mut self, k: &'k str) -> V { let f = self.f; self.m.entry(k).or_insert_with(|| f(k)).clone() } }
+fn t<'k>(k: &'k str) -> usize { let mut m = Memo::new(|s: &'k str| s.len()); m.get(k) }
+//# trait objects in map
+trait Cmd<'c> { fn run(&self, a: &[&'c str]) -> Option<&'c str>; }
+struct Echo {} impl<'c> Cmd<'c> for Echo { fn run(&self, a: &[&'c str]) -> Option<&'c str> { a.first().copied() } }
+fn reg<'c>() -> HashMap<&'static str, Rc<dyn Cmd<'c> + 'c>> { let mut m: HashMap<&'static str, Rc<dyn Cmd<'c> + 'c>> = HashMap::new(); m.insert("e", Rc::new(Echo {})); m }
+fn go<'c>(l: &'c str) -> Option<&'c str> { let r = reg(); let c = r.get("e")?.clone(); c.run(&[l]) }
+//# impl with extra Into clause
+trait Conv { fn c<'a, T>(&self, t: T) -> String where T: Into<&'a str>; }
+struct Z {} impl Conv for Z { fn c<'a, T>(&self, t: T) -> String where T: Into<&'a str> { let s: &str = t.into(); s.to_string() } }
+//# impl clause written as IntoIterator for bound with IntoIter: Clone
+trait Jo { fn j<'a, I>(&self, i: I) -> usize where I: IntoIterator<Item = &'a str>, I::IntoIter: Clone; }
+struct Z {} impl Jo for Z { fn j<'a, I>(&self, i: I) -> usize where I: IntoIterator<Item = &'a str>, I::IntoIter: Clone { let k = i.into_iter(); k.clone().count() + k.count() } }
+//# impl clause IntoIter: ExactSize
+trait Jo { fn j<I>(&self, i: I) -> usize where I: IntoIterator, I::IntoIter: ExactSizeIterator; }
+struct Z {} impl Jo for Z { fn j<I>(&self, i: I) -> usize where I: IntoIterator, I::IntoIter: ExactSizeIterator { i.into_iter().len() } }
+//# callbacks returned by builder
+struct B<'b> { cb: Option<Box<dyn FnMut(&str) -> bool + 'b>> }
+impl<'b> B<'b> { fn on(mut self, f: impl FnMut(&str) -> bool + 'b) -> B<'b> { self.cb = Some(Box::new(f)); self } fn take(&mut self) -> Option<Box<dyn FnMut(&str) -> bool + 'b>> { self.cb.take() } }
+fn u(n: &mut usize) { let mut b = B { cb: None }.on(|s| { *n += s.len(); true }); let mut f = b.take().unwrap(); f("abc"); }
+//# fn in cell
+struct L2<'l> { f: Cell<Option<fn(&str, &'l str) -> &'l str>> }
+impl<'l> L2<'l> { fn g(&self, a: &'l str) -> &'l str { match self.f.get() { Some(f) => { let k = String::from("x"); f(&k, a) } None => a } } }
+//# compose
+fn comp<A, B, C>(f: impl Fn(A) -> B, g: impl Fn(B) -> C) -> impl Fn(A) -> C { move |x| g(f(x)) }
+fn t<'a>(s: &'a str) -> usize { let h = comp(|x: &'a str| x.trim(), |y: &'a str| y.len()); h(s) }
+//# lexer rules, fn with lexer
+struct Lx<'i> { s: &'i str, p: usize }
+fn num<'i>(l: &mut Lx<'i>) -> Option<&'i str> { let r = l.s.get(l.p..)?; l.p = l.s.len(); Some(r) }
+fn rules<'i>() -> Vec<fn(&mut Lx<'i>) -> Option<&'i str>> { vec![num] }
+fn lex<'i>(s: &'i str) -> Vec<&'i str> { let mut l = Lx { s: s, p: 0 }; let mut o = Vec::new(); for r in rules() { if let Some(t) = r(&mut l) { o.push(t); } } o }
+//# lexer rules, one rule
+struct Lx<'i> { s: &'i str, p: usize }
+fn num<'i>(l: &mut Lx<'i>) -> Option<&'i str> { Some(l.s) }
+fn rule<'i>(k: u8) -> Option<fn(&mut Lx<'i>) -> Option<&'i str>> { if k == 1 { Some(num) } else { None } }
+fn lex<'i>(s: &'i str) -> Option<&'i str> { let mut l = Lx { s: s, p: 0 }; let r = rule(1)?; r(&mut l) }

@@ -1,0 +1,37 @@
+#![allow(dead_code)]
+use std::fmt::Debug;
+type BI<T> = Box<dyn Iterator<Item = T>>;
+struct Q<'a> { s: &'a str }
+trait Src<A> { fn get(&self) -> A; }
+struct One<A> { a: A }
+impl<A: Copy> Src<A> for One<A> { fn get(&self) -> A { self.a } }
+struct S { s: String }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); let d = "X".repeat(33); a.len() + b.len() + c.len() + d.len() }
+fn heap() -> S { S { s: "a long enough string on the heap".to_string() } }
+//# E1 closure param BI stored
+type C<'x> = std::cell::RefCell<Vec<&'x str>>;
+trait M { fn m(&self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&str>) + '_>, &C<'_>); }
+struct Z<'z> { p: *const C<'z> }
+fn mk<'x>() -> &'x C<'x> { let b: Box<C<'x>> = Box::new(std::cell::RefCell::new(Vec::new())); let p = Box::into_raw(b); unsafe { &*p } }
+impl M for S { fn m<'x>(&'x self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&'x str>) + 'x>, &'x C<'x>) {
+  let c: &'x C<'x> = mk();
+  (Box::new(move |it: &mut dyn Iterator<Item=&'x str>| { c.borrow_mut().push(it.next().unwrap()); }), c)
+} }
+fn go<T: M>(t: &T) {
+  let (f, c) = t.m();
+  {
+    let h = heap();
+    let mut it = vec![h.s.as_str()].into_iter();
+    f(&mut it);
+  }
+  let n = junk();
+  println!("{} {}", c.borrow()[0], n);
+}
+fn main() { go(&heap()) }
+//# E1c only checks sig
+type C<'x> = std::cell::RefCell<Vec<&'x str>>;
+trait M { fn m(&self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&str>) + '_>, &C<'_>); }
+impl M for S { fn m<'x>(&'x self) -> (Box<dyn Fn(&mut dyn Iterator<Item=&'x str>) + 'x>, &'x C<'x>) { panic!() } }
+//# E1d fn(&'x) no iterator - in Box dyn Fn
+trait M { fn m(&self) -> Box<dyn Fn(&str) + '_>; }
+impl M for S { fn m<'x>(&'x self) -> Box<dyn Fn(&'x str) + 'x> { panic!() } }

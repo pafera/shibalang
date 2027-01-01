@@ -1,0 +1,48 @@
+#![allow(dead_code)]
+struct V<'b> { r: &'b str }
+struct P {}
+//# 1 as found
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &str>; }
+impl Tr for V<'_> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+//# 2 the header names it
+trait Tr { fn m(&self) -> Box<dyn Fn(&Self) -> &str>; }
+impl<'h> Tr for V<'h> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+//# 3 inherent, unnamed
+impl V<'_> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+//# 4 inherent, named
+impl<'h> V<'h> { fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r) } }
+//# 5 fn type, unnamed
+impl V<'_> { fn m(&self) -> fn(&Self) -> &str { |s| s.r } }
+//# 6 fn type, named
+impl<'h> V<'h> { fn m(&self) -> fn(&Self) -> &str { |s| s.r } }
+//# 7 fn item, unnamed
+fn get<'a>(s: &'a V<'_>) -> &'a str { s.r }
+impl V<'_> { fn m(&self) -> fn(&Self) -> &str { get } }
+//# 8 taken as a parameter, unnamed
+impl V<'_> { fn m(&self, f: impl Fn(&Self) -> &str) -> usize { f(self).len() }
+fn n(&self) -> usize { self.m(|s| s.r) } }
+//# 9 taken as a parameter, named
+impl<'h> V<'h> { fn m(&self, f: impl Fn(&Self) -> &str) -> usize { f(self).len() }
+fn n(&self) -> usize { self.m(|s| s.r) } }
+//# 10 &dyn Fn parameter, unnamed
+impl V<'_> { fn m(&self, f: &dyn Fn(&Self) -> &str) -> usize { f(self).len() }
+fn n(&self) -> usize { self.m(&|s| s.r) } }
+//# 11 const, unnamed
+impl V<'_> { const F: fn(&Self) -> &str = |s| s.r; }
+//# 12 const, named
+impl<'h> V<'h> { const F: fn(&Self) -> &str = |s| s.r; }
+//# 13 field order: closure gives a part by a method
+impl V<'_> { fn r(&self) -> &str { self.r }
+fn m(&self) -> Box<dyn Fn(&Self) -> &str> { Box::new(|s| s.r()) } }
+//# 14 sort by key
+impl V<'_> { fn m(v: &mut Vec<Self>) { v.sort_by(|a, b| a.r.cmp(b.r)) } }
+//# 15 max by key
+impl V<'_> { fn m(v: &[Self]) -> Option<&Self> { v.iter().max_by_key(|a| a.r.len()) } }
+//# 16 trait, fn type
+trait Tr { fn m(&self) -> fn(&Self) -> &str; }
+impl Tr for V<'_> { fn m(&self) -> fn(&Self) -> &str { |s| s.r } }
+//# 17 map in an iterator
+impl V<'_> { fn m(v: &[Self]) -> Vec<&str> { v.iter().map(|a| a.r).collect() } }
+//# 18 Q14 &'static self given alone
+trait Tr { fn m(&'static self, x: &str) -> &str; }
+impl Tr for P { fn m(&'static self, x: &str) -> &'static str { "a" } }

@@ -1,0 +1,7 @@
+//! rust: ok
+// The impl's signature is the trait's, word for word.
+trait D<T> { fn d(&self, t: T); }
+trait Tr { type G<'g>; fn m(&mut self, p0: &'static dyn D<Self::G<'_>>); }
+struct S {}
+impl Tr for S { type G<'g> = fn(&'g str); fn m(&mut self, p0: &'static dyn D<Self::G<'_>>) {} }
+fn main() {}

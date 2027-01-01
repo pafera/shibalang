@@ -1,0 +1,223 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+struct P;
+struct Q<'a> { s: &'a str }
+struct Table<T> { take: fn(T) -> &'static str }
+struct Conv<A,B> { f: fn(A) -> B }
+struct W<T> { t: T }
+fn keep(q: Q<'static>) -> &'static str { q.s }
+fn keeps(q: &'static str) -> &'static str { q }
+fn loose(q: Q<'_>) -> &'static str { "x" }
+fn junk() -> usize { let a = "X".repeat(33); let b = "X".repeat(33); let c = "X".repeat(33); a.len() + b.len() + c.len() }
+fn heap() -> String { "a long enough string on the heap".to_string() }
+struct V<T> { take: fn(T) -> u8, look: fn(&T) -> u8 }
+fn lk(q: &str) -> &'static str { "x" }
+struct R<'a> { s: &'a str }
+struct G<'a, T> { s: &'a T }
+struct N<const M: usize> { a: [u8; M] }
+struct NQ<'a, const M: usize> { a: [&'a str; M] }
+//# T0 Option<Self> | Q<'_> | Option<R<'static>>
+trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<R<'static>> = None; }
+//# T1 Option<Self> | Q<'_> | Option<R>
+trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<R> = None; }
+//# T2 Option<Self> | Q<'_> | Option<&'static Self>
+trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<&'static Self> = None; }
+//# T3 Option<Self> | Q<'_> | Option<Option<Self>>
+trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<Option<Self>> = None; }
+//# T4 Option<Self> | Q<'_> | Option<(Self, u8)>
+trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<(Self, u8)> = None; }
+//# T5 Option<&'static Self> | &str | Option<Self>
+trait K: Sized { const C: Option<&'static Self>; } impl K for &str { const C: Option<Self> = None; }
+//# T6 Option<Self> | &str | Option<&'static [u8]>
+trait K: Sized { const C: Option<Self>; } impl K for &str { const C: Option<&'static [u8]> = None; }
+//# T7 Option<Self> | &str | Option<&'static mut str>
+trait K: Sized { const C: Option<Self>; } impl K for &str { const C: Option<&'static mut str> = None; }
+//# T8 Self | Q<'_> | R<'static>
+trait K: Sized { const C: Self; } impl K for Q<'_> { const C: R<'static> = R { s: "a" }; }
+//# T9 Self | &str | i32
+trait K: Sized { const C: Self; } impl K for &str { const C: i32 = 1; }
+//# T10 usize | Q<'_> | Self
+trait K: Sized { const C: usize; } impl K for Q<'_> { const C: Self = Q { s: "a" }; }
+//# T11 usize | Q<'_> | u8
+trait K: Sized { const C: usize; } impl K for Q<'_> { const C: u8 = 1; }
+//# T12 &'static str | Q<'_> | usize
+trait K: Sized { const C: &'static str; } impl K for Q<'_> { const C: usize = 1; }
+//# T13 usize | &str | Self
+trait K: Sized { const C: usize; } impl K for &str { const C: Self = "abc"; }
+//# T14 u64 | &str | Self
+trait K: Sized { const C: u64; } impl K for &str { const C: Self = "abc"; }
+//# T15 Option<Vec<Self>> | Q<'_> | Option<Vec<R<'static>>>
+trait K: Sized { const C: Option<Vec<Self>>; } impl K for Q<'_> { const C: Option<Vec<R<'static>>> = None; }
+//# T16 Option<Vec<Self>> | Q<'_> | Option<Box<Self>>
+trait K: Sized { const C: Option<Vec<Self>>; } impl K for Q<'_> { const C: Option<Box<Self>> = None; }
+//# T17 Cell<Option<Self>> | Q<'_> | Cell<Option<R<'static>>>
+trait K: Sized { const C: Cell<Option<Self>>; } impl K for Q<'_> { const C: Cell<Option<R<'static>>> = Cell::new(None); }
+//# T18 Cell<Option<Self>> | Q<'_> | RefCell<Option<Self>>
+trait K: Sized { const C: Cell<Option<Self>>; } impl K for Q<'_> { const C: RefCell<Option<Self>> = RefCell::new(None); }
+//# T19 Table<Self> | Q<'_> | Table<&'static str>
+trait K: Sized { const C: Table<Self>; } impl K for Q<'_> { const C: Table<&'static str> = Table { take: keeps }; }
+//# T20 Table<Self> | Q<'_> | V<Self>
+trait K: Sized { const C: Table<Self>; } impl K for Q<'_> { const C: V<Self> = todo!(); }
+//# T21 Table<(Self, u8)> | Q<'_> | Table<(u8, Self)>
+trait K: Sized { const C: Table<(Self, u8)>; } impl K for Q<'_> { const C: Table<(u8, Self)> = todo!(); }
+//# T22 Conv<Self, u8> | Q<'_> | Conv<u8, Self>
+trait K: Sized { const C: Conv<Self, u8>; } impl K for Q<'_> { const C: Conv<u8, Self> = todo!(); }
+//# T23 fn(Self) -> u8 | Q<'_> | fn(&Self) -> u8
+trait K: Sized { const C: fn(Self) -> u8; } impl K for Q<'_> { const C: fn(&Self) -> u8 = todo!(); }
+//# T24 fn(&Self) -> u8 | Q<'_> | fn(&mut Self) -> u8
+trait K: Sized { const C: fn(&Self) -> u8; } impl K for Q<'_> { const C: fn(&mut Self) -> u8 = todo!(); }
+//# T25 fn(&Self) -> u8 | Q<'_> | fn(&R<'_>) -> u8
+trait K: Sized { const C: fn(&Self) -> u8; } impl K for Q<'_> { const C: fn(&R<'_>) -> u8 = todo!(); }
+//# T26 fn(&Self) -> u8 | Q<'_> | fn(&Self) -> i8
+trait K: Sized { const C: fn(&Self) -> u8; } impl K for Q<'_> { const C: fn(&Self) -> i8 = todo!(); }
+//# T27 fn(&Self) -> u8 | Q<'_> | fn(&Self, u8) -> u8
+trait K: Sized { const C: fn(&Self) -> u8; } impl K for Q<'_> { const C: fn(&Self, u8) -> u8 = todo!(); }
+//# T28 *mut Self | Q<'_> | *const Self
+trait K: Sized { const C: *mut Self; } impl K for Q<'_> { const C: *const Self = std::ptr::null(); }
+//# T29 *const Self | Q<'_> | *const u8
+trait K: Sized { const C: *const Self; } impl K for Q<'_> { const C: *const u8 = std::ptr::null(); }
+//# T30 PhantomData<Self> | Q<'_> | PhantomData<R<'static>>
+trait K: Sized { const C: PhantomData<Self>; } impl K for Q<'_> { const C: PhantomData<R<'static>> = PhantomData; }
+//# T31 PhantomData<fn(Self)> | Q<'_> | PhantomData<fn() -> Self>
+trait K: Sized { const C: PhantomData<fn(Self)>; } impl K for Q<'_> { const C: PhantomData<fn() -> Self> = PhantomData; }
+//# T32 Option<Self> | G<'_, u8> | Option<G<'static, i8>>
+trait K: Sized { const C: Option<Self>; } impl K for G<'_, u8> { const C: Option<G<'static, i8>> = None; }
+//# T33 Option<Self> | W<&u8> | Option<W<&'static i8>>
+trait K: Sized { const C: Option<Self>; } impl K for W<&u8> { const C: Option<W<&'static i8>> = None; }
+//# T34 Option<Self> | W<&u8> | Option<W<u8>>
+trait K: Sized { const C: Option<Self>; } impl K for W<&u8> { const C: Option<W<u8>> = None; }
+//# T35 Option<Self> | NQ<'_, 2> | Option<NQ<'static, 3>>
+trait K: Sized { const C: Option<Self>; } impl K for NQ<'_, 2> { const C: Option<NQ<'static, 3>> = None; }
+//# T36 [Option<Self>; 2] | Q<'_> | [Option<Self>; 3]
+trait K: Sized { const C: [Option<Self>; 2]; } impl K for Q<'_> { const C: [Option<Self>; 3] = [None, None, None]; }
+//# T37 Option<Box<dyn Fn(Self)>> | Q<'_> | Option<Box<dyn Fn(&Self)>>
+trait K: Sized { const C: Option<Box<dyn Fn(Self)>>; } impl K for Q<'_> { const C: Option<Box<dyn Fn(&Self)>> = None; }
+//# T38 Option<Box<dyn Fn(Self)>> | Q<'_> | Option<Box<dyn FnMut(Self)>>
+trait K: Sized { const C: Option<Box<dyn Fn(Self)>>; } impl K for Q<'_> { const C: Option<Box<dyn FnMut(Self)>> = None; }
+//# T39 Option<Box<dyn Fn() + Send>> | Q<'_> | Option<Box<dyn Fn() + Sync>>
+trait K: Sized { const C: Option<Box<dyn Fn() + Send>>; } impl K for Q<'_> { const C: Option<Box<dyn Fn() + Sync>> = None; }
+//# T40 Option<Box<dyn Fn() + Send + Sync>> | Q<'_> | Option<Box<dyn Fn() + Sync>>
+trait K: Sized { const C: Option<Box<dyn Fn() + Send + Sync>>; } impl K for Q<'_> { const C: Option<Box<dyn Fn() + Sync>> = None; }
+//# T41 Option<Box<dyn Iterator<Item = Self>>> | Q<'_> | Option<Box<dyn Iterator<Item = R<'static>>>>
+trait K: Sized { const C: Option<Box<dyn Iterator<Item = Self>>>; } impl K for Q<'_> { const C: Option<Box<dyn Iterator<Item = R<'static>>>> = None; }
+//# T42 Result<Self, u8> | Q<'_> | Result<Self, i8>
+trait K: Sized { const C: Result<Self, u8>; } impl K for Q<'_> { const C: Result<Self, i8> = Err(1); }
+//# T43 (Self, bool) | Q<'_> | (Self, char)
+trait K: Sized { const C: (Self, bool); } impl K for Q<'_> { const C: (Self, char) = (Q { s: "a" }, 'a'); }
+//# T44 bool | Q<'_> | char
+trait K: Sized { const C: bool; } impl K for Q<'_> { const C: char = 'a'; }
+//# T45 char | Q<'_> | u32
+trait K: Sized { const C: char; } impl K for Q<'_> { const C: u32 = 65; }
+//# T46 Option<char> | &str | Option<Self>
+trait K: Sized { const C: Option<char>; } impl K for &str { const C: Option<Self> = None; }
+//# U0 ("Q<'_>", 'Self', 'Option<Self::X>', '', "Q<'_>", "Option<R<'static>>", 'None')
+trait A { type X; } impl A for Q<'_> { type X = Self; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<R<'static>> = None; }
+//# U1 ("Q<'_>", 'Self', 'Option<Self::X>', "<'a>", "Q<'a>", "Option<R<'a>>", 'None')
+trait A { type X; } impl A for Q<'_> { type X = Self; } trait K: A { const C: Option<Self::X>; } impl<'a> K for Q<'a> { const C: Option<R<'a>> = None; }
+//# U2 ("Q<'_>", "R<'static>", 'Option<Self::X>', '', "Q<'_>", 'Option<Self>', 'None')
+trait A { type X; } impl A for Q<'_> { type X = R<'static>; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<Self> = None; }
+//# U3 ("Q<'_>", "R<'static>", 'Option<Self::X>', "<'a>", "Q<'a>", "Option<Q<'a>>", 'None')
+trait A { type X; } impl A for Q<'_> { type X = R<'static>; } trait K: A { const C: Option<Self::X>; } impl<'a> K for Q<'a> { const C: Option<Q<'a>> = None; }
+//# U4 ("Q<'_>", 'Vec<Self>', 'Option<Self::X>', '', "Q<'_>", 'Option<Self>', 'None')
+trait A { type X; } impl A for Q<'_> { type X = Vec<Self>; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<Self> = None; }
+//# U5 ("Q<'_>", 'Vec<Self>', 'Option<Self::X>', '', "Q<'_>", 'Option<Vec<Vec<Self>>>', 'None')
+trait A { type X; } impl A for Q<'_> { type X = Vec<Self>; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<Vec<Vec<Self>>> = None; }
+//# U6 ("Q<'_>", 'u8', 'Self::X', '', "Q<'_>", 'u16', '1')
+trait A { type X; } impl A for Q<'_> { type X = u8; } trait K: A { const C: Self::X; } impl K for Q<'_> { const C: u16 = 1; }
+//# U7 ("Q<'_>", 'u8', 'Self::X', '', "Q<'_>", "&'static str", '"a"')
+trait A { type X; } impl A for Q<'_> { type X = u8; } trait K: A { const C: Self::X; } impl K for Q<'_> { const C: &'static str = "a"; }
+//# U8 ("Q<'_>", "&'static str", 'Self::X', '', "Q<'_>", 'usize', '1')
+trait A { type X; } impl A for Q<'_> { type X = &'static str; } trait K: A { const C: Self::X; } impl K for Q<'_> { const C: usize = 1; }
+//# U9 ('&str', 'Self', 'Self::X', '', '&str', 'usize', '1')
+trait A { type X; } impl A for &str { type X = Self; } trait K: A { const C: Self::X; } impl K for &str { const C: usize = 1; }
+//# U10 ('&str', 'Self', 'usize', '', '&str', 'Self::X', '"a"')
+trait A { type X; } impl A for &str { type X = Self; } trait K: A { const C: usize; } impl K for &str { const C: Self::X = "a"; }
+//# U11 ('&str', 'fn(&str) -> u8', 'Option<Self::X>', '', '&str', 'Option<fn(&str) -> i8>', 'None')
+trait A { type X; } impl A for &str { type X = fn(&str) -> u8; } trait K: A { const C: Option<Self::X>; } impl K for &str { const C: Option<fn(&str) -> i8> = None; }
+//# U12 ('&str', 'fn(&str) -> u8', 'Option<Self::X>', '', '&str', 'Option<fn(&[u8]) -> u8>', 'None')
+trait A { type X; } impl A for &str { type X = fn(&str) -> u8; } trait K: A { const C: Option<Self::X>; } impl K for &str { const C: Option<fn(&[u8]) -> u8> = None; }
+//# U13 ("Q<'_>", 'Cell<Self>', 'Option<Self::X>', '', "Q<'_>", 'Option<RefCell<Self>>', 'None')
+trait A { type X; } impl A for Q<'_> { type X = Cell<Self>; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<RefCell<Self>> = None; }
+//# U14 ("Q<'_>", '[u8; 2]', 'Self::X', '', "Q<'_>", '[u8; 3]', '[1, 2, 3]')
+trait A { type X; } impl A for Q<'_> { type X = [u8; 2]; } trait K: A { const C: Self::X; } impl K for Q<'_> { const C: [u8; 3] = [1, 2, 3]; }
+//# U15 ("Q<'_>", 'N<2>', 'Option<Self::X>', '', "Q<'_>", 'Option<N<3>>', 'None')
+trait A { type X; } impl A for Q<'_> { type X = N<2>; } trait K: A { const C: Option<Self::X>; } impl K for Q<'_> { const C: Option<N<3>> = None; }
+//# X1 generic trait T
+trait K<T> { const C: Option<T>; } impl K<&str> for P { const C: Option<&'static [u8]> = None; }
+//# X2 generic trait T Self
+trait K<T>: Sized { const C: Option<(T, Self)>; } impl K<u8> for Q<'_> { const C: Option<(Self, u8)> = None; }
+//# X3 swapped generics
+trait K<T, U>: Sized { const C: Option<(T, U, Self)>; } impl<T, U> K<U, T> for Q<'_> { const C: Option<(T, U, Self)> = None; }
+//# X4 const param
+trait K<const N: usize>: Sized { const C: Option<[Self; N]>; } impl K<2> for Q<'_> { const C: Option<[Self; 3]> = None; }
+//# X5 const param generic
+trait K<const N: usize, const M: usize>: Sized { const C: Option<([u8; N], Self)>; } impl<const N: usize, const M: usize> K<N, M> for Q<'_> { const C: Option<([u8; M], Self)> = None; }
+//# X6 const param bool
+struct B<const N: bool>; trait K: Sized { const C: Option<(B<true>, Self)>; } impl K for Q<'_> { const C: Option<(B<false>, Self)> = None; }
+//# X7 const param char
+struct B<const N: char>; trait K<const Z: char>: Sized { const C: Option<(B<Z>, Self)>; } impl K<'a'> for Q<'_> { const C: Option<(B<'b'>, Self)> = None; }
+//# X8 GAT
+trait K { type X<'x>; const C: Option<Self::X<'static>>; } impl K for Q<'_> { type X<'x> = &'x str; const C: Option<&'static [u8]> = None; }
+//# X9 assoc of param T
+trait A { type X; } impl A for u8 { type X = i8; } trait K<T> where T: A { const C: Option<T::X>; } impl K<u8> for Q<'_> { const C: Option<u8> = None; }
+//# X10 assoc of param elided
+trait A { type X; } impl A for Q<'_> { type X = i8; } trait K<T> where T: A { const C: T::X; } impl K<Q<'_>> for P { const C: u8 = 1; }
+//# X11 IntoIterator item
+trait K: IntoIterator { const C: Option<Self::Item>; } impl K for std::str::Chars<'_> { const C: Option<u8> = None; }
+//# X12 Lines item
+trait K: IntoIterator { const C: Option<Self::Item>; } impl K for std::str::Lines<'_> { const C: Option<char> = None; }
+//# X13 alias
+type Al = R<'static>; trait K: Sized { const C: Option<Self>; } impl K for Q<'_> { const C: Option<Al> = None; }
+//# X14 alias generic
+type Al<T> = Option<(T, u8)>; trait K: Sized { const C: Al<Self>; } impl K for Q<'_> { const C: Option<(Self, i8)> = None; }
+//# X15 own X other
+trait K { type X; type Y; const C: Option<Self::X>; } impl K for Q<'_> { type X = u8; type Y = i8; const C: Option<Self::Y> = None; }
+//# X16 blanket ref
+trait K: Sized { const C: Option<Self>; } impl<T> K for &T { const C: Option<T> = None; }
+//# X17 blanket ref 2
+trait K: Sized { const C: Option<Self>; } impl<T> K for (&T, u8) { const C: Option<(u8, &'static u8)> = None; }
+//# X18 Self in generic
+trait K: Sized { const C: Option<Self>; } impl<T> K for G<'_, T> { const C: Option<G<'static, Vec<u8>>> = None; }
+//# X19 default overridden
+trait K: Sized { const C: Option<Self> = None; } impl K for Q<'_> { const C: Option<R<'static>> = None; }
+//# X20 usize through T run
+trait K { const C: usize; } impl K for Q<'_> { const C: &'static str = "a"; } fn g<T: K>() -> usize { T::C } fn main() { println!("{}", g::<Q<'static>>()) }
+//# X21 supertraits X in other impl
+trait A<T> { type X; } impl A<u8> for Q<'_> { type X = u8; } impl A<i8> for Q<'_> { type X = i8; } trait K: A<u8> { const C: <Self as A<u8>>::X; } impl K for Q<'_> { const C: i8 = 1; }
+//# Y1
+trait K: Sized { const C: Option<Self>; const D: Cell<Option<Self>>; const T: V<Self>; } impl<'a> Q<'a> { fn m(self) -> u8 { 1 } fn r(&self) -> u8 { 1 } } impl K for Q<'_> { const C: Option<Self> = None; const D: Cell<Option<Self>> = Cell::new(None); const T: V<Self> = V { take: Self::m, look: Self::r }; }
+//# Y2 fn(T) hr
+trait K<T> { const C: fn(T) -> u8; } fn f(x: &str) -> u8 { 1 } impl K<&str> for P { const C: fn(&str) -> u8 = f; }
+//# Y3 fn(T) hr nested
+trait K<T> { const C: Option<fn(T) -> u8>; } impl K<&str> for P { const C: Option<fn(&str) -> u8> = None; }
+//# Y4 T static
+trait K<T> { const C: Option<T>; } impl K<&str> for Q<'_> { const C: Option<&'static str> = None; }
+//# Y5 static unrelated under header
+trait K { const C: &'static [&'static str]; const F: fn(&str) -> &str; } fn f(x: &str) -> &str { x } impl K for Q<'_> { const C: &'static [&'static str] = &["a"]; const F: fn(&str) -> &str = f; }
+//# Y6 header two uses
+trait K<T>: Sized { const C: PhantomData<(T, Self)>; } impl K<u8> for Q<'_> { const C: PhantomData<(u8, Self)> = PhantomData; }
+//# Y7 dyn
+trait K { const C: Option<&'static (dyn Send + Sync)>; const D: Option<Box<dyn Send + std::fmt::Debug + Sync>>; } impl K for P { const C: Option<&'static (dyn Sync + Send)> = None; const D: Option<Box<dyn Sync + Send + std::fmt::Debug>> = None; }
+//# Y8 X own
+trait K { type X; const C: Cell<Option<Self::X>>; } impl K for Q<'_> { type X = Self; const C: Cell<Option<Self>> = Cell::new(None); }
+//# Y9 X own2
+trait K { type X; const C: Cell<Option<Self::X>>; } impl K for &str { type X = Vec<Self>; const C: Cell<Option<Self::X>> = Cell::new(None); }
+//# Y10 T::X
+trait A { type X; } impl A for Q<'_> { type X = &'static str; } trait K<T> where T: A { const C: Cell<Option<T::X>>; } impl K<Q<'_>> for P { const C: Cell<Option<&'static str>> = Cell::new(None); }
+//# Y11 iter
+trait K: IntoIterator { const C: Cell<Option<Self::Item>>; } impl K for std::str::Chars<'_> { const C: Cell<Option<char>> = Cell::new(None); }
+//# Y12 iter2
+trait K: IntoIterator { const C: Cell<Option<Self::Item>>; } impl<'a> K for std::vec::IntoIter<&'a str> { const C: Cell<Option<&'a str>> = Cell::new(None); }
+//# Y13 blanket &T
+trait K: Sized { const C: Cell<Option<Self>>; const N: usize; } impl<T> K for &T { const C: Cell<Option<Self>> = Cell::new(None); const N: usize = 1; }
+//# Y14 generic inv header named
+trait K<'k> { const C: Cell<Option<&'k str>>; } impl<'k> K<'k> for Q<'_> { const C: Cell<Option<&'k str>> = Cell::new(None); }
+//# Y15 generic T inv
+trait K<T> { const C: Cell<Option<T>>; } impl<T> K<T> for Q<'_> { const C: Cell<Option<T>> = Cell::new(None); }
+//# Y16 fn returning T
+trait K<T> { const C: fn(T) -> T; } fn id<T>(t: T) -> T { t } impl<'a> K<&'a str> for Q<'_> { const C: fn(&'a str) -> &'a str = id; }
+//# Y17 T contra under header
+trait K<T> { const C: Option<fn(T, &str) -> u8>; } impl<'a> K<&'a str> for Q<'_> { const C: Option<fn(&'a str, &str) -> u8> = None; }
+//# Y18 dyn in header
+trait K: Sized { const C: Option<Self>; } impl K for Box<dyn Fn(&str) + '_> { const C: Option<Self> = None; }

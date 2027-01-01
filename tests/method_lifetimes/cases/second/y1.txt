@@ -1,0 +1,97 @@
+use std::cell::{Cell, RefCell};
+struct V<'b> { r: &'b str }
+struct H {}
+struct Any<T> { f: T }
+struct W<A, B, C> { f: fn(Option<A>, B) -> C }
+impl<A, B, C> W<A, B, C> { fn go(&self, b: B) -> C { (self.f)(None, b) } }
+fn id<T>(t: T) -> T { t }
+fn ev<'x, 'y>(k: Option<&'y V<'x>>, s: &'x str) -> &'y str { s }
+fn same<T>(a: T, b: T) -> T { a }
+fn ap2<A, B, C>(f: fn(Option<A>, B) -> C, b: B) -> C { f(None, b) }
+trait Go<B, C> { fn go(&self, b: B) -> C; }
+impl<A, B, C> Go<B, C> for fn(Option<A>, B) -> C { fn go(&self, b: B) -> C { self(None, b) } }
+//# 25860 plain
+fn c<'x>(s: &'x str) -> &'static str { let f: fn(Option<&'static V<'static>>, &'x str) -> &'static str = ev; f(None, s) }
+//# 25860 id
+fn c<'x>(s: &'x str) -> &'static str { let f: fn(Option<&'static V<'static>>, &'x str) -> &'static str = id(ev); f(None, s) }
+//# 25860 from param
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let f: fn(Option<&'y V<'static>>, &'x str) -> &'y str = g; f(None, s) }
+//# 25860 from param id
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let f: fn(Option<&'y V<'static>>, &'x str) -> &'y str = id(g); f(None, s) }
+//# 25860 from param returned
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> fn(Option<&'y V<'static>>, &'x str) -> &'y str { g }
+//# 25860 from param returned id
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> fn(Option<&'y V<'static>>, &'x str) -> &'y str { id(g) }
+//# item returned weak
+fn c<'x, 'y>() -> fn(Option<&'y V<'static>>, &'x str) -> &'y str { ev }
+//# item returned weak let
+fn c<'x, 'y>() -> fn(Option<&'y V<'static>>, &'x str) -> &'y str { let g = ev; g }
+//# item returned same
+fn c<'x, 'y>() -> fn(Option<&'y V<'x>>, &'x str) -> &'y str { ev }
+//# boxed weak
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> Box<dyn Fn(Option<&'y V<'static>>, &'x str) -> &'y str + 'x> { Box::new(g) }
+//# boxed by item
+fn c<'x>(s: &'x str) -> &'static str { let b: Box<dyn Fn(Option<&'static V<'static>>, &'x str) -> &'static str> = Box::new(ev); b(None, s) }
+//# struct weak
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let w: W<&'y V<'static>, &'x str, &'y str> = W { f: g }; w.go(s) }
+//# struct same
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let w = W { f: g }; w.go(s) }
+//# struct item
+fn c<'x, 'y>(s: &'x str) -> &'y str { let w = W { f: ev }; w.go(s) }
+//# impl on fn types
+fn c<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { g.go(s) }
+//# impl on fn types, item
+fn c<'x, 'y>(s: &'x str) -> &'y str { let g: fn(_, _) -> _ = ev; g.go(s) }
+//# dyn Go
+fn c<'x, 'y>(g: &dyn Go<&'x str, &'y str>, s: &'x str) -> &'y str { g.go(s) }
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { c(&g, s) }
+//# dyn Go, returned
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> Box<dyn Go<&'x str, &'y str> + 'x> { Box::new(g) }
+//# erase by dyn, item
+fn d<'x>(s: &'x str) -> &'static str { let g: fn(Option<&'static V<'x>>, &'x str) -> &'static str = ev; let h: Box<dyn Go<&'x str, &'static str> + '_> = Box::new(g); h.go(s) }
+//# closure returned
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> impl Fn(&'x str) -> &'y str { move |s| g(None, s) }
+//# closure boxed
+fn d<'x, 'y: 'x>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) -> Box<dyn Fn(&'x str) -> &'y str + 'x> { Box::new(move |s| g(None, s)) }
+//# closure let
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str) -> &'y str { let c = move |z| g(None, z); c(s) }
+//# nested fn giving fn
+fn mk<'x, 'y>(k: Option<&'y V<'x>>) -> fn(&'x str) -> &'y str { |s| s }
+fn d<'x, 'y>(s: &'x str) -> &'y str { mk(None)(s) }
+//# nested fn giving fn, param
+fn d<'x, 'y>(m: fn(Option<&'y V<'x>>) -> fn(&'x str) -> &'y str, s: &'x str) -> &'y str { let h = m(None); h(s) }
+//# nested fn giving fn, item let
+fn mk<'x, 'y>(k: Option<&'y V<'x>>) -> fn(&'x str) -> &'y str { |s| s }
+fn d<'x, 'y>(s: &'x str) -> &'y str { let m = mk; let h = m(None); h(s) }
+//# nested fn giving fn, passed
+fn ca<A, B, C>(m: fn(Option<A>) -> fn(B) -> C, b: B) -> C { m(None)(b) }
+fn mk<'x, 'y>(k: Option<&'y V<'x>>) -> fn(&'x str) -> &'y str { |s| s }
+fn d<'x, 'y>(s: &'x str) -> &'y str { ca(mk, s) }
+//# same, two callables
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, h: fn(Option<&'y V<'static>>, &'x str) -> &'y str, s: &'x str) -> &'y str { same(h, g)(None, s) }
+//# same, two callables, weak call
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, h: fn(Option<&'y V<'static>>, &'x str) -> &'y str, s: &'x str, k: Option<&'y V<'static>>) -> &'y str { same(h, g)(k, s) }
+//# if, two callables, weak call
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, h: fn(Option<&'y V<'static>>, &'x str) -> &'y str, s: &'x str, k: Option<&'y V<'static>>) -> &'y str { let f = if s.len() > 1 { h } else { g }; f(k, s) }
+//# vec, two callables, weak call
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, h: fn(Option<&'y V<'static>>, &'x str) -> &'y str, s: &'x str, k: Option<&'y V<'static>>) -> &'y str { let f = vec![h, g]; f[1](k, s) }
+//# weak call
+fn d<'x, 'y>(g: fn(Option<&'y V<'x>>, &'x str) -> &'y str, s: &'x str, k: Option<&'y V<'static>>) -> &'y str { g(k, s) }
+//# weak call item
+fn d<'x>(s: &'x str, k: Option<&'static V<'static>>) -> &'static str { ev(k, s) }
+//# weak call, item let
+fn d<'x>(s: &'x str, k: Option<&'static V<'static>>) -> &'static str { let g = ev; g(k, s) }
+//# weak call cell
+fn d<'x>(s: &'x str, k: Option<&'static V<'static>>) -> &'static str { let g = Cell::new(ev as fn(_, _) -> _); (g.get())(k, s) }
+//# weak store field
+struct Hs<'x> { f: fn(Option<&'static V<'static>>, &'x str) -> &'static str }
+fn d<'x>(s: &'x str) -> u8 { 1 }
+//# weak store vec
+fn d<'x, 'y>(v: &mut Vec<fn(Option<&'y V<'static>>, &'x str) -> &'y str>, g: fn(Option<&'y V<'x>>, &'x str) -> &'y str) { v.push(g) }
+//# weak store vec item
+fn d<'x, 'y>(v: &mut Vec<fn(Option<&'y V<'static>>, &'x str) -> &'y str>) { v.push(ev) }
+//# same store vec item
+fn d<'x, 'y>(v: &mut Vec<fn(Option<&'y V<'x>>, &'x str) -> &'y str>) { v.push(ev) }
+//# static
+static G: fn(Option<&'static V<'static>>, &'static str) -> &'static str = ev;
+fn d<'x>(s: &'x str) -> &'static str { G(None, s) }

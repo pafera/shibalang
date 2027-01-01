@@ -1,0 +1,88 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+use std::fmt::{Debug,Display};
+use std::collections::HashMap;
+struct P;
+struct Q<'a> { s: &'a str }
+struct W<T> { t: T }
+//# Q1 bitflags-like
+trait Flags: Sized { const FLAGS: &'static [(&'static str, Self)]; type Bits; const Z: Self::Bits; } struct F(u32); impl Flags for F { const FLAGS: &'static [(&'static str, F)] = &[("A", F(1))]; type Bits = u32; const Z: u32 = 0; }
+//# Q2 serde-like fields
+trait Named { const NAME: &'static str; const FIELDS: &'static [&'static str]; } impl<T> Named for W<T> { const NAME: &'static str = "W"; const FIELDS: &'static [&'static str] = &["t"]; }
+//# Q3 http-like
+#[derive(Debug, Clone, Copy, PartialEq)] enum Method { Get, Post } trait Req { const METHOD: Method; type Out; const DEC: Option<fn(&[u8]) -> Self::Out>; } impl Req for P { const METHOD: Method = Method::Get; type Out = Vec<u8>; const DEC: Option<fn(&[u8]) -> Vec<u8>> = None; }
+//# Q4 num bounds
+trait Num: Copy { const MIN: Self; const MAX: Self; const BITS: u32; const ZERO: Self; } impl Num for i32 { const MIN: Self = i32::MIN; const MAX: i32 = i32::MAX; const BITS: u32 = 32; const ZERO: Self = 0; } impl Num for f64 { const MIN: Self = f64::MIN; const MAX: f64 = f64::MAX; const BITS: u32 = 64; const ZERO: Self = 0.0; }
+//# Q5 state marker
+trait St { const OPEN: bool; type Next: St; const N: PhantomData<Self::Next>; } struct A; struct B; impl St for A { const OPEN: bool = true; type Next = B; const N: PhantomData<B> = PhantomData; } impl St for B { const OPEN: bool = false; type Next = A; const N: PhantomData<A> = PhantomData; }
+//# Q6 vtable
+struct VT<T> { drop: fn(&mut T), name: &'static str } trait HasVt: Sized + 'static { const VT: &'static VT<Self>; } fn d(p: &mut P) {} impl HasVt for P { const VT: &'static VT<Self> = &VT { drop: d, name: "p" }; }
+//# Q7 vtable value in elided header
+struct VT<T> { drop: fn(&mut T), name: &'static str } trait HasVt: Sized { const VT: VT<Self>; } fn d(p: &mut Q<'_>) {} impl HasVt for Q<'_> { const VT: VT<Self> = VT { drop: d, name: "p" }; }
+//# Q8 vtable fn(&T) elided header
+struct VT<T> { show: fn(&T)->usize } trait HasVt: Sized { const VT: VT<Self>; } fn d(p: &Q<'_>)->usize {1} impl HasVt for Q<'_> { const VT: VT<Self> = VT { show: d }; }
+//# Q9 cell-like const for thread local
+trait Slot: Sized { const EMPTY: RefCell<Option<Self>>; } impl Slot for P { const EMPTY: RefCell<Option<P>> = RefCell::new(None); } impl Slot for String { const EMPTY: RefCell<Option<Self>> = RefCell::new(None); }
+//# Q10 rows
+trait Row: Sized { const COLS: &'static [&'static str]; const READ: fn(&[String]) -> Option<Self>; } struct U<'a> { n: std::borrow::Cow<'a, str> } fn rd(x: &[String]) -> Option<P> { None } impl Row for P { const COLS: &'static [&'static str] = &["a"]; const READ: fn(&[String]) -> Option<Self> = rd; }
+//# Q11 iterators mut elided header
+trait V: Sized { const M: PhantomData<fn(Self) -> Self>; } impl V for Q<'_> { const M: PhantomData<fn(Self) -> Self> = PhantomData; }
+//# Q12 *mut () phantom
+trait V: Sized { const M: PhantomData<*const Self>; } impl V for Q<'_> { const M: PhantomData<*const Self> = PhantomData; }
+//# Q13 constant with trait default using Self type
+trait V: Sized { const M: Option<Self> = None; const K: usize = 0; } impl V for Q<'_> { const K: usize = 1; }
+//# Q14 u8 arr of assoc usize const
+trait V { const N: usize; const NAMES: [&'static str; 2]; } impl V for P { const N: usize = 2; const NAMES: [&'static str; 2] = ["a","b"]; }
+//# Q15 trait array by Self const inherent
+trait V { const NAMES: &'static [&'static str; 2]; } impl V for P { const NAMES: &'static [&'static str; 2] = &["a","b"]; }
+//# Q16 module path types
+mod m { pub struct X; pub mod n { pub type Y = super::X; } } trait V { const N: Option<m::X>; } impl V for P { const N: Option<m::n::Y> = None; }
+//# Q17 Duration
+use std::time::Duration; trait V { const T: Duration; const O: Option<Duration>; } impl V for P { const T: Duration = Duration::from_secs(1); const O: Option<Duration> = Some(Duration::from_millis(5)); }
+//# Q18 trait generic over const with default in where
+trait V<const N: usize, const B: bool> { const A: [bool; N]; } impl V<2, true> for P { const A: [bool; 2] = [true, false]; }
+//# Q19 same named consts in two traits
+trait V1 { const A: u8; } trait V2 { const A: i8; } impl V1 for P { const A: u8 = 1; } impl V2 for P { const A: i8 = 1; }
+//# Q20 generic impl with lifetimes & T
+trait V { type X; const A: Option<(Self::X, usize)>; } impl<'a, T> V for &'a [T] { type X = &'a T; const A: Option<(&'a T, usize)> = None; }
+//# Q21 elided & header, X assoc
+trait V { type X; const A: Option<Self::X>; } impl<'a, T> V for std::slice::Iter<'a, T> { type X = <Self as Iterator>::Item; const A: Option<&'a T> = None; }
+//# Q22 X via IntoIterator
+trait V: IntoIterator { const A: Option<Self::Item>; } impl<'a> V for &'a Vec<u8> { const A: Option<&'a u8> = None; } impl V for Vec<u8> { const A: Option<u8> = None; }
+//# Q23 through Iterator with '_ std header inv
+trait V: IntoIterator { const A: Cell<Option<Self::Item>>; } impl<'a> V for std::str::Chars<'a> { const A: Cell<Option<char>> = Cell::new(None); }
+//# Q24 through Iterator str lines inv
+trait V: IntoIterator { const A: Cell<Option<Self::Item>>; } impl<'a> V for std::str::Lines<'a> { const A: Cell<Option<&'a str>> = Cell::new(None); }
+//# Q25 through Iterator slice iter inv
+trait V: IntoIterator { const A: Cell<Option<Self::Item>>; } impl<'a> V for std::slice::Iter<'a, u8> { const A: Cell<Option<&'a u8>> = Cell::new(None); }
+//# Q26 through Iterator slice iter cov
+trait V: IntoIterator { const A: Option<Self::Item>; } impl<'a> V for std::str::Lines<'a> { const A: Option<&'a str> = None; }
+//# Q27 Rc weak etc
+use std::rc::Rc; trait V: Sized { const A: Option<Rc<RefCell<Self>>>; } impl V for Q<'_> { const A: Option<Rc<RefCell<Self>>> = None; }
+//# Q28 Mutex header
+use std::sync::Mutex; trait V: Sized { const A: Mutex<Vec<Self>>; } impl V for Q<'_> { const A: Mutex<Vec<Self>> = Mutex::new(Vec::new()); }
+//# Q29 fn(&mut Fmt)
+use std::fmt::Formatter; trait V: Sized { const A: fn(&Self, &mut Formatter<'_>) -> std::fmt::Result; } fn sh(p:&P, f:&mut Formatter<'_>)->std::fmt::Result{Ok(())} impl V for P { const A: fn(&Self, &mut Formatter<'_>) -> std::fmt::Result = sh; }
+//# Q30 fn(&mut Fmt) header
+use std::fmt::Formatter; trait V: Sized { const A: Option<fn(&Self, &mut Formatter<'_>) -> std::fmt::Result>; } impl V for Q<'_> { const A: Option<fn(&Self, &mut Formatter<'_>) -> std::fmt::Result> = None; }
+//# X1 wrong through Iterator
+trait V: IntoIterator { const A: Option<Self::Item>; } impl<'a> V for &'a Vec<u8> { const A: Option<u8> = None; }
+//# X2 wrong mod same names
+mod m { pub struct X; } struct X; trait V { const N: Option<m::X>; } impl V for P { const N: Option<X> = None; }
+//# X3 wrong array assoc const
+impl P { const L: usize = 3; } trait V { const N: [u8; 2]; } impl V for P { const N: [u8; P::L] = [0;3]; }
+//# X4 wrong derive-like generics
+trait V<T> { const N: Option<T>; } impl<T> V<Vec<T>> for W<T> { const N: Option<T> = None; }
+//# X5 default impl then supertraits wrong
+trait A { const N: u8 = 1; } trait B: A { const M: u8; } impl A for P { const N: i8 = -1; } impl B for P { const M: u8 = P::N; }
+//# X6 isize vs i64
+trait V { const N: isize; } impl V for P { const N: i64 = 1; }
+//# X7 &'static mut / fn unsafe etc
+trait V { const N: fn(i32, i32); } fn f(a:i32){} impl V for P { const N: fn(i32) = f; }
+//# X8 blanket over dyn
+trait V { const N: bool; } impl<T: ?Sized> V for Box<T> { const N: u8 = 7; }
+//# X9 extension const param use wrong
+trait V<const N: usize> { const A: [u8; N]; } impl V<2> for P { const A: [u8; 3] = [1,2,3]; }
+//# X10 Self in nested
+trait V: Sized { const A: Option<Vec<Self>>; } impl<T> V for W<T> { const A: Option<Vec<T>> = None; }

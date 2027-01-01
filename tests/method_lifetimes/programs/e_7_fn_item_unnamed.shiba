@@ -1,0 +1,10 @@
+//! rust: ok
+//! at 16a44b976: new E0805; old ok
+//! case: 7 fn item, unnamed
+#![allow(dead_code)]
+struct V<'b> { r: &'b str }
+struct P {}
+fn get<'a>(s: &'a V<'_>) -> &'a str { s.r }
+impl V<'_> { fn m(&self) -> fn(&Self) -> &str { get } }
+
+fn main() {}

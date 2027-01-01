@@ -1,0 +1,194 @@
+struct V<'b> { r: &'b str }
+struct H<'h> { f: fn(V<'h>) -> &'h str }
+struct Any<T> { f: T }
+fn id<T>(t: T) -> T { t }
+fn mk<'x>(s: &'x str) -> fn(&'x str) -> &'x str { |a| a }
+fn mkin<'x>(s: &'x str) -> fn(&'x str) { |a| () }
+fn mkv<'x>(s: &'x str) -> fn(V<'x>) -> &'x str { |v| v.r }
+fn mkb<'x>(s: &'x str) -> Box<dyn Fn(&'x str) -> &'x str> { Box::new(|a| a) }
+fn mkh<'x>(s: &'x str) -> H<'x> { H { f: |v| v.r } }
+fn mkt<'x>(s: &'x str) -> (u8, fn(&'x str) -> &'x str) { (1, |a| a) }
+fn mk0<'x>() -> fn(&'x str) -> &'x str { |a| a }
+//# result as higher-ranked in
+fn f<'a>(s: &'a str) -> fn(&str) { mkin(s) }
+//# result as higher-ranked in, let
+fn f<'a>(s: &'a str) -> fn(&str) { let g = mkin(s); g }
+//# result as higher-ranked in, annotated let
+fn f<'a>(s: &'a str) { let g: fn(&str) = mkin(s); }
+//# result as higher-ranked in/out
+fn f<'a>(s: &'a str) -> fn(&str) -> &str { mk(s) }
+//# result as higher-ranked, tuple
+fn f<'a>(s: &'a str) -> fn(&str) -> &str { mkt(s).1 }
+//# result as higher-ranked, struct
+fn f<'a>(s: &'a str) -> fn(V) -> &str { mkh(s).f }
+//# result as higher-ranked, V
+fn f<'a>(s: &'a str) -> fn(V) -> &str { let g = mkv(s); g }
+//# result as higher-ranked, no argument
+fn f<'a>() -> fn(&str) -> &str { mk0() }
+//# result as higher-ranked, boxed
+fn f<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &str> { let g = mk(s); Box::new(g) }
+//# result as higher-ranked, dyn
+fn f<'a>(s: &'a str) -> Box<dyn Fn(&str) -> &str> { mkb(s) }
+//# result as static in: takes less
+fn f<'a>(s: &'a str) -> fn(&'static str) -> &'static str { mk(s) }
+//# result from longer
+fn f<'a>(s: &'a str) -> fn(&'static str) -> &'a str { mk(s) }
+//# out longer
+fn f<'a, 'b>(s: &'a str, t: &'b str) -> fn(&'a str) -> &'b str { mk(s) }
+//# in shorter
+fn f<'a, 'b>(s: &'a str, t: &'b str) -> fn(&'b str) { mkin(s) }
+//# in shorter, let
+fn f<'a, 'b>(s: &'a str, t: &'b str) -> fn(&'b str) { let g = mkin(s); let h = g; h }
+//# in: chosen by covariance
+fn f<'a, 'b>(s: &'static str, t: &'b str) -> fn(&'b str) { let g = mkin(s); let h = g; h }
+//# in shorter, field of param
+fn f<'a, 'b>(s: H<'a>, t: &'b str) -> fn(V<'b>) -> &'b str { s.f }
+//# in shorter, param pointer
+fn f<'a, 'b>(s: fn(&'a str), t: &'b str) -> fn(&'b str) { let g = s; g }
+//# mixture of call and param: assigned twice
+fn f<'a, 'b>(s: fn(&'a str), t: &'b str, c: bool) -> fn(&'b str) { let mut g = mkin(t); if c { g = s; } g }
+//# mixture the other way
+fn f<'a, 'b>(s: fn(&'a str), t: &'b str, c: bool) -> fn(&'b str) { let mut g = s; if c { g = mkin(t); } g }
+//# param returned through id
+fn f<'a, 'b>(s: fn(&'a str), t: &'b str) -> fn(&'b str) { id(s) }
+//# item through id as higher-ranked
+fn only<'x>(x: &'static str) {}
+fn f<'a>() -> fn(&'a str) { id(only as fn(&'static str)) }
+//# passed to parameter hr
+fn takes(g: fn(&str) -> &str) {}
+fn f<'a>(s: &'a str) { takes(mk(s)) }
+//# passed to param of static
+fn takes(g: fn(&'static str) -> &'static str) {}
+fn f<'a>(s: &'a str) { takes(mk(s)) }
+//# stored in a struct of a static
+struct K { f: fn(&str) -> &str }
+fn f<'a>(s: &'a str) -> K { K { f: mk(s) } }
+//# stored in Vec
+fn f<'a>(s: &'a str, v: &mut Vec<fn(&str) -> &str>) { v.push(mk(s)) }
+//# stored in Vec of b
+fn f<'a, 'b>(s: &'a str, v: &mut Vec<fn(&'b str)>) { v.push(mkin(s)) }
+//# assigned through &mut
+fn f<'a, 'b>(s: &'a str, v: &mut fn(&'b str)) { *v = mkin(s); }
+//# assigned through &mut hr
+fn f<'a, 'b>(s: &'a str, v: &mut fn(&str)) { *v = mkin(s); }
+//# method on struct returning fn, same-numbered lifetimes
+impl<'z> V<'z> { fn g(&self) -> fn(&'z str) { |a| () } }
+fn f<'a, 'b>(s: V<'b>, t: &'a str) -> fn(&'a str) { s.g() }
+//# recursion, swapped
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> fn(&'a str) { if n == 0 { return |a| (); } f(t, s, 0) }
+//# recursion, swapped let
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> fn(&'a str) { if n == 0 { return |a| (); } let g = f(t, s, 0); g }
+//# recursion, swapped, out
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> fn() -> &'a str { let g = f(t, s, 0); g }
+//# recursion valid
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> fn(&'a str) { if n == 0 { return |a| (); } let g = f(s, s, 0); g }
+//# recursion through a struct
+struct T2<'a, 'b> { f: fn(&'a str) -> &'a str, g: fn(&'b str) -> &'b str }
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> T2<'a, 'b> { let x = f(t, s, n); T2 { f: x.f, g: x.g } }
+//# recursion through a struct valid
+struct T2<'a, 'b> { f: fn(&'a str) -> &'a str, g: fn(&'b str) -> &'b str }
+fn f<'a, 'b>(s: &'a str, t: &'b str, n: u8) -> T2<'a, 'b> { let x = f(t, s, n); T2 { f: x.g, g: x.f } }
+//# closure result
+fn f<'a, 'b>(s: &'a str, t: &'b str) -> fn(&'b str) { let c = || mkin(s); let g = c(); g }
+//# closure result hr
+fn f<'a>(s: &'a str) -> fn(&str) { let c = || mkin(s); let g = c(); g }
+//# if of both
+fn f<'a, 'b>(s: &'a str, t: &'b str, c: bool) -> fn(&'b str) { let g = if c { mkin(s) } else { mkin(t) }; g }
+//# ref of it
+fn f<'a, 'b>(s: &'a str, t: &'b str) -> fn(&'b str) { let g = &mkin(s); *g }
+//# ref of it hr
+fn f<'a>(s: &'a str) -> fn(&str) { let g = &mkin(s); *g }
+//# ref of it given
+fn takes(g: &fn(&str)) {}
+fn f<'a>(s: &'a str) { takes(&mkin(s)) }
+//# ref with a lifetime
+fn takes<'k>(g: &'k fn(&str) -> &str) {}
+fn f<'a>(s: &'a str) { let g = mk(s); takes(&g) }
+//# Option
+fn f<'a>(s: &'a str) -> Option<fn(&str)> { Some(mkin(s)) }
+//# Option let
+fn f<'a>(s: &'a str) -> Option<fn(&str)> { let g = Some(mkin(s)); g }
+//# Option call
+fn mo<'x>(s: &'x str) -> Option<fn(&'x str)> { None }
+fn f<'a>(s: &'a str) -> Option<fn(&str)> { mo(s) }
+//# Option call match
+fn mo<'x>(s: &'x str) -> Option<fn(&'x str)> { None }
+fn f<'a>(s: &'a str) -> Option<fn(&str)> { match mo(s) { Some(g) => Some(g), None => None } }
+//# Vec call
+fn mo<'x>(s: &'x str) -> Vec<fn(&'x str) -> &'x str> { vec![] }
+fn f<'a>(s: &'a str) -> Vec<fn(&str) -> &str> { mo(s) }
+//# array
+fn mo<'x>(s: &'x str) -> [fn(&'x str); 1] { loop {} }
+fn f<'a>(s: &'a str) -> [fn(&str); 1] { let x = mo(s); x }
+//# hr result as named valid
+fn hr() -> fn(&str) -> &str { |a| a }
+fn f<'a>() -> fn(&'a str) -> &'a str { let g = hr(); g }
+//# hr result as static out
+fn hr() -> fn(&str) -> &str { |a| a }
+fn f<'a>() -> fn(&'a str) -> &'static str { let g = hr(); g }
+//# hr result as static out, all hr
+fn hr() -> fn(&str) -> &str { |a| a }
+fn f<'a>() -> fn(&str) -> &'static str { let g = hr(); g }
+//# two inputs hr
+fn hr<'x>(s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, b| a }
+fn f<'a>(s: &'a str) -> fn(&'a str, &str) -> &'a str { let g = hr(s); g }
+//# two inputs, given for other
+fn hr<'x>(s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, b| a }
+fn f<'a>(s: &'a str) -> fn(&str, &'a str) -> &'a str { let g = hr(s); g }
+//# two inputs, result of the second
+fn hr<'x>(s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, b| a }
+fn f<'a>(s: &'a str) -> for<'c> fn(&'a str, &'c str) -> &'c str { let g = hr(s); g }
+//# static const holding
+const G: fn(&'static str) = |a| ();
+fn f<'a>() -> fn(&'a str) { G }
+//# static const through id
+const G: fn(&'static str) = |a| ();
+fn f<'a>() -> fn(&'a str) { let g = id(G); g }
+//# static item
+static G: fn(&'static str) = |a| ();
+fn f<'a>() -> fn(&str) { let g = G; g }
+//# const from const fn call
+const fn cf<'x>() -> fn(&'x str) { loop {} }
+const G: fn(&str) = cf();
+//# const fn call with static arg
+const fn cf<'x>(s: &'x str) -> fn(&'x str) { loop {} }
+static G: fn(&str) = cf("");
+//# const valid
+const fn cf<'x>(s: &'x str) -> fn(&'x str) { loop {} }
+static G: fn(&'static str) = cf("");
+//# generic callee T = fn
+fn f<'a, 'b>(s: fn(&'a str), t: &'b str) -> fn(&'b str) { let v = vec![s]; let g = v.into_iter().next().unwrap(); g }
+//# generic callee T = fn hr
+fn f<'a, 'b>(s: fn(&'a str)) -> fn(&str) { let v = vec![s]; let g = v.into_iter().next().unwrap(); g }
+//# generic callee replace
+fn f<'a, 'b>(s: fn(&'a str), t: &mut fn(&'b str)) { std::mem::replace(t, s); }
+//# swap
+fn f<'a, 'b>(mut s: fn(&'a str), t: &mut fn(&'b str)) { std::mem::swap(t, &mut s); }
+//# turbofish
+fn f<'a, 'b>(s: fn(&'a str)) -> fn(&'b str) { id::<fn(&'b str)>(s) }
+//# turbofish hr
+fn f<'a, 'b>(s: fn(&'a str)) -> fn(&'b str) { id::<fn(&str)>(s) }
+//# turbofish hr after a call
+fn f<'a, 'b>(s: &'a str) -> fn(&'b str) { id::<fn(&str)>(mkin(s)) }
+//# argument of the same function
+fn f<'a, 'b>(s: &'a str, g: fn(&'b str)) { let h = mkin(s); f(s, h); }
+//# argument of the same function hr
+fn f<'a>(s: &'a str, g: fn(&str)) { let h = mkin(s); f(s, h); }
+//# local reused for call result and param by assignment
+fn f<'a, 'b>(mut g: fn(&'b str), s: &'a str) -> fn(&'b str) { g = mkin(s); g }
+//# param reused hr
+fn f<'a>(mut g: fn(&str), s: &'a str) -> fn(&str) { g = mkin(s); g }
+//# late assigned let hr
+fn f<'a>(s: &'a str) -> fn(&str) { let g: fn(&str); g = mkin(s); g }
+//# return place
+fn f<'a>(s: &'a str, c: bool) -> fn(&str) { if c { return mkin(s); } |a| () }
+//# box deref
+fn f<'a>(s: &'a str) -> fn(&str) { let g = Box::new(mkin(s)); *g }
+//# trait generic result
+trait M { type O; fn o(&self) -> Self::O; }
+impl<'z> M for V<'z> { type O = fn(&'z str); fn o(&self) -> fn(&'z str) { |a| () } }
+fn f<'a>(s: V<'a>) -> fn(&str) { s.o() }
+//# trait generic result, other lifetime
+trait M { type O; fn o(&self) -> Self::O; }
+impl<'z> M for V<'z> { type O = fn(&'z str); fn o(&self) -> fn(&'z str) { |a| () } }
+fn f<'a, 'b>(s: V<'a>, t: &'b str) -> fn(&'b str) { let g = s.o(); g }

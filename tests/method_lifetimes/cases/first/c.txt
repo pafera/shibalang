@@ -1,0 +1,291 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# P1 '_ in a bound of the impl
+trait Tr { fn m(&self) -> &'static str; }
+impl<T: L<'_>> Tr for W<T> { fn m(&self) -> &'static str { self.t.l() } }
+fn main() { let r; { let s = long(); r = W { t: V { r: &s } }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P2 '_ in a bound, item
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl<T: L<'_>> Tr for W<T> { type X = &'static str; fn m(&self) -> &'static str { self.t.l() } }
+fn main() { let r; { let s = long(); r = W { t: V { r: &s } }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P3 the trait's lifetime left out
+trait Tr<'t> { fn m(&self, x: &'t str) -> &'t str; }
+struct S {}
+impl Tr for S { fn m(&self, x: &str) -> &str { x } }
+fn main() { let r; let k = S {}; { let s = long(); r = k.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P4 the trait's lifetime '_
+trait Tr<'t> { fn m(&self, x: &'t str) -> &'t str; }
+struct S {}
+impl Tr<'_> for S { fn m(&self, x: &str) -> &str { "a" } }
+fn main() { let r; let k = S {}; { let s = long(); r = k.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P5 the trait's lifetime left out, given to 'static
+trait Tr<'t> { fn m(&self) -> &'t str; }
+impl Tr for V<'_> { fn m(&self) -> &str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = <V<'_> as Tr<'static>>::m(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P6 the trait's lifetime '_, given to 'static
+trait Tr<'t> { fn m(&self) -> &'t str; }
+impl Tr<'_> for V<'_> { fn m(&self) -> &str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = <V<'_> as Tr<'static>>::m(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P7 the trait's lifetime left out, an item
+trait Tr<'t> { type X; fn m(&self) -> Self::X; }
+impl Tr for V<'_> { type X = &'static str; fn m(&self) -> &str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = <V<'_> as Tr<'static>>::m(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P8 the trait's lifetime left out, a bound
+trait Tr<'t> { fn m(&self) -> &'t str; }
+impl Tr for V<'_> { fn m(&self) -> &str { "s" } }
+fn g<T: for<'x> Tr<'x>>(t: T) -> &'static str { t.m() }
+fn main() { let r = g(V { r: "a" }); println!("{}", r); }
+//# P9 '_ in the item's value
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl Tr for V<'_> { type X = &'_ str; fn m(&self) -> &str { self.r } }
+fn g<T: Tr>(t: T) -> T::X { t.m() }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P10 elided in the item's value, V without its lifetime
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl<'a> Tr for V<'a> { type X = V; fn m(&self) -> V<'a> { V { r: self.r } } }
+fn g<T: Tr>(t: T) -> T::X { t.m() }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# P11 elided in the item's value, bound as 'static
+trait Tr { type X; fn m(&self) -> Self::X; }
+impl<'a> Tr for V<'a> { type X = V<'_>; fn m(&self) -> V<'a> { V { r: self.r } } }
+fn g<T: Tr<X = V<'static>>>(t: T) -> &'static str { t.m().r }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P12 undeclared used
+trait Tr { fn m(&self) -> &'static str; }
+impl Tr for V<'q> { fn m(&self) -> &'q str { self.r } }
+//# P13 an impl lifetime only in the item
+trait Tr { type X; fn m(&self) -> Self::X; }
+struct S {}
+impl<'a> Tr for S { type X = &'a str; fn m(&self) -> &'a str { "s" } }
+//# P14 an impl lifetime only in the method
+trait Tr { fn m(&self, x: &str) -> &'static str; }
+struct S {}
+impl<'a> Tr for S { fn m(&self, x: &'a str) -> &'a str { x } }
+fn main() { let r; { let s = long(); r = S {}.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P15 an impl lifetime that nothing binds, taken only
+trait Tr { fn m(&self, x: &str, y: &mut Vec<&'static str>); }
+struct S {}
+impl<'a> Tr for S { fn m(&self, x: &'a str, y: &mut Vec<&'a str>) { y.push(x) } }
+fn main() { let mut v = Vec::new(); { let s = long(); S {}.m(&s, &mut v); }
+let j = junk(); println!("{} {}", v[0], j.len()); }
+//# P16 E0195 count, early
+trait Tr { fn m<'a>(&self, x: &'a str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'a, 'b>(&self, x: &'a str) -> &'b str where 'a: 'b { x } }
+fn main() { let r; { let s = long(); r = S {}.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P17 E0195 with a call that names the lifetime
+trait Tr { fn m<'a>(&self, x: &str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m(&self, x: &str) -> &'static str { "s" } }
+fn main() { let r = S {}.m("k"); println!("{}", r); }
+//# P18 impl Trait for a type parameter
+trait Tr { fn m<T: L<'static>>(&self, x: T) -> &'static str; }
+struct S {}
+impl Tr for S { fn m(&self, x: impl for<'x> L<'x>) -> &'static str { x.l() } }
+//# P19 a type parameter for impl Trait
+trait Tr { fn m<'a>(&self, x: impl L<'a>) -> &'static str; }
+struct S {}
+impl Tr for S { fn m<'a, T: L<'static>>(&self, x: T) -> &'static str { x.l() } }
+fn main() { let r; { let s = long(); r = S {}.m(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P20 a type parameter for impl Trait, with item
+trait Tr { fn m<'a>(&self, x: impl Iterator<Item = &'a str>) -> &'static str; }
+struct S {}
+impl Tr for S { fn m<'a, T: Iterator<Item = &'static str>>(&self, x: T) -> &'static str { let mut x = x; x.next().unwrap() } }
+fn main() { let r; { let s = long(); r = S {}.m(Some(s.as_str()).into_iter()); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# P21 Fn bound with a longer argument
+trait Tr { fn m<'a>(&self, x: &'a str, f: impl Fn(&'a str)); }
+struct S {}
+impl Tr for S { fn m<'a>(&self, x: &'a str, f: impl Fn(&'static str)) { f(x) } }
+//# P22 Fn bound, generic, elided
+trait Tr { fn m<F: Fn(&'static str)>(&self, x: &str, f: F); }
+struct S {}
+impl Tr for S { fn m<F: Fn(&str)>(&self, x: &str, f: F) { f(x) } }
+fn main() { let c = RefCell::new(Vec::<&'static str>::new()); { let s = long(); S {}.m(&s, |x: &'static str| c.borrow_mut().push(x)); }
+let j = junk(); println!("{} {}", c.borrow()[0], j.len()); }
+//# Q1 Pin like receiver, Rc
+trait Tr { fn m(self: &Rc<Self>, x: &str) -> &str; }
+impl Tr for V<'_> { fn m(self: &Rc<Self>, x: &str) -> &str { self.r } }
+//# Q2 receiver Box, elided result
+trait Tr { fn m(self: Box<Self>, x: &str) -> &str; }
+impl Tr for V<'_> { fn m(self: Box<Self>, x: &str) -> &str { self.r } }
+fn main() { let r; let k = long(); { let s = long(); r = Box::new(V { r: &s }).m(&k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q3 receiver Rc of a reference
+trait Tr { fn m(self: Rc<Self>, x: &str) -> &str; }
+impl<'q> Tr for &'q str { fn m(self: Rc<Self>, x: &str) -> &str { *self } }
+fn main() { let r; let k = long(); { let s = long(); r = Rc::new(s.as_str()).m(&k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q4 no self, Self in a parameter
+trait Tr: Sized { fn m(a: Self, x: &str) -> &str; }
+impl<'q> Tr for &'q str { fn m(a: Self, x: &str) -> &str { a } }
+fn main() { let r; let k = long(); { let s = long(); r = Tr::m(s.as_str(), &k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q5 no self, x given back
+trait Tr: Sized { fn m(a: Self, x: &str) -> &str; }
+impl<'q> Tr for &'q str { fn m(a: Self, x: &str) -> &str { x } }
+fn main() { let r; let k = long(); { let s = long(); r = Tr::m(k.as_str(), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q6 Self inside a tuple
+trait Tr: Sized { fn m(a: (Self, u8), x: &str) -> &str; }
+impl<'q> Tr for &'q str { fn m(a: (Self, u8), x: &str) -> &str { a.0 } }
+fn main() { let r; let k = long(); { let s = long(); r = Tr::m((s.as_str(), 1), &k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q7 a trait's type parameter is a reference
+trait Tr<T> { fn m(self, a: T, x: &str) -> &str; }
+struct S {}
+impl<'q> Tr<&'q str> for S { fn m(self, a: &'q str, x: &str) -> &str { a } }
+fn main() { let r; let k = long(); { let s = long(); r = S {}.m(s.as_str(), &k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q8 a type parameter is a reference, x given back
+trait Tr<T> { fn m(self, a: T, x: &str) -> &str; }
+struct S {}
+impl<'q> Tr<&'q str> for S { fn m(self, a: &'q str, x: &str) -> &str { x } }
+fn main() { let r; let k = long(); { let s = long(); r = S {}.m(k.as_str(), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q9 an item is a reference, given back
+trait Tr: Sized { type X; fn m(self, a: Self::X, x: &str) -> &str; }
+struct S<'q> { r: &'q str }
+impl<'q> Tr for S<'q> { type X = &'q str; fn m(self, a: &'q str, x: &str) -> &str { a } }
+fn main() { let r; let k = long(); { let s = long(); r = S { r: &s }.m(s.as_str(), &k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q10 an elided item is a reference, given back
+trait Tr: Sized { type X<'x>; fn m(self, a: Self::X<'_>) -> &str; }
+struct S<'q> { r: &'q str }
+impl<'q> Tr for S<'q> { type X<'x> = &'q str; fn m(self, a: Self::X<'_>) -> &str { a } }
+fn main() { let r; { let s = long(); r = S { r: &s }.m(s.as_str()); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q11 a lifetime of an item, item lacks it
+trait Tr: Sized { type X<'x>; fn m<'a>(self, a: Self::X<'a>, x: &'a str) -> &str; }
+struct S<'q> { r: &'q str }
+impl<'q> Tr for S<'q> { type X<'x> = &'q str; fn m<'a>(self, a: Self::X<'a>, x: &'a str) -> &str { a } }
+fn main() { let r; let k = long(); { let s = long(); r = S { r: &s }.m(s.as_str(), &k); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q12 static among those
+trait Tr { fn m(self: Box<Self>, x: &'static str) -> &str; }
+impl Tr for V<'_> { fn m(self: Box<Self>, x: &'static str) -> &str { self.r } }
+fn main() { let r; { let s = long(); r = Box::new(V { r: &s }).m("a"); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q13 static receiver
+trait Tr { fn m(&'static self, x: &str) -> &str; }
+struct S {}
+impl Tr for S { fn m(&'static self, x: &str) -> &str { x } }
+fn main() { static K: S = S {}; let r; { let s = long(); r = K.m(&s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q14 only self by value has one
+trait Tr: Sized { fn m(self) -> &str; }
+impl Tr for V<'_> { fn m(self) -> &str { self.r } }
+fn main() { let r; { let s = long(); r = V { r: &s }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q15 only self by value, generic
+trait Tr: Sized { fn m(self) -> &str; }
+impl Tr for V<'_> { fn m(self) -> &str { self.r } }
+fn g<T: Tr>(t: T) -> &'static str { t.m() }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q16 fn in a parameter
+trait Tr: Sized { fn m(self, f: fn(&str) -> &str) -> &str; }
+impl Tr for V<'_> { fn m(self, f: fn(&str) -> &str) -> &str { f(self.r) } }
+fn g<T: Tr>(t: T) -> &'static str { t.m(|x| x) }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q17 dyn Fn in a parameter
+trait Tr: Sized { fn m(self, f: &dyn Fn(&str) -> u8) -> &str; }
+impl Tr for V<'_> { fn m(self, f: &dyn Fn(&str) -> u8) -> &str { self.r } }
+fn main() { let r; { let s = long(); r = V { r: &s }.m(&|x| 1); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# Q18 inherent, self by value a reference in an impl of a trait for a ref called through a bound
+trait Tr: Sized { fn m(self, x: &str) -> &str; }
+impl Tr for &V<'_> { fn m(self, x: &str) -> &str { x } }
+fn g<'a, T>(t: &'a T, x: &str) -> &'a str where &'a T: Tr { t.m(x) }
+fn main() { let r; let v = V { r: "a" }; { let s = long(); r = g(&v, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# R1 Split of std says nothing of its pattern
+trait Tr { fn m<'a, 'b>(&self, s: std::str::Split<'a, &'b str>, y: &'b str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'a, 'b>(&self, s: std::str::Split<'a, &'b str>, y: &'b str) -> &'a str { y } }
+fn main() { let r: &'static str; { let s = long(); r = S {}.m("a b".split(s.as_str()), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# R2 the same in the relation only
+trait Tr { fn m<'a, 'b>(&self, s: std::str::Split<'a, &'b str>, y: &'b str) -> &'a str; }
+struct S {}
+impl Tr for S { fn m<'a, 'b>(&self, s: std::str::Split<'a, &'b str>, y: &'a str) -> &'a str { y } }
+fn main() { let r: &'static str; { let s = long(); r = S {}.m("a b".split(s.as_str()), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# R3 the same in a free function
+fn m<'a, 'b>(s: std::str::Split<'a, &'b str>, y: &'b str) -> &'a str { y }
+fn main() { let r: &'static str; { let s = long(); r = m("a b".split(s.as_str()), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T1 for-bound supertrait whose impl has a bound
+trait T2<'x> { type O; }
+impl<'x, 'h: 'x> T2<'x> for V<'h> { type O = &'x &'h str; }
+trait Tr: for<'x> T2<'x> { fn m<'a>(&self, k: &'a u8, x: Option<<Self as T2<'a>>::O>) -> &'a str; }
+impl<'h> Tr for V<'h> { fn m<'a>(&self, k: &'a u8, x: Option<<Self as T2<'a>>::O>) -> &'a str { self.r } }
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, None); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T2 the same with where
+trait T2<'x> { type O; }
+impl<'x, 'h: 'x> T2<'x> for V<'h> { type O = &'x &'h str; }
+trait Tr { fn m<'a>(&self, k: &'a u8, x: Option<<Self as T2<'a>>::O>) -> &'a str where Self: T2<'a>; }
+impl<'h> Tr for V<'h> { fn m<'a>(&self, k: &'a u8, x: Option<<Self as T2<'a>>::O>) -> &'a str where Self: T2<'a> { self.r } }
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, None); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T3 nested trait's item with a lifetime of the trait
+trait T2<'x> { type O; }
+impl<'x, T: 'x> T2<'x> for W<T> { type O = &'x T; }
+trait Tr { fn m<'a, T>(&self, k: &'a u8, x: Option<<W<T> as T2<'a>>::O>, t: T) -> Box<dyn Sh + 'a> where W<T>: T2<'a>, T: Sh; }
+struct S {}
+impl Tr for S { fn m<'a, T>(&self, k: &'a u8, x: Option<<W<T> as T2<'a>>::O>, t: T) -> Box<dyn Sh + 'a> where W<T>: T2<'a>, T: Sh { Box::new(t) } }
+fn g<X: Tr>(z: &X) -> Box<dyn Sh> { static K: u8 = 1; let s = long(); z.m(&K, None, V { r: &s }) }
+fn main() { let r = g(&S {}); let j = junk(); println!("{} {}", r.sh(), j.len()); }
+//# T4 GAT not where, called with an argument that does not live
+trait Tr { type X<'x>; fn m<'a>(&self, k: &'a u8, x: Option<Self::X<'a>>) -> &'a str; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x &'h str; fn m<'a>(&self, k: &'a u8, x: Option<Self::X<'a>>) -> &'a str { self.r } }
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, None); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T5 GAT inside a closure of the body
+trait Tr { type X<'x>; fn m<'a>(&self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Fn() -> &'a str + 'a>; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x &'h str; fn m<'a>(&self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Fn() -> &'a str + 'a> { let r = self.r; Box::new(move || { let _ = &x; r }) } }
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, None)(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T6 GAT result
+trait Tr { type X<'x>; fn m<'a>(&self, k: &'a u8) -> Option<Self::X<'a>>; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x str; fn m<'a>(&self, k: &'a u8) -> Option<&'a str> { Some(self.r) } }
+fn main() { static K: u8 = 1; let r: Option<&'static str>; { let s = long(); r = V { r: &s }.m(&K); }
+let j = junk(); println!("{} {}", r.unwrap(), j.len()); }
+//# T7 GAT behind another trait's alias item
+trait G { type X<'x>; }
+trait Tr: G { type Z; fn m<'a>(&self, k: &'a u8, x: Option<<Self as G>::X<'a>>) -> &'a str; }
+impl<'h> G for V<'h> { type X<'x> = &'x &'h str; }
+impl<'h> Tr for V<'h> { type Z = u8; fn m<'a>(&self, k: &'a u8, x: Option<&'a &'h str>) -> &'a str { self.r } }
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, None); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# T8 the other types of the method show a bound, one lent does not: Z = X
+trait Tr { type X<'x>; type Z<'x>; fn m<'a>(&self, k: &'a u8, x: fn(Self::X<'a>)) -> &'a str; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x &'h str; type Z<'x> = u8; fn m<'a>(&self, k: &'a u8, x: fn(&'a &'h str)) -> &'a str { self.r } }
+fn n<T>(t: T) {}
+fn main() { static K: u8 = 1; let r: &'static str; { let s = long(); r = V { r: &s }.m(&K, n); }
+let j = junk(); println!("{} {}", r, j.len()); }

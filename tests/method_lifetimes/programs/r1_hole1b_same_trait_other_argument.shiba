@@ -1,0 +1,15 @@
+//! rust: error
+// `<Self as Tr<u8>>::X` in `impl Tr<u16>` is taken for the impl's own `X`.
+struct V<'b> { r: &'b str }
+trait Tr<A> { type X; fn m(&self) -> <Self as Tr<u8>>::X where Self: Tr<u8>; }
+impl<'a> Tr<u8> for V<'a> { type X = &'static str; fn m(&self) -> &'static str { "a" } }
+impl<'a> Tr<u16> for V<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+fn main() {
+    let r: &'static str;
+    {
+        let s = "hello ".repeat(8);
+        r = <V<'_> as Tr<u16>>::m(&V { r: &s });
+    }
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r, over.len());
+}

@@ -1,0 +1,17 @@
+//! rust: error
+// The item of a supertrait is taken for the trait's own item of the same name.
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; }
+struct S<'a> { r: &'a str }
+impl<'a> Sup for S<'a> { type X = &'static str; }
+impl<'a> Tr for S<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() {
+    let r: &'static str;
+    {
+        let s = "hello ".repeat(8);
+        r = g(&S { r: &s });
+    }
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r, over.len());
+}

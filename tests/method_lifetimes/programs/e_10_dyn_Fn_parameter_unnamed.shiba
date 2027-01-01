@@ -1,0 +1,10 @@
+//! rust: ok
+//! at 16a44b976: new E0805; old ok
+//! case: 10 &dyn Fn parameter, unnamed
+#![allow(dead_code)]
+struct V<'b> { r: &'b str }
+struct P {}
+impl V<'_> { fn m(&self, f: &dyn Fn(&Self) -> &str) -> usize { f(self).len() }
+fn n(&self) -> usize { self.m(&|s| s.r) } }
+
+fn main() {}

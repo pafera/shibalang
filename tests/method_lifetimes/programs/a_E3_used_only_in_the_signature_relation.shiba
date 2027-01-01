@@ -1,0 +1,14 @@
+//! rust: E0491,E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: E3 used only in the signature relation
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Tr<'a, 'b> { type X; fn m(&self, x: Option<Self::X>, y: &'b str) -> &'a str; }
+struct S {}
+impl<'a, 'b> Tr<'a, 'b> for S { type X = &'a &'b str; fn m(&self, x: Option<Self::X>, y: &'a str) -> &'a str { y } }
+fn main() { let r: &'static str; { let s = long(); r = <S as Tr<'static, '_>>::m(&S {}, None, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }

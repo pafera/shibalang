@@ -1,0 +1,31 @@
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+struct V<'b> { r: &'b str }
+struct H<'h> { g: Box<dyn Fn(&str) -> &'h str + 'h> }
+fn p<'x>(s: &'x str) -> Box<dyn Fn(&str) -> &'x str + 'x> { Box::new(move |_a| s) }
+fn q<'x>(s: &'x str) -> impl Fn(&str) -> &'x str { move |_a| s }
+fn n<'x>(s: &'x str) -> Box<dyn Fn(&str) -> &'x str> { loop {} }
+fn o<'x>(s: &'x str) -> Option<Box<dyn Fn(&str) -> &'x str + 'x>> { Some(p(s)) }
+fn h<'x>(s: &'x str) -> H<'x> { H { g: p(s) } }
+fn fp<'x>(s: &'x str) -> fn(&str, V<'x>) -> &'x str { |_a, v| v.r }
+fn id<T>(t: T) -> T { t }
+//# q drop
+fn f() -> String { let s = long(); let g = q(&s); let r = g("lit"); drop(g); drop(s); String::from(r) }
+//# o drop
+fn f() -> String { let s = long(); let g = o(&s).unwrap(); let r = g("lit"); drop(g); drop(s); String::from(r) }
+//# id drop
+fn f() -> String { let s = long(); let g = id(p(&s)); let r = g("lit"); drop(g); drop(s); String::from(r) }
+//# cell drop
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&std::cell::Cell<&'x str>) + 'x> { Box::new(move |v| v.set(s)) }
+fn f() -> String { let v = std::cell::Cell::new("lit"); let s = long(); let g = c(&s); g(&v); drop(g); drop(s); String::from(v.get()) }
+//# cell drop id
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&std::cell::Cell<&'x str>) + 'x> { Box::new(move |v| v.set(s)) }
+fn f() -> String { let v = std::cell::Cell::new("lit"); let s = long(); let g = id(c(&s)); g(&v); drop(g); drop(s); String::from(v.get()) }
+//# fn ptr only
+fn mk<'x>(s: &'x str) -> fn(&str, &std::cell::Cell<&'x str>) -> &'x str { |_a, c| c.get() }
+fn f() -> String { let s = long(); let v = std::cell::Cell::new("lit"); v.set(&s); let g = mk(""); let r = g("lit", &v); drop(s); String::from(r) }
+//# fn ptr only id
+fn mk<'x>(s: &'x str) -> fn(&str, &std::cell::Cell<&'x str>) -> &'x str { |_a, c| c.get() }
+fn f() -> String { let s = long(); let v = std::cell::Cell::new("lit"); v.set(&s); let g = id(mk("")); let r = id(g)("lit", &v); drop(s); String::from(r) }
+//# valid cell
+fn c<'x>(s: &'x str) -> Box<dyn Fn(&std::cell::Cell<&'x str>) + 'x> { Box::new(move |v| v.set(s)) }
+fn f() -> String { let s = long(); let v = std::cell::Cell::new("lit"); let g = id(c(&s)); g(&v); String::from(v.get()) }

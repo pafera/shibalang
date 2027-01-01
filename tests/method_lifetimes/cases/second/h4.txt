@@ -1,0 +1,135 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+impl Sh for &str { fn sh(&self) -> String { String::from(*self) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+struct S {}
+//# hole4
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { let s = long(); z.m(V { r: &s }) }
+//# item of iterator
+trait Tr { fn m<'a, I: Iterator>(&self, i: I) -> Box<dyn Sh> where I::Item: 'a, I::Item: Sh; }
+impl Tr for S { fn m<'a, I: Iterator>(&self, mut i: I) -> Box<dyn Sh + 'a> where I::Item: 'a, I::Item: Sh { Box::new(i.next().unwrap()) } }
+//# own item GAT
+trait Tr { type X<'x> where Self: 'x; fn m<'a, 'x>(&self, u: Self::X<'x>) -> Box<dyn Sh> where Self::X<'x>: 'a, Self::X<'x>: Sh; }
+impl Tr for S { type X<'x> = V<'x>; fn m<'a, 'x>(&self, u: Self::X<'x>) -> Box<dyn Sh + 'a> where Self::X<'x>: 'a, Self::X<'x>: Sh { Box::new(u) } }
+//# own item GAT written out
+trait Tr { type X<'x> where Self: 'x; fn m<'a, 'x>(&self, u: Self::X<'x>) -> Box<dyn Sh> where Self::X<'x>: 'a; }
+impl Tr for S { type X<'x> = V<'x>; fn m<'a, 'x>(&self, u: V<'x>) -> Box<dyn Sh + 'a> where V<'x>: 'a { Box::new(u) } }
+//# GAT of a param
+trait As { type O<'o>; }
+trait Tr { fn m<'a, 'x, T: As>(&self, u: T::O<'x>) -> Box<dyn Sh> where T::O<'x>: 'a, T::O<'x>: Sh; }
+impl Tr for S { fn m<'a, 'x, T: As>(&self, u: T::O<'x>) -> Box<dyn Sh + 'a> where T::O<'x>: 'a, T::O<'x>: Sh { Box::new(u) } }
+//# two lifetimes, 'a: 'b
+trait Tr { fn m<'a: 'b, 'b, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'a; }
+impl Tr for S { fn m<'a: 'b, 'b, U: Sh>(&self, u: U) -> Box<dyn Sh + 'b> where U: 'a { Box::new(u) } }
+//# two lifetimes, U: 'b shorter
+trait Tr { fn m<'a: 'b, 'b, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'b; }
+impl Tr for S { fn m<'a: 'b, 'b, U: Sh>(&self, u: U) -> Box<dyn Sh + 'b> where U: 'b { Box::new(u) } }
+//# two lifetimes, swapped names
+trait Tr { fn m<'a, 'b, U: Sh>(&self, u: U) -> Box<dyn Sh + 'b> where U: 'a; }
+impl Tr for S { fn m<'b, 'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# U: 'a + 'b
+trait Tr { fn m<'a, 'b, U: Sh>(&self, u: U) -> (Box<dyn Sh + 'b>, Box<dyn Sh + 'static>) where U: 'a + 'b; }
+impl Tr for S { fn m<'a, 'b, U: Sh>(&self, u: U) -> (Box<dyn Sh + 'b>, Box<dyn Sh + 'a>) where U: 'a + 'b { loop {} } }
+//# header lifetime of the impl
+struct H<'h> { h: &'h u8 }
+trait Tr { fn m<U: Sh>(&self, u: U) -> Box<dyn Sh>; }
+impl<'h> Tr for H<'h> { fn m<U: Sh>(&self, u: U) -> Box<dyn Sh + 'h> where U: 'h { Box::new(u) } }
+//# header lifetime, U: 'h in the trait by 't
+struct H<'h> { h: &'h u8 }
+trait Tr<'t> { fn m<U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 't; }
+impl<'h> Tr<'h> for H<'h> { fn m<U: Sh>(&self, u: U) -> Box<dyn Sh + 'h> where U: 'h { Box::new(u) } }
+//# header lifetime, impl's own clause on method lifetime
+trait Tr<'t> { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 't> where U: 'a; }
+impl<'t> Tr<'t> for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# result in a fn type
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> fn() -> Box<dyn Sh> where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> fn() -> Box<dyn Sh + 'a> where U: 'a { loop {} } }
+//# result in a fn param
+trait Tr { fn m<'a, U: Sh>(&self, u: U, f: fn(Box<dyn Sh>)) where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, f: fn(Box<dyn Sh + 'a>)) where U: 'a { f(Box::new(u)) } }
+//# param Vec mut
+trait Tr { fn m<'a, U: Sh>(&self, u: U, f: &mut Vec<Box<dyn Sh>>) where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, f: &mut Vec<Box<dyn Sh + 'a>>) where U: 'a { f.push(Box::new(u)) } }
+//# param dyn FnMut
+trait Tr { fn m<'a, U: Sh>(&self, u: U, f: &mut dyn FnMut(Box<dyn Sh>)) where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, f: &mut dyn FnMut(Box<dyn Sh + 'a>)) where U: 'a { f(Box::new(u)) } }
+//# param generic F: Fn
+trait Tr { fn m<'a, U: Sh, F: FnMut(Box<dyn Sh>)>(&self, u: U, f: F) where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh, F: FnMut(Box<dyn Sh + 'a>)>(&self, u: U, mut f: F) where U: 'a { f(Box::new(u)) } }
+//# result item bound
+trait Tr { type R; fn m<'a, U: Sh>(&self, u: U) -> Self::R where U: 'a; }
+impl Tr for S { type R = Box<dyn Sh>; fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# T: L<'a> clause
+trait Tr { fn m<'a, U: L<'a>>(&self, u: U) -> &'static str; }
+impl Tr for S { fn m<'a, U: L<'a>>(&self, u: U) -> &'a str { u.l() } }
+//# T: L<'a> clause in where
+trait Tr { fn m<'a, U>(&self, u: U) -> &'static str where U: L<'a>; }
+impl Tr for S { fn m<'a, U>(&self, u: U) -> &'a str where U: L<'a> { u.l() } }
+//# I::Item: L<'a>
+trait Tr { fn m<'a, I: Iterator>(&self, i: I) -> &'static str where I::Item: L<'a>; }
+impl Tr for S { fn m<'a, I: Iterator>(&self, mut i: I) -> &'a str where I::Item: L<'a> { i.next().unwrap().l() } }
+//# Self: L<'a>
+trait Tr { fn m<'a>(&self) -> &'static str where Self: L<'a>; }
+impl Tr for V<'_> { fn m<'a>(&self) -> &'a str where Self: L<'a> { self.l() } }
+//# binding with 'a
+trait Tr { fn m<'a, I: Iterator<Item = &'a str>>(&self, i: I) -> &'static str; }
+impl Tr for S { fn m<'a, I: Iterator<Item = &'a str>>(&self, mut i: I) -> &'a str { i.next().unwrap() } }
+//# Fn result with 'a
+trait Tr { fn m<'a, F: Fn() -> &'a str>(&self, f: F) -> &'static str; }
+impl Tr for S { fn m<'a, F: Fn() -> &'a str>(&self, f: F) -> &'a str { f() } }
+//# Fn result with 'a, dyn
+trait Tr { fn m<'a>(&self, f: &dyn Fn() -> &'a str) -> &'static str; }
+impl Tr for S { fn m<'a>(&self, f: &dyn Fn() -> &'a str) -> &'a str { f() } }
+//# Self: 'a on a value
+trait Tr { fn m<'a>(self) -> Box<dyn Sh> where Self: 'a; }
+impl Tr for V<'_> { fn m<'a>(self) -> Box<dyn Sh + 'a> where Self: 'a { Box::new(self) } }
+//# Self: 'a with a header param
+trait Tr { fn m<'a>(self) -> Box<dyn Sh> where Self: 'a; }
+impl<T: Sh> Tr for W<T> { fn m<'a>(self) -> Box<dyn Sh + 'a> where Self: 'a { Box::new(self.t) } }
+//# W<T>: 'a written T: 'a
+trait Tr { fn m<'a>(self) -> Box<dyn Sh> where Self: 'a; }
+impl<T: Sh> Tr for W<T> { fn m<'a>(self) -> Box<dyn Sh + 'a> where T: 'a { Box::new(self.t) } }
+//# implied by &'a U, result 'static
+trait Tr { fn m<'a, U: Sh>(&self, u: U, k: Option<&'a U>) -> Box<dyn Sh>; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, k: Option<&'a U>) -> Box<dyn Sh + 'a> { Box::new(u) } }
+//# implied by &'a U, k is static in the trait
+trait Tr { fn m<U: Sh>(&self, u: U, k: Option<&U>, n: &'static str) -> Box<dyn Sh>; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, k: Option<&U>, n: &'a str) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# elided n
+trait Tr { fn m<'a, U: Sh>(&self, u: U, n: &'static str) -> Box<dyn Sh> where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, n: &'a str) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# implied by result Option<&'a U>
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> (Box<dyn Sh>, Option<&'a U>); }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> (Box<dyn Sh + 'a>, Option<&'a U>) { (Box::new(u), None) } }
+//# implied by result, impl's static
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> (Box<dyn Sh>, Option<&'a U>); }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> (Box<dyn Sh + 'a>, Option<&'static U>) { (Box::new(u), None) } }
+//# impl's bound in both
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'a, S: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a, S: 'a { Box::new(u) } }
+//# through opaque
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> impl Sh + 'static where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> impl Sh + 'a where U: 'a { Box::new(u); V { r: "" } } }
+//# valid: U: 'a both
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# valid: names swapped
+trait Tr { fn m<'a, 'b, U: Sh>(&self, u: U, k: &'b u8) -> Box<dyn Sh + 'a> where U: 'a; }
+impl Tr for S { fn m<'b, 'a, U: Sh>(&self, u: U, k: &'a u8) -> Box<dyn Sh + 'b> where U: 'b { Box::new(u) } }
+//# valid: unused 'a
+trait Tr { fn m<'a, U: Sh>(&self, u: U, k: &'static str) -> &'static str where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, k: &'static str) -> &'static str where U: 'a { k } }
+//# valid: trait static clause
+trait Tr { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh> where U: 'static; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U) -> Box<dyn Sh + 'a> where U: 'a { Box::new(u) } }
+//# valid: impl drops the clause
+trait Tr { fn m<'a, U: Sh>(&self, u: U, k: &'a str) -> &'a str where U: 'a; }
+impl Tr for S { fn m<'a, U: Sh>(&self, u: U, k: &'a str) -> &'a str { k } }

@@ -1,0 +1,188 @@
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+//# N1 item of a supertrait, impl leaves its own to a default
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; fn m(&self) -> <Self as Tr>::X { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N2 as a parameter
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self, x: &mut Vec<<Self as Sup>::X>); }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; fn m(&self, x: &mut Vec<&'a str>) { x.push(self.r) } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T, v: &mut Vec<&'static str>) { t.m(v) }
+fn main() { let mut v = Vec::new(); { let s = long(); g(&V { r: &s }, &mut v); }
+let j = junk(); println!("{} {}", v[0], j.len()); }
+//# N3 a constant's type
+trait Sup { type X; }
+trait Tr: Sup { type X; const F: fn(<Self as Tr>::X) -> <Self as Sup>::X; fn x(&self) -> <Self as Tr>::X; }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; const F: fn(&'a str) -> &'a str = |x| x; fn x(&self) -> &'a str { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { (T::F)(t.x()) }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N4 item with a lifetime
+trait Sup { type X<'x>; }
+trait Tr: Sup { type X<'x>; fn m<'a>(&self, x: &'a str) -> <Self as Sup>::X<'a>; }
+impl<'h> Sup for V<'h> { type X<'x> = &'static str; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x str; fn m<'a>(&self, x: &'a str) -> &'a str { x } }
+fn main() { let r: &'static str; { let s = long(); r = <V<'_> as Tr>::m(&V { r: "a" }, &s); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N5 one generic trait at two arguments
+trait Of<A> { type X; }
+trait Tr: Of<u8> + Of<u16> { fn m(&self) -> <Self as Of<u8>>::X; }
+impl<'a> Of<u8> for V<'a> { type X = &'static str; }
+impl<'a> Of<u16> for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { fn m(&self) -> <Self as Of<u16>>::X { self.r } }
+fn g<T: Tr + Of<u8, X = &'static str>>(t: &T) -> &'static str { t.m() }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N6 the trait itself at another argument
+trait Tr<A> { type X; fn m(&self) -> <Self as Tr<u8>>::X where Self: Tr<u8>; }
+impl<'a> Tr<u8> for V<'a> { type X = &'static str; fn m(&self) -> &'static str { "a" } }
+impl<'a> Tr<u16> for V<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = <V<'_> as Tr<u16>>::m(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N7 the trait itself at another argument, a constant
+trait Tr<A> { type X; const F: fn(Self) -> <Self as Tr<u8>>::X where Self: Tr<u8> + Sized; }
+//# N8 two supertraits with the same item
+trait A1 { type X; }
+trait A2 { type X; }
+trait Tr: A1 + A2 { fn m(&self) -> <Self as A2>::X; }
+impl<'a> A1 for V<'a> { type X = &'a str; }
+impl<'a> A2 for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { fn m(&self) -> &'a str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = V { r: &s }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N9 two supertraits, the other order
+trait A1 { type X; }
+trait A2 { type X; }
+trait Tr: A2 + A1 { fn m(&self) -> <Self as A2>::X; }
+impl<'a> A1 for V<'a> { type X = &'a str; }
+impl<'a> A2 for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { fn m(&self) -> &'a str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = V { r: &s }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N10 bound of the trait's item
+trait Sup { type X; }
+trait Tr: Sup { type X; type Y: Is<<Self as Sup>::X>; fn y(&self) -> Self::Y; }
+trait Is<T> { fn is(self) -> T; }
+impl<T> Is<T> for T { fn is(self) -> T { self } }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; type Y = &'a str; fn y(&self) -> &'a str { self.r } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { t.y().is() }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N11 item bound that binds
+trait Sup { type X; }
+trait Tr: Sup { type X; type Y: Iterator<Item = <Self as Sup>::X>; fn y(&self) -> Self::Y; }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; type Y = std::option::IntoIter<&'a str>; fn y(&self) -> Self::Y { Some(self.r).into_iter() } }
+fn g<T: Tr + Sup<X = &'static str>>(t: &T) -> &'static str { t.y().next().unwrap() }
+fn main() { let r: &'static str; { let s = long(); r = g(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N12 where-clause with the item
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m<T: Is<<Self as Sup>::X>>(&self, t: T) -> <Self as Sup>::X; }
+trait Is<T> { fn is(self) -> T; }
+impl<T> Is<T> for T { fn is(self) -> T { self } }
+impl<'a> Sup for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { type X = &'static str; fn m<T: Is<&'static str>>(&self, t: T) -> &'a str { t.is() } }
+struct Kp { v: RefCell<Vec<&'static str>> }
+//# N13 blanket impl's item
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; }
+impl<T> Sup for T { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = V { r: &s }.m(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N14 same name, method of the supertrait called in the default
+trait Sup { fn m(&self) -> &'static str; }
+trait Tr: Sup { fn m(&self) -> &str; fn d(&self) -> &'static str { Sup::m(self) } }
+impl Sup for V<'_> { fn m(&self) -> &'static str { "a" } }
+impl Tr for V<'_> { fn m(&self) -> &str { self.r } }
+fn main() { let r: &'static str; { let s = long(); r = V { r: &s }.d(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N15 same name, dyn
+trait Sup { type X; fn a(&self) -> Self::X; }
+trait Tr: Sup { type X; fn b(&self) -> <Self as Tr>::X; }
+impl<'a> Sup for V<'a> { type X = &'a str; fn a(&self) -> &'a str { self.r } }
+impl<'a> Tr for V<'a> { type X = &'static str; fn b(&self) -> &'static str { "b" } }
+fn g<T: Tr<X = &'static str>>(t: &T) -> &'static str { t.b() }
+fn h<T: Tr<X = &'static str>>(t: &T) -> &'static str { t.a() }
+fn main() { let r: &'static str; { let s = long(); r = h(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N16 same name, a bound of the subtrait alone in a generic
+trait Sup { type X; fn a(&self) -> Self::X; }
+trait Tr: Sup { type X; }
+impl<'a> Sup for V<'a> { type X = &'a str; fn a(&self) -> &'a str { self.r } }
+impl<'a> Tr for V<'a> { type X = &'static str; }
+fn h<T: Tr<X = &'static str>>(t: &T) -> <T as Tr>::X { t.a() }
+fn main() { let r: &'static str; { let s = long(); r = h(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N17 same name in a generic, items bound both
+trait Sup { type X; fn a(&self) -> Self::X; }
+trait Tr: Sup { type X; }
+impl<'a> Sup for V<'a> { type X = &'a str; fn a(&self) -> &'a str { self.r } }
+impl<'a> Tr for V<'a> { type X = &'static str; }
+fn h<'q, T: Tr<X = &'static str> + Sup<X = &'q str>>(t: &T) -> &'static str { t.a() }
+fn main() { let r: &'static str; { let s = long(); r = h(&V { r: &s }); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N18 dyn with both names
+trait Sup { type X; fn a(&self) -> Self::X; }
+trait Tr: Sup { type Z; }
+impl<'a> Sup for V<'a> { type X = &'a str; fn a(&self) -> &'a str { self.r } }
+impl<'a> Tr for V<'a> { type Z = &'static str; }
+fn h<'q>(t: &dyn Tr<X = &'q str, Z = &'static str>) -> &'static str { t.a() }
+//# N19 generic trait at two lifetimes, dyn upcast
+trait Of<A> { fn a(&self) -> A; }
+impl<'a> Of<&'a str> for V<'a> { fn a(&self) -> &'a str { self.r } }
+fn h<'q>(t: &'q dyn Of<&'q str>) -> &'q dyn Of<&'static str> { t }
+//# N20 default of the item, supertrait same name
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> Option<Box<<Self as Sup>::X>>; }
+impl<'a> Sup for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; fn m(&self) -> Option<Box<&'a str>> { Some(Box::new(self.r)) } }
+fn main() { let r: &'static str; { let s = long(); r = *V { r: &s }.m().unwrap(); }
+let j = junk(); println!("{} {}", r, j.len()); }
+//# N21 the item of Self in a third trait of the parameter
+trait Oth { type X; }
+trait Tr { type X; fn m<Q: Oth>(&self, q: Q) -> Q::X; fn n(&self) -> Self::X; }
+impl<'a> Oth for V<'a> { type X = &'static str; }
+impl<'a> Tr for V<'a> { type X = &'a str; fn m<Q: Oth>(&self, q: Q) -> Q::X { loop {} }
+fn n(&self) -> <Self as Oth>::X { "a" } }
+//# N22 valid: own item differs in type from the supertrait's
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; fn n(&self) -> <Self as Tr>::X; }
+impl<'a> Sup for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { type X = u8; fn m(&self) -> &'a str { self.r }
+fn n(&self) -> u8 { 1 } }
+//# N23 valid: own item is shorter than the supertrait's
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self, x: <Self as Sup>::X); }
+impl<'a> Sup for V<'a> { type X = &'a str; }
+impl<'a> Tr for V<'a> { type X = &'static str; fn m(&self, x: &'a str) { } }
+//# N24 valid: same at a generic trait
+trait Tr<A> { type X; fn m(&self) -> <Self as Tr<u8>>::X where Self: Tr<u8>; }
+impl<'a> Tr<u8> for V<'a> { type X = &'a str; fn m(&self) -> &'a str { self.r } }
+impl<'a> Tr<u16> for V<'a> { type X = u8; fn m(&self) -> &'a str { self.r } }
+//# N25 a default item
+trait Sup { type X; }
+trait Tr: Sup { type X; fn m(&self) -> <Self as Sup>::X; fn d(&self) -> <Self as Sup>::X { self.m() } }
+impl<'a> Sup for &'a str { type X = &'static str; }
+impl<'a> Tr for &'a str { type X = &'a str; fn m(&self) -> &'a str { *self } }
+fn main() { let r: &'static str; { let s = long(); r = s.as_str().d(); }
+let j = junk(); println!("{} {}", r, j.len()); }

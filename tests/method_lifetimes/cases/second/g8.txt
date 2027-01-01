@@ -1,0 +1,44 @@
+struct V<'b> { r: &'b str }
+trait Sh { fn sh(&self) -> String; }
+impl Sh for &str { fn sh(&self) -> String { String::from(*self) } }
+fn ev<'y, T: Sh>(k: Option<&'y T>, t: T) -> Box<dyn Sh + 'y> { Box::new(t) }
+trait H<'l> { type O: 'l + Sh; fn o(&self) -> Option<&'l Self::O>; }
+impl<'l, 'z> H<'l> for V<'z> { type O = &'z str; fn o(&self) -> Option<&'l &'z str> { None } }
+trait H2<'l> { type O: 'l + Sh; fn o(&self, t: Self::O) -> Box<dyn Sh + 'l>; }
+trait H3<'l> { type O: 'l + Sh; fn q(&self, k: Option<&'l Self::O>, t: Self::O) -> Box<dyn Sh + 'l> { ev(k, t) } }
+impl<'l, 'z> H3<'l> for V<'z> { type O = &'z str; }
+//# body
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { ev(z.o(), t) }
+//# body let
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { let k = z.o(); ev(k, t) }
+//# full
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { ev(z.o(), t) }
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { g(V { r: s }, s) }
+//# caller only
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { loop {} }
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { g(V { r: s }, s) }
+//# param shows it
+fn g<'l, Z: H<'l>>(z: Z, k: Option<&'l Z::O>, t: Z::O) -> Box<dyn Sh + 'l> { ev(k, t) }
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { g(V { r: s }, None, s) }
+//# param shows it, body
+fn g<'l, Z: H<'l>>(z: Z, k: Option<&'l Z::O>, t: Z::O) -> Box<dyn Sh + 'l> { ev(k, t) }
+//# result shows it
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> (Option<&'l Z::O>, Box<dyn Sh + 'l>) { (None, ev(z.o(), t)) }
+//# result shows it, full
+fn g<'l, Z: H<'l>>(z: Z, t: Z::O) -> (Option<&'l Z::O>, Box<dyn Sh + 'l>) { (None, ev(z.o(), t)) }
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { g(V { r: s }, s).1 }
+//# concrete
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { let v = V { r: s }; ev(<V<'z> as H<'static>>::o(&v), s) }
+//# concrete infer
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { let v = V { r: s }; ev(v.o(), s) }
+//# default through trait
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { V { r: s }.q(None, s) }
+//# default through generic
+fn g<'l, Z: H3<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { z.q(None, t) }
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { g(V { r: s }, s) }
+//# default through generic, body
+fn g<'l, Z: H3<'l>>(z: Z, t: Z::O) -> Box<dyn Sh + 'l> { z.q(None, t) }
+//# default through dyn
+fn f<'z>(s: &'z str) -> Box<dyn Sh> { let d: &dyn H3<'static, O = &'z str> = &V { r: s }; d.q(None, s) }
+//# impl method relies on header
+impl<'l, 'z> H2<'l> for V<'z> { type O = &'z str; fn o(&self, t: &'z str) -> Box<dyn Sh + 'l> { Box::new(t) } }

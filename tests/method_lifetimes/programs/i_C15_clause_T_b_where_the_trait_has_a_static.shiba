@@ -1,0 +1,21 @@
+//! rust: E0276
+//! at 16a44b976: new ok; old E0805
+//! case: C15 clause T: 'b where the trait has 'a: 'static
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr { fn m<'a: 'static, 'b, T: Sh>(&self, x: &'a str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b; }
+struct S {}
+impl Tr for S { fn m<'a: 'static, 'b, T: Sh>(&self, x: &'static str, t: T, b: &'b u8) -> Box<dyn Sh + 'b> where 'b: 'b, T: 'b { Box::new(t) } }
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> { static K: u8 = 1; let s = long(); z.m("a", V { r: &s }, &K) }
+fn main() { let r = g(S {});
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

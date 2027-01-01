@@ -1,0 +1,12 @@
+#![allow(dead_code)]
+use std::cell::{Cell,RefCell};
+use std::marker::PhantomData;
+use std::fmt::{Debug,Display};
+use std::collections::HashMap;
+struct P;
+struct Q<'a> { s: &'a str }
+struct W<T> { t: T }
+//# S1 static written in '_ header must be refused
+trait K: Sized { const C: Cell<Option<Self>>; } impl K for Q<'_> { const C: Cell<Option<Q<'static>>> = Cell::new(None); }
+//# S2 '_ written
+trait K: Sized { const C: Cell<Option<Self>>; } impl K for Q<'_> { const C: Cell<Option<Q<'_>>> = Cell::new(None); }

@@ -1,0 +1,26 @@
+//! rust: E0195, E0309
+//! at 16a44b976: new ok; old ok
+//! case: confirmed/hole2_lent_clause
+// `where T: 'a`, which the trait does not have, is held to follow from `Self::X<'a>`.
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+struct W<T> { t: T }
+trait Tr { type X<'x>; fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a>; }
+impl<T: Sh> Tr for W<T> {
+    type X<'x> = &'x T;
+    fn m<'a>(self, k: &'a u8, x: Option<Self::X<'a>>) -> Box<dyn Sh + 'a> where T: 'a { Box::new(self.t) }
+}
+fn g<Z: Tr>(z: Z) -> Box<dyn Sh> {
+    static K: u8 = 1;
+    z.m(&K, None)
+}
+fn main() {
+    let r;
+    {
+        let s = "hello ".repeat(8);
+        r = g(W { t: V { r: &s } });
+    }
+    let over = "XXXXXX".repeat(8);
+    println!("{} {}", r.sh(), over.len());
+}

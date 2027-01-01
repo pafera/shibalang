@@ -1,0 +1,75 @@
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+impl Sh for &str { fn sh(&self) -> String { String::from(*self) } }
+struct S {}
+//# generic function
+trait It<'l> { type O: 'l; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn f<'l, T: It<'l>>(o: T::O) -> Box<dyn Sh + 'l> where T::O: Sh { Box::new(o) }
+fn g(s: &str) -> Box<dyn Sh> { f::<V<'_>>(V { r: s }) }
+//# generic function, only the body
+trait It<'l> { type O: 'l; }
+fn f<'l, T: It<'l>>(o: T::O) -> Box<dyn Sh + 'l> where T::O: Sh { Box::new(o) }
+//# only the impl
+trait It<'l> { type O: 'l; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+//# default method, Self::O
+trait It<'l> { type O: 'l + Sh; fn b(&self, o: Self::O) -> Box<dyn Sh + 'l> { Box::new(o) } }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn g(s: &str) -> Box<dyn Sh> { V { r: s }.b(V { r: s }) }
+//# default method, body only
+trait It<'l> { type O: 'l + Sh; fn b(&self, o: Self::O) -> Box<dyn Sh + 'l> { Box::new(o) } }
+//# &'l O
+trait It<'l> { type O: 'l; fn b(&self, o: Option<&'l Self::O>, x: Self::O) -> Box<dyn Sh + 'l> where Self::O: Sh { Box::new(x) } }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn g(s: &str) -> Box<dyn Sh> { V { r: s }.b(None, V { r: s }) }
+//# GAT: 'x
+trait It { type O<'x>: 'x + Sh; fn b<'x>(&self, o: Self::O<'x>) -> Box<dyn Sh + 'x> { Box::new(o) } }
+impl<'b> It for V<'b> { type O<'x> = V<'b>; }
+fn g(s: &str) -> Box<dyn Sh> { V { r: s }.b(V { r: s }) }
+//# GAT: 'x, body
+trait It { type O<'x>: 'x + Sh; fn b<'x>(&self, o: Self::O<'x>) -> Box<dyn Sh + 'x> { Box::new(o) } }
+//# 'static
+trait It { type O: 'static + Sh; fn b(&self, o: Self::O) -> Box<dyn Sh> { Box::new(o) } }
+impl<'b> It for V<'b> { type O = V<'b>; }
+//# bounded by a trait with a lifetime
+trait Lv<'x>: 'x {}
+impl<'x, T: 'x> Lv<'x> for T {}
+trait It<'l> { type O: Lv<'l> + Sh; fn b(&self, o: Self::O) -> Box<dyn Sh + 'l> { Box::new(o) } }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+//# supertrait has it
+trait It<'l> { type O: 'l + Sh; }
+trait Su<'l>: It<'l> { fn b(&self, o: Self::O) -> Box<dyn Sh + 'l> { Box::new(o) } }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+impl<'l, 'b> Su<'l> for V<'b> {}
+fn g(s: &str) -> Box<dyn Sh> { V { r: s }.b(V { r: s }) }
+//# impl's method relies on it by &'l
+trait It<'l> { type O: 'l; fn b(&self, k: Option<&'l Self::O>) -> Box<dyn Sh + 'l>; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; fn b(&self, k: Option<&'l V<'b>>) -> Box<dyn Sh + 'l> { Box::new(V { r: self.r }) } }
+fn g(s: &str) -> Box<dyn Sh> { V { r: s }.b(None) }
+fn h<'l, T: It<'l>>(t: T) -> Box<dyn Sh + 'l> { t.b(None) }
+fn g2(s: &str) -> Box<dyn Sh> { h(V { r: s }) }
+//# impl's method relies, lifetimes of the trait only
+trait It<'l> { type O: 'l; fn b(&self, k: &mut Vec<&'l Self::O>) -> Box<dyn Sh + 'l>; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; fn b(&self, k: &mut Vec<&'l V<'b>>) -> Box<dyn Sh + 'l> { Box::new(V { r: self.r }) } }
+fn h<T: It<'static>>(t: T) -> Box<dyn Sh> { t.b(&mut Vec::new()) }
+fn g2(s: &str) -> Box<dyn Sh> { h(V { r: s }) }
+//# struct field &'l T::O
+trait It<'l> { type O: 'l; }
+struct Ho<'l, T: It<'l>> { r: Option<&'l T::O>, t: T }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn h<'l, 'b>(t: Ho<'l, V<'b>>) -> Box<dyn Sh + 'l> { Box::new(t.t) }
+fn mk<T: It<'static>>(t: T) -> Ho<'static, T> { Ho { r: None, t: t } }
+fn g2(s: &str) -> Box<dyn Sh> { h(mk(V { r: s })) }
+//# generic fn takes Option<&'l T::O> and calls a fn item of it
+trait It<'l> { type O: 'l; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn inner<'l, X: Sh>(k: Option<&'l X>, x: X) -> Box<dyn Sh + 'l> { Box::new(x) }
+fn h<T: It<'static>>(t: T, o: T::O) -> Box<dyn Sh> where T::O: Sh { inner::<T::O>(None, o) }
+fn g2(s: &str) -> Box<dyn Sh> { h(V { r: s }, V { r: s }) }
+//# dyn with the item
+trait It<'l> { type O: 'l; }
+impl<'l, 'b> It<'l> for V<'b> { type O = V<'b>; }
+fn h<T: It<'static>>(t: T, o: T::O) -> Box<dyn Sh> where T::O: Sh { let k: Option<&'static T::O> = None; Box::new(o) }

@@ -1,0 +1,57 @@
+struct V<'b> { r: &'b str }
+struct S {}
+//# gat plain
+trait T { type X<'g>; fn m<'g>(&'g self, k: &mut Vec<Self::X<'g>>) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g V<'h>; fn m<'g>(&'g self, k: &mut Vec<&'g V<'static>>) -> u8 { 1 } }
+//# gat fn
+trait T { type X<'g>; fn m(&self, k: fn(Self::X<'_>) -> u8) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g V<'h>; fn m(&self, k: fn(&V<'static>) -> u8) -> u8 { 1 } }
+//# gat fn ok
+trait T { type X<'g>; fn m(&self, k: fn(Self::X<'_>) -> u8) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g V<'h>; fn m(&self, k: fn(&V<'h>) -> u8) -> u8 { 1 } }
+//# gat fn, lifetime fixed
+trait T { type X<'g>; fn m(&self, k: fn(Self::X<'static>) -> u8) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g str; fn m(&self, k: fn(Self::X<'_>) -> u8) -> u8 { k(self.r) } }
+//# gat fn result
+trait T { type X<'g>; fn m(&self, k: fn(&u8) -> Self::X<'_>) -> Self::X<'static>; }
+impl<'h> T for V<'h> { type X<'g> = &'g str; fn m(&self, k: fn(&u8) -> Self::X<'_>) -> Self::X<'static> { let z = 1u8; k(&z) } }
+//# gat fn result vs static
+trait T { type X<'g>; fn m(&self, k: fn(&u8) -> Self::X<'_>) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g str; fn m(&self, k: fn(&u8) -> Self::X<'static>) -> u8 { 1 } }
+//# gat fn result vs static, reverse
+trait T { type X<'g>; fn m(&self, k: fn(&u8) -> Self::X<'static>) -> u8; }
+impl<'h> T for V<'h> { type X<'g> = &'g str; fn m(&self, k: fn(&u8) -> Self::X<'_>) -> u8 { 1 } }
+//# gat result is a fn
+trait T { type X<'g>; fn m(&self) -> fn(&u8) -> Self::X<'static>; }
+impl<'h> T for V<'h> { type X<'g> = &'g str; fn m(&self) -> fn(&u8) -> Self::X<'_> { loop {} } }
+//# gat generic caller
+trait T { type X<'g>; fn m<'g>(&'g self) -> Self::X<'g>; }
+fn g<Z: T>(z: Z) -> Z::X<'static> { z.m() }
+//# gat generic caller fn
+trait T { type X<'g>; fn m<'g>(&'g self) -> Self::X<'g>; }
+fn g<'z, Z: T>(z: &'z Z, f: fn(Z::X<'static>) -> u8) -> u8 { f(z.m()) }
+//# gat generic caller fn hr
+trait T { type X<'g>; fn m<'g>(&'g self) -> Self::X<'g>; }
+fn g<'z, Z: T>(z: &'z Z, f: fn(Z::X<'_>) -> u8) -> u8 { f(z.m()) }
+//# gat to fn type
+trait T { type X<'g>; }
+fn g<Z: T>(f: fn(Z::X<'static>) -> u8) -> fn(Z::X<'_>) -> u8 { f }
+//# gat to fn type ok
+trait T { type X<'g>; }
+fn g<Z: T>(f: fn(Z::X<'_>) -> u8) -> fn(Z::X<'static>) -> u8 { f }
+//# gat clause
+trait T { type X<'g>; }
+trait Tr { fn m<'a, Z: T>(&self, z: Z, a: &'a u8) -> u8 where Z::X<'a>: Copy; }
+impl Tr for S { fn m<'a, Z: T>(&self, z: Z, a: &'a u8) -> u8 where Z::X<'static>: Copy { 1 } }
+//# gat clause, outlives
+trait T { type X<'g>; }
+trait Tr { fn m<'a, Z: T>(&self, z: Z, a: &'a u8) -> u8 where Z::X<'a>: 'a; }
+impl Tr for S { fn m<'a, Z: T>(&self, z: Z, a: &'a u8) -> u8 where Z::X<'a>: 'static { 1 } }
+//# gat clause, other
+trait T { type X<'g>; }
+trait Tr { fn m<'a, 'b, Z: T>(&self, z: Z, a: &'a u8, b: &'b u8) -> u8 where Z::X<'a>: 'a; }
+impl Tr for S { fn m<'a, 'b, Z: T>(&self, z: Z, a: &'a u8, b: &'b u8) -> u8 where Z::X<'b>: 'a { 1 } }
+//# gat binding
+trait T { type X<'g>; }
+trait Tr { fn m<'a, Z: T>(&self, z: Z, a: &'a str) -> &'static str; }
+impl Tr for S { fn m<'a, Z: T>(&self, z: Z, a: &'a str) -> &'static str where Z::X<'a>: Into<&'static str> { "" } }

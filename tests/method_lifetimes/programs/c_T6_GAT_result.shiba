@@ -1,0 +1,19 @@
+//! rust: error: lifetime may not live long enough
+//! at 16a44b976: new ?; old ?
+//! case: T6 GAT result
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr { type X<'x>; fn m<'a>(&self, k: &'a u8) -> Option<Self::X<'a>>; }
+impl<'h> Tr for V<'h> { type X<'x> = &'x str; fn m<'a>(&self, k: &'a u8) -> Option<&'a str> { Some(self.r) } }
+fn main() { static K: u8 = 1; let r: Option<&'static str>; { let s = long(); r = V { r: &s }.m(&K); }
+let j = junk(); println!("{} {}", r.unwrap(), j.len()); }

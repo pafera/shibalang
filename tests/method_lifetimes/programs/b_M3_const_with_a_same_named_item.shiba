@@ -1,0 +1,19 @@
+//! rust: E0308
+//! at 16a44b976: new ok; old ok
+//! case: M3 const with a same named item
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait Sup { type Y; }
+trait Tr: Sup { type Y; const F: fn(&'static str) -> <Self as Sup>::Y; }
+struct S<'a> { r: &'a str }
+impl<'a> Sup for S<'a> { type Y = &'static str; }
+impl<'a> Tr for S<'a> { type Y = &'a str; const F: fn(&'a str) -> &'a str = |x| x; }
+
+fn main() {}

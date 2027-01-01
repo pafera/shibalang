@@ -1,0 +1,17 @@
+//! rust: E0276
+//! at 16a44b976: new E0756; old E0756
+//! case: G6 Self: 'static that the trait lacks
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+trait Tr: Sized { fn m(self) -> Box<dyn Sh>; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+impl Tr for V<'_> { fn m(self) -> Box<dyn Sh> where Self: 'static { Box::new(self) } }
+fn g<T: Tr>(t: T) -> Box<dyn Sh> { t.m() }
+fn main() { let r; { let s = long(); r = g(V { r: &s }); }
+let j = junk(); println!("{} {}", r.sh(), j.len()); }

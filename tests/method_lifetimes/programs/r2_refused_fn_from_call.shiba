@@ -1,0 +1,4 @@
+//! rust: ok
+fn pick<'x>(_s: &'x str) -> fn(&'x str, &str) -> &'x str { |a, _b| a }
+fn f<'a>(s: &'a str) -> fn(&'a str, &str) -> &'a str { let g = pick(s); g }
+fn main() { println!("{}", f("a")("b", "c")); }

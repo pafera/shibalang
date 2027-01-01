@@ -1,0 +1,27 @@
+#![allow(dead_code)]
+struct S {}
+struct R<'a> { r: &'a u8 }
+//# G1 elided own, fn
+trait K { type O<'x>; fn m(&self, o: Self::O<'_>); } impl K for S { type O<'x> = fn(&'x u8); fn m(&self, o: Self::O<'_>) {} }
+//# G2 elided own, fn, called with local
+trait K { type O<'x>; fn m(&self, o: Self::O<'_>); } impl K for S { type O<'x> = fn(&'x u8); fn m(&self, o: Self::O<'_>) { let l = 1u8; o(&l) } }
+//# G3 elided own result
+trait K { type O<'x>; fn m(&self) -> Self::O<'_>; } impl<'a> K for R<'a> { type O<'x> = fn(&'x u8); fn m(&self) -> Self::O<'_> { fn f(x: &u8) {} f } }
+//# G4 elided result from lent
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Option<Self::O<'a>>, x: &'a u8) -> &u8; } impl K for S { type O<'x> = fn(&'x u8); fn m<'a>(self, o: Option<Self::O<'a>>, x: &'a u8) -> &u8 { x } }
+//# G5 only from lent
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Self::O<'a>) -> &u8; } impl K for S { type O<'x> = fn() -> &'x u8; fn m<'a>(self, o: Self::O<'a>) -> &u8 { o() } }
+//# G6 only from lent, unused lifetime
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Self::O<'a>) -> &u8; } impl K for S { type O<'x> = u8; fn m<'a>(self, o: Self::O<'a>) -> &u8 { &1 } }
+//# G7 elided only from lent
+trait K: Sized { type O<'x>; fn m(self, o: Self::O<'_>) -> &u8; } impl K for S { type O<'x> = fn() -> &'x u8; fn m(self, o: Self::O<'_>) -> &u8 { o() } }
+//# G8 elided only from lent dyn
+trait K: Sized { type O<'x>; fn m(self, o: Self::O<'_>) -> &u8; } impl K for S { type O<'x> = Box<dyn Fn() -> &'x u8 + 'x>; fn m(self, o: Self::O<'_>) -> &u8 { o() } }
+//# G9 elided only from lent ref
+trait K: Sized { type O<'x>; fn m(self, o: Self::O<'_>) -> &u8; } impl K for S { type O<'x> = &'x u8; fn m(self, o: Self::O<'_>) -> &u8 { o } }
+//# I1 item in fn, elided result, self by value
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Option<Self::O<'a>>) -> Box<dyn Fn() -> &'a u8 + '_>; } impl<'h> K for R<'h> { type O<'x> = fn() -> &'x u8; fn m<'a>(self, o: Option<Self::O<'a>>) -> Box<dyn Fn() -> &'a u8 + '_> { let f = o.unwrap(); Box::new(f) } }
+//# I2 body gives self
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Option<Self::O<'a>>) -> &u8; } impl<'h> K for R<'h> { type O<'x> = fn() -> &'x u8; fn m<'a>(self, o: Option<Self::O<'a>>) -> &u8 { self.r } }
+//# I3 body gives item
+trait K: Sized { type O<'x>; fn m<'a>(self, o: Option<Self::O<'a>>) -> &u8; } impl<'h> K for R<'h> { type O<'x> = fn() -> &'x u8; fn m<'a>(self, o: Option<Self::O<'a>>) -> &u8 { (o.unwrap())() } }

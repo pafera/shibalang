@@ -1,0 +1,19 @@
+//! rust: E0597
+//! at 16a44b976: new E0805; old E0805
+//! case: Q5 no self, x given back
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Sh { fn sh(&self) -> String; }
+struct V<'b> { r: &'b str }
+impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }
+trait L<'l> { fn l(&self) -> &'l str; }
+impl<'b> L<'b> for V<'b> { fn l(&self) -> &'b str { self.r } }
+struct W<T> { t: T }
+trait Tr: Sized { fn m(a: Self, x: &str) -> &str; }
+impl<'q> Tr for &'q str { fn m(a: Self, x: &str) -> &str { x } }
+fn main() { let r; let k = long(); { let s = long(); r = Tr::m(k.as_str(), &s); }
+let j = junk(); println!("{} {}", r, j.len()); }

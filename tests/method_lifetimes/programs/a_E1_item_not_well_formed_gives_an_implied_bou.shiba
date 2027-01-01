@@ -1,0 +1,14 @@
+//! rust: E0491
+//! at 16a44b976: new E0805; old E0805
+//! case: E1 item not well-formed gives an implied bound
+#![allow(dead_code)]
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+fn junk() -> Vec<String> { let mut v = Vec::new(); let mut i = 0; while i < 64 { v.push(String::from("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")); i += 1; }
+v }
+fn long() -> String { let mut s = String::from("hello hello hello hello hello "); s.push_str("world wor"); s }
+trait Tr { type X; fn m(&self, x: Option<Self::X>) -> u8; }
+struct S<A, B> { a: A, b: B }
+impl<'a, 'b> Tr for S<&'a str, &'b str> { type X = &'a &'b str; fn m(&self, x: Option<&'a &'b str>) -> u8 { 1 } }
+
+fn main() {}
