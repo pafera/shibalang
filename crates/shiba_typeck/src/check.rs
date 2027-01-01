@@ -2511,7 +2511,7 @@ fn binders_differ(tcx: &TyCtxt, a: Ty, b: Ty) -> bool {
     struct Regions(Vec<Option<bool>>);
     impl Folder for Regions {
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
-            let known = region != Region::UNNAMED;
+            let known = !region.is_unknown();
             self.0.push(known.then_some(region == Region::Erased));
             region
         }

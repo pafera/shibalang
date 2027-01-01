@@ -450,7 +450,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                     for &ty in &inputs {
                         regions_of(tcx, sources_in(self.ctxt, self_, above, ty), &mut found);
                     }
-                    found.retain(|region| !matches!(*region, Region::Erased | Region::UNNAMED));
+                    found.retain(|region| *region != Region::Erased && !region.is_unknown());
                     let items = items.iter().filter(|(index, _)| *index >= above);
                     found.extend(items.map(|(_, region)| *region));
                     (!found.is_empty()).then_some(found)
@@ -506,12 +506,12 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
 
     fn region(&mut self, sub: Region, sup: Region, at: Var) {
         // Without a name, a `fn` type around binds it: both are in the same place.
-        let sub = if sub == Region::Erased {
+        let sub = if sub == Region::Erased || sub == Region::HERE {
             Region::UNNAMED
         } else {
             sub
         };
-        let sup = if sup == Region::Erased {
+        let sup = if sup == Region::Erased || sup == Region::HERE {
             Region::UNNAMED
         } else {
             sup

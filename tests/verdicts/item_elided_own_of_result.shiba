@@ -1,0 +1,15 @@
+//! rust: error
+trait M { type I<'a>; fn call<'z>(i: Self::I<'z>, s: &'z str) -> &'static str; }
+struct B;
+impl M for B {
+    type I<'a> = fn(&'a str) -> &'static str;
+    fn call<'z>(i: fn(&'z str) -> &'static str, s: &'z str) -> &'static str { i(s) }
+}
+fn st(s: &'static str) -> &'static str { s }
+fn mk(u: &u8) -> fn(&'static str) -> &'static str { st }
+fn t<K: M>(k: K, f: fn(&u8) -> K::I<'_>) -> &'static str {
+    let n = 1;
+    let s = String::from("a");
+    K::call(f(&n), &s)
+}
+fn main() { t(B, mk); }

@@ -1600,7 +1600,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         // enclosing fn's `'a` looks the same as a bound one.
                         Region::Param(_) => own.contains(&region),
                         // Borrowck asks it of the lifetime that this stands for.
-                        Region::UNNAMED | Region::OPEN => true,
+                        Region::UNNAMED | Region::HERE | Region::OPEN => true,
                         Region::Infer(_) => false,
                     })
             }
@@ -5650,7 +5650,7 @@ fn is_callable(ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
     }
 }
 
-/// `ty` with each `mark` as `UNNAMED` in a `fn` type and erased elsewhere.
+/// `ty` with each `mark` as an unknown one in a `fn` type and erased elsewhere.
 fn settled(ctxt: &GlobalCtxt<'_>, ty: Ty, mark: Region) -> Ty {
     struct Placed<'x, 'pkg> {
         ctxt: &'x GlobalCtxt<'pkg>,
@@ -5689,6 +5689,7 @@ fn settled(ctxt: &GlobalCtxt<'_>, ty: Ty, mark: Region) -> Ty {
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
             match region {
                 region if region != self.mark => region,
+                Region::HERE if self.in_fn => Region::HERE,
                 _ if self.in_fn => Region::UNNAMED,
                 _ => Region::Erased,
             }

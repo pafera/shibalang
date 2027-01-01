@@ -483,7 +483,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         let out = map(self.ctxt, ty, site, false, &mut |region| match region {
             Region::Static => infer(STATIC),
             Region::Param(index) if index < named => infer(1 + index),
-            Region::Infer(_) if region != Region::UNNAMED => region,
+            Region::Infer(_) if !region.is_unknown() => region,
             _ => {
                 next += 1;
                 infer(next - 1)
@@ -513,7 +513,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         match region {
             Region::Static => infer(STATIC),
             Region::Param(index) if index < self.named => infer(1 + index),
-            Region::Infer(_) if region != Region::UNNAMED => region,
+            Region::Infer(_) if !region.is_unknown() => region,
             _ => infer(self.fresh()),
         }
     }

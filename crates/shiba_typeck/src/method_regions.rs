@@ -18,7 +18,7 @@ enum Node {
     Impl(u32),
     /// A lifetime of the trait method's (a mark), any for the impl's method.
     Trait(u32),
-    /// An elided lifetime of the impl's header.
+    /// An elided lifetime of the impl's header, or one that is not known.
     Any(u32),
     /// A lifetime of the impl method's or a callable's, chosen at each call.
     Own(u32),
@@ -83,6 +83,8 @@ impl Regions<'_, '_> {
     fn node(&mut self, region: Region, of_trait: bool) -> Node {
         match region {
             Region::Static => Node::Static,
+            // Nobody's to choose, and nothing is known of it. The body tells an `UNNAMED` one.
+            Region::HERE => Node::Any(u32::MAX),
             Region::Infer(RegionVar(mark)) if mark & CHOSEN != 0 => Node::Own(mark),
             Region::Infer(RegionVar(mark)) => Node::Trait(mark),
             Region::Param(index) if !of_trait && index >= self.own_from => Node::Own(index),

@@ -128,7 +128,7 @@ impl DisplayTy<'_, '_> {
                     f.write_str(&text)?;
                 }
                 // `'static` (the default) and an elided one print as written.
-                if !matches!(region, Region::UNNAMED | Region::OPEN)
+                if !(region.is_unknown() || matches!(region, Region::OPEN))
                     && matches!(region, Region::Param(_) | Region::Infer(_))
                 {
                     write!(f, " + {}", DisplayRegion(region))?;
@@ -248,7 +248,7 @@ impl fmt::Display for DisplayRegion {
                 let letter = b'a' + (index % 26) as u8;
                 write!(f, "'{}", letter as char)
             }
-            Region::Erased | Region::UNNAMED | Region::OPEN => f.write_str("'_"),
+            Region::Erased | Region::UNNAMED | Region::HERE | Region::OPEN => f.write_str("'_"),
             Region::Infer(var) => write!(f, "'?{}", var.0),
         }
     }

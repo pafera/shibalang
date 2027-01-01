@@ -650,7 +650,7 @@ impl Build<'_, '_> {
     /// `region` at `substs`, as [`Self::put`] does it.
     pub(super) fn put_region(&mut self, region: Region, substs: &Substs) -> Region {
         match region {
-            Region::Erased | Region::UNNAMED => infer(self.fresh()),
+            Region::Erased | Region::UNNAMED | Region::HERE => infer(self.fresh()),
             Region::Param(index) => substs.region(index as usize).unwrap_or(infer(STATIC)),
             Region::Static => infer(STATIC),
             Region::Infer(_) => region,
@@ -667,7 +667,7 @@ impl Build<'_, '_> {
             Site::Plain,
             false,
             &mut |region| match region {
-                Region::Erased | Region::UNNAMED => {
+                Region::Erased | Region::UNNAMED | Region::HERE => {
                     next += 1;
                     infer(next - 1)
                 }
@@ -960,7 +960,7 @@ impl Build<'_, '_> {
         let substs = (own.substs.0.iter())
             .map(|arg| match *arg {
                 GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, &Substs::empty())),
-                GenericArg::Region(Region::Erased | Region::UNNAMED) => {
+                GenericArg::Region(Region::Erased | Region::UNNAMED | Region::HERE) => {
                     GenericArg::Region(infer(self.fresh()))
                 }
                 region @ GenericArg::Region(_) => region,
@@ -985,7 +985,7 @@ impl Build<'_, '_> {
         let mut args = Vec::new();
         for region in regions_in(&bound.substs) {
             args.push(GenericArg::Region(match region {
-                Region::Erased | Region::UNNAMED => infer(self.fresh()),
+                Region::Erased | Region::UNNAMED | Region::HERE => infer(self.fresh()),
                 region => region,
             }));
         }
@@ -1266,7 +1266,7 @@ impl Build<'_, '_> {
                             None => infer(STATIC),
                         },
                         Region::Static => infer(STATIC),
-                        Region::Erased | Region::UNNAMED => infer(self.fresh()),
+                        Region::Erased | Region::UNNAMED | Region::HERE => infer(self.fresh()),
                         Region::Infer(var) => Region::Infer(var),
                     });
                 }
@@ -1464,7 +1464,7 @@ impl Named {
 
     fn region(&mut self, pattern: Region, region: Region) {
         if let (Region::Param(index), Region::Infer(_)) = (pattern, region) {
-            if region != Region::UNNAMED {
+            if !region.is_unknown() {
                 self.regions.entry(index).or_insert(region);
             }
         }

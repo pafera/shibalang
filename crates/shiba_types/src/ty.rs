@@ -328,8 +328,15 @@ impl Region {
     /// One that the type checker does not know yet where it stands: `UNNAMED` inside a `fn`
     /// type and `Erased` elsewhere. No type keeps it.
     pub const OPEN: Region = Region::Infer(RegionVar(u32::MAX - 1));
-    /// An elided one of an associated type's arguments while its value is put together.
+    /// An elided one of an associated type's arguments, in a `fn` type of that associated
+    /// type: an outside one as `UNNAMED`, but no body tells which it is.
     pub const HERE: Region = Region::Infer(RegionVar(u32::MAX - 2));
+
+    /// Whether it is an outside lifetime of a `fn` type that is not known there.
+    #[must_use]
+    pub fn is_unknown(self) -> bool {
+        matches!(self, Region::UNNAMED | Region::HERE)
+    }
 }
 
 /// An inference variable standing for a type.

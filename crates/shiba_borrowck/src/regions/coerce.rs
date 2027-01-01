@@ -125,9 +125,9 @@ impl Build<'_, '_> {
             for arg in &reference.substs.0 {
                 if let shiba_types::GenericArg::Region(region) = arg {
                     region_args.push(match *region {
-                        shiba_types::Region::Erased | shiba_types::Region::UNNAMED => {
-                            infer(self.fresh())
-                        }
+                        shiba_types::Region::Erased
+                        | shiba_types::Region::UNNAMED
+                        | shiba_types::Region::HERE => infer(self.fresh()),
                         region => region,
                     });
                 }

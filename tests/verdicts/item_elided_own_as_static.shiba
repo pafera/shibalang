@@ -1,5 +1,4 @@
 //! rust: error
-//! known: accepted: an elided lifetime of an associated type in a `fn` type fits `'static`, and the program can read freed memory
 trait N { type I<'a>; fn mk<'z>(s: &'z str) -> Self::I<'z>; }
 struct B;
 impl N for B {

@@ -375,7 +375,7 @@ impl Build<'_, '_> {
             let (mut own, mut seen) = (Vec::new(), Vec::new());
             let ty = map(self.ctxt, input, Site::Plain, false, &mut |region| {
                 let region = match region {
-                    Region::Erased | Region::UNNAMED => {
+                    Region::Erased | Region::UNNAMED | Region::HERE => {
                         elided.push(next);
                         next += 1;
                         infer(next - 1)
@@ -404,7 +404,7 @@ impl Build<'_, '_> {
                     let mut kept = Vec::new();
                     let marked = shiba_typeck::sources_in(self.ctxt, self_, above, input);
                     map(self.ctxt, marked, Site::Plain, false, &mut |region| {
-                        kept.push(region != Region::UNNAMED);
+                        kept.push(!region.is_unknown());
                         region
                     });
                     for (&region, _) in seen.iter().zip(kept).filter(|&(_, kept)| kept) {
@@ -454,7 +454,7 @@ impl Build<'_, '_> {
             false,
             &mut |region| match region {
                 Region::Erased if lone.is_some() => lone.unwrap_or(region),
-                Region::Erased | Region::UNNAMED => {
+                Region::Erased | Region::UNNAMED | Region::HERE => {
                     result.push(next);
                     next += 1;
                     infer(next - 1)
