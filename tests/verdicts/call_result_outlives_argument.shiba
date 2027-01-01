@@ -1,0 +1,12 @@
+//! rust: E0597
+trait Pick { fn pick<'a, 'b: 'a>(&self, a: &'a str, b: &'b str) -> &'a str; }
+fn through(p: &dyn Pick) -> usize {
+    let x = String::from("a");
+    let mut r: &str = "";
+    {
+        let y = String::from("bb");
+        r = p.pick(&x, &y);
+    }
+    r.len()
+}
+fn main() {}

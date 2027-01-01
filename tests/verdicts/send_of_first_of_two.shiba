@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0521
 struct W<'v>(&'v str, *const u8);
 unsafe impl Send for W<'static> {}
 fn send<T: Send>(t: T) {}

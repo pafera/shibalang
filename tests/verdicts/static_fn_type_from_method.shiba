@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0521
 struct Q<'q> { r: &'q str }
 impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
 fn stat<T: 'static>(t: T) {}

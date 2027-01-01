@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 trait M { type I<'a>; fn mk() -> Self::I<'static>; fn t(&self, y: Self::I<'_>) -> &'static str; }
 struct B;
 fn st(s: &'static str) -> &'static str { s }

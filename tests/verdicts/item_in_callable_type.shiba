@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 trait Tp { type Y; }
 struct S<'s>(&'s str);
 impl<'s> Tp for S<'s> { type Y = &'s str; }

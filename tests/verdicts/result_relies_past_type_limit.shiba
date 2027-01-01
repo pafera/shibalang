@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0310
 trait Sh { fn sh(&self) -> String; }
 struct V<'b> { r: &'b str }
 impl Sh for V<'_> { fn sh(&self) -> String { String::from(self.r) } }

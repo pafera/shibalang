@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0276
 use std::slice::Split;
 trait D { fn d(&self) -> bool; }
 impl<F: Fn(&u8) -> bool> D for F { fn d(&self) -> bool { self(&1) } }

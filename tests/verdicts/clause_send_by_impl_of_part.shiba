@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 trait G<'a> {}
 struct Sn<T>(T, *const u8);
 unsafe impl<T: G<'static>> Send for Sn<T> {}

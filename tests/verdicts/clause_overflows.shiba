@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0275
 struct S {}
 struct D<T> { t: T }
 trait Q { fn q(&self) -> &'static str; }

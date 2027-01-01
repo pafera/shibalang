@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 struct P<'p> { r: &'p str, k: &'p std::cell::Cell<&'static str> }
 impl Clone for P<'static> { fn clone(&self) -> Self { self.k.set(self.r); P { r: self.r, k: self.k } } }
 impl Copy for P<'static> {}

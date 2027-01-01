@@ -186,3 +186,14 @@ std_path_elsewhere E0405 use std::collections::btree_map::Entry
 # E0756. The borrow checker's E0805 on the same line came from that clause and is not
 # reached any more.
 impl_bounds_of_its_own E0805 fn keep<'s, T>(&self, _by: &'s str, item: T) -> impl Holds<'s> where T: 's {
+# A lifetime that only the borrow checker knows is left to it, so E0748 is now its E0805 on
+# the same line.
+bound_fn_keeps_lifetime E0748 needs_static(names.maker())
+fn_pointer_static_dyn E0748 only(g)
+# The result of this `fn` type is `&'static mut &'static str`, so what is named is that `s`
+# does not live as long: E0810 on the same line.
+snd_fn_pointer_longer E0805 *f() = s.as_str()
+# The impl's method is refused before any body is checked, so these two are programs of their
+# own in `tests/verdicts`.
+snd_return_regions E0805 fn pick<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'b str {
+snd_lifetime_bounds_impl E0805 r = p.pick(&x, &y)

@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 struct Q<'q> { r: &'q str }
 impl<'z> Q<'z> { fn i(&self) -> fn(Q<'z>) { |_| {} } }
 fn take(f: for<'x> fn(Q<'x>)) {}

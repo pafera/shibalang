@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 trait M { type I<'a>; }
 struct B;
 impl M for B { type I<'a> = fn(&'a str) -> &'static str; }

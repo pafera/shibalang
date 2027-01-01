@@ -1,5 +1,5 @@
 //! rust: ok
-//! known: an elided lifetime of an alias in a `fn` type reads as that type's own
+//! known: refused: an elided lifetime of an alias in a `fn` type reads as that type's own
 type A<'z> = fn(&'z str);
 trait Tp { type Y; }
 struct S<'s>(&'s str);

@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0195
 trait As { type Out; }
 struct S {}
 trait Tr { fn m<'a, T: As>(&self, t: T, k: &'a u8); }

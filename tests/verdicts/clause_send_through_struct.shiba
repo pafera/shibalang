@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 struct P<'p> { r: &'p str, q: *const u8 }
 unsafe impl Send for P<'static> {}
 struct W<'w> { p: P<'w> }

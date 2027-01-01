@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0310
 struct X<T>(T);
 impl<T: Copy + 'static> Clone for X<T> { fn clone(&self) -> Self { X(self.0) } }
 impl<T: Copy + 'static> Copy for X<T> {}

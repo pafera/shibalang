@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0621
 type F<'a> = fn(&'a str) -> &'a str;
 trait Tp { type Y; }
 struct Sf<'s>(F<'s>);
