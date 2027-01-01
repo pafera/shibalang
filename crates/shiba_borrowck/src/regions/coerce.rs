@@ -110,7 +110,11 @@ impl Build<'_, '_> {
                     }
                     continue;
                 }
-                Some("Send" | "Sync" | "Static" | "Sized") => continue,
+                Some("Send" | "Sync") => {
+                    self.auto_holds(reference.trait_, have, 0);
+                    continue;
+                }
+                Some("Static" | "Sized") => continue,
                 _ => {}
             }
             let mut args = Vec::new();

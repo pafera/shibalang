@@ -1,0 +1,6 @@
+//! rust: error
+struct W<'w>(&'w str, *const u8);
+unsafe impl Send for W<'static> {}
+fn send<T: Send>(t: T) {}
+fn f(s: &str) { send(vec![W(s, &0)]); }
+fn main() {}

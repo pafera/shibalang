@@ -86,6 +86,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             selected: FxHashMap::default(),
             proved: FxHashMap::default(),
             proved_at: body.span,
+            auto_asked: rustc_hash::FxHashSet::default(),
             elided: FxHashMap::default(),
             has_regions: FxHashMap::default(),
             has_bounds: FxHashMap::default(),

@@ -1,0 +1,11 @@
+//! rust: ok
+type F<'a> = fn(&'a str) -> &'a str;
+trait Tp { type Y; }
+trait Ob<'x> { fn g(&self) -> F<'x>; }
+struct Ou<T>(T);
+struct Sf<'s>(F<'s>);
+impl<'s> Tp for Sf<'s> { type Y = F<'s>; }
+impl<'x> Tp for Ou<Box<dyn Ob<'x>>> { type Y = F<'x>; }
+fn f<'a>(v: <Ou<Box<dyn Ob<'a>>> as Tp>::Y) -> F<'a> { v }
+fn g(v: <Sf<'_> as Tp>::Y) { let w = v; }
+fn main() {}

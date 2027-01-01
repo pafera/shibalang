@@ -1,0 +1,9 @@
+//! rust: ok
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
+struct W<T>(T, *const u8);
+unsafe impl<T: 'static> Send for W<T> {}
+struct Node<'n> { name: &'n str, next: Option<Box<Node<'n>>>, all: Vec<Node<'n>> }
+fn send<T: Send>(t: T) {}
+fn f<'a>(n: Node<'a>, s: &'a str) { send(n); send((s, vec![Some(s)])); }
+fn main() { let q = Q { r: "a" }; send((W(q.m(), &0), 1)); }

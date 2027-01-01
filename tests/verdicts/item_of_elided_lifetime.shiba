@@ -1,0 +1,7 @@
+//! rust: error
+type F<'a> = fn(&'a str) -> &'a str;
+trait Tp { type Y; }
+struct Sf<'s>(F<'s>);
+impl<'s> Tp for Sf<'s> { type Y = F<'s>; }
+fn f<'b>(v: <Sf<'_> as Tp>::Y) -> F<'b> { v }
+fn main() {}

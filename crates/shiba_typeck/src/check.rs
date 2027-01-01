@@ -1133,14 +1133,13 @@ impl<'a, 'pkg> Checker<'a, 'pkg> {
             .with_bindings(&self.bindings)
             .with_owner(self.owner)
             .with_scope(self.scope)
-            .in_body()
     }
 
     /// `ty` with every associated type the body decides replaced by what it
     /// names, so no later stage sees a projection it cannot lay out.
     fn normalize(&self, ty: Ty) -> Ty {
         let ty = self.infcx.resolve(ty);
-        crate::solve::placed(self.ctxt, self.solver().normalize(ty, &self.param_env))
+        self.solver().normalize(ty, &self.param_env)
     }
 
     /// The obligation `self_ty: name<args>`, if the package defines `name`.

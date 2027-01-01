@@ -17,9 +17,9 @@ fn other<'a, 'b>(b: &'b str) -> fn(&'a str) -> &'a str {
     h //~ E0805 17:5
 }
 
-fn field<'a, 'b>(h: &H<'b>) -> Option<fn(&'a str) -> &'a str> { Some(h.get()) } //~ E0805 20:70
+fn field<'a, 'b>(h: &H<'b>) -> Option<fn(&'a str) -> &'a str> { Some(h.get()) } //~ E0805 20:65
 
-fn called(h: &H<'static>, s: String) -> usize { h.get()(&s).len() } //~ E0805 22:49
+fn called(h: &H<'static>, s: String) -> usize { h.get()(&s).len() } //~ E0805 22:57
 
 fn main() {
     println("{}", ANY("a").len())

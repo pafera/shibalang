@@ -734,7 +734,8 @@ impl Build<'_, '_> {
                 }
                 return;
             }
-            Some("Send" | "Sync" | "Sized" | "Drop") => return,
+            Some("Send" | "Sync") => return self.auto_holds(bound.trait_, self_ty, depth),
+            Some("Sized" | "Drop") => return,
             _ => {}
         }
         let args: Vec<Ty> = bound.substs.tys().collect();
@@ -769,6 +770,66 @@ impl Build<'_, '_> {
             self.copy_static(self_ty);
         }
         self.holds(bound.trait_, self_ty, &wants, &region_args, depth);
+    }
+
+    /// `ty: Send` or `: Sync`, which typeck found without lifetimes: what the impls ask that
+    /// make it hold for `ty` or a part of it, as `unsafe impl<T: 'static> Send for W<T>` does.
+    pub(super) fn auto_holds(&mut self, trait_: DefId, ty: Ty, depth: u32) {
+        /// A type can hold ever larger ones of itself.
+        const MOST: usize = 2048;
+        let (ctxt, tcx) = (self.ctxt, self.tcx());
+        // One within the other, as of a type that holds itself, is asked once.
+        let outermost = self.auto_asked.is_empty();
+        let mut stack = vec![(trait_, ty)];
+        while let Some((trait_, ty)) = stack.pop() {
+            if !self.regions(ty) || !self.auto_asked.insert((trait_, ty)) {
+                continue;
+            }
+            if self.auto_asked.len() > MOST {
+                self.gap();
+                break;
+            }
+            match self.select(trait_, ty, &[]) {
+                Some(ImplSource::Impl(..)) => {
+                    self.holds(trait_, ty, &[], &[], depth + 1);
+                }
+                Some(ImplSource::Builtin(_)) => match tcx.kind(ty) {
+                    TyKind::Ref(_, mutability, inner) => {
+                        let sync = (!mutability.is_mut())
+                            .then(|| ctxt.first_named("Sync", DefKind::Trait))
+                            .flatten();
+                        stack.push((sync.unwrap_or(trait_), inner));
+                    }
+                    TyKind::Tuple(items) => {
+                        stack.extend(items.into_iter().map(|ty| (trait_, ty)));
+                    }
+                    TyKind::Array(item, _) | TyKind::Slice(item) => stack.push((trait_, item)),
+                    TyKind::Closure(_, substs) => {
+                        stack.extend(substs.ty(0).map(|ty| (trait_, ty)));
+                    }
+                    TyKind::Adt(def, substs) if ctxt.is_lang(def, "PhantomData") => {
+                        stack.extend(substs.ty(0).map(|ty| (trait_, ty)));
+                    }
+                    TyKind::Adt(def, substs) => {
+                        let fields: Vec<Ty> = (ctxt.adt_def(def).iter())
+                            .flat_map(|adt| &adt.variants)
+                            .flat_map(|variant| &variant.fields)
+                            .map(|field| field.ty)
+                            .collect();
+                        for field in fields {
+                            let field = self.put(field, &substs);
+                            let field = self.normalize(field);
+                            stack.push((trait_, field));
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if outermost {
+            self.auto_asked.clear();
+        }
     }
 
     /// The arguments `args` of a bound `self_ty: trait_` at `substs`, an elided

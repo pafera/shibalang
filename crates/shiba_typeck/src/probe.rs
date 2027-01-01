@@ -346,6 +346,28 @@ pub fn match_regions(
                 _ => true,
             })
         }
+        // What an object is of decides which impl it is for, and not how long it lasts.
+        (TyKind::Dyn(xs, bx, rx), TyKind::Dyn(ys, by, ry)) => {
+            let args = xs.iter().zip(&ys);
+            for (x, y) in args.flat_map(|(x, y)| x.substs.0.iter().zip(&y.substs.0)) {
+                match (x, y) {
+                    (GenericArg::Ty(x), GenericArg::Ty(y)) => {
+                        match_regions(ctxt, *x, *y, bindings);
+                    }
+                    (GenericArg::Region(Region::Param(index)), GenericArg::Region(region)) => {
+                        bind_region(bindings, *index, *region);
+                    }
+                    _ => {}
+                }
+            }
+            for (x, y) in bx.iter().zip(&by) {
+                match_regions(ctxt, x.1, y.1, bindings);
+            }
+            if let Region::Param(index) = rx {
+                bind_region(bindings, index, ry);
+            }
+            true
+        }
         _ => true,
     }
 }

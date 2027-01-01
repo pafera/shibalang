@@ -76,6 +76,8 @@ pub(super) struct Build<'a, 'pkg> {
     /// What `holds` related at `proved_at`, region variables and all.
     proved: FxHashMap<Goal, Option<(DefId, Substs)>>,
     proved_at: Span,
+    /// What `auto_holds` is asking.
+    auto_asked: rustc_hash::FxHashSet<(DefId, Ty)>,
     /// The regions of the elided lifetimes in a bound's arguments, once per
     /// statement for the same bound on the same type.
     elided: FxHashMap<(DefId, Ty, Vec<Ty>), Vec<Ty>>,

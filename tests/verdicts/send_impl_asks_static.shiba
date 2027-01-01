@@ -1,0 +1,8 @@
+//! rust: error
+struct Q<'q> { r: &'q str }
+impl<'z> Q<'z> { fn m(&self) -> fn() -> Q<'z> { || Q { r: "m" } } }
+struct W<T>(T, *const u8);
+unsafe impl<T: 'static> Send for W<T> {}
+fn send<T: Send>(t: T) {}
+fn f(s: &str) { let q = Q { r: s }; send((W(q.m(), &0), 1)); }
+fn main() {}
