@@ -741,9 +741,9 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
         let needs = by_long(&mut self.needs.iter());
         let given = by_long(&mut self.given.iter());
         needs.keys().all(|&long| {
-            if matches!(self.kind(long), Kind::Free(_)) {
+            let Kind::Fixed(inside) = self.kind(long) else {
                 return true;
-            }
+            };
             let mut known = FxHashSet::from_iter([long]);
             let mut stack = vec![long];
             while let Some(at) = stack.pop() {
@@ -759,6 +759,8 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             while let Some((at, outermost)) = stack.pop() {
                 for &short in needs.get(&at).into_iter().flatten() {
                     match self.kind(short) {
+                        // A free one chosen before `long` would be shorter than any.
+                        Kind::Free(level) if level < inside => return false,
                         Kind::Free(level) => {
                             let next = (short, outermost.min(level));
                             if seen.insert(next) {

@@ -1,0 +1,20 @@
+//! rust: ok
+use std::cell::{Ref, RefMut};
+use std::collections::hash_map::{Entry, Iter};
+use std::sync::MutexGuard;
+trait D { fn d(&self) {} }
+trait Tr {
+    fn a<'a, P: D>(x: Ref<'a, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a;
+    fn b<'a, P: D>(x: RefMut<'a, Vec<P>>, p: P) -> Box<dyn D + 'a> where 'a: 'a;
+    fn c<'a, P: D>(x: MutexGuard<'a, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a;
+    fn d<'a, K, P: D>(x: Entry<'a, K, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a;
+    fn e<'a, K, P: D>(x: Iter<'a, K, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a;
+}
+impl Tr for u8 {
+    fn a<'a, P: D + 'a>(x: Ref<'a, P>, p: P) -> Box<dyn D + 'a> { Box::new(p) }
+    fn b<'a, P: D + 'a>(x: RefMut<'a, Vec<P>>, p: P) -> Box<dyn D + 'a> { Box::new(p) }
+    fn c<'a, P: D + 'a>(x: MutexGuard<'a, P>, p: P) -> Box<dyn D + 'a> { Box::new(p) }
+    fn d<'a, K, P: D + 'a>(x: Entry<'a, K, P>, p: P) -> Box<dyn D + 'a> { Box::new(p) }
+    fn e<'a, K, P: D + 'a>(x: Iter<'a, K, P>, p: P) -> Box<dyn D + 'a> { Box::new(p) }
+}
+fn main() {}

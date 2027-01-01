@@ -1,0 +1,8 @@
+//! rust: error
+trait M { type I<'a>; }
+struct B;
+impl M for B { type I<'a> = fn(&'a str) -> &'static str; }
+fn st(s: &'static str) -> &'static str { s }
+fn x(g: fn(&str) -> &'static str) -> &'static str { let s = String::from("a"); g(&s) }
+fn t<T: M>(w: T, y: T::I<'_>, f: fn(T::I<'_>) -> &'static str) -> &'static str { f(y) }
+fn main() { t(B, st, x); }

@@ -846,8 +846,9 @@ impl Build<'_, '_> {
     }
 
     /// The type `hidden` behind an `impl Trait` that has `substs`. Typeck does not tell which
-    /// lifetimes it has, also where it names one, as that can be one of a function called. So
-    /// each is the same unknown one, which all that the `impl Trait` captures outlive.
+    /// lifetimes it has: one it names, or a `'static`, can be of a function called or of only
+    /// one of two values. So each is the same unknown one, which all that the `impl Trait`
+    /// captures outlive.
     fn hidden_at(&mut self, hidden: Ty, substs: &Substs) -> Ty {
         let (ctxt, tcx) = (self.ctxt, self.tcx());
         let unknown = self.fresh();
@@ -855,16 +856,7 @@ impl Build<'_, '_> {
             self.outlives(var(long), unknown);
         }
         let ty = with_captures(ctxt, hidden);
-        let ty = map(
-            ctxt,
-            ty,
-            Site::Inferred,
-            false,
-            &mut |region| match region {
-                Region::Static => infer(STATIC),
-                _ => infer(unknown),
-            },
-        );
+        let ty = map(ctxt, ty, Site::Inferred, false, &mut |_| infer(unknown));
         let types = Substs(substs.tys().map(GenericArg::Ty).collect());
         let ty = types.subst(tcx, ty);
         self.normalize(ty)

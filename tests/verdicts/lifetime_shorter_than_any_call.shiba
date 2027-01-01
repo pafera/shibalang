@@ -1,0 +1,12 @@
+//! rust: error
+struct O(String);
+trait T: Sized { fn m<'b>(&self, f: fn(&Self) -> &str) -> Option<fn(&'b u8)> where 'b: 'b; }
+impl T for O {
+    fn m<'b>(&self, f: fn(&Self) -> &'b str) -> Option<fn(&'b u8)> where 'b: 'b {
+        let mut r: &'b str = "";
+        { let o = O(String::from("a")); r = f(&o); }
+        r.len();
+        None
+    }
+}
+fn main() {}

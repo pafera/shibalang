@@ -89,12 +89,20 @@ impl Facts {
                             self.add(tcx, arg, short);
                         }
                     }
+                    let fields: Vec<Ty> = (ctxt.adt_def(def).iter())
+                        .flat_map(|adt| &adt.variants)
+                        .flat_map(|variant| &variant.fields)
+                        .map(|field| substs.subst(tcx, field.ty))
+                        .collect();
                     // `Ref<'b, T>` of std holds its `T` by a raw pointer and does not say `T: 'b`.
                     if std == Some(ctxt.pkg().package_of(def)) {
-                        for region in &substs.0 {
-                            if let GenericArg::Region(region) = *region {
-                                for arg in substs.tys() {
-                                    self.add(tcx, arg, region);
+                        for &field in &fields {
+                            let TyKind::Ptr(_, inner) = tcx.kind(field) else {
+                                continue;
+                            };
+                            for region in &substs.0 {
+                                if let GenericArg::Region(region) = *region {
+                                    self.add(tcx, inner, region);
                                 }
                             }
                         }
@@ -109,14 +117,7 @@ impl Facts {
                     for arg in params.filter_map(|p| substs.ty(p as usize)) {
                         self.add(tcx, arg, Region::Static);
                     }
-                    for variant in ctxt.adt_def(def).map_or(&[][..], |adt| &adt.variants) {
-                        stack.extend(
-                            variant
-                                .fields
-                                .iter()
-                                .map(|field| substs.subst(tcx, field.ty)),
-                        );
-                    }
+                    stack.extend(fields);
                 }
                 _ => {}
             }

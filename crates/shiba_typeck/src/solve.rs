@@ -169,11 +169,8 @@ pub struct Solver<'a, 'pkg> {
     no_end: Cell<Option<(DefId, Symbol)>>,
     /// What the outermost of those calls has replaced so far, and with which bounds: each
     /// binding's arguments name the associated types before it again.
-    replaced: RefCell<FxHashMap<(Ty, bool), Ty>>,
+    replaced: RefCell<FxHashMap<Ty, Ty>>,
     replaced_with: Cell<Option<*const TraitRef>>,
-    /// The type being replaced stands in a `fn` type or a `dyn Fn`, whose own an elided
-    /// lifetime is.
-    in_callable: Cell<bool>,
     /// As `memo_age`, for `replaced`.
     replaced_age: Cell<u64>,
     /// How often one was left as it is because it needs itself.
@@ -236,7 +233,6 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             no_end: Cell::new(None),
             replaced: RefCell::default(),
             replaced_with: Cell::new(None),
-            in_callable: Cell::new(false),
             replaced_age: Cell::new(0),
             cycles: Cell::new(0),
             reveal: None,
@@ -2221,8 +2217,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
 
     /// What the impl `id` has for `name` at `substs`, and at `own` for the lifetimes that the
     /// associated type declares. An elided one of them is of where the associated type stands,
-    /// so in a `fn` type of the impl's it is an outside one, unless that is in a `fn` type as
-    /// well: `<S<'_> as Tp>::Y` is no `for<'x> fn(&'x str)` where `Y` is `fn(&'s str)`.
+    /// so in a `fn` type of the impl's it is an outside one, of which no more is known:
+    /// `<S<'_> as Tp>::Y` is no `for<'x> fn(&'x str)` where `Y` is `fn(&'s str)`.
     fn impl_value(
         &self,
         id: DefId,
@@ -2231,7 +2227,7 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
         own: &[GenericArg],
     ) -> Option<Ty> {
         let elided = |arg: &GenericArg| *arg == GenericArg::Region(Region::Erased);
-        if self.in_callable.get() || !substs.0.iter().chain(own).any(elided) {
+        if !substs.0.iter().chain(own).any(elided) {
             return self.ctxt.impl_assoc_value(id, name, &substs, own);
         }
         let here = |arg: &GenericArg| {
@@ -2485,9 +2481,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 }
                 let solver = self.solver;
                 let same = solver.replaced_with.get() == Some(self.param_env.as_ptr());
-                let place = (ty, solver.in_callable.get());
-                let key = (solver.replaced_age.get(), place);
-                if let Some(&known) = solver.replaced.borrow().get(&place).filter(|_| same) {
+                let key = (solver.replaced_age.get(), ty);
+                if let Some(&known) = solver.replaced.borrow().get(&ty).filter(|_| same) {
                     solver.ctxt.replay("a replaced type", key);
                     return known;
                 }
@@ -2497,18 +2492,14 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                 drop(keeping);
                 // One cut short in a cycle is only right inside of it.
                 if same && solver.cycles.get() == before {
-                    solver.replaced.borrow_mut().insert(place, found);
+                    solver.replaced.borrow_mut().insert(ty, found);
                 }
                 found
             }
         }
         impl Normalizer<'_, '_, '_> {
             fn replace(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-                let outside = self.solver.in_callable.get();
-                let callable = is_callable(self.solver.ctxt, ty);
-                self.solver.in_callable.set(outside || callable);
                 let ty = shiba_types::fold_ty(self, tcx, ty);
-                self.solver.in_callable.set(outside);
                 let TyKind::Projection {
                     trait_,
                     substs,

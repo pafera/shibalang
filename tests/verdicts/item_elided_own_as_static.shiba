@@ -1,0 +1,11 @@
+//! rust: error
+//! known: accepted: an elided lifetime of an associated type in a `fn` type fits `'static`, and the program can read freed memory
+trait N { type I<'a>; fn mk<'z>(s: &'z str) -> Self::I<'z>; }
+struct B;
+impl N for B {
+    type I<'a> = Box<dyn Fn() -> &'a str + 'a>;
+    fn mk<'z>(s: &'z str) -> Box<dyn Fn() -> &'z str + 'z> { Box::new(move || s) }
+}
+fn ks<'q>(y: Box<dyn Fn() -> &'static str + 'q>) { y(); }
+fn t<T: N>(w: T, f: fn(T::I<'_>)) { let s = String::from("a"); f(T::mk(&s)) }
+fn main() { t(B, ks); }

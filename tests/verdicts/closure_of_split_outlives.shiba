@@ -1,0 +1,7 @@
+//! rust: error
+use std::slice::Split;
+trait D { fn d(&self) -> bool; }
+impl<F: Fn(&u8) -> bool> D for F { fn d(&self) -> bool { self(&1) } }
+trait Tr { fn m<'a, P: Fn(&u8) -> bool>(x: Split<'a, u8, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a; }
+impl Tr for u8 { fn m<'a, P: Fn(&u8) -> bool + 'a>(x: Split<'a, u8, P>, p: P) -> Box<dyn D + 'a> where 'a: 'a { Box::new(p) } }
+fn main() {}

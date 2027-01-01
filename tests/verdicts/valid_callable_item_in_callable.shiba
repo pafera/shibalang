@@ -1,4 +1,5 @@
 //! rust: ok
+//! known: refused: an elided lifetime of an associated type in a `fn` type is not known to be that type's own
 trait Tp { type Y; }
 struct S<'s>(&'s str);
 impl<'s> Tp for S<'s> { type Y = fn(&'s str); }
