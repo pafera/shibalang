@@ -154,8 +154,13 @@ cookies and data), `ephemeral` (keeps nothing) and `hidden`.
 
 ## Linux
 
-- Menus, the clipboard, panes and file drops are not available yet. Setting a menu,
-  opening a pane and using the clipboard return an error. `menu_edit_quit` does nothing, and `on_drop` never runs.
+- The clipboard and panes are not available yet. Opening a pane and using the
+  clipboard return an error.
+- Each window has the menu bar at its top. `Cmd` and `CmdOrCtrl` in a shortcut are the
+  Ctrl key, and the page does not see a key that the menu takes. Of the predefined
+  items only `Quit` has a shortcut, Ctrl+Q.
+- `on_drop` is told about files only. Dragged text and links go to the page. A file
+  on another computer, or whose name is not UTF-8, is left out.
 - A dialog chooses files or folders, not both: one that may choose files shows files.
 - A download does nothing: no file is saved.
 - Cookies and other page data are in `~/.local/share/<file name of the program>`

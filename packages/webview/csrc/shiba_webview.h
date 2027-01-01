@@ -56,7 +56,8 @@ void shiba_wv_app_set_menu_handler(int64_t app, void *ctx,
  * their action walks the responder chain; custom items target the retained
  * handler object and carry their id as the representedObject. `<key>` is one
  * character or `F1`..`F12`, or empty for no accelerator at all (the mask is
- * then ignored). Main thread only. Returns 1 when installed, 0
+ * then ignored). On Linux every window shows a bar of its own, and Cmd in the
+ * mask is the Ctrl key. Main thread only. Returns 1 when installed, 0
  * with `err` filled and the previous menu left in place. */
 int32_t shiba_wv_app_set_menu(int64_t app, const char *spec, char *err,
                               int32_t err_cap);

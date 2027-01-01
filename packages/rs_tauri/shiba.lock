@@ -15,6 +15,6 @@ dependencies = ["rs_bytes"]
 
 [[package]]
 name = "webview"
-version = "0.1.2"
+version = "0.1.3"
 source = "path+../webview"
-checksum = "sha256:92da7dc3d3d82f2ccc60defe13c504f46d44dd1c2a03e703fca21b7d666c1053"
+checksum = "sha256:3f76f94917dfe5478b3970c1586e9438dc050bdfc70ae69986af202ea2e4ac45"

@@ -6,8 +6,8 @@
 //! `parse_accelerator` is pure shiba: it turns that spelling into the key and
 //! the modifier mask the C side sends `setKeyEquivalent:` and
 //! `setKeyEquivalentModifierMask:`, so the parsing is tested with no display.
-//! `CmdOrCtrl` is the Command key: this package is macOS only, where that is
-//! what Tauri's spelling means.
+//! `CmdOrCtrl` is the Command key on macOS and the Ctrl key on Linux, as in
+//! Tauri.
 //!
 //! An item with an accelerator is consumed by AppKit's `performKeyEquivalent:`
 //! before the page sees the keydown, so a host that rebinds chords in the

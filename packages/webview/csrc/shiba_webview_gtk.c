@@ -35,6 +35,11 @@ typedef struct GSList_ {
     void *data;
     struct GSList_ *next;
 } GSList_;
+typedef struct GList_ {
+    void *data;
+    struct GList_ *next;
+    struct GList_ *prev;
+} GList_;
 typedef struct {
     int x, y, width, height;
 } Rect;
@@ -83,6 +88,47 @@ typedef void (*AsyncReady)(void *source, void *result, void *data);
     X(gtk_dialog_set_default_response, void, (void *, int))                       \
     X(gtk_dialog_run, int, (void *))                                              \
     X(gtk_window_is_active, int, (void *))                                        \
+    X(gtk_window_iconify, void, (void *))                                         \
+    X(gtk_window_add_accel_group, void, (void *, void *))                         \
+    X(gtk_window_remove_accel_group, void, (void *, void *))                      \
+    X(gtk_accel_group_new, void *, (void))                                        \
+    X(gtk_box_new, void *, (int, int))                                            \
+    X(gtk_box_pack_start, void, (void *, void *, int, int, unsigned))             \
+    X(gtk_box_pack_end, void, (void *, void *, int, int, unsigned))               \
+    X(gtk_menu_bar_new, void *, (void))                                           \
+    X(gtk_menu_new, void *, (void))                                               \
+    X(gtk_menu_item_new_with_label, void *, (const char *))                       \
+    X(gtk_separator_menu_item_new, void *, (void))                                \
+    X(gtk_menu_item_set_submenu, void, (void *, void *))                          \
+    X(gtk_menu_shell_append, void, (void *, void *))                              \
+    X(gtk_widget_add_accelerator, void,                                           \
+      (void *, const char *, void *, unsigned, int, int))                         \
+    X(gtk_widget_set_sensitive, void, (void *, int))                              \
+    X(gtk_widget_get_type, size_t, (void))                                        \
+    X(gtk_settings_get_default, void *, (void))                                   \
+    X(gtk_show_about_dialog, void, (void *, const char *, ...))                   \
+    X(gtk_drag_get_data, void, (void *, void *, void *, uint32_t))                \
+    X(gtk_drag_finish, void, (void *, int, int, uint32_t))                        \
+    X(gtk_drag_get_source_widget, void *, (void *))                               \
+    X(gtk_selection_data_get_uris, char **, (void *))                             \
+    X(gtk_selection_data_get_target, void *, (void *))                            \
+    X(gdk_atom_intern, void *, (const char *, int))                               \
+    X(gdk_drag_context_list_targets, GList_ *, (void *))                          \
+    X(gdk_drag_context_get_actions, int, (void *))                                \
+    X(gdk_drag_context_get_suggested_action, int, (void *))                       \
+    X(gdk_drag_status, void, (void *, int, uint32_t))                             \
+    X(gdk_unicode_to_keyval, unsigned, (uint32_t))                                \
+    X(g_object_set, void, (void *, const char *, ...))                            \
+    X(g_signal_lookup, unsigned, (const char *, size_t))                          \
+    X(g_signal_handler_find, unsigned long,                                       \
+      (void *, int, unsigned, uint32_t, void *, void *, void *))                  \
+    X(g_signal_handler_block, void, (void *, unsigned long))                      \
+    X(g_signal_handler_unblock, void, (void *, unsigned long))                    \
+    X(g_signal_emit_by_name, void, (void *, const char *, ...))                   \
+    X(g_source_remove, int, (unsigned))                                           \
+    X(g_strfreev, void, (char **))                                                \
+    X(g_filename_from_uri, char *, (const char *, char **, GError_ **))           \
+    X(webkit_web_view_execute_editing_command, void, (void *, const char *))      \
     X(g_slist_free_full, void, (GSList_ *, void (*)(void *)))                     \
     X(g_free, void, (void *))                                                     \
     X(gtk_widget_get_mapped, int, (void *))                                       \
@@ -199,6 +245,7 @@ static bool open_library(char *err, int32_t cap) {
 #define APP ((int64_t)1)
 /* Set last by `app_new`, which makes `lib` safe to read from any thread. */
 static atomic_bool g_ready;
+static char *g_name;
 
 typedef struct Job {
     void *ctx;
@@ -240,7 +287,10 @@ int64_t shiba_wv_app_new(const char *name, char *err, int32_t err_cap) {
     }
     if (name != NULL && lib.g_utf8_validate(name, -1, NULL)) {
         lib.g_set_application_name(name);
+        g_name = strdup(name);
     }
+    /* F10 belongs to the page, as a terminal in it needs the key. */
+    lib.g_object_set(lib.gtk_settings_get_default(), "gtk-menu-bar-accel", "", NULL);
     /* WebKit would save whatever any page or frame offers in the user's downloads. */
     lib.g_signal_connect_data(lib.webkit_web_context_get_default(), "download-started",
                               (Handler)on_download, NULL, NULL, 0);
@@ -379,40 +429,47 @@ int32_t shiba_wv_screens(int32_t *out, int32_t cap) {
     return groups;
 }
 
-/* No menu bar on Linux yet. */
-void shiba_wv_app_menu_edit_quit(int64_t app) { (void)app; }
-void shiba_wv_app_set_menu_handler(int64_t app, void *ctx,
-                                   void (*run)(void *, const char *)) {
-    (void)app;
-    (void)ctx;
-    (void)run;
-}
-int32_t shiba_wv_app_set_menu(int64_t app, const char *spec, char *err,
-                              int32_t err_cap) {
-    (void)app;
-    (void)spec;
-    fail(err, err_cap, "menus are not supported on Linux yet");
-    return 0;
-}
-int32_t shiba_wv_app_menu_probe(int64_t app, int32_t *count, char *title,
-                                int32_t index, int32_t cap) {
-    (void)app;
-    (void)count;
-    (void)title;
-    (void)index;
-    (void)cap;
-    return -1;
-}
-
 /* ---- windows ------------------------------------------------------------ */
 
 typedef void (*OnRequest)(void *, int64_t, const char *, const char *, const char *,
                           const uint8_t *, size_t);
 
+/* Who answers the drag over a window. */
+enum {
+    DRAG_ASKED, /* waiting for its addresses */
+    DRAG_FILES, /* this file: it holds files */
+    DRAG_PAGE   /* WebKit: text, a link, or something from the page itself */
+};
+
+typedef struct {
+    /* WebKit's own handlers, blocked while `on_drop` is in use. */
+    unsigned long page[4];
+    bool taken;
+    /* A signal is on its way to WebKit's handler. */
+    bool forwarding;
+    /* How many of our own questions for addresses are not answered yet. */
+    int asks;
+    /* NULL is no drag. */
+    void *context;
+    int owner;
+    char **paths;
+    int32_t count;
+    int32_t x, y;
+    /* Dropped before its addresses came. */
+    bool dropped;
+    uint32_t dropped_at;
+    /* The source of `on_left`, or 0. */
+    unsigned leaving;
+} Drag;
+
 typedef struct Window {
     int64_t id;
     void *window;
+    /* Holds the menu bar, if there is one, above the view. */
+    void *box;
     void *view;
+    void *bar;
+    void *keys;
     bool closed;
     /* The last frame while not maximized. */
     Rect frame;
@@ -432,6 +489,9 @@ typedef struct Window {
     int32_t (*veto_allow)(void *);
     void *frame_ctx;
     void (*frame_changed)(void *, int32_t, int32_t, int32_t, int32_t, int32_t);
+    void *drop_ctx;
+    void (*drop_event)(void *, const uint8_t *, int32_t);
+    Drag drag;
     struct Window *next;
 } Window;
 
@@ -572,6 +632,328 @@ static void *on_create(void *view, void *action, void *data) {
     return NULL;
 }
 
+/* ---- the menu bar ------------------------------------------------------- */
+
+/* The menu's spec; each window builds a bar of its own from it. */
+static char *g_menu;
+static void *_Atomic g_menu_ctx;
+static void (*_Atomic g_menu_run)(void *, const char *);
+
+/* Modifier bits as menu.shiba sends them. */
+#define MOD_CMD 0x100000u
+#define MOD_CTRL 0x40000u
+#define MOD_ALT 0x80000u
+#define MOD_SHIFT 0x20000u
+
+/* The title, and the WebKit editing command for those that are one. Only Quit has a
+ * key: GTK would take the others from the page, and WebKit has the editing keys. */
+static const struct {
+    const char *title;
+    const char *command;
+} PREDEFINED[] = {
+    {"About", NULL},
+    {"Undo", "Undo"},
+    {"Redo", "Redo"},
+    {"Cut", "Cut"},
+    {"Copy", "Copy"},
+    {"Paste", "Paste"},
+    {"Select All", "SelectAll"},
+    {"Minimize", NULL},
+    {"Zoom", NULL},
+    {"Close", NULL},
+    {"Quit", NULL},
+};
+enum { P_ABOUT = 0, P_MINIMIZE = 7, P_ZOOM, P_CLOSE, P_QUIT, P_CUSTOM };
+
+/* What an item does; freed with its signal handler. */
+typedef struct {
+    int64_t window;
+    int32_t code;
+    char id[];
+} Click;
+
+static void free_click(void *click, void *closure) {
+    (void)closure;
+    free(click);
+}
+
+static void on_menu_item(void *item, void *data) {
+    (void)item;
+    const Click *click = data;
+    if (click->code == P_CUSTOM) {
+        void (*run)(void *, const char *) = atomic_load(&g_menu_run);
+        if (run != NULL) {
+            run(atomic_load(&g_menu_ctx), click->id);
+        }
+        return;
+    }
+    Window *state = window_of(click->window);
+    if (click->code == P_QUIT) {
+        quit_now();
+    } else if (state == NULL || state->closed) {
+        return;
+    } else if (PREDEFINED[click->code].command != NULL) {
+        lib.webkit_web_view_execute_editing_command(state->view,
+                                                    PREDEFINED[click->code].command);
+    } else if (click->code == P_ABOUT) {
+        lib.gtk_show_about_dialog(state->window, "program-name",
+                                  g_name == NULL ? "" : g_name, NULL);
+    } else if (click->code == P_MINIMIZE) {
+        lib.gtk_window_iconify(state->window);
+    } else if (click->code == P_ZOOM) {
+        if (lib.gtk_window_is_maximized(state->window)) {
+            lib.gtk_window_unmaximize(state->window);
+        } else {
+            lib.gtk_window_maximize(state->window);
+        }
+    } else if (click->code == P_CLOSE) {
+        close_window(click->window);
+    }
+}
+
+/* A whole number, at most INT32_MAX; else -1. */
+static int32_t parse_number(const char *text) {
+    int64_t value = 0;
+    if (*text == '\0') {
+        return -1;
+    }
+    for (; *text != '\0'; text += 1) {
+        if (*text < '0' || *text > '9') {
+            return -1;
+        }
+        value = value * 10 + (*text - '0');
+        if (value > INT32_MAX) {
+            return -1;
+        }
+    }
+    return (int32_t)value;
+}
+
+/* `key` is one ASCII character or `F1` to `F12`. Cmd is Ctrl here. */
+static void add_key(void *item, void *keys, const char *key, uint32_t mask) {
+    unsigned value = 0;
+    if (key[0] == 'F' && key[1] != '\0') {
+        value = 0xffbe /* GDK_KEY_F1 */ + (unsigned)parse_number(key + 1) - 1;
+    } else if (key[0] != '\0') {
+        char c = key[0];
+        value = lib.gdk_unicode_to_keyval((uint32_t)(c >= 'A' && c <= 'Z' ? c | 32 : c));
+    }
+    if (value != 0) {
+        int mods = ((mask & MOD_SHIFT) != 0 ? 1 : 0) |
+                   ((mask & (MOD_CMD | MOD_CTRL)) != 0 ? 4 : 0) |
+                   ((mask & MOD_ALT) != 0 ? 8 : 0);
+        lib.gtk_widget_add_accelerator(item, "activate", keys, value, mods,
+                                       1 /* GTK_ACCEL_VISIBLE */);
+    }
+}
+
+/* One entry of the spec, which this cuts into its fields; NULL if it is malformed. */
+static void *build_item(int64_t win, void *keys, char *entry) {
+    if (strcmp(entry, "s") == 0) {
+        return lib.gtk_separator_menu_item_new();
+    }
+    int32_t code = P_CUSTOM;
+    /* `c<id>|<title>|<key>|<mask>|<enabled>` */
+    char *field[5] = {"", "", "", "0", "1"};
+    if (entry[0] == 'p') {
+        code = parse_number(entry + 1);
+        if (code < 0 || code >= P_CUSTOM) {
+            return NULL;
+        }
+        field[1] = (char *)PREDEFINED[code].title;
+    } else if (entry[0] == 'c') {
+        char *rest = entry + 1;
+        for (int at = 0; at < 5; at += 1) {
+            field[at] = strsep(&rest, "|");
+            if (field[at] == NULL) {
+                return NULL;
+            }
+        }
+        if (rest != NULL || field[0][0] == '\0') {
+            return NULL;
+        }
+    } else {
+        return NULL;
+    }
+    int32_t mask = parse_number(field[3]);
+    int32_t enabled = parse_number(field[4]);
+    Click *click = malloc(sizeof(Click) + strlen(field[0]) + 1);
+    if (mask < 0 || enabled < 0 || click == NULL) {
+        free(click);
+        return NULL;
+    }
+    click->window = win;
+    click->code = code;
+    strcpy(click->id, field[0]);
+    void *item = lib.gtk_menu_item_new_with_label(field[1]);
+    lib.g_signal_connect_data(item, "activate", (Handler)on_menu_item, click,
+                              (void (*)(void *))(Handler)free_click, 0);
+    if (code == P_QUIT) {
+        add_key(item, keys, "q", MOD_CTRL);
+    } else {
+        add_key(item, keys, field[2], (uint32_t)mask);
+    }
+    lib.gtk_widget_set_sensitive(item, enabled != 0);
+    return item;
+}
+
+/* A bar for the window `win`, owned by the caller; NULL if the spec is malformed. */
+static void *build_bar(int64_t win, void *keys, const char *spec) {
+    char *owned = strdup(spec);
+    if (owned == NULL) {
+        return NULL;
+    }
+    void *bar = lib.g_object_ref_sink(lib.gtk_menu_bar_new());
+    bool fine = true;
+    char *rest = owned;
+    char *line;
+    while (fine && (line = strsep(&rest, "\n")) != NULL) {
+        if (line[0] == '\0') {
+            continue;
+        }
+        char *entry = strsep(&line, "\t");
+        if (entry[0] != 't') {
+            fine = false;
+            break;
+        }
+        void *top = lib.gtk_menu_item_new_with_label(entry + 1);
+        void *menu = lib.gtk_menu_new();
+        lib.gtk_menu_item_set_submenu(top, menu);
+        lib.gtk_menu_shell_append(bar, top);
+        while (fine && (entry = strsep(&line, "\t")) != NULL && entry[0] != '\0') {
+            void *item = build_item(win, keys, entry);
+            fine = item != NULL;
+            if (fine) {
+                lib.gtk_menu_shell_append(menu, item);
+            }
+        }
+    }
+    free(owned);
+    if (!fine) {
+        lib.gtk_widget_destroy(bar);
+        lib.g_object_unref(bar);
+        return NULL;
+    }
+    return bar;
+}
+
+static void drop_bar(Window *state) {
+    if (state->bar != NULL) {
+        lib.gtk_window_remove_accel_group(state->window, state->keys);
+        lib.gtk_widget_destroy(state->bar);
+        lib.g_object_unref(state->bar);
+        lib.g_object_unref(state->keys);
+        state->bar = NULL;
+        state->keys = NULL;
+    }
+}
+
+/* Give a window the menu as it is now. */
+static void put_bar(Window *state) {
+    drop_bar(state);
+    if (g_menu == NULL) {
+        return;
+    }
+    void *keys = lib.gtk_accel_group_new();
+    void *bar = build_bar(state->id, keys, g_menu);
+    if (bar == NULL) {
+        lib.g_object_unref(keys);
+        return;
+    }
+    state->bar = bar;
+    state->keys = keys;
+    lib.gtk_window_add_accel_group(state->window, keys);
+    lib.gtk_box_pack_start(state->box, bar, 0, 0, 0);
+    lib.gtk_widget_show_all(bar);
+}
+
+void shiba_wv_app_set_menu_handler(int64_t app, void *ctx,
+                                   void (*run)(void *, const char *)) {
+    if (app == APP) {
+        atomic_store(&g_menu_ctx, ctx);
+        atomic_store(&g_menu_run, run);
+    }
+}
+
+int32_t shiba_wv_app_set_menu(int64_t app, const char *spec, char *err,
+                              int32_t err_cap) {
+    if (!app_here(app, err, err_cap)) {
+        return 0;
+    }
+    if (spec == NULL || spec[0] == '\0') {
+        fail(err, err_cap, "the menu spec is empty");
+        return 0;
+    }
+    /* Built once for no window, to refuse a bad spec before any bar changes. */
+    void *keys = lib.gtk_accel_group_new();
+    void *trial = lib.g_utf8_validate(spec, -1, NULL) ? build_bar(0, keys, spec) : NULL;
+    if (trial != NULL) {
+        lib.gtk_widget_destroy(trial);
+        lib.g_object_unref(trial);
+    }
+    lib.g_object_unref(keys);
+    char *kept = trial == NULL ? NULL : strdup(spec);
+    if (kept == NULL) {
+        fail(err, err_cap, "the menu spec is malformed; the previous menu stays");
+        return 0;
+    }
+    free(g_menu);
+    g_menu = kept;
+    for (Window *at = g_windows; at != NULL; at = at->next) {
+        if (!at->closed) {
+            put_bar(at);
+        }
+    }
+    return 1;
+}
+
+void shiba_wv_app_menu_edit_quit(int64_t app) {
+    static const char EDIT[] = "\tp10\ntEdit\tp1\tp2\ts\tp3\tp4\tp5\tp6\n";
+    const char *name = g_name == NULL || g_name[0] == '\0' ? "File" : g_name;
+    size_t size = strlen(name) + sizeof EDIT + 1;
+    char *spec = malloc(size);
+    if (spec == NULL) {
+        return;
+    }
+    snprintf(spec, size, "t%s%s", name, EDIT);
+    /* A tab or a line break in the name would end the title. */
+    for (size_t at = 1; at <= strlen(name); at += 1) {
+        if (spec[at] == '\t' || spec[at] == '\n') {
+            spec[at] = ' ';
+        }
+    }
+    shiba_wv_app_set_menu(app, spec, NULL, 0);
+    free(spec);
+}
+
+int32_t shiba_wv_app_menu_probe(int64_t app, int32_t *count, char *title,
+                                int32_t index, int32_t cap) {
+    if (!app_here(app, NULL, 0) || g_menu == NULL) {
+        return -1;
+    }
+    int32_t tops = 0;
+    bool found = false;
+    if (title != NULL && cap > 0) {
+        title[0] = '\0';
+    }
+    for (const char *line = g_menu; *line != '\0';) {
+        size_t len = strcspn(line, "\n");
+        if (len > 0) {
+            if (tops == index && title != NULL && cap > 0) {
+                snprintf(title, (size_t)cap, "%.*s", (int)strcspn(line + 1, "\t\n"), line + 1);
+                found = true;
+            }
+            tops += 1;
+        }
+        line += len;
+        line += *line == '\n';
+    }
+    if (count != NULL) {
+        *count = tops;
+    }
+    return found || title == NULL ? 1 : 0;
+}
+
 static int64_t window_new(int64_t app, const char *title, int32_t width, int32_t height,
                           const char *init_script, const char *body_origin, void *ctx,
                           OnRequest on_request, char *err, int32_t err_cap) {
@@ -613,7 +995,10 @@ static int64_t window_new(int64_t app, const char *title, int32_t width, int32_t
         lib.gtk_window_set_title(state->window, title);
     }
     lib.gtk_window_set_default_size(state->window, width, height);
-    lib.gtk_container_add(state->window, state->view);
+    state->box = lib.gtk_box_new(1 /* GTK_ORIENTATION_VERTICAL */, 0);
+    lib.gtk_container_add(state->window, state->box);
+    lib.gtk_box_pack_end(state->box, state->view, 1, 1, 0);
+    put_bar(state);
     int64_t win = state->id;
     connect(state->window, "delete-event", (Handler)on_delete, win);
     connect(state->window, "configure-event", (Handler)on_frame_event, win);
@@ -698,18 +1083,340 @@ void shiba_wv_window_set_frame_changed(int64_t win, void *ctx,
     }
 }
 
-/* File drops are not reported on Linux yet. */
+/* ---- file drops --------------------------------------------------------- */
+
+/* GTK asks the view about a drag through four signals, and WebKit's handlers, which
+ * are connected first, answer all of them. With `on_drop` in use those are blocked
+ * and the ones below decide: a drag of files is the program's, and the signals of any
+ * other are sent once more with WebKit's handler in place. */
+
+static const char *const DRAG_SIGNALS[4] = {"drag-motion", "drag-leave", "drag-drop",
+                                            "drag-data-received"};
+enum { S_MOTION, S_LEAVE, S_DROP, S_RECEIVED };
+
+/* The callback may free the window: look it up again after this. */
+static void emit_drop(Window *state, int32_t kind, char **paths, int32_t count, int32_t x,
+                      int32_t y) {
+    if (state->drop_event == NULL) {
+        return;
+    }
+    const char *const *all = (const char *const *)paths;
+    size_t need = shiba_wv_drop_encoded_len(kind, all, count);
+    uint8_t *bytes = need == SIZE_MAX ? NULL : malloc(need);
+    if (bytes != NULL) {
+        shiba_wv_drop_encode(kind, all, count, x, y, bytes, need);
+        state->drop_event(state->drop_ctx, bytes, (int32_t)need);
+        free(bytes);
+    }
+}
+
+static void free_paths(char **paths, int32_t count) {
+    for (int32_t at = 0; at < count; at += 1) {
+        lib.g_free(paths[at]);
+    }
+    free(paths);
+}
+
+static void drag_forget(Window *state) {
+    Drag *drag = &state->drag;
+    if (drag->leaving != 0) {
+        lib.g_source_remove(drag->leaving);
+        drag->leaving = 0;
+    }
+    if (drag->dropped) {
+        /* The source waits for an end, even of a drop that is given up. */
+        drag->dropped = false;
+        lib.gtk_drag_finish(drag->context, 0, 0, drag->dropped_at);
+    }
+    if (drag->context != NULL) {
+        lib.g_object_unref(drag->context);
+        drag->context = NULL;
+    }
+    free_paths(drag->paths, drag->count);
+    drag->paths = NULL;
+    drag->count = 0;
+}
+
+/* Let WebKit's handler answer `signal` once. It may ask for the data there, and the
+ * answer comes within that call when the drag began in this program. */
+static void page_opens(Window *state, int signal) {
+    state->drag.forwarding = true;
+    lib.g_signal_handler_unblock(state->view, state->drag.page[signal]);
+    if (signal != S_RECEIVED) {
+        lib.g_signal_handler_unblock(state->view, state->drag.page[S_RECEIVED]);
+    }
+}
+static void page_shuts(int64_t win, int signal) {
+    Window *state = window_of(win);
+    if (state != NULL) {
+        lib.g_signal_handler_block(state->view, state->drag.page[signal]);
+        if (signal != S_RECEIVED) {
+            lib.g_signal_handler_block(state->view, state->drag.page[S_RECEIVED]);
+        }
+        state->drag.forwarding = false;
+    }
+}
+
+/* Note a drag that is new, and ask for its addresses if it may hold files. Wayland
+ * has one context for every drag, so each must be forgotten when it ends. */
+static void drag_begin(Window *state, void *context, uint32_t time) {
+    Drag *drag = &state->drag;
+    if (drag->context == context) {
+        return;
+    }
+    drag_forget(state);
+    drag->context = lib.g_object_ref(context);
+    drag->owner = DRAG_PAGE;
+    void *uris = lib.gdk_atom_intern("text/uri-list", 0);
+    /* A link or a picture dragged inside this program has an address too. */
+    if (lib.gtk_drag_get_source_widget(context) != NULL) {
+        return;
+    }
+    for (GList_ *at = lib.gdk_drag_context_list_targets(context); at != NULL; at = at->next) {
+        if (at->data == uris) {
+            drag->owner = DRAG_ASKED;
+            drag->asks += 1;
+            lib.gtk_drag_get_data(state->view, context, uris, time);
+            return;
+        }
+    }
+}
+
+/* The drag left, and no drop followed. */
+static int on_left(void *data) {
+    Window *state = window_of(id_of(data));
+    if (state != NULL) {
+        state->drag.leaving = 0;
+        bool entered = state->drag.owner == DRAG_FILES;
+        drag_forget(state);
+        if (entered) {
+            emit_drop(state, SHIBA_WV_DROP_LEAVE, NULL, 0, 0, 0);
+        }
+    }
+    return 0;
+}
+
+static int on_drag_motion(void *view, void *context, int x, int y, unsigned time,
+                          void *data) {
+    int64_t win = id_of(data);
+    Window *state = window_of(win);
+    if (state == NULL || state->drag.forwarding ||
+        (state->drag.dropped && state->drag.context == context)) {
+        return 0;
+    }
+    if (state->drag.leaving != 0) {
+        /* It left and is back, or is the next one. */
+        lib.g_source_remove(state->drag.leaving);
+        on_left(data);
+        state = window_of(win);
+        if (state == NULL) {
+            return 0;
+        }
+    }
+    drag_begin(state, context, time);
+    /* The answer may have come at once. */
+    state = window_of(win);
+    if (state == NULL || state->drag.context != context) {
+        return 0;
+    }
+    if (state->drag.owner == DRAG_PAGE) {
+        int taken = 0;
+        page_opens(state, S_MOTION);
+        lib.g_signal_emit_by_name(view, DRAG_SIGNALS[S_MOTION], context, x, y, time, &taken);
+        page_shuts(win, S_MOTION);
+        return taken;
+    }
+    state->drag.x = x;
+    state->drag.y = y;
+    /* Copy when the source lets us: nothing is to remove the files. */
+    int copy = lib.gdk_drag_context_get_actions(context) & 2 /* GDK_ACTION_COPY */;
+    lib.gdk_drag_status(
+        context, copy != 0 ? copy : lib.gdk_drag_context_get_suggested_action(context), time);
+    if (state->drag.owner == DRAG_FILES) {
+        emit_drop(state, SHIBA_WV_DROP_OVER, NULL, 0, x, y);
+    }
+    return 1;
+}
+
+static void on_drag_leave(void *view, void *context, unsigned time, void *data) {
+    int64_t win = id_of(data);
+    Window *state = window_of(win);
+    if (state == NULL || state->drag.forwarding || state->drag.context != context ||
+        state->drag.dropped) {
+        return;
+    }
+    if (state->drag.owner == DRAG_PAGE) {
+        page_opens(state, S_LEAVE);
+        lib.g_signal_emit_by_name(view, DRAG_SIGNALS[S_LEAVE], context, time);
+        page_shuts(win, S_LEAVE);
+        state = window_of(win);
+    }
+    if (state != NULL && state->drag.leaving == 0) {
+        /* GTK says "leave" before a drop too, so wait for what follows. */
+        state->drag.leaving = lib.g_timeout_add(0, on_left, data);
+    }
+}
+
+/* Hand over the files of a drop. */
+static void drag_done(Window *state, uint32_t time) {
+    Drag *drag = &state->drag;
+    char **paths = drag->paths;
+    int32_t count = drag->count;
+    int32_t x = drag->x;
+    int32_t y = drag->y;
+    drag->paths = NULL;
+    drag->count = 0;
+    drag->dropped = false;
+    lib.gtk_drag_finish(drag->context, 1, 0 /* do not delete them */, time);
+    drag_forget(state);
+    emit_drop(state, SHIBA_WV_DROP_DROP, paths, count, x, y);
+    free_paths(paths, count);
+}
+
+static int on_drag_drop(void *view, void *context, int x, int y, unsigned time, void *data) {
+    int64_t win = id_of(data);
+    Window *state = window_of(win);
+    if (state == NULL || state->drag.forwarding) {
+        return 0;
+    }
+    drag_begin(state, context, time);
+    state = window_of(win);
+    if (state == NULL || state->drag.context != context) {
+        return 0;
+    }
+    if (state->drag.owner == DRAG_PAGE) {
+        int taken = 0;
+        page_opens(state, S_DROP);
+        lib.g_signal_emit_by_name(view, DRAG_SIGNALS[S_DROP], context, x, y, time, &taken);
+        page_shuts(win, S_DROP);
+        state = window_of(win);
+        if (state != NULL) {
+            drag_forget(state);
+        }
+        return taken;
+    }
+    if (state->drag.leaving != 0) {
+        lib.g_source_remove(state->drag.leaving);
+        state->drag.leaving = 0;
+    }
+    state->drag.x = x;
+    state->drag.y = y;
+    if (state->drag.owner == DRAG_FILES) {
+        drag_done(state, time);
+    } else {
+        state->drag.dropped = true;
+        state->drag.dropped_at = time;
+    }
+    return 1;
+}
+
+/* Whether a file address with this host is a file here; most have none. */
+static bool is_here(const char *host) {
+    char own[256] = "";
+    gethostname(own, sizeof own - 1);
+    return host == NULL || strcasecmp(host, "localhost") == 0 || strcasecmp(host, own) == 0;
+}
+
+/* The local files among `uris`. A name that is not UTF-8 cannot be handed over. */
+static void read_paths(Drag *drag, char **uris) {
+    int32_t total = 0;
+    while (uris != NULL && uris[total] != NULL) {
+        total += 1;
+    }
+    drag->paths = calloc((size_t)total + 1, sizeof(char *));
+    for (int32_t at = 0; drag->paths != NULL && at < total; at += 1) {
+        char *host = NULL;
+        char *path = lib.g_filename_from_uri(uris[at], &host, NULL);
+        if (path != NULL && is_here(host) && lib.g_utf8_validate(path, -1, NULL)) {
+            drag->paths[drag->count] = path;
+            drag->count += 1;
+        } else {
+            lib.g_free(path);
+        }
+        lib.g_free(host);
+    }
+}
+
+static void on_drag_received(void *view, void *context, int x, int y, void *selection,
+                             unsigned info, unsigned time, void *data) {
+    int64_t win = id_of(data);
+    Window *state = window_of(win);
+    if (state == NULL || state->drag.forwarding) {
+        return;
+    }
+    Drag *drag = &state->drag;
+    /* Answers come in the order of the questions. */
+    bool ours = drag->asks > 0 && lib.gtk_selection_data_get_target(selection) ==
+                                      lib.gdk_atom_intern("text/uri-list", 0);
+    if (!ours) {
+        page_opens(state, S_RECEIVED);
+        lib.g_signal_emit_by_name(view, DRAG_SIGNALS[S_RECEIVED], context, x, y, selection,
+                                  info, time);
+        page_shuts(win, S_RECEIVED);
+        return;
+    }
+    drag->asks -= 1;
+    if (drag->context != context || drag->owner != DRAG_ASKED) {
+        /* Too late: that drag is over. */
+        return;
+    }
+    char **uris = lib.gtk_selection_data_get_uris(selection);
+    read_paths(drag, uris);
+    lib.g_strfreev(uris);
+    if (drag->count == 0) {
+        /* Addresses of something else: the next motion goes to WebKit. */
+        drag->owner = DRAG_PAGE;
+        if (drag->dropped) {
+            drag_forget(state);
+        }
+        return;
+    }
+    drag->owner = DRAG_FILES;
+    emit_drop(state, SHIBA_WV_DROP_ENTER, drag->paths, drag->count, drag->x, drag->y);
+    state = window_of(win);
+    if (state != NULL && state->drag.context == context && state->drag.dropped) {
+        drag_done(state, state->drag.dropped_at);
+    }
+}
+
 void shiba_wv_window_set_drop(int64_t win, void *ctx,
                               void (*event)(void *, const uint8_t *, int32_t)) {
-    (void)win;
-    (void)ctx;
-    (void)event;
+    static const Handler OURS[4] = {(Handler)on_drag_motion, (Handler)on_drag_leave,
+                                    (Handler)on_drag_drop, (Handler)on_drag_received};
+    Window *state = window_of(win);
+    if (state == NULL) {
+        return;
+    }
+    state->drop_ctx = ctx;
+    state->drop_event = event;
+    if (state->drag.taken) {
+        return;
+    }
+    unsigned long page[4];
+    for (int at = 0; at < 4; at += 1) {
+        unsigned signal = lib.g_signal_lookup(DRAG_SIGNALS[at], lib.gtk_widget_get_type());
+        page[at] = lib.g_signal_handler_find(state->view, 1 /* G_SIGNAL_MATCH_ID */, signal, 0,
+                                             NULL, NULL, NULL);
+        if (page[at] == 0) {
+            /* A WebKit that takes drags another way keeps them. */
+            return;
+        }
+    }
+    state->drag.taken = true;
+    for (int at = 0; at < 4; at += 1) {
+        state->drag.page[at] = page[at];
+        lib.g_signal_handler_block(state->view, page[at]);
+        connect(state->view, DRAG_SIGNALS[at], OURS[at], win);
+    }
 }
+
 int32_t shiba_wv_window_drop_probe(int64_t win, int32_t x, int32_t y) {
-    (void)win;
-    (void)x;
-    (void)y;
-    return 0;
+    Window *state = window_of(win);
+    if (state == NULL || state->drop_event == NULL || !state->drag.taken) {
+        return 0;
+    }
+    emit_drop(state, SHIBA_WV_DROP_OVER, NULL, 0, x, y);
+    return 1;
 }
 
 int32_t shiba_wv_window_set_title(int64_t win, const char *title, char *err,
@@ -1256,6 +1963,8 @@ int32_t shiba_wv_window_free(int64_t win) {
     while ((request = request_take(0, win)) != NULL) {
         request_free(request);
     }
+    drag_forget(state);
+    drop_bar(state);
     lib.gtk_widget_destroy(state->window);
     lib.g_object_unref(state->view);
     free(state->body_origin);
