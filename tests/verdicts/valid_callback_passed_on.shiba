@@ -1,0 +1,11 @@
+//! rust: ok
+trait Tp { type Y; } struct Z<'a>(&'a str); impl<'s> Tp for Z<'s> { type Y = Box<dyn Fn(&'s str) -> &'static str>; }
+struct S<'a>(&'a str); impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> &'static str; }
+struct R<'a>(&'a str); impl<'s> Tp for R<'s> { type Y = &'s str; }
+struct Q<'a>(&'a str); impl Tp for Q<'static> { type Y = &'static str; }
+fn any(s: &str) -> &'static str { "any" }
+fn same(s: &'static str) -> &'static str { s }
+fn id<T>(t: T) -> T { t }
+fn g2(g: fn(&str) -> <Z<'_> as Tp>::Y) {}
+fn g3(g: fn(&str) -> <Z<'_> as Tp>::Y) { g2(g); }
+fn main() { }

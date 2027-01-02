@@ -55,16 +55,10 @@ impl Build<'_, '_> {
             }
         };
         let put = |ty: Ty| {
-            map(
-                self.ctxt,
-                ty,
-                Site::Plain,
-                false,
-                &mut |region| match region {
-                    Region::Infer(RegionVar(v)) => infer(at(v)),
-                    other => other,
-                },
-            )
+            map(self.ctxt, ty, Site::Plain, &mut |region| match region {
+                Region::Infer(RegionVar(v)) => infer(at(v)),
+                other => other,
+            })
         };
         let env = put(summary.env);
         let inputs: Vec<Ty> = summary.inputs.iter().map(|&ty| put(ty)).collect();
@@ -124,7 +118,7 @@ impl Build<'_, '_> {
             let mut region_args: Vec<shiba_types::Region> = Vec::new();
             for arg in &reference.substs.0 {
                 if let shiba_types::GenericArg::Region(region) = arg {
-                    region_args.push(match *region {
+                    region_args.push(match region.alone() {
                         shiba_types::Region::Erased
                         | shiba_types::Region::UNNAMED
                         | shiba_types::Region::HERE => infer(self.fresh()),
@@ -472,7 +466,7 @@ impl Build<'_, '_> {
                         TyKind::Ptr(m, _) => self.tcx().intern(TyKind::Ptr(m, inner)),
                         _ => constant.ty,
                     };
-                    map(self.ctxt, ty, Site::Plain, false, &mut |_| infer(STATIC))
+                    map(self.ctxt, ty, Site::Plain, &mut |_| infer(STATIC))
                 }
                 ConstKind::AssocConst(def, substs) => self
                     .const_ty(*def, substs)

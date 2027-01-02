@@ -1,6 +1,6 @@
 //! Inference variables, unification and what checking a body learned.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_ast::Mutability;
@@ -42,6 +42,8 @@ pub struct InferCtxt<'a, 'pkg> {
     pub(crate) searched: RefCell<FxHashSet<DefId>>,
     /// Those that met an error: where nothing else decides one, that error says so.
     erred: RefCell<Vec<InferVar>>,
+    /// How many callable types the part that [`Self::resolve`] looks at is inside of.
+    inside: Cell<u32>,
 }
 
 impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
@@ -54,6 +56,7 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
             defaulted: RefCell::new(FxHashSet::default()),
             searched: RefCell::default(),
             erred: RefCell::new(Vec::new()),
+            inside: Cell::new(0),
         }
     }
 
@@ -143,12 +146,28 @@ impl<'a, 'pkg> InferCtxt<'a, 'pkg> {
 
     /// The type with every variable replaced by what it stands for.
     pub fn resolve(&self, ty: Ty) -> Ty {
-        let ty = self.shallow(ty);
         let tcx = self.tcx;
+        let inside = self.inside.get();
+        if inside > 0 && matches!(tcx.kind_ref(ty), TyKind::Infer(_)) {
+            self.inside.set(0);
+            let found = self.resolve(ty);
+            self.inside.set(inside);
+            return shiba_types::deepen(tcx, found, inside);
+        }
+        let ty = self.shallow(ty);
         // No variable inside: the type is already resolved.
         if !tcx.flags(ty).intersects(TyFlags::INFER) {
             return ty;
         }
+        self.inside
+            .set(inside + u32::from(shiba_types::is_layer(tcx, ty)));
+        let out = self.resolve_parts(ty);
+        self.inside.set(inside);
+        out
+    }
+
+    fn resolve_parts(&self, ty: Ty) -> Ty {
+        let tcx = self.tcx;
         match tcx.kind(ty) {
             TyKind::Adt(id, substs) => tcx.intern(TyKind::Adt(id, self.resolve_substs(&substs))),
             TyKind::Tuple(items) => tcx.intern(TyKind::Tuple(self.resolve_tys(&items))),

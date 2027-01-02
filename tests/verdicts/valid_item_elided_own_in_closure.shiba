@@ -1,0 +1,31 @@
+//! rust: ok
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str) -> &'static str; }
+struct B; type Y = fn(&'static str) -> &'static str;
+impl K for B {
+    type O<'a> = fn(&'a str) -> &'static str;
+    fn mk<'a>(x: &'a str) -> fn(&'a str) -> &'static str { |s| "" }
+    fn call<'a>(h: fn(&'a str) -> &'static str, s: &'a str) -> &'static str { h(s) }
+}
+struct S<'a>(&'a str); trait Tp { type Y; } impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> &'static str; }
+type D = Box<dyn Fn(&'static str) -> &'static str>;
+struct Z<'a>(&'a str); impl<'s> Tp for Z<'s> { type Y = Box<dyn Fn(&'s str) -> &'static str>; }
+struct Q<'a>(&'a str); impl<'s> Tp for Q<'s> { type Y = Option<fn(&'s str) -> &'static str>; }
+fn same(s: &'static str) -> &'static str { s }
+fn any(s: &str) -> &'static str { "any" }
+fn mk<T: K>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+fn sm(x: &str) -> <S<'_> as Tp>::Y { any }
+fn bm(x: &str) -> <Z<'_> as Tp>::Y { Box::new(any) }
+fn go<T: K>(w: T, g: fn(&str) -> T::O<'_>) -> &'static str { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn gi<T: K>(w: T, g: impl Fn(&str) -> T::O<'_>) -> &'static str { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn g3(g: impl Fn(&str) -> <S<'_> as Tp>::Y) -> &'static str { let s = String::from("dangling text"); take(g(&s), &s) }
+fn f2<'a>(x: &'a str) -> fn(&'a str) -> &'static str { |s| "" }
+fn take<'z>(h: fn(&'z str) -> &'static str, s: &'z str) -> &'static str { h(s) }
+fn tb<'z>(h: Box<dyn Fn(&'z str) -> &'static str>, s: &'z str) -> &'static str { h(s) }
+fn id<T>(t: T) -> T { t }
+trait R { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; } impl R for B { type O<'a> = Box<dyn Fn() -> &'a str + 'a>; fn mk<'a>(x: &'a str) -> Box<dyn Fn() -> &'a str + 'a> { Box::new(move || x) } }
+fn get<T: R>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+trait L { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; } impl L for B { type O<'a> = fn(&'a str) -> &'a str; fn mk<'a>(x: &'a str) -> fn(&'a str) -> &'a str { |s| s } }
+fn lk<T: L>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+fn tl<'z>(h: fn(&'z str) -> &'z str, s: &'z str) -> &'z str { h(s) }
+fn bx<'z>(h: Box<dyn Fn() -> &'z str + 'z>) -> &'z str { h() }
+fn main() { let c = || { let mut h = mk(B, "lit"); h = same; take(h, "x") }; println!("{}", c()); }

@@ -3,11 +3,13 @@
 
 use shiba_ast::Mutability;
 use shiba_hir::{DefId, DefKind};
-use shiba_typeck::{parts, Binding, ImplSource, DEPTH_LIMIT};
+use shiba_typeck::{parts, Binding, ImplSource, Solver, DEPTH_LIMIT};
 use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyFlags, TyKind};
 
 use super::relate::regions_in;
-use super::ty::{capture, captures, erase, is_fn_trait, opaque_method, region_count};
+use super::ty::{
+    capture, captures, erase, is_fn_trait, map_in, opaque_method, region_count, regions_of, Site,
+};
 use super::{infer, split, Build, Gap, NoEnd, STATIC};
 
 /// How many types one call of `normalize` may look at, for an associated type whose
@@ -116,17 +118,27 @@ impl Build<'_, '_> {
             TyKind::Opaque(id, index, substs) => {
                 TyKind::Opaque(id, index, self.normalize_args(&substs))
             }
-            TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
-                inputs.into_iter().map(|ty| self.normalize(ty)).collect(),
-                self.normalize(output),
-            ),
+            TyKind::FnPtr(inputs, output) => {
+                let around = self.layers;
+                self.layers = around.enter(true);
+                let inputs = inputs.into_iter().map(|ty| self.normalize(ty)).collect();
+                let output = self.normalize(output);
+                self.layers = around;
+                TyKind::FnPtr(inputs, output)
+            }
             TyKind::Dyn(mut refs, mut bindings, region) if self.in_dyns => {
+                let around = self.layers;
+                if shiba_types::is_layer(tcx, ty) {
+                    let binds = refs.iter().any(|one| is_fn_trait(self.ctxt, one.trait_));
+                    self.layers = around.enter(binds);
+                }
                 for reference in &mut refs {
                     reference.substs = self.normalize_args(&reference.substs);
                 }
                 for (_, value) in &mut bindings {
                     *value = self.normalize(*value);
                 }
+                self.layers = around;
                 TyKind::Dyn(refs, bindings, region)
             }
             TyKind::Projection {
@@ -135,7 +147,13 @@ impl Build<'_, '_> {
                 name,
             } => {
                 let substs = self.normalize_args(&substs);
-                let out = self.project(trait_, &substs, name);
+                let out = self.project_in_fn(trait_, &substs, name).or_else(|| {
+                    // What an impl asks is of no `fn` type around this.
+                    let around = std::mem::take(&mut self.layers);
+                    let out = self.project(trait_, &substs, name);
+                    self.layers = around;
+                    out
+                });
                 self.depth -= 1;
                 return match out {
                     Some(out) if out != ty => {
@@ -205,6 +223,65 @@ impl Build<'_, '_> {
                 self.eq(theirs, ours);
             }
         }
+    }
+
+    /// What an impl has for an associated type that holds a lifetime which a `fn` type around
+    /// it binds: that one is no region of the body.
+    fn project_in_fn(
+        &mut self,
+        trait_: DefId,
+        substs: &Substs,
+        name: shiba_ast::Symbol,
+    ) -> Option<Ty> {
+        let of_fn = |region: &Region| *region == Region::Erased || !self.layers.outside(*region);
+        if !self.layers.bind() {
+            return None;
+        }
+        let mut regions = Vec::new();
+        for arg in &substs.0 {
+            match *arg {
+                GenericArg::Region(region) => regions.push(region),
+                GenericArg::Ty(ty) => regions_of(self.tcx(), ty, &mut regions),
+            }
+        }
+        if !regions.iter().any(of_fn) {
+            return None;
+        }
+        let (args_of, items) = self.ctxt.split_projection(trait_, name, substs);
+        let self_ty = args_of.iter().find_map(|arg| match *arg {
+            GenericArg::Ty(ty) => Some(ty),
+            GenericArg::Region(_) => None,
+        })?;
+        let mut rest: Vec<GenericArg> = args_of.to_vec();
+        let at = rest
+            .iter()
+            .position(|arg| *arg == GenericArg::Ty(self_ty))?;
+        rest.remove(at);
+        let reference = TraitRef {
+            trait_,
+            self_ty,
+            substs: Substs(rest),
+        };
+        let found = Solver::new(self.ctxt, &self.infcx, &self.kinds)
+            .with_bindings(&self.bindings)
+            .impl_type(&reference, name, items, &self.env_erased)?;
+        let (layers, mut next) = (self.layers, self.next);
+        let found = map_in(
+            self.ctxt,
+            found,
+            Site::Plain,
+            layers,
+            &mut |region| match region {
+                Region::Static => infer(STATIC),
+                Region::Infer(_) if !region.is_unknown() => region,
+                _ => {
+                    next += 1;
+                    infer(next - 1)
+                }
+            },
+        );
+        self.next = next;
+        Some(found)
     }
 
     pub(super) fn project(

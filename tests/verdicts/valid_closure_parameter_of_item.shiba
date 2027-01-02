@@ -1,0 +1,13 @@
+//! rust: ok
+trait Tp { type Y; }
+struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> usize; }
+fn len(s: &str) -> usize { s.len() }
+fn g<'a>(h: fn(&'a str) -> usize) { let d = |y: <S<'_> as Tp>::Y| { }; d(h); d(len); }
+fn main() {
+    let d = |y: <S<'_> as Tp>::Y| { };
+    d(len);
+    let e = |y: Box<<S<'_> as Tp>::Y>| { };
+    e(Box::new(len));
+    g(len);
+}

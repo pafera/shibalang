@@ -7,10 +7,12 @@ mod ty;
 
 pub use ctxt::{type_bytes, Memo, TyCtxt, TyStore};
 pub use display::{DisplayRegion, DisplaySubsts, DisplayTraitRef, DisplayTy};
-pub use fold::{erase_regions, fix_args, fix_regions, fold_substs, fold_ty, Folder};
+pub use fold::{
+    deepen, erase_regions, fix_args, fix_regions, fold_substs, fold_ty, is_layer, with_own, Folder,
+};
 pub use ty::{
-    ConstKind, FloatTy, GenericArg, InferVar, IntTy, Region, RegionVar, Substs, TraitRef, Ty,
-    TyFlags, TyKind, UintTy,
+    ConstKind, FloatTy, GenericArg, InferVar, IntTy, Layers, Region, RegionVar, Substs, TraitRef,
+    Ty, TyFlags, TyKind, UintTy,
 };
 
 #[cfg(test)]

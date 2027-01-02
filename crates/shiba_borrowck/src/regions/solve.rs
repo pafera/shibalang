@@ -439,16 +439,10 @@ fn is_value(ctxt: &GlobalCtxt<'_>, def: DefId) -> bool {
 /// its impl or trait is itself.
 fn value_ty(build: &Build<'_, '_>, owner: DefId, ty: Ty) -> Ty {
     let ty = build.ctxt.type_of(owner).unwrap_or(ty);
-    map(
-        build.ctxt,
-        ty,
-        Site::Plain,
-        false,
-        &mut |region| match region {
-            Region::Param(index) if index < build.named => infer(1 + index),
-            _ => infer(STATIC),
-        },
-    )
+    map(build.ctxt, ty, Site::Plain, &mut |region| match region {
+        Region::Param(index) if index < build.named => infer(1 + index),
+        _ => infer(STATIC),
+    })
 }
 
 /// What `owner` may assume of the lifetimes it and the impl it is in name.

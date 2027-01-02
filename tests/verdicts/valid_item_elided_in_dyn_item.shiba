@@ -1,0 +1,12 @@
+//! rust: ok
+trait K { type O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str); }
+struct T;
+trait Get { type V; fn get(&self) -> Self::V; }
+fn any(s: &str) { }
+struct G<'a>(&'a str); impl<'a> Get for G<'a> { type V = fn(&'a str); fn get(&self) -> fn(&'a str) { any } }
+impl K for T {
+    type O<'a> = Box<dyn Get<V = fn(&'a str)> + 'a>;
+    fn call<'a>(h: Self::O<'a>, s: &'a str) { h.get()(s) }
+}
+fn run<T: K>(w: T, g: fn(&str) -> T::O<'_>) { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn main() { run(T, |x| Box::new(G(x))); println!("fine"); }

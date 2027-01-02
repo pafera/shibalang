@@ -1,0 +1,12 @@
+//! rust: error
+type F<'a> = fn(&'a str) -> &'static str;
+trait K { type O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str) -> &'static str; }
+struct T;
+impl K for T {
+    type O<'a> = Box<dyn Iterator<Item = fn(&'a str) -> &'static str>>;
+    fn call<'a>(mut h: Self::O<'a>, s: &'a str) -> &'static str { h.next().unwrap()(s) }
+}
+fn same(s: &'static str) -> &'static str { s }
+fn its() -> std::vec::IntoIter<fn(&'static str) -> &'static str> { vec![same as fn(&'static str) -> &'static str].into_iter() }
+fn run<T: K>(w: T, g: fn(&str) -> T::O<'_>) -> &'static str { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn main() { println!("{}", run(T, |x| Box::new(its()))); }

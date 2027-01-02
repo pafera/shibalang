@@ -1,5 +1,4 @@
 //! rust: E0308
-//! known: accepted: a variable of a `fn` type fits one whose lifetime is not known, and the program can read freed memory
 trait M { type I<'a>; fn call<'z>(i: Self::I<'z>, s: &'z str) -> &'static str; }
 struct B;
 impl M for B {

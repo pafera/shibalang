@@ -329,13 +329,72 @@ impl Region {
     /// type and `Erased` elsewhere. No type keeps it.
     pub const OPEN: Region = Region::Infer(RegionVar(u32::MAX - 1));
     /// An elided one of an associated type's arguments, in a `fn` type of that associated
-    /// type: an outside one as `UNNAMED`, but no body tells which it is.
+    /// type: an outside one as `UNNAMED`, but no body tells which it is. In a type it is
+    /// [`Region::here`]; this one stands where the associated type does.
     pub const HERE: Region = Region::Infer(RegionVar(u32::MAX - 2));
+
+    /// How many callable types a [`Region::here`] may be out of.
+    const LEVELS: u32 = 60;
+
+    /// `HERE`, for a place that is inside `level` callable types (see [`Layers`]) more than the
+    /// associated type: in `fn(&str) -> T::O<'_>` with `fn(&'a u8)` for `O<'a>`, the one of the
+    /// `&u8` is out of one, so it is of the `fn(&str)`.
+    #[must_use]
+    pub fn here(level: u32) -> Region {
+        if level > Region::LEVELS {
+            return Region::UNNAMED;
+        }
+        Region::Infer(RegionVar(u32::MAX - 2 - level))
+    }
+
+    /// The level of a [`Region::here`].
+    #[must_use]
+    pub fn here_level(self) -> Option<u32> {
+        match self {
+            Region::Infer(RegionVar(var)) => (u32::MAX - 2)
+                .checked_sub(var)
+                .filter(|level| *level <= Region::LEVELS),
+            _ => None,
+        }
+    }
+
+    /// The region, with every [`Region::here`] as `HERE`: one that stands by itself.
+    #[must_use]
+    pub fn alone(self) -> Region {
+        match self.here_level() {
+            Some(_) => Region::HERE,
+            None => self,
+        }
+    }
 
     /// Whether it is an outside lifetime of a `fn` type that is not known there.
     #[must_use]
     pub fn is_unknown(self) -> bool {
-        matches!(self, Region::UNNAMED | Region::HERE)
+        self == Region::UNNAMED || self.here_level().is_some()
+    }
+}
+
+/// The callable types around a place, the innermost first: whether each binds lifetimes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Layers(u64);
+
+impl Layers {
+    /// In one more callable type.
+    #[must_use]
+    pub fn enter(self, binds: bool) -> Layers {
+        Layers(self.0 << 1 | u64::from(binds))
+    }
+
+    /// Whether one of them binds lifetimes.
+    #[must_use]
+    pub fn bind(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Whether `region`, at this place, is of none of them.
+    #[must_use]
+    pub fn outside(self, region: Region) -> bool {
+        region.here_level().is_none_or(|level| self.0 >> level == 0)
     }
 }
 

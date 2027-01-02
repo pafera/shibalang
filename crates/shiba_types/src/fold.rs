@@ -108,6 +108,68 @@ fn fold_tys<F: Folder + ?Sized>(folder: &mut F, tcx: &TyCtxt, tys: &[Ty]) -> Vec
     tys.iter().map(|&ty| folder.fold_ty(tcx, ty)).collect()
 }
 
+/// Whether the parts of `ty` are inside a callable type: a `fn` pointer's or a `dyn Fn`'s.
+#[must_use]
+pub fn is_layer(tcx: &TyCtxt, ty: Ty) -> bool {
+    match tcx.kind_ref(ty) {
+        TyKind::FnPtr(..) => true,
+        TyKind::Dyn(refs, ..) => (refs.iter())
+            .any(|one| matches!(tcx.def_name(one.trait_).as_str(), "Fn" | "FnMut" | "FnOnce")),
+        _ => false,
+    }
+}
+
+/// `ty`, put inside `by` callable types, with each [`Region::here`] that is outside of it
+/// still outside of those.
+#[must_use]
+pub fn deepen(tcx: &TyCtxt, ty: Ty, by: u32) -> Ty {
+    struct Deepen {
+        by: u32,
+        inside: u32,
+    }
+    impl Folder for Deepen {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if !tcx.flags(ty).intersects(TyFlags::NAMED) {
+                return ty;
+            }
+            if !is_layer(tcx, ty) {
+                return fold_ty(self, tcx, ty);
+            }
+            // How long a `dyn Fn` lasts is not inside it.
+            let own = match *tcx.kind_ref(ty) {
+                TyKind::Dyn(_, _, region) => Some(self.fold_region(tcx, region)),
+                _ => None,
+            };
+            self.inside += 1;
+            let out = fold_ty(self, tcx, ty);
+            self.inside -= 1;
+            with_own(tcx, out, own)
+        }
+
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            match region.here_level() {
+                Some(level) if level > 0 && level >= self.inside => Region::here(level + self.by),
+                _ => region,
+            }
+        }
+    }
+    if by == 0 {
+        return ty;
+    }
+    Deepen { by, inside: 0 }.fold_ty(tcx, ty)
+}
+
+/// The `dyn` type `ty` with `own` for how long it lasts.
+#[must_use]
+pub fn with_own(tcx: &TyCtxt, ty: Ty, own: Option<Region>) -> Ty {
+    match (own, tcx.kind_ref(ty)) {
+        (Some(own), TyKind::Dyn(refs, bindings, region)) if own != *region => {
+            tcx.intern(TyKind::Dyn(refs.clone(), bindings.clone(), own))
+        }
+        _ => ty,
+    }
+}
+
 /// `ty` with every lifetime erased.
 pub fn erase_regions(tcx: &TyCtxt, ty: Ty) -> Ty {
     struct Erase;
@@ -187,11 +249,13 @@ pub fn fix_args(tcx: &TyCtxt, mut substs: Substs) -> Substs {
 /// Replaces each generic parameter with the argument written for it.
 pub(crate) struct SubstFolder<'a> {
     substs: &'a Substs,
+    /// How many callable types the place is inside of.
+    inside: u32,
 }
 
 impl<'a> SubstFolder<'a> {
     pub(crate) fn new(substs: &'a Substs) -> SubstFolder<'a> {
-        SubstFolder { substs }
+        SubstFolder { substs, inside: 0 }
     }
 }
 
@@ -203,16 +267,29 @@ impl Folder for SubstFolder<'_> {
         }
         if let TyKind::Param(index, _) = *tcx.kind_ref(ty) {
             if let Some(argument) = self.substs.ty(index as usize) {
-                return argument;
+                return deepen(tcx, argument, self.inside);
             }
         }
-        fold_ty(self, tcx, ty)
+        if !is_layer(tcx, ty) {
+            return fold_ty(self, tcx, ty);
+        }
+        let own = match *tcx.kind_ref(ty) {
+            TyKind::Dyn(_, _, region) => Some(self.fold_region(tcx, region)),
+            _ => None,
+        };
+        self.inside += 1;
+        let out = fold_ty(self, tcx, ty);
+        self.inside -= 1;
+        with_own(tcx, out, own)
     }
 
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         if let Region::Param(index) = region {
             if let Some(argument) = self.substs.region(index as usize) {
-                return argument;
+                return match argument.here_level() {
+                    Some(level) if level > 0 => Region::here(level + self.inside),
+                    _ => argument,
+                };
             }
         }
         region

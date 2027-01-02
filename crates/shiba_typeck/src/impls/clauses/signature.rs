@@ -506,12 +506,12 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
 
     fn region(&mut self, sub: Region, sup: Region, at: Var) {
         // Without a name, a `fn` type around binds it: both are in the same place.
-        let sub = if sub == Region::Erased || sub == Region::HERE {
+        let sub = if sub == Region::Erased || sub.is_unknown() {
             Region::UNNAMED
         } else {
             sub
         };
-        let sup = if sup == Region::Erased || sup == Region::HERE {
+        let sup = if sup == Region::Erased || sup.is_unknown() {
             Region::UNNAMED
         } else {
             sup

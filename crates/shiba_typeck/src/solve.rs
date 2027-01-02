@@ -1600,7 +1600,8 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
                         // enclosing fn's `'a` looks the same as a bound one.
                         Region::Param(_) => own.contains(&region),
                         // Borrowck asks it of the lifetime that this stands for.
-                        Region::UNNAMED | Region::HERE | Region::OPEN => true,
+                        Region::OPEN => true,
+                        region if region.is_unknown() => true,
                         Region::Infer(_) => false,
                     })
             }
@@ -2208,6 +2209,31 @@ impl<'a, 'pkg> Solver<'a, 'pkg> {
             let found = self.assoc_type_at(reference, name.as_str(), own, param_env)?;
             return Some(placed(self.ctxt, found));
         };
+        self.impl_type_at(id, reference, name, own, param_env)
+    }
+
+    /// [`Self::assoc_type_in`] when an impl has it.
+    pub fn impl_type(
+        &self,
+        reference: &TraitRef,
+        name: Symbol,
+        own: &[GenericArg],
+        param_env: &[TraitRef],
+    ) -> Option<Ty> {
+        match self.select(reference, param_env).ok()? {
+            ImplSource::Impl(id, _) => self.impl_type_at(id, reference, name, own, param_env),
+            _ => None,
+        }
+    }
+
+    fn impl_type_at(
+        &self,
+        id: DefId,
+        reference: &TraitRef,
+        name: Symbol,
+        own: &[GenericArg],
+        param_env: &[TraitRef],
+    ) -> Option<Ty> {
         let (mut types, regions) = self.header_match(id, reference)?;
         self.infer_from_predicates(id, &mut types, param_env);
         let substs = self.substs_with(id, &types, &regions);
@@ -5656,45 +5682,43 @@ fn settled(ctxt: &GlobalCtxt<'_>, ty: Ty, mark: Region) -> Ty {
         ctxt: &'x GlobalCtxt<'pkg>,
         mark: Region,
         in_fn: bool,
+        /// How many callable types the place is inside of.
+        inside: u32,
     }
     impl Folder for Placed<'_, '_> {
         fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
             if !tcx.flags(ty).intersects(TyFlags::REGION) {
                 return ty;
             }
-            let outside = self.in_fn;
-            let own = match tcx.kind_ref(ty) {
-                TyKind::FnPtr(..) => {
-                    self.in_fn = true;
-                    None
-                }
-                TyKind::Dyn(_, _, region) => {
-                    self.in_fn |= is_callable(self.ctxt, ty);
-                    (*region == self.mark).then_some(())
+            let outside = (self.in_fn, self.inside);
+            let own = match *tcx.kind_ref(ty) {
+                TyKind::Dyn(_, _, region) if region == self.mark => {
+                    Some(self.fold_region(tcx, region))
                 }
                 _ => None,
             };
+            self.in_fn |= is_callable(self.ctxt, ty);
+            self.inside += u32::from(shiba_types::is_layer(tcx, ty));
             let out = shiba_types::fold_ty(self, tcx, ty);
-            self.in_fn = outside;
+            (self.in_fn, self.inside) = outside;
             // How long a `dyn Fn` lasts is not of the calls.
-            match (own, tcx.kind(out)) {
-                (Some(()), TyKind::Dyn(refs, bindings, _)) => {
-                    let region = self.fold_region(tcx, self.mark);
-                    tcx.intern(TyKind::Dyn(refs, bindings, region))
-                }
-                _ => out,
-            }
+            shiba_types::with_own(tcx, out, own)
         }
 
         fn fold_region(&mut self, _: &TyCtxt, region: Region) -> Region {
             match region {
                 region if region != self.mark => region,
-                Region::HERE if self.in_fn => Region::HERE,
+                Region::HERE if self.in_fn => Region::here(self.inside),
                 _ if self.in_fn => Region::UNNAMED,
                 _ => Region::Erased,
             }
         }
     }
-    let in_fn = false;
-    Placed { ctxt, mark, in_fn }.fold_ty(ctxt.tcx(), ty)
+    let mut placed = Placed {
+        ctxt,
+        mark,
+        in_fn: false,
+        inside: 0,
+    };
+    placed.fold_ty(ctxt.tcx(), ty)
 }

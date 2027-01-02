@@ -1,5 +1,4 @@
 //! rust: ok
-//! known: refused: in a callable of a callable, the lifetime is not known to be that of the outer call
 trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; } struct B;
 impl K for B { type O<'a> = fn(&'a str) -> &'static str; fn mk<'a>(x: &'a str) -> fn(&'a str) -> &'static str { |s| "" } }
 type F<'a> = fn(fn(&'a str));

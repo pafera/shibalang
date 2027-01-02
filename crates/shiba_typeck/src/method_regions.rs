@@ -84,7 +84,7 @@ impl Regions<'_, '_> {
         match region {
             Region::Static => Node::Static,
             // Nobody's to choose, and nothing is known of it. The body tells an `UNNAMED` one.
-            Region::HERE => Node::Any(u32::MAX),
+            region if region.here_level().is_some() => Node::Any(u32::MAX),
             Region::Infer(RegionVar(mark)) if mark & CHOSEN != 0 => Node::Own(mark),
             Region::Infer(RegionVar(mark)) => Node::Trait(mark),
             Region::Param(index) if !of_trait && index >= self.own_from => Node::Own(index),
@@ -532,7 +532,7 @@ pub fn has_here(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
     struct Find(bool);
     impl Folder for Find {
         fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
-            self.0 |= region == Region::HERE;
+            self.0 |= region.here_level().is_some();
             region
         }
     }

@@ -1,0 +1,9 @@
+//! rust: ok
+struct S<'a>(&'a str); trait Tp { type Y; } impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> &'static str; }
+struct Z<'a>(&'a str); impl<'s> Tp for Z<'s> { type Y = Box<dyn Fn(&'s str) -> &'static str>; }
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str) -> &'static str; }
+struct DK; impl K for DK { type O<'a> = Box<dyn Fn(&'a str) -> &'static str>; fn mk<'a>(x: &'a str) -> Box<dyn Fn(&'a str) -> &'static str> { Box::new(|s| "") } fn call<'a>(h: Box<dyn Fn(&'a str) -> &'static str>, s: &'a str) -> &'static str { h(s) } }
+fn any(s: &str) -> &'static str { "any" }
+fn take<'z>(h: fn(&'z str) -> &'static str, s: &'z str) -> &'static str { h(s) }
+fn g2(g: &dyn Fn(&str) -> <S<'_> as Tp>::Y) -> &'static str { let s = String::from("text"); take(g(&s), &s) }
+fn main() { println!("{}", g2(&|x| any)); }

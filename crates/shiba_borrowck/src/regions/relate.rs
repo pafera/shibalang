@@ -373,7 +373,7 @@ impl Build<'_, '_> {
         for (index, &input) in inputs.iter().enumerate() {
             let mut next = self.next;
             let (mut own, mut seen) = (Vec::new(), Vec::new());
-            let ty = map(self.ctxt, input, Site::Plain, false, &mut |region| {
+            let ty = map(self.ctxt, input, Site::Plain, &mut |region| {
                 let region = match region {
                     Region::Erased | Region::UNNAMED | Region::HERE => {
                         elided.push(next);
@@ -403,7 +403,7 @@ impl Build<'_, '_> {
                 for (written, above) in written.iter_mut().zip([above, 0]) {
                     let mut kept = Vec::new();
                     let marked = shiba_typeck::sources_in(self.ctxt, self_, above, input);
-                    map(self.ctxt, marked, Site::Plain, false, &mut |region| {
+                    map(self.ctxt, marked, Site::Plain, &mut |region| {
                         kept.push(!region.is_unknown());
                         region
                     });
@@ -447,23 +447,17 @@ impl Build<'_, '_> {
         });
         let mut result = Vec::new();
         let mut next = self.next;
-        let ty = map(
-            self.ctxt,
-            output,
-            Site::Plain,
-            false,
-            &mut |region| match region {
-                Region::Erased | Region::HERE if lone.is_some() => lone.unwrap_or(region),
-                Region::Erased | Region::UNNAMED | Region::HERE => {
-                    result.push(next);
-                    next += 1;
-                    infer(next - 1)
-                }
-                Region::Param(index) => name(index),
-                Region::Static => infer(STATIC),
-                Region::Infer(_) => region,
-            },
-        );
+        let ty = map(self.ctxt, output, Site::Plain, &mut |region| match region {
+            Region::Erased | Region::HERE if lone.is_some() => lone.unwrap_or(region),
+            Region::Erased | Region::UNNAMED | Region::HERE => {
+                result.push(next);
+                next += 1;
+                infer(next - 1)
+            }
+            Region::Param(index) => name(index),
+            Region::Static => infer(STATIC),
+            Region::Infer(_) => region,
+        });
         self.next = next;
         if any {
             self.placeholders.extend(elided.iter().chain(&result));

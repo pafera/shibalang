@@ -1,0 +1,14 @@
+//! rust: error
+trait K { type O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str); }
+struct T;
+trait Get { type V; fn get(&self) -> Self::V; }
+fn same(s: &'static str) { unsafe { KEEP = s; } }
+static mut KEEP: &str = "none";
+struct G; impl Get for G { type V = fn(&'static str); fn get(&self) -> fn(&'static str) { same } }
+impl K for T {
+    type O<'a> = Box<dyn Get<V = fn(&'a str)>>;
+    fn call<'a>(h: Self::O<'a>, s: &'a str) { h.get()(s) }
+}
+fn run<T: K>(w: T, g: fn(&str) -> T::O<'_>) { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn mk(x: &str) -> Box<dyn Get<V = fn(&'static str)>> { Box::new(G) }
+fn main() { run(T, |x| mk(x)); println!("{}", unsafe { KEEP }); }

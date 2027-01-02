@@ -571,7 +571,7 @@ impl Build<'_, '_> {
         let Some(elided) = self.elided_in(self_ty) else {
             return ty;
         };
-        map(self.ctxt, ty, Site::Plain, false, &mut |region| {
+        map(self.ctxt, ty, Site::Plain, &mut |region| {
             if region == Region::Erased {
                 elided
             } else {
@@ -649,7 +649,7 @@ impl Build<'_, '_> {
 
     /// `region` at `substs`, as [`Self::put`] does it.
     pub(super) fn put_region(&mut self, region: Region, substs: &Substs) -> Region {
-        match region {
+        match region.alone() {
             Region::Erased | Region::UNNAMED | Region::HERE => infer(self.fresh()),
             Region::Param(index) => substs.region(index as usize).unwrap_or(infer(STATIC)),
             Region::Static => infer(STATIC),
@@ -661,24 +661,18 @@ impl Build<'_, '_> {
     pub(super) fn put(&mut self, ty: Ty, substs: &Substs) -> Ty {
         let mut next = self.next;
         let ty = with_captures(self.ctxt, ty);
-        let ty = map(
-            self.ctxt,
-            ty,
-            Site::Plain,
-            false,
-            &mut |region| match region {
-                Region::Erased | Region::UNNAMED | Region::HERE => {
-                    next += 1;
-                    infer(next - 1)
-                }
-                Region::Param(index) => match substs.region(index as usize) {
-                    Some(region) => region,
-                    None => infer(STATIC),
-                },
-                Region::Static => infer(STATIC),
-                Region::Infer(_) => region,
+        let ty = map(self.ctxt, ty, Site::Plain, &mut |region| match region {
+            Region::Erased | Region::UNNAMED | Region::HERE => {
+                next += 1;
+                infer(next - 1)
+            }
+            Region::Param(index) => match substs.region(index as usize) {
+                Some(region) => region,
+                None => infer(STATIC),
             },
-        );
+            Region::Static => infer(STATIC),
+            Region::Infer(_) => region,
+        });
         self.next = next;
         substs.subst(self.tcx(), ty)
     }
@@ -856,7 +850,7 @@ impl Build<'_, '_> {
             self.outlives(var(long), unknown);
         }
         let ty = with_captures(ctxt, hidden);
-        let ty = map(ctxt, ty, Site::Inferred, false, &mut |_| infer(unknown));
+        let ty = map(ctxt, ty, Site::Inferred, &mut |_| infer(unknown));
         let types = Substs(substs.tys().map(GenericArg::Ty).collect());
         let ty = types.subst(tcx, ty);
         self.normalize(ty)
@@ -880,7 +874,7 @@ impl Build<'_, '_> {
                     Region::Static => infer(STATIC),
                     Region::Erased | Region::Infer(_) => region,
                 };
-                substs.subst(tcx, map(ctxt, ty, Site::Plain, false, named))
+                substs.subst(tcx, map(ctxt, ty, Site::Plain, named))
             })
             .collect();
         self.new_statement();
@@ -892,7 +886,7 @@ impl Build<'_, '_> {
         for &ty in &key.2 {
             let mut next = self.next;
             let mut any = Vec::new();
-            out.push(map(ctxt, ty, Site::Plain, false, &mut |region| {
+            out.push(map(ctxt, ty, Site::Plain, &mut |region| {
                 if region != Region::Erased {
                     return region;
                 }
@@ -960,7 +954,7 @@ impl Build<'_, '_> {
         let substs = (own.substs.0.iter())
             .map(|arg| match *arg {
                 GenericArg::Ty(ty) => GenericArg::Ty(self.put(ty, &Substs::empty())),
-                GenericArg::Region(Region::Erased | Region::UNNAMED | Region::HERE) => {
+                GenericArg::Region(region) if region == Region::Erased || region.is_unknown() => {
                     GenericArg::Region(infer(self.fresh()))
                 }
                 region @ GenericArg::Region(_) => region,
@@ -984,7 +978,7 @@ impl Build<'_, '_> {
     pub(super) fn object_substs(&mut self, self_ty: Ty, bound: &TraitRef) -> Substs {
         let mut args = Vec::new();
         for region in regions_in(&bound.substs) {
-            args.push(GenericArg::Region(match region {
+            args.push(GenericArg::Region(match region.alone() {
                 Region::Erased | Region::UNNAMED | Region::HERE => infer(self.fresh()),
                 region => region,
             }));
@@ -1260,7 +1254,7 @@ impl Build<'_, '_> {
                     let GenericArg::Region(region) = *arg else {
                         continue;
                     };
-                    haves.push(match region {
+                    haves.push(match region.alone() {
                         Region::Param(index) => match substs.region(index as usize) {
                             Some(region) => region,
                             None => infer(STATIC),

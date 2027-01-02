@@ -4,7 +4,9 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use shiba_hir::{DefId, DefKind};
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{GenericArg, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+use shiba_types::{
+    GenericArg, Layers, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind,
+};
 
 pub(super) use shiba_typeck::{Var, Variances};
 
@@ -312,6 +314,8 @@ pub(super) fn vars_of(tcx: &TyCtxt<'_>, ty: Ty) -> Vec<u32> {
     regions
         .into_iter()
         .filter_map(|region| match region {
+            // One of a `fn` type around it is no variable of a body.
+            region if region.here_level().is_some() => None,
             Region::Infer(RegionVar(var)) => Some(var),
             _ => None,
         })
@@ -342,7 +346,7 @@ pub(super) enum Site {
 pub(super) fn captures(ctxt: &GlobalCtxt<'_>, def: DefId) -> usize {
     let inputs = ctxt.fn_sig(def).map_or(&[][..], |sig| &sig.inputs);
     let elided: usize = (inputs.iter())
-        .map(|&ty| map(ctxt, ty, Site::Plain, false, &mut |_| Region::UNNAMED))
+        .map(|&ty| map(ctxt, ty, Site::Plain, &mut |_| Region::UNNAMED))
         .map(|ty| vars_of(ctxt.tcx(), ty).len())
         .sum();
     1 + ctxt.lifetimes_above(Some(def)) as usize + elided
@@ -462,28 +466,51 @@ pub(super) fn capture(ctxt: &GlobalCtxt<'_>, def: DefId, ty: Ty, captured: &[Reg
 }
 
 /// `ty` with each region replaced by `f`; `fn` types keep their elided ones.
-/// A `dyn` and an opaque type get a region argument.
+/// A `dyn` and an opaque type get a region argument. `f` gets `HERE` for a
+/// [`Region::here`] of `ty`'s own place; one of a `fn` type around it stays.
 pub(super) fn map(
     ctxt: &GlobalCtxt<'_>,
     ty: Ty,
     site: Site,
-    bound: bool,
+    f: &mut dyn FnMut(Region) -> Region,
+) -> Ty {
+    map_in(ctxt, ty, site, Layers::default(), f)
+}
+
+/// [`map`] for a `ty` that is inside of `layers`.
+pub(super) fn map_in(
+    ctxt: &GlobalCtxt<'_>,
+    ty: Ty,
+    site: Site,
+    layers: Layers,
     f: &mut dyn FnMut(Region) -> Region,
 ) -> Ty {
     let tcx = ctxt.tcx();
+    let bound = layers.bind();
+    let change = |region: Region, layers: Layers, f: &mut dyn FnMut(Region) -> Region| {
+        if region == Region::Erased && layers.bind() || !layers.outside(region) {
+            region
+        } else if region.here_level().is_some() {
+            // One that `f` leaves as it is keeps its level.
+            Some(f(Region::HERE))
+                .filter(|found| *found != Region::HERE)
+                .unwrap_or(region)
+        } else {
+            f(region)
+        }
+    };
     let within = match site {
         Site::Inferred | Site::Body => site,
         _ => Site::Plain,
     };
-    let map_args = |substs: &Substs, bound: bool, f: &mut dyn FnMut(Region) -> Region| {
+    let map_args = |substs: &Substs, layers: Layers, f: &mut dyn FnMut(Region) -> Region| {
         Substs(
             substs
                 .0
                 .iter()
                 .map(|arg| match *arg {
-                    GenericArg::Ty(ty) => GenericArg::Ty(map(ctxt, ty, within, bound, f)),
-                    GenericArg::Region(Region::Erased) if bound => *arg,
-                    GenericArg::Region(region) => GenericArg::Region(f(region)),
+                    GenericArg::Ty(ty) => GenericArg::Ty(map_in(ctxt, ty, within, layers, f)),
+                    GenericArg::Region(region) => GenericArg::Region(change(region, layers, f)),
                 })
                 .collect(),
         )
@@ -491,25 +518,25 @@ pub(super) fn map(
     let kind = match tcx.kind(ty) {
         TyKind::Ref(region, m, inner) => {
             let elided = region == Region::Erased;
-            let region = if bound && elided { region } else { f(region) };
+            let region = change(region, layers, f);
             let behind = match site {
                 Site::Inferred => site,
                 Site::Body if elided && !bound => site,
                 _ => Site::Behind(region),
             };
-            TyKind::Ref(region, m, map(ctxt, inner, behind, bound, f))
+            TyKind::Ref(region, m, map_in(ctxt, inner, behind, layers, f))
         }
-        TyKind::Ptr(m, inner) => TyKind::Ptr(m, map(ctxt, inner, within, bound, f)),
-        TyKind::Slice(inner) => TyKind::Slice(map(ctxt, inner, within, bound, f)),
-        TyKind::Array(inner, len) => TyKind::Array(map(ctxt, inner, within, bound, f), len),
+        TyKind::Ptr(m, inner) => TyKind::Ptr(m, map_in(ctxt, inner, within, layers, f)),
+        TyKind::Slice(inner) => TyKind::Slice(map_in(ctxt, inner, within, layers, f)),
+        TyKind::Array(inner, len) => TyKind::Array(map_in(ctxt, inner, within, layers, f), len),
         TyKind::Tuple(items) => TyKind::Tuple(
             items
                 .into_iter()
-                .map(|ty| map(ctxt, ty, within, bound, f))
+                .map(|ty| map_in(ctxt, ty, within, layers, f))
                 .collect(),
         ),
         TyKind::Adt(id, substs) => {
-            let mut substs = map_args(&substs, bound, f);
+            let mut substs = map_args(&substs, layers, f);
             // Typeck may leave a type's lifetimes out.
             let want = ctxt.generics_of(id).lifetimes.len();
             let have = substs
@@ -518,24 +545,20 @@ pub(super) fn map(
                 .filter(|arg| matches!(arg, GenericArg::Region(_)))
                 .count();
             for _ in have..want {
-                let region = if bound {
-                    Region::Erased
-                } else {
-                    f(Region::Erased)
-                };
+                let region = change(Region::Erased, layers, f);
                 substs.0.insert(have, GenericArg::Region(region));
             }
             TyKind::Adt(id, substs)
         }
-        TyKind::FnDef(id, substs) => TyKind::FnDef(id, map_args(&substs, bound, f)),
-        TyKind::Closure(id, substs) => TyKind::Closure(id, map_args(&substs, bound, f)),
+        TyKind::FnDef(id, substs) => TyKind::FnDef(id, map_args(&substs, layers, f)),
+        TyKind::Closure(id, substs) => TyKind::Closure(id, map_args(&substs, layers, f)),
         TyKind::Projection {
             trait_,
             substs,
             name,
         } => TyKind::Projection {
             trait_,
-            substs: map_args(&substs, bound, f),
+            substs: map_args(&substs, layers, f),
             name,
         },
         TyKind::Opaque(id, index, substs) => {
@@ -557,38 +580,47 @@ pub(super) fn map(
                         .copied()
                         .collect(),
                 ),
-                bound,
+                layers,
                 f,
             );
-            args.0
-                .extend(own.into_iter().map(|region| GenericArg::Region(f(region))));
+            args.0.extend(own.into_iter().map(|region| {
+                GenericArg::Region(if layers.outside(region) {
+                    f(region)
+                } else {
+                    region
+                })
+            }));
             TyKind::Opaque(id, index, args)
         }
         TyKind::FnPtr(inputs, output) => TyKind::FnPtr(
             inputs
                 .into_iter()
-                .map(|ty| map(ctxt, ty, within, true, f))
+                .map(|ty| map_in(ctxt, ty, within, layers.enter(true), f))
                 .collect(),
-            map(ctxt, output, within, true, f),
+            map_in(ctxt, output, within, layers.enter(true), f),
         ),
         TyKind::Dyn(refs, bindings, region) => {
             let calls = refs.iter().any(|r| is_fn_trait(ctxt, r.trait_));
+            let inside = if shiba_types::is_layer(tcx, ty) {
+                layers.enter(calls)
+            } else {
+                layers
+            };
             let refs: Vec<TraitRef> = refs
                 .into_iter()
                 .map(|mut reference| {
-                    reference.substs = map_args(&reference.substs, bound || calls, f);
+                    reference.substs = map_args(&reference.substs, inside, f);
                     reference
                 })
                 .collect();
             // Behind `&'r`, an unwritten region is `'r` (Rust's default).
             let region = match (region, site) {
                 (Region::Erased, Site::Behind(outer)) => outer,
-                (Region::Erased, _) if bound => region,
-                _ => f(region),
+                _ => change(region, layers, f),
             };
             let bindings = bindings
                 .into_iter()
-                .map(|(def, ty)| (def, map(ctxt, ty, within, bound || calls, f)))
+                .map(|(def, ty)| (def, map_in(ctxt, ty, within, inside, f)))
                 .collect();
             TyKind::Dyn(refs, bindings, region)
         }

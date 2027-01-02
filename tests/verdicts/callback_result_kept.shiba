@@ -1,0 +1,11 @@
+//! rust: E0505
+trait Tp { type Y; } struct Z<'a>(&'a str); impl<'s> Tp for Z<'s> { type Y = Box<dyn Fn(&'s str) -> &'static str>; }
+struct S<'a>(&'a str); impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> &'static str; }
+struct R<'a>(&'a str); impl<'s> Tp for R<'s> { type Y = &'s str; }
+struct Q<'a>(&'a str); impl Tp for Q<'static> { type Y = &'static str; }
+fn any(s: &str) -> &'static str { "any" }
+fn same(s: &'static str) -> &'static str { s }
+fn id<T>(t: T) -> T { t }
+trait T2 { type Y; } struct B2<'a>(&'a str); impl<'s> T2 for B2<'s> { type Y = Box<dyn Fn() -> &'s str + 's>; }
+fn g2(g: fn(&str) -> <B2<'_> as T2>::Y) { let s = String::from("dangling text"); let r = g(&s)(); drop(s); println!("{}", r); }
+fn main() { g2(|x| Box::new(move || x)); }

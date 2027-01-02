@@ -1,5 +1,4 @@
 //! rust: ok
-//! known: refused: a callable that takes an associated type with a `fn` of its elided lifetime does not say that the lifetime is its own
 trait Tp { type Y; }
 struct S<'s>(&'s str);
 impl<'s> Tp for S<'s> { type Y = fn(&'s str); }

@@ -11,7 +11,7 @@ use shiba_sir::{
 };
 use shiba_span::Span;
 use shiba_typeck::GlobalCtxt;
-use shiba_types::{Folder, GenericArg, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
+use shiba_types::{Folder, GenericArg, Layers, Region, Substs, TraitRef, Ty, TyCtxt, TyKind};
 
 use crate::dataflow::Location;
 
@@ -298,48 +298,6 @@ fn copy_errors(tcx: &TyCtxt, blanked: Ty, ty: Ty) -> Ty {
     tcx.intern(out)
 }
 
-/// The result of `body` and the temporaries that it is made of.
-fn given_back(body: &Body) -> FxHashSet<Local> {
-    let mut found = FxHashSet::from_iter([Local::RETURN]);
-    let mut stack = vec![Local::RETURN];
-    let mut parts: FxHashMap<Local, Vec<Local>> = FxHashMap::default();
-    let mut made_of = |dest: Local, operand: &Operand| {
-        if let Operand::Copy(place) | Operand::Move(place) = operand {
-            if body.local(place.local).name.is_none() {
-                parts.entry(dest).or_default().push(place.local);
-            }
-        }
-    };
-    for block in &body.blocks {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign(to, Rvalue::Use(from) | Rvalue::Cast(_, from, _)) => {
-                    made_of(to.local, from);
-                }
-                Stmt::Assign(to, Rvalue::Aggregate(_, operands)) => {
-                    for from in operands {
-                        made_of(to.local, from);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Terminator::Call { dest, args, .. } = &block.term {
-            for from in args {
-                made_of(dest.local, from);
-            }
-        }
-    }
-    while let Some(local) = stack.pop() {
-        for &part in parts.get(&local).into_iter().flatten() {
-            if found.insert(part) {
-                stack.push(part);
-            }
-        }
-    }
-    found
-}
-
 /// The locals that get the result of a call, or a copy of one.
 fn of_calls(body: &Body) -> FxHashSet<Local> {
     let mut found = FxHashSet::default();
@@ -380,27 +338,35 @@ impl Folder for Unknown {
     }
 }
 
-/// Takes a `HERE` in a callable type for one that the regions of the body tell, as the value
-/// has it: not in a further callable, which has it from each of its calls.
-struct Known<'a, 'pkg>(&'a GlobalCtxt<'pkg>, u32);
+/// Takes a [`Region::here`] for one that the regions of the body tell, as the value has it:
+/// not one of a callable type around it, which has it from each of its calls.
+struct Known<'a, 'pkg>(&'a GlobalCtxt<'pkg>, Layers);
 
 impl Folder for Known<'_, '_> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        let calls = match tcx.kind_ref(ty) {
-            TyKind::FnPtr(..) => true,
+        let binds = match tcx.kind_ref(ty) {
             TyKind::Dyn(refs, ..) => refs.iter().any(|one| is_fn_trait(self.0, one.trait_)),
-            _ => false,
+            _ => true,
         };
-        self.1 += u32::from(calls);
+        if !shiba_types::is_layer(tcx, ty) {
+            return shiba_types::fold_ty(self, tcx, ty);
+        }
+        let own = match *tcx.kind_ref(ty) {
+            TyKind::Dyn(_, _, region) => Some(self.fold_region(tcx, region)),
+            _ => None,
+        };
+        let outside = self.1;
+        self.1 = outside.enter(binds);
         let out = shiba_types::fold_ty(self, tcx, ty);
-        self.1 -= u32::from(calls);
-        out
+        self.1 = outside;
+        shiba_types::with_own(tcx, out, own)
     }
 
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
-        match region {
-            Region::HERE if self.1 < 2 => Region::UNNAMED,
-            _ => region,
+        if region.here_level().is_some() && self.1.outside(region) {
+            Region::UNNAMED
+        } else {
+            region
         }
     }
 }
@@ -490,19 +456,15 @@ pub fn check_fn_types(
             && (shiba_typeck::strengthens(ctxt, owner, want, have)
                 || facts.leaks_as(ctxt.tcx(), want, have))
     };
-    // What a closure gives back may be in any variable first, one of an outer closure too.
-    let in_closure = owner.is_some_and(|id| ctxt.pkg().def(id).kind == shiba_hir::DefKind::Closure);
     // One that is refused where it is put in a temporary is told of there. The
     // temporary then has its own type.
     for (local, found) in &mut items {
         *found = found.filter(|&item| {
             let ty = body.local(*local).ty;
-            let known = || Known(ctxt, 0).fold_ty(ctxt.tcx(), ty);
-            !wrong(if in_closure { ty } else { known() }, item)
+            !wrong(Known(ctxt, Layers::default()).fold_ty(ctxt.tcx(), ty), item)
         });
     }
     let of_call = of_calls(body);
-    let returned = given_back(body);
     let ty_of = |operand: &Operand| match operand {
         Operand::Copy(place) | Operand::Move(place) => items
             .get(&place.local)
@@ -510,7 +472,7 @@ pub fn check_fn_types(
             .flatten()
             .filter(|_| place.proj.is_empty())
             .unwrap_or_else(|| {
-                let ty = Known(ctxt, 0).fold_ty(ctxt.tcx(), place.ty(body, ctxt));
+                let ty = Known(ctxt, Layers::default()).fold_ty(ctxt.tcx(), place.ty(body, ctxt));
                 if of_call.contains(&place.local) {
                     return Unknown.fold_ty(ctxt.tcx(), ty);
                 }
@@ -571,52 +533,43 @@ pub fn check_fn_types(
     };
     let mut reported: Vec<(Span, Ty, Ty)> = Vec::new();
     let mut refused = Refused::default();
-    let mut check = |loc: Location,
-                     index: usize,
-                     want: Ty,
-                     operand: &Operand,
-                     into: Option<&Place>,
-                     given_back: bool| {
-        // What the body gives back is for a caller, who has its own.
-        let want = if given_back || in_closure {
-            want
-        } else {
-            Known(ctxt, 0).fold_ty(tcx, want)
-        };
-        let have = ty_of(operand);
-        if !wrong(want, have) {
-            return;
-        }
-        refused
-            .0
-            .insert((loc, index), blank(tcx, want, have, &wrong));
-        let mut span = loc.span(body);
-        // An element or argument, inside the whole.
-        if into.is_none() {
-            span = place_of(operand, span);
-        }
-        for (span, want, have) in blame(want, operand, span) {
-            // Two parts of one value may have only its place.
-            if reported.contains(&(span, want, have)) {
-                continue;
+    let mut check =
+        |loc: Location, index: usize, want: Ty, operand: &Operand, into: Option<&Place>| {
+            let want = Known(ctxt, Layers::default()).fold_ty(tcx, want);
+            let have = ty_of(operand);
+            if !wrong(want, have) {
+                return;
             }
-            reported.push((span, want, have));
-            let diag = Diagnostic::error(
-                codes::E0805,
-                span,
-                format!(
-                    "lifetime may not live long enough: `{}` promises more than `{}` does",
-                    want.display(tcx),
-                    Shown.fold_ty(tcx, have).display(tcx)
-                ),
-            )
-            .with_label(
-                "it must take every argument the `fn` type does, and its result must last as \
+            refused
+                .0
+                .insert((loc, index), blank(tcx, want, have, &wrong));
+            let mut span = loc.span(body);
+            // An element or argument, inside the whole.
+            if into.is_none() {
+                span = place_of(operand, span);
+            }
+            for (span, want, have) in blame(want, operand, span) {
+                // Two parts of one value may have only its place.
+                if reported.contains(&(span, want, have)) {
+                    continue;
+                }
+                reported.push((span, want, have));
+                let diag = Diagnostic::error(
+                    codes::E0805,
+                    span,
+                    format!(
+                        "lifetime may not live long enough: `{}` promises more than `{}` does",
+                        want.display(tcx),
+                        Shown.fold_ty(tcx, have).display(tcx)
+                    ),
+                )
+                .with_label(
+                    "it must take every argument the `fn` type does, and its result must last as \
                      long",
-            );
-            sink.emit(diag);
-        }
-    };
+                );
+                sink.emit(diag);
+            }
+        };
     for block in body.reverse_postorder() {
         let data = body.block(block);
         for (stmt, statement) in data.stmts.iter().enumerate() {
@@ -624,12 +577,11 @@ pub fn check_fn_types(
                 continue;
             };
             let loc = Location { block, stmt };
-            let back = returned.contains(&dest.local);
             match rvalue {
                 Rvalue::Use(operand) => {
-                    check(loc, 0, dest.ty(body, ctxt), operand, Some(dest), back);
+                    check(loc, 0, dest.ty(body, ctxt), operand, Some(dest));
                 }
-                Rvalue::Cast(_, operand, want) => check(loc, 0, *want, operand, Some(dest), back),
+                Rvalue::Cast(_, operand, want) => check(loc, 0, *want, operand, Some(dest)),
                 Rvalue::Aggregate(kind, operands) => {
                     let fields = crate::loans::aggregate_fields(ctxt, kind, dest.ty(body, ctxt));
                     // An array literal's first element is a coercion
@@ -640,24 +592,20 @@ pub fn check_fn_types(
                     let skip = usize::from(matches!(kind, AggKind::Array));
                     for (index, operand) in operands.iter().enumerate().skip(skip) {
                         if let Some(want) = fields(index) {
-                            check(loc, index, want, operand, None, back);
+                            check(loc, index, want, operand, None);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        if let Terminator::Call {
-            func, args, dest, ..
-        } = &data.term
-        {
+        if let Terminator::Call { func, args, .. } = &data.term {
             let Some((inputs, _)) = crate::loans::instantiated(body, ctxt, func) else {
                 continue;
             };
             let loc = Location::terminator(body, block);
-            let back = returned.contains(&dest.local);
             for (index, (&want, arg)) in inputs.iter().zip(args).enumerate() {
-                check(loc, index, want, arg, None, back);
+                check(loc, index, want, arg, None);
             }
         }
     }

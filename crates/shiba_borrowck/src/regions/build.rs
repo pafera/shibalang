@@ -101,6 +101,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             binds: Vec::new(),
             next: universals + (param_vars.len() + proj_vars.len()) as u32,
             universals,
+            layers: shiba_types::Layers::default(),
             placeholders: FxHashSet::default(),
             impl_self: None,
             early: FxHashSet::default(),
@@ -370,7 +371,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
     pub(super) fn renumber(&mut self, ty: Ty) -> Ty {
         let ty = with_captures(self.ctxt, ty);
         let mut next = self.next;
-        let out = map(self.ctxt, ty, Site::Inferred, false, &mut |_| {
+        let out = map(self.ctxt, ty, Site::Inferred, &mut |_| {
             next += 1;
             infer(next - 1)
         });
@@ -418,7 +419,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
             Region::Infer(_) => region,
         };
         let put = |ty: Ty, call: bool| {
-            map(ctxt, ty, Site::Plain, false, &mut |r| match r {
+            map(ctxt, ty, Site::Plain, &mut |r| match r {
                 Region::Erased if call => r,
                 r => region(r),
             })
@@ -465,7 +466,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         // Before `own`, a number that no region has yet for each it binds.
         let mut binds = std::mem::take(&mut self.binds);
         let ty = with_captures(self.ctxt, ty);
-        let ty = map(self.ctxt, ty, Site::Plain, false, &mut |region| {
+        let ty = map(self.ctxt, ty, Site::Plain, &mut |region| {
             if region != Region::Erased {
                 return region;
             }
@@ -480,7 +481,7 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         let mut next = self.next;
         let named = self.named;
         let ty = with_captures(self.ctxt, ty);
-        let out = map(self.ctxt, ty, site, false, &mut |region| match region {
+        let out = map(self.ctxt, ty, site, &mut |region| match region {
             Region::Static => infer(STATIC),
             Region::Param(index) if index < named => infer(1 + index),
             Region::Infer(_) if !region.is_unknown() => region,

@@ -27,7 +27,7 @@ use shiba_hir::{DefId, DefKind};
 use shiba_sir::Body;
 use shiba_span::Span;
 use shiba_typeck::{GlobalCtxt, ImplSource, InferCtxt};
-use shiba_types::{Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
+use shiba_types::{Layers, Region, RegionVar, Substs, TraitRef, Ty, TyCtxt, TyFlags, TyKind};
 
 use crate::bitset::BitSet;
 use crate::dataflow::Location;
@@ -101,6 +101,8 @@ pub(super) struct Build<'a, 'pkg> {
     /// The lifetimes that a closure's written parameter types bind: a call picks them.
     binds: Vec<u32>,
     next: u32,
+    /// The `fn` types around the part that `normalize` looks at.
+    layers: Layers,
     /// Universal regions: numbered below this, and placeholders.
     universals: u32,
     placeholders: FxHashSet<u32>,

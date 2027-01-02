@@ -1,0 +1,10 @@
+//! rust: ok
+struct S<'a>(&'a str); trait Tp { type Y; } impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> &'static str; }
+struct Z<'a>(&'a str); impl<'s> Tp for Z<'s> { type Y = Box<dyn Fn(&'s str) -> &'static str>; }
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str) -> &'static str; }
+struct DK; impl K for DK { type O<'a> = Box<dyn Fn(&'a str) -> &'static str>; fn mk<'a>(x: &'a str) -> Box<dyn Fn(&'a str) -> &'static str> { Box::new(|s| "") } fn call<'a>(h: Box<dyn Fn(&'a str) -> &'static str>, s: &'a str) -> &'static str { h(s) } }
+fn any(s: &str) -> &'static str { "any" }
+fn g3(g: impl Fn(&str) -> <S<'_> as Tp>::Y) {}
+fn h(p: fn(&str) -> <S<'_> as Tp>::Y) { g3(p); }
+
+fn main() {}
