@@ -1,0 +1,9 @@
+//! rust: error
+fn st(s: &'static str) -> &'static str { s }
+type D<'x> = Box<dyn Fn(&'x str) -> &'static str>;
+trait M { type I<'a>; fn call<'z>(i: Self::I<'z>, s: &'z str) -> &'static str; }
+struct B;
+impl M for B { type I<'a> = Box<dyn Fn(&'a str) -> &'static str>; fn call<'z>(i: Box<dyn Fn(&'z str) -> &'static str>, s: &'z str) -> &'static str { i(s) } }
+fn t<K: M>(k: K, g: fn(&u8) -> K::I<'_>) -> &'static str { let n = 1; let s = String::from("freed"); K::call(g(&n), &s) }
+fn mk(u: &u8) -> Box<dyn Fn(&'static str) -> &'static str> { Box::new(|s: &'static str| s) }
+fn main() { println!("{}", t(B, |u| mk(u))); }

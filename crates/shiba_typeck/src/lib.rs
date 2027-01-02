@@ -54,7 +54,8 @@ pub use infer::{
 };
 pub use lower::{assoc_params, trait_self};
 pub use method_regions::{
-    invariant as invariant_std, strengthens, unknown_region, INVARIANT_BY_NAME, OWNS_POINTEE,
+    has_here, invariant as invariant_std, strengthens, unknown_region, INVARIANT_BY_NAME,
+    OWNS_POINTEE,
 };
 pub use probe::match_ty;
 pub use shiba_hir::{reading, Read, Reader, Reading};

@@ -1,0 +1,17 @@
+//! rust: ok
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; }
+struct B;
+impl K for B { type O<'a> = fn(&'a str) -> usize; fn mk<'a>(x: &'a str) -> fn(&'a str) -> usize { |s| s.len() } }
+fn st(s: &'static str) -> usize { s.len() }
+fn id<T>(t: T) -> T { t }
+fn handler<T: K>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+fn take<'z>(h: fn(&'z str) -> usize, s: &'z str) -> usize { h(s) }
+fn f1<T: K>(w: T, x: &str) -> T::O<'_> { let h = handler(w, x); h }
+fn f2<T: K>(w: T, x: &str) -> Option<T::O<'_>> { let h = handler(w, x); Some(h) }
+fn f3<T: K>(w: T, x: &str) -> T::O<'_> { let h = handler(w, x); id(h) }
+fn run<T: K>(w: T, g: fn(&str) -> Option<T::O<'_>>, s: &str) -> usize { let _h = g(s); 1 }
+fn main() {
+    let s = String::from("abc");
+    println!("{} {} {}", take(f1(B, &s), &s), take(f2(B, &s).unwrap(), &s), take(f3(B, &s), &s));
+    println!("{}", run(B, |x| { let h = handler(B, x); Some(id(h)) }, "a"));
+}

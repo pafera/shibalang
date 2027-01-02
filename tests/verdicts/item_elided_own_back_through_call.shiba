@@ -1,0 +1,8 @@
+//! rust: error
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; }
+struct B;
+impl K for B { type O<'a> = fn(&'a str) -> usize; fn mk<'a>(x: &'a str) -> fn(&'a str) -> usize { |s| s.len() } }
+fn st(s: &'static str) -> usize { s.len() }
+fn id<T>(t: T) -> T { t }
+fn run<T: K>(w: T, g: fn(&str) -> T::O<'_>, s: &str, c: fn(T::O<'_>) -> usize) -> usize { c(g(s)) }
+fn main() { println!("{}", run(B, |x| id(st), "a", |h| 1)); }

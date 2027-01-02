@@ -453,7 +453,7 @@ impl Build<'_, '_> {
             Site::Plain,
             false,
             &mut |region| match region {
-                Region::Erased if lone.is_some() => lone.unwrap_or(region),
+                Region::Erased | Region::HERE if lone.is_some() => lone.unwrap_or(region),
                 Region::Erased | Region::UNNAMED | Region::HERE => {
                     result.push(next);
                     next += 1;

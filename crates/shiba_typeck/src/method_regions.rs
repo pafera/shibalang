@@ -500,6 +500,16 @@ pub fn strengthens(ctxt: &GlobalCtxt<'_>, owner: Option<DefId>, want: Ty, have: 
                 )
             })
         }
+        // The region check compares the others, and takes this lifetime for any.
+        (TyKind::Dyn(refs, ..), _) if has_here(tcx, want) => {
+            let sig =
+                (refs.iter().filter(|one| calls(ctxt, one))).find_map(|one| bound_sig(ctxt, one));
+            let (Some(sig), Some((have_sig, declared))) = (sig, called_sig(ctxt, have)) else {
+                return false;
+            };
+            let closure = matches!(tcx.kind_ref(have), TyKind::Closure(..));
+            !fits(ctxt, owner, (&have_sig, declared, closure), &sig)
+        }
         (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => xs
             .tys()
             .zip(ys.tys())
@@ -514,6 +524,24 @@ pub fn strengthens(ctxt: &GlobalCtxt<'_>, owner: Option<DefId>, want: Ty, have: 
             .any(|(&x, &y)| strengthens(ctxt, owner, x, y)),
         _ => false,
     }
+}
+
+/// Whether `ty` has a `Region::HERE`.
+#[must_use]
+pub fn has_here(tcx: &TyCtxt<'_>, ty: Ty) -> bool {
+    struct Find(bool);
+    impl Folder for Find {
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            self.0 |= region == Region::HERE;
+            region
+        }
+    }
+    if !tcx.flags(ty).intersects(TyFlags::REGION) {
+        return false;
+    }
+    let mut find = Find(false);
+    find.fold_ty(tcx, ty);
+    find.0
 }
 
 /// Whether a callable of signature `have` may be used as `want`.
