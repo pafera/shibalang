@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0505
 type Ax<'b, T> = Box<dyn Fn() -> T + 'b>;
 trait M { type O<'a>; fn run(g: fn(&str) -> Ax<'_, Self::O<'_>>); }
 struct B;

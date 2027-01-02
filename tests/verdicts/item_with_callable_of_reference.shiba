@@ -1,4 +1,4 @@
-//! rust: E0491, E0308
+//! rust: E0308, E0491
 trait M { type I<'a>; fn call<'z>(i: Self::I<'z>, s: &'z str) -> usize; }
 #[derive(Clone, Copy)]
 struct B;

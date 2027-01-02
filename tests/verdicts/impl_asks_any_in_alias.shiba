@@ -1,4 +1,4 @@
-//! rust: error
+//! rust: E0308
 static mut KEEP: &str = "none";
 fn keep(s: &'static str) -> usize {
     unsafe { KEEP = s; }
