@@ -481,12 +481,19 @@ impl<'a, 'pkg> Build<'a, 'pkg> {
         let mut next = self.next;
         let named = self.named;
         let ty = with_captures(self.ctxt, ty);
+        // One that a signature gives to an alias is in each place that the alias has it. In a
+        // body each is inferred.
+        let mut here = None;
         let out = map(self.ctxt, ty, site, &mut |region| match region {
             Region::Static => infer(STATIC),
             Region::Param(index) if index < named => infer(1 + index),
             Region::Infer(_) if !region.is_unknown() => region,
+            Region::HERE if here.is_some() => here.unwrap_or(region),
             _ => {
                 next += 1;
+                if region == Region::HERE && site != Site::Body {
+                    here = Some(infer(next - 1));
+                }
                 infer(next - 1)
             }
         });

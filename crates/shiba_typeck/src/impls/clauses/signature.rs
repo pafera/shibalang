@@ -392,6 +392,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             next: move || self.fresh(kind),
             behind: None,
             inside: None,
+            here: None,
         }
     }
 
@@ -500,10 +501,12 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             _ if shape == Shape::Callable && !sources.iter().any(elided) => Some(Region::Static),
             _ => None,
         };
+        // All that the output leaves out are one lifetime.
+        let mut one = lone;
         let mut name = Name {
             ctxt: self.ctxt,
             next: || {
-                lone.unwrap_or_else(|| {
+                *one.get_or_insert_with(|| {
                     let region = self.fresh(kind);
                     for &source in &sources {
                         match kind {
@@ -516,6 +519,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             },
             behind: None,
             inside: Some(0),
+            here: None,
         };
         let output = name.fold_ty(tcx, output);
         (inputs, output)
@@ -745,6 +749,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             next: || Region::UNNAMED,
             behind: None,
             inside: None,
+            here: None,
         };
         if calls(self.ctxt, &bound) {
             // Those of an `Fn` bound are its own.
@@ -1026,6 +1031,8 @@ struct Name<'a, 'pkg, F> {
     /// In how many callable types of it the place is, where those are looked into: `Alias<&str>`
     /// has one of the signature in the alias's `fn` type.
     inside: Option<u32>,
+    /// The one that such an alias has, in each place.
+    here: Option<Region>,
 }
 
 impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
@@ -1064,7 +1071,9 @@ impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
         match region {
             Region::Erased if self.inside.unwrap_or(0) == 0 => (self.next)(),
             _ => match (region.here_level(), self.inside) {
-                (Some(level), Some(inside)) if level == inside => (self.next)(),
+                (Some(level), Some(inside)) if level == inside => {
+                    *self.here.get_or_insert_with(&mut self.next)
+                }
                 _ => region,
             },
         }

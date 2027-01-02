@@ -1,0 +1,8 @@
+//! rust: ok
+type Step<T> = fn(T) -> T;
+trait Run { fn run(step: Step<&str>) -> usize; }
+struct Twice;
+impl Run for Twice { fn run(step: Step<&str>) -> usize { step(step("abc")).len() } }
+fn run(step: Step<&str>) -> usize { step(step("abc")).len() }
+fn make(x: &str) -> Step<&str> { |y| y }
+fn main() { println!("{} {} {}", run(|y| y), Twice::run(|y| y), make("a")(make("b")("c"))); }

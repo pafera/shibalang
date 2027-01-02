@@ -1,0 +1,9 @@
+//! rust: E0505
+type Step<T> = fn(T) -> T;
+fn make(x: &str) -> Step<&str> { |y| y }
+fn main() {
+    let text = String::from("dangling text");
+    let kept = make("a")(&text);
+    drop(text);
+    println!("{}", kept);
+}

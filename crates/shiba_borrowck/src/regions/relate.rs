@@ -373,11 +373,17 @@ impl Build<'_, '_> {
         for (index, &input) in inputs.iter().enumerate() {
             let mut next = self.next;
             let (mut own, mut seen) = (Vec::new(), Vec::new());
+            // `Alias<&str>` has it wherever the alias has its parameter.
+            let mut here = None;
             let ty = map(self.ctxt, input, Site::Plain, &mut |region| {
                 let region = match region {
+                    Region::HERE if here.is_some() => here.unwrap_or(region),
                     Region::Erased | Region::UNNAMED | Region::HERE => {
                         elided.push(next);
                         next += 1;
+                        if region == Region::HERE {
+                            here = Some(infer(next - 1));
+                        }
                         infer(next - 1)
                     }
                     Region::Param(index) => name(index),
@@ -447,11 +453,16 @@ impl Build<'_, '_> {
         });
         let mut result = Vec::new();
         let mut next = self.next;
+        // All that the output leaves out are one lifetime.
+        let mut one = lone;
         let ty = map(self.ctxt, output, Site::Plain, &mut |region| match region {
-            Region::Erased | Region::HERE if lone.is_some() => lone.unwrap_or(region),
+            Region::Erased | Region::HERE if one.is_some() => one.unwrap_or(region),
             Region::Erased | Region::UNNAMED | Region::HERE => {
                 result.push(next);
                 next += 1;
+                if region != Region::UNNAMED {
+                    one = Some(infer(next - 1));
+                }
                 infer(next - 1)
             }
             Region::Param(index) => name(index),
