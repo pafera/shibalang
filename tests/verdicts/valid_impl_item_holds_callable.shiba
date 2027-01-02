@@ -1,0 +1,22 @@
+//! rust: ok
+trait Make { type Out<'a>; fn make(x: &str) -> Self::Out<'_>; }
+struct Pair;
+struct Maybe;
+struct Boxed;
+fn len(s: &str) -> usize { s.len() }
+impl Make for Pair {
+    type Out<'a> = (&'a str, fn(&'a str) -> usize);
+    fn make(x: &str) -> Self::Out<'_> { (x, len) }
+}
+impl Make for Maybe {
+    type Out<'a> = Option<fn(&'a str) -> usize>;
+    fn make(x: &str) -> Self::Out<'_> { Some(len) }
+}
+impl Make for Boxed {
+    type Out<'a> = Box<dyn Fn(&'a str) -> usize>;
+    fn make(x: &str) -> Self::Out<'_> { Box::new(|s| s.len()) }
+}
+fn main() {
+    let (text, count) = Pair::make("abc");
+    println!("{} {} {}", count(text), Maybe::make("a").unwrap()("ab"), Boxed::make("a")("abcd"));
+}

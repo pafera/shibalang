@@ -381,9 +381,14 @@ pub(super) fn infer(var: u32) -> Region {
     Region::Infer(RegionVar(var))
 }
 
+/// Whether `region`, in a type of this body, is one that a `fn` type around it binds.
+fn is_bound(region: Region) -> bool {
+    region == Region::Erased || region.is_unknown()
+}
+
 fn var(region: Region) -> u32 {
     match region {
-        Region::Infer(RegionVar(var)) => var,
+        Region::Infer(RegionVar(var)) if !region.is_unknown() => var,
         _ => STATIC,
     }
 }

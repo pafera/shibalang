@@ -1,0 +1,16 @@
+//! rust: E0491, E0308
+trait M { type I<'a>; fn call<'z>(i: Self::I<'z>, s: &'z str) -> usize; }
+#[derive(Clone, Copy)]
+struct B;
+impl M for B { type I<'a> = fn(&'a str) -> usize; fn call<'z>(i: fn(&'z str) -> usize, s: &'z str) -> usize { i(s) } }
+fn st(s: &'static str) -> usize { s.len() }
+fn an(s: &str) -> usize { s.len() }
+trait Tp { type Y; } struct S<'s>(&'s str);
+impl<'s> Tp for S<'s> { type Y = fn(&'s str) -> usize; }
+trait K { type O<'a>; fn mk(&self) -> Self::O<'_>; }
+struct V<'v>(&'v str, fn(&'v str) -> usize);
+impl<'v> K for V<'v> { type O<'a> = (&'a V<'v>, fn(&'a V<'v>) -> usize); fn mk(&self) -> Self::O<'_> { (self, len) } }
+fn len(v: &V<'_>) -> usize { (v.1)(v.0) }
+fn g<T: K>(t: &T, f: fn(T::O<'_>) -> usize) -> usize { f(t.mk()) }
+fn h<'a, 'v>(p: (&'a V<'v>, fn(&'a V<'v>) -> usize)) -> usize { (p.1)(p.0) }
+fn main() { let s = String::from("a"); let v = V(&s, |x| 1); let (a, f) = v.mk(); f(a); g(&v, h); }

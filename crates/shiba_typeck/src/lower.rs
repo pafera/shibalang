@@ -598,19 +598,6 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
             .collect()
     }
 
-    /// `<Self as Trait>::name` with the lifetimes `own`, in the impl that defines it as `id`.
-    fn item_of_impl(&self, id: DefId, name: Symbol, own: &[GenericArg]) -> Option<Ty> {
-        let reference = self.ctxt.impl_trait_ref(self.ctxt.pkg().def(id).parent?)?;
-        let mut args = vec![GenericArg::Ty(reference.self_ty)];
-        args.extend(reference.substs.0.iter().copied());
-        args.extend_from_slice(own);
-        Some(self.ctxt.tcx().intern(TyKind::Projection {
-            trait_: reference.trait_,
-            substs: Substs::new(args),
-            name,
-        }))
-    }
-
     /// The type an associated type names in the impl that defines it.
     ///
     /// `Self::Output` inside `impl Add for X` is the `type Output = …` of that
@@ -642,19 +629,11 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                     self.stack.push(id);
                     let ty = self.ty(id, &ty);
                     self.stack.pop();
-                    let mut own = OwnLifetimes {
+                    let own = OwnLifetimes {
                         above: self.ctxt.lifetimes_above(data.parent),
                         regions: self.item_regions(owner, id, args, span),
                     };
-                    // One left out would be read as the callable's own in there.
-                    if own.regions.contains(&GenericArg::Region(Region::Erased))
-                        && own.inside_callable(self.ctxt, ty)
-                    {
-                        if let Some(item) = self.item_of_impl(id, name, &own.regions) {
-                            return item;
-                        }
-                    }
-                    return own.fold_ty(self.ctxt.tcx(), ty);
+                    return own.put(self.ctxt.tcx(), ty);
                 }
             }
         }
@@ -906,7 +885,8 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         // The lifetimes of `type Out<'x>` are numbered after the impl's.
         let mut args = self.instance(imp, &header, bound, &types);
         args.0.extend(own);
-        Some(args.subst(tcx, ty))
+        // One left out is of where the associated type is written.
+        Some(shiba_types::subst_alias(tcx, &args, ty))
     }
 
     /// The type that a where-clause of the impl `imp` binds `assoc` to for `bound`:
@@ -1746,66 +1726,10 @@ pub(crate) struct OwnLifetimes {
 }
 
 impl OwnLifetimes {
-    /// Whether one of them is inside a `fn` type or an `Fn` bound of `ty`.
-    fn inside_callable(&self, ctxt: &GlobalCtxt<'_>, ty: Ty) -> bool {
-        let tcx = ctxt.tcx();
-        let mut stack = vec![(ty, false)];
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some((ty, inside)) = stack.pop() {
-            if !tcx.flags(ty).intersects(TyFlags::RE_PARAM) || !seen.insert((ty, inside)) {
-                continue;
-            }
-            let own = |region: &Region| matches!(region, Region::Param(at) if *at >= self.above);
-            let named = |substs: &Substs| {
-                (substs.0.iter())
-                    .any(|arg| matches!(arg, GenericArg::Region(region) if own(region)))
-            };
-            let here = match tcx.kind_ref(ty) {
-                TyKind::Ref(region, ..) => own(region),
-                TyKind::Dyn(refs, _, region) => {
-                    own(region) || refs.iter().any(|bound| named(&bound.substs))
-                }
-                TyKind::Adt(_, substs) | TyKind::Projection { substs, .. } => named(substs),
-                _ => false,
-            };
-            if inside && here {
-                return true;
-            }
-            let binds = match tcx.kind_ref(ty) {
-                TyKind::FnPtr(..) => true,
-                TyKind::Dyn(refs, ..) => refs.iter().any(|bound| {
-                    matches!(
-                        ctxt.lang_name(bound.trait_),
-                        Some("Fn" | "FnMut" | "FnOnce")
-                    )
-                }),
-                _ => false,
-            };
-            stack.extend(ty.walk(tcx).map(|part| (part, inside || binds)));
-        }
-        false
-    }
-}
-
-impl OwnLifetimes {
     /// `ty` with them put in. One left out is of where the associated type stands.
     pub(crate) fn put(&self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let args = (0..self.above).map(|index| GenericArg::Region(Region::Param(index)));
         let substs = Substs::new(args.chain(self.regions.iter().copied()).collect());
         shiba_types::subst_alias(tcx, &substs, ty)
-    }
-}
-
-impl Folder for OwnLifetimes {
-    fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
-        match region {
-            Region::Param(index) if index >= self.above => {
-                match self.regions.get((index - self.above) as usize) {
-                    Some(GenericArg::Region(own)) => *own,
-                    _ => Region::Erased,
-                }
-            }
-            _ => region,
-        }
     }
 }

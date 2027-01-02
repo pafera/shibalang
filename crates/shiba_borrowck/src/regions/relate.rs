@@ -7,7 +7,7 @@ use shiba_types::{GenericArg, Region, Substs, TraitRef, Ty, TyKind};
 
 use super::project::rigid;
 use super::ty::{erase, is_fn_trait, map, variances, vars_of, Site, Var};
-use super::{hides_any, hides_fn, infer, split, var, Build, STATIC};
+use super::{hides_any, hides_fn, infer, is_bound, split, var, Build, STATIC};
 
 impl Build<'_, '_> {
     pub(super) fn relate(&mut self, a: Ty, b: Ty, at: Var) {
@@ -530,7 +530,7 @@ impl Build<'_, '_> {
         if let TyKind::Ref(region, _, inner) = tcx.kind(ty) {
             let short = var(region);
             // An erased region (`var` reads it as `'static`) asks nothing.
-            let erased = region == Region::Erased;
+            let erased = is_bound(region);
             for long in vars_of(tcx, inner) {
                 if erased {
                     continue;
@@ -580,7 +580,7 @@ impl Build<'_, '_> {
                 else {
                     continue;
                 };
-                if region == Region::Erased {
+                if is_bound(region) {
                     continue;
                 }
                 let short = var(region);
@@ -616,7 +616,7 @@ impl Build<'_, '_> {
             match tcx.kind(part) {
                 // An elided lifetime here is one a `fn` type binds: it says
                 // nothing of `'static`, which `var` reads it as.
-                TyKind::Ref(region, _, pointee) if region != Region::Erased => {
+                TyKind::Ref(region, _, pointee) if !is_bound(region) => {
                     let short = var(region);
                     for long in self.params_of(pointee) {
                         self.known.insert((long, short));
@@ -634,7 +634,7 @@ impl Build<'_, '_> {
                 else {
                     continue;
                 };
-                if region == Region::Erased {
+                if is_bound(region) {
                     continue;
                 }
                 let short = var(region);
