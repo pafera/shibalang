@@ -328,9 +328,9 @@ impl Region {
     /// One that the type checker does not know yet where it stands: `UNNAMED` inside a `fn`
     /// type and `Erased` elsewhere. No type keeps it.
     pub const OPEN: Region = Region::Infer(RegionVar(u32::MAX - 1));
-    /// An elided one of an associated type's arguments, in a `fn` type of that associated
-    /// type: an outside one as `UNNAMED`, but no body tells which it is. In a type it is
-    /// [`Region::here`]; this one stands where the associated type does.
+    /// An elided one of an associated type's or an alias's arguments, in a `fn` type of that:
+    /// an outside one as `UNNAMED`, but no body tells which it is. In a type it is
+    /// [`Region::here`]; this one stands where the associated type or the alias does.
     pub const HERE: Region = Region::Infer(RegionVar(u32::MAX - 2));
 
     /// How many callable types a [`Region::here`] may be out of.

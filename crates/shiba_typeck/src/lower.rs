@@ -1787,6 +1787,15 @@ impl OwnLifetimes {
     }
 }
 
+impl OwnLifetimes {
+    /// `ty` with them put in. One left out is of where the associated type stands.
+    pub(crate) fn put(&self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let args = (0..self.above).map(|index| GenericArg::Region(Region::Param(index)));
+        let substs = Substs::new(args.chain(self.regions.iter().copied()).collect());
+        shiba_types::subst_alias(tcx, &substs, ty)
+    }
+}
+
 impl Folder for OwnLifetimes {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {

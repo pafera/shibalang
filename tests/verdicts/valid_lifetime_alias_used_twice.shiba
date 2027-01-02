@@ -1,0 +1,11 @@
+//! rust: ok
+trait Tp { type Y; }
+struct P<'s>(&'s str);
+impl<'s> Tp for P<'s> { type Y = &'s str; }
+type C<'a> = fn(&'a str) -> <P<'a> as Tp>::Y;
+fn mk(x: &str) -> C<'_> { |y| y }
+fn main() {
+    let c: C<'_> = |x| x;
+    let s = String::from("abc");
+    println!("{} {}", c(&s), mk(&s)(&s));
+}

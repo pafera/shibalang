@@ -1,0 +1,9 @@
+//! rust: ok
+type Handler<T> = fn(T) -> usize;
+trait M { type O<'a>; fn t(h: Handler<Self::O<'_>>) -> usize; }
+struct B;
+impl M for B {
+    type O<'a> = &'a str;
+    fn t(h: Handler<Self::O<'_>>) -> usize { h("lit") }
+}
+fn main() { println!("{}", B::t(|m| m.len())); }

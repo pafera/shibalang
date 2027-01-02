@@ -840,11 +840,11 @@ fn assoc_value(
         && (regions(&of.substs).enumerate()).all(|(index, region)| same(index, region))
     {
         let value = ctxt.impl_assoc_ty(impl_id, name)?;
-        let mut own = OwnLifetimes {
+        let own = OwnLifetimes {
             above: ctxt.lifetimes_above(Some(impl_id)),
             regions: own.to_vec(),
         };
-        return Some(own.fold_ty(ctxt.tcx(), value));
+        return Some(own.put(ctxt.tcx(), value));
     }
     solved();
     let infcx = InferCtxt::new(ctxt.tcx());

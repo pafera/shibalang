@@ -1,0 +1,17 @@
+//! rust: ok
+//! known: refused: rustc accepts this, and the program reads freed memory
+struct S(String);
+struct B;
+type Take<'x> = fn(fn(&S) -> &'x str);
+trait T { fn t(make: fn(&u8) -> Take<'_>); }
+impl T for B {
+    fn t(make: fn(&u8) -> fn(fn(&S) -> &str)) { let x = 1u8; make(&x)(|s| &s.0) }
+}
+fn keep<'x>(f: fn(&S) -> &'x str) {
+    let s = S(String::from("dangling text"));
+    let kept = f(&s);
+    drop(s);
+    println!("{}", kept);
+}
+fn make<'x>(u: &'x u8) -> Take<'x> { keep }
+fn main() { B::t(make); }

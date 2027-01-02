@@ -1,0 +1,15 @@
+//! rust: error
+type Ax<'b, T> = Box<dyn Fn() -> T + 'b>;
+trait M { type O<'a>; fn run(g: fn(&str) -> Ax<'_, Self::O<'_>>); }
+struct B;
+impl M for B {
+    type O<'a> = &'a str;
+    fn run(g: fn(&str) -> Ax<'_, Self::O<'_>>) {
+        let s = String::from("dangling text");
+        let h = g(&s)();
+        drop(s);
+        println!("{}", h);
+    }
+}
+fn go<T: M>(t: T, g: fn(&str) -> Ax<'_, T::O<'_>>) { T::run(g); }
+fn main() { go(B, |x| Box::new(move || x)); }

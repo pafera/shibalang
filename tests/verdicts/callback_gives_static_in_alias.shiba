@@ -1,0 +1,17 @@
+//! rust: error
+trait Tp { type Y; }
+struct P<'s>(&'s str);
+impl<'s> Tp for P<'s> { type Y = &'s str; }
+type Ax<'b, T> = Box<dyn Fn() -> T + 'b>;
+trait M { fn run(g: fn(&str) -> Ax<'_, <P<'_> as Tp>::Y>); }
+struct B;
+impl M for B {
+    fn run(g: fn(&str) -> Ax<'_, &'static str>) {
+        let s = String::from("dangling text");
+        let h = g(&s)();
+        drop(s);
+        println!("{}", h);
+    }
+}
+fn go<T: M>(t: T) { T::run(|x| Box::new(move || x)); }
+fn main() { go(B); }

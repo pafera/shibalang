@@ -1,0 +1,11 @@
+//! rust: ok
+trait Tp { type Y; }
+struct R<'s>(&'s str);
+impl<'s> Tp for R<'s> { type Y = fn(&'s str) -> usize; }
+fn len(s: &str) -> usize { s.len() }
+fn main() {
+    let pick: fn(&str) -> <R<'_> as Tp>::Y = |x| len;
+    let text = String::from("some text");
+    let sum: usize = vec![pick].into_iter().map(|pick| pick("a")(&text)).sum();
+    println!("{}", sum);
+}

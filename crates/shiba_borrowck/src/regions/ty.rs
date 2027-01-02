@@ -634,8 +634,9 @@ pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
     /// Inside a `fn` type or a `dyn Fn(..)` an erased region reads as
     /// elided (bound), so a free one there (`'static`, a named one, a
     /// variable) erases to `'static`: still free, and typeck's selection
-    /// ignores which.
-    struct Erase(u32);
+    /// ignores which. A [`Region::here`] of a callable type in `ty` stays, as what is found
+    /// for `ty` is put back into the body.
+    struct Erase(u32, Layers);
     impl shiba_types::Folder for Erase {
         fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
             // Nothing to erase.
@@ -658,9 +659,14 @@ pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
                 }
                 _ => (false, None),
             };
+            let around = self.1;
+            if shiba_types::is_layer(tcx, ty) {
+                self.1 = around.enter(inside);
+            }
             self.0 += u32::from(inside);
             let ty = shiba_types::fold_ty(self, tcx, ty);
             self.0 -= u32::from(inside);
+            self.1 = around;
             match tcx.kind(ty) {
                 TyKind::Dyn(refs, bindings, region) if own.is_some_and(|own| own != region) => {
                     tcx.intern(TyKind::Dyn(refs, bindings, own.unwrap_or(region)))
@@ -685,12 +691,14 @@ pub(super) fn erase(tcx: &TyCtxt<'_>, ty: Ty) -> Ty {
             }
         }
         fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
-            if self.0 > 0 && region != Region::Erased {
+            if !self.1.outside(region) {
+                region
+            } else if self.0 > 0 && region != Region::Erased {
                 Region::Static
             } else {
                 Region::Erased
             }
         }
     }
-    shiba_types::Folder::fold_ty(&mut Erase(0), tcx, ty)
+    shiba_types::Folder::fold_ty(&mut Erase(0, Layers::default()), tcx, ty)
 }

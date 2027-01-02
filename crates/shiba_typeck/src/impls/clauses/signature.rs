@@ -336,6 +336,10 @@ pub(super) struct Relation<'a, 'pkg> {
     ctxt: &'a GlobalCtxt<'pkg>,
     /// Of each `Region::Infer`. One of the impl's is a `Region::Param`, and fixed.
     kinds: Vec<Kind>,
+    /// The `fn` types that run while one of each is chosen, by level: it is in a parameter.
+    running: Vec<u64>,
+    /// Those around what is related now.
+    runs: u64,
     given: FxHashSet<Edge>,
     needs: Vec<Edge>,
     variances: Guess,
@@ -346,6 +350,8 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
         Relation {
             ctxt,
             kinds: Vec::new(),
+            running: Vec::new(),
+            runs: 1,
             given: FxHashSet::default(),
             needs: Vec::new(),
             variances: Guess::default(),
@@ -354,6 +360,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
 
     fn fresh(&mut self, kind: Kind) -> Region {
         self.kinds.push(kind);
+        self.running.push(self.runs);
         Region::Infer(RegionVar(self.kinds.len() as u32 - 1))
     }
 
@@ -363,6 +370,17 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                 (self.kinds.get(index as usize).copied()).unwrap_or(Kind::Fixed(0))
             }
             _ => Kind::Fixed(0),
+        }
+    }
+
+    /// Whether the `fn` type of `level`, or one in it that may have its lifetimes, still runs
+    /// where `region` is chosen.
+    fn runs_in(&self, region: Region, level: u32) -> bool {
+        match region {
+            Region::Infer(RegionVar(index)) if level < 63 => {
+                (self.running.get(index as usize)).is_none_or(|running| running >> level != 0)
+            }
+            _ => true,
         }
     }
 
@@ -421,11 +439,10 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
     fn signature(&mut self, (inputs, output): Sig, shape: Shape<'_>, kind: Kind) -> Sig {
         let tcx = self.ctxt.tcx();
         let old = self.kinds.len() as u32;
-        let inside = (shape != Shape::Callable).then_some(0);
         let inputs: Vec<Ty> = (inputs.iter())
             .map(|&ty| {
                 let mut name = self.name(kind);
-                name.inside = inside;
+                name.inside = Some(0);
                 name.fold_ty(tcx, ty)
             })
             .collect();
@@ -498,7 +515,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                 })
             },
             behind: None,
-            inside,
+            inside: Some(0),
         };
         let output = name.fold_ty(tcx, output);
         (inputs, output)
@@ -632,9 +649,12 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             }
             let other = self.signature(other.clone(), Shape::Callable, Kind::Fixed(level));
             let one = self.signature(one.clone(), Shape::Callable, Kind::Free(level));
+            let runs = self.runs;
+            self.runs |= 1 << level.min(63);
             for (&x, &y) in one.0.iter().zip(&other.0) {
                 self.relate(x, y, inputs, level);
             }
+            self.runs = runs;
             let output = if inputs == Var::Inv {
                 Var::Inv
             } else {
@@ -767,8 +787,11 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             while let Some((at, outermost)) = stack.pop() {
                 for &short in needs.get(&at).into_iter().flatten() {
                     match self.kind(short) {
-                        // A free one chosen before `long` would be shorter than any.
-                        Kind::Free(level) if level < inside => return false,
+                        // One chosen before `long` would be shorter than any, and what has it
+                        // still runs. In `fn(&'x str) -> fn(&'x str)` the outer one is done.
+                        Kind::Free(level) if level < inside && self.runs_in(long, level) => {
+                            return false;
+                        }
                         Kind::Free(level) => {
                             let next = (short, outermost.min(level));
                             if seen.insert(next) {
@@ -1000,9 +1023,8 @@ struct Name<'a, 'pkg, F> {
     next: F,
     /// The lifetime of the reference right around, which a `dyn` without one has too.
     behind: Option<Region>,
-    /// In how many callable types the place is, where those are looked into: `Alias<T::O<'_>>`
-    /// has one of the signature in the alias's `fn` type. What is another `fn` type's is as
-    /// where there is no alias.
+    /// In how many callable types of it the place is, where those are looked into: `Alias<&str>`
+    /// has one of the signature in the alias's `fn` type.
     inside: Option<u32>,
 }
 
@@ -1043,7 +1065,6 @@ impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
             Region::Erased if self.inside.unwrap_or(0) == 0 => (self.next)(),
             _ => match (region.here_level(), self.inside) {
                 (Some(level), Some(inside)) if level == inside => (self.next)(),
-                (Some(_), Some(_)) => Region::Erased,
                 _ => region,
             },
         }
