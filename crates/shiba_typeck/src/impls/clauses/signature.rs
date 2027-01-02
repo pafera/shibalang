@@ -373,6 +373,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             ctxt,
             next: move || self.fresh(kind),
             behind: None,
+            inside: None,
         }
     }
 
@@ -420,10 +421,15 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
     fn signature(&mut self, (inputs, output): Sig, shape: Shape<'_>, kind: Kind) -> Sig {
         let tcx = self.ctxt.tcx();
         let old = self.kinds.len() as u32;
+        let inside = (shape != Shape::Callable).then_some(0);
         let inputs: Vec<Ty> = (inputs.iter())
-            .map(|&ty| self.name(kind).fold_ty(tcx, ty))
+            .map(|&ty| {
+                let mut name = self.name(kind);
+                name.inside = inside;
+                name.fold_ty(tcx, ty)
+            })
             .collect();
-        if !tcx.flags(output).intersects(TyFlags::ERASED) {
+        if !(tcx.flags(output)).intersects(TyFlags::ERASED | TyFlags::REGION) {
             return (inputs, output);
         }
         let regions = |ty: Ty| {
@@ -492,6 +498,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
                 })
             },
             behind: None,
+            inside,
         };
         let output = name.fold_ty(tcx, output);
         (inputs, output)
@@ -717,6 +724,7 @@ impl<'a, 'pkg> Relation<'a, 'pkg> {
             ctxt: self.ctxt,
             next: || Region::UNNAMED,
             behind: None,
+            inside: None,
         };
         if calls(self.ctxt, &bound) {
             // Those of an `Fn` bound are its own.
@@ -948,9 +956,7 @@ pub fn sources_in(ctxt: &GlobalCtxt<'_>, self_: Ty, above: u32, ty: Ty) -> Ty {
     sources.fold_ty(ctxt.tcx(), ty)
 }
 
-/// Puts a region in place of each named lifetime, by its index. One that an associated type in
-/// an alias's argument elides is as where there is no alias: the trait and the impl have it in
-/// the same place.
+/// Puts a region in place of each named lifetime, by its index.
 pub(super) struct Own(pub(super) Vec<Region>);
 
 impl Own {
@@ -961,7 +967,7 @@ impl Own {
 
 impl Folder for Own {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        if !(tcx.flags(ty)).intersects(TyFlags::RE_PARAM | TyFlags::REGION) {
+        if !(tcx.flags(ty)).intersects(TyFlags::RE_PARAM) {
             return ty;
         }
         shiba_types::fold_ty(self, tcx, ty)
@@ -970,9 +976,21 @@ impl Folder for Own {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
             Region::Param(index) => self.0.get(index as usize).copied().unwrap_or(region),
-            region if region.here_level().is_some() => Region::Erased,
             _ => region,
         }
+    }
+}
+
+impl<F: FnMut() -> Region> Name<'_, '_, F> {
+    /// A `fn` type or a `dyn Fn`, whose own lifetimes stay.
+    fn callable(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+        let (Some(inside), true) = (self.inside, tcx.flags(ty).intersects(TyFlags::REGION)) else {
+            return ty;
+        };
+        self.inside = Some(inside + 1);
+        let ty = shiba_types::fold_ty(self, tcx, ty);
+        self.inside = Some(inside);
+        ty
     }
 }
 
@@ -982,16 +1000,20 @@ struct Name<'a, 'pkg, F> {
     next: F,
     /// The lifetime of the reference right around, which a `dyn` without one has too.
     behind: Option<Region>,
+    /// In how many callable types the place is, where those are looked into: `Alias<T::O<'_>>`
+    /// has one of the signature in the alias's `fn` type. What is another `fn` type's is as
+    /// where there is no alias.
+    inside: Option<u32>,
 }
 
 impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         let behind = self.behind.take();
-        if !tcx.flags(ty).intersects(TyFlags::ERASED) {
+        if !(tcx.flags(ty)).intersects(TyFlags::ERASED | TyFlags::REGION) {
             return ty;
         }
         match tcx.kind(ty) {
-            TyKind::FnPtr(..) => ty,
+            TyKind::FnPtr(..) => self.callable(tcx, ty),
             TyKind::Ref(region, m, inner) => {
                 let region = self.fold_region(tcx, region);
                 self.behind = Some(region);
@@ -1007,7 +1029,8 @@ impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
                 let binds = refs.iter().any(|bound| calls(self.ctxt, bound));
                 let object = tcx.intern(TyKind::Dyn(refs, bindings, region));
                 if binds {
-                    return object;
+                    let inner = self.callable(tcx, object);
+                    return shiba_types::with_own(tcx, inner, Some(region));
                 }
                 shiba_types::fold_ty(self, tcx, object)
             }
@@ -1017,8 +1040,12 @@ impl<F: FnMut() -> Region> Folder for Name<'_, '_, F> {
 
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
-            Region::Erased => (self.next)(),
-            _ => region,
+            Region::Erased if self.inside.unwrap_or(0) == 0 => (self.next)(),
+            _ => match (region.here_level(), self.inside) {
+                (Some(level), Some(inside)) if level == inside => (self.next)(),
+                (Some(_), Some(_)) => Region::Erased,
+                _ => region,
+            },
         }
     }
 }

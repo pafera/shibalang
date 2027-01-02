@@ -300,6 +300,8 @@ pub(crate) struct SubstFolder<'a> {
     inside: u32,
     /// Whether what an associated type elides in an argument is of where that is written.
     alias: bool,
+    /// In an associated type's argument.
+    in_item: bool,
 }
 
 impl<'a> SubstFolder<'a> {
@@ -308,6 +310,7 @@ impl<'a> SubstFolder<'a> {
             substs,
             inside: 0,
             alias: false,
+            in_item: false,
         }
     }
 }
@@ -328,7 +331,11 @@ impl Folder for SubstFolder<'_> {
             }
         }
         if !is_layer(tcx, ty) {
-            return fold_ty(self, tcx, ty);
+            let outside = self.in_item;
+            self.in_item |= matches!(tcx.kind_ref(ty), TyKind::Projection { .. });
+            let out = fold_ty(self, tcx, ty);
+            self.in_item = outside;
+            return out;
         }
         let own = match *tcx.kind_ref(ty) {
             TyKind::Dyn(_, _, region) => Some(self.fold_region(tcx, region)),
@@ -345,6 +352,14 @@ impl Folder for SubstFolder<'_> {
             if let Some(argument) = self.substs.region(index as usize) {
                 return match argument.here_level() {
                     Some(level) if level > 0 => Region::here(level + self.inside),
+                    // `Alias<'_>`.
+                    _ if argument == Region::Erased
+                        && self.alias
+                        && self.in_item
+                        && self.inside > 0 =>
+                    {
+                        Region::here(self.inside)
+                    }
                     _ => argument,
                 };
             }

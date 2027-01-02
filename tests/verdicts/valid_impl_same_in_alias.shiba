@@ -1,0 +1,15 @@
+//! rust: ok
+type Made<T> = Box<dyn Fn() -> T>;
+trait Maker {
+    type Out<'a>;
+    fn lazy(x: &str) -> Made<Self::Out<'_>>;
+    fn run(made: Made<Self::Out<'_>>) -> usize;
+}
+struct Lens;
+fn len(s: &str) -> usize { s.len() }
+impl Maker for Lens {
+    type Out<'a> = fn(&'a str) -> usize;
+    fn lazy(x: &str) -> Made<Self::Out<'_>> { Box::new(|| len) }
+    fn run(made: Made<Self::Out<'_>>) -> usize { made()("abc") }
+}
+fn main() { println!("{} {}", Lens::lazy("a")()("abc"), Lens::run(Box::new(|| len))); }

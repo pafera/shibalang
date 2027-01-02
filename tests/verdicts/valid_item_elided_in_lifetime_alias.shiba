@@ -1,0 +1,17 @@
+//! rust: ok
+static mut KEEP: &str = "none";
+fn keep(s: &'static str) -> usize {
+    unsafe { KEEP = s; }
+    1
+}
+fn len(s: &str) -> usize { s.len() }
+trait Tp { type Y; }
+struct R<'s>(&'s str);
+impl<'s> Tp for R<'s> { type Y = fn(&'s str) -> usize; }
+type Made<'a> = fn() -> <R<'a> as Tp>::Y;
+fn made(x: &str) -> Made<'_> { || len }
+fn main() {
+    let first: Made<'_> = || len;
+    let text = String::from("some text");
+    println!("{} {}", first()(&text), made(&text)()(&text));
+}
