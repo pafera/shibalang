@@ -1,0 +1,21 @@
+//! rust: error
+static mut KEEP: &str = "none";
+fn keep(s: &'static str) -> usize {
+    unsafe { KEEP = s; }
+    1
+}
+type Made<T> = fn() -> T;
+trait Maker {
+    type Out<'a>;
+    fn run(make: fn(&str) -> Made<Self::Out<'_>>);
+}
+struct Lens;
+impl Maker for Lens {
+    type Out<'a> = fn(&'a str) -> usize;
+    fn run(make: fn(&str) -> Made<fn(&str) -> usize>) {
+        let text = String::from("dangling text");
+        println!("{}", make("a")()(&text));
+    }
+}
+fn go<T: Maker>(t: T, make: fn(&str) -> Made<T::Out<'_>>) { T::run(make); }
+fn main() { go(Lens, |x| || keep); }

@@ -246,16 +246,69 @@ pub fn fix_args(tcx: &TyCtxt, mut substs: Substs) -> Substs {
     substs
 }
 
+/// `ty`, a type alias's or a parameter's default, with the arguments put in. In
+/// `fn(&str) -> Alias<T::O<'_>>` the lifetime is of that `fn` type, also when the alias has the
+/// associated type in another.
+#[must_use]
+pub fn subst_alias(tcx: &TyCtxt, substs: &Substs, ty: Ty) -> Ty {
+    let mut folder = SubstFolder::new(substs);
+    folder.alias = true;
+    folder.fold_ty(tcx, ty)
+}
+
+/// `ty`, as it is written outside, for a place inside of `by` callable types: a lifetime that an
+/// associated type in it elides is out of them. One in a callable type of `ty` is of that one.
+#[must_use]
+pub fn put_in(tcx: &TyCtxt, ty: Ty, by: u32) -> Ty {
+    struct Out {
+        by: u32,
+        in_item: bool,
+    }
+    impl Folder for Out {
+        fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
+            if (!self.in_item && !tcx.flags(ty).intersects(TyFlags::PROJECTION))
+                || is_layer(tcx, ty)
+            {
+                return ty;
+            }
+            let outside = self.in_item;
+            self.in_item |= matches!(tcx.kind_ref(ty), TyKind::Projection { .. });
+            let out = fold_ty(self, tcx, ty);
+            self.in_item = outside;
+            out
+        }
+
+        fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
+            if self.in_item && region == Region::Erased {
+                Region::here(self.by)
+            } else {
+                region
+            }
+        }
+    }
+    if by == 0 {
+        return ty;
+    }
+    let mut out = Out { by, in_item: false };
+    out.fold_ty(tcx, deepen(tcx, ty, by))
+}
+
 /// Replaces each generic parameter with the argument written for it.
 pub(crate) struct SubstFolder<'a> {
     substs: &'a Substs,
     /// How many callable types the place is inside of.
     inside: u32,
+    /// Whether what an associated type elides in an argument is of where that is written.
+    alias: bool,
 }
 
 impl<'a> SubstFolder<'a> {
     pub(crate) fn new(substs: &'a Substs) -> SubstFolder<'a> {
-        SubstFolder { substs, inside: 0 }
+        SubstFolder {
+            substs,
+            inside: 0,
+            alias: false,
+        }
     }
 }
 
@@ -267,7 +320,11 @@ impl Folder for SubstFolder<'_> {
         }
         if let TyKind::Param(index, _) = *tcx.kind_ref(ty) {
             if let Some(argument) = self.substs.ty(index as usize) {
-                return deepen(tcx, argument, self.inside);
+                return if self.alias {
+                    put_in(tcx, argument, self.inside)
+                } else {
+                    deepen(tcx, argument, self.inside)
+                };
             }
         }
         if !is_layer(tcx, ty) {

@@ -1,0 +1,16 @@
+//! rust: error
+static mut KEEP: &str = "none";
+fn keep(s: &'static str) -> usize {
+    unsafe { KEEP = s; }
+    1
+}
+fn len(s: &str) -> usize { s.len() }
+trait Tp { type Y; }
+struct R<'a>(&'a str);
+impl<'s> Tp for R<'s> { type Y = fn(&'s str) -> usize; }
+struct Made<T, F = fn() -> T>(F, std::marker::PhantomData<T>);
+fn run(make: fn(&str) -> Made<<R<'_> as Tp>::Y>) {
+    let text = String::from("some text");
+    println!("{}", (make(&text).0)()(&text));
+}
+fn main() { run(|x| Made(|| keep, std::marker::PhantomData)); }

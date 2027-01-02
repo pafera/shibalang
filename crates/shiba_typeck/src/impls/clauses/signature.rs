@@ -948,7 +948,9 @@ pub fn sources_in(ctxt: &GlobalCtxt<'_>, self_: Ty, above: u32, ty: Ty) -> Ty {
     sources.fold_ty(ctxt.tcx(), ty)
 }
 
-/// Puts a region in place of each named lifetime, by its index.
+/// Puts a region in place of each named lifetime, by its index. One that an associated type in
+/// an alias's argument elides is as where there is no alias: the trait and the impl have it in
+/// the same place.
 pub(super) struct Own(pub(super) Vec<Region>);
 
 impl Own {
@@ -959,7 +961,7 @@ impl Own {
 
 impl Folder for Own {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
-        if !tcx.flags(ty).intersects(TyFlags::RE_PARAM) {
+        if !(tcx.flags(ty)).intersects(TyFlags::RE_PARAM | TyFlags::REGION) {
             return ty;
         }
         shiba_types::fold_ty(self, tcx, ty)
@@ -968,6 +970,7 @@ impl Folder for Own {
     fn fold_region(&mut self, _tcx: &TyCtxt, region: Region) -> Region {
         match region {
             Region::Param(index) => self.0.get(index as usize).copied().unwrap_or(region),
+            region if region.here_level().is_some() => Region::Erased,
             _ => region,
         }
     }

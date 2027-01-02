@@ -168,16 +168,22 @@ pub fn trait_self(ctxt: &GlobalCtxt<'_>, trait_: DefId) -> Ty {
 struct SelfParam {
     index: u32,
     self_ty: Ty,
+    /// How many callable types the place is inside of.
+    inside: u32,
 }
 
 impl Folder for SelfParam {
     fn fold_ty(&mut self, tcx: &TyCtxt, ty: Ty) -> Ty {
         if let TyKind::Param(index, _) = *tcx.kind_ref(ty) {
             if index == self.index {
-                return self.self_ty;
+                return shiba_types::put_in(tcx, self.self_ty, self.inside);
             }
         }
-        shiba_types::fold_ty(self, tcx, ty)
+        let layer = u32::from(shiba_types::is_layer(tcx, ty));
+        self.inside += layer;
+        let ty = shiba_types::fold_ty(self, tcx, ty);
+        self.inside -= layer;
+        ty
     }
 }
 
@@ -1223,15 +1229,18 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
                         let mut park = SelfParam {
                             index: expected as u32,
                             self_ty: hole,
+                            inside: 0,
                         };
                         let parked = park.fold_ty(tcx, raw);
                         let names_self = parked != raw;
-                        let lowered = Substs::new(substs.clone()).subst(tcx, parked);
+                        let earlier = Substs::new(substs.clone());
+                        let lowered = shiba_types::subst_alias(tcx, &earlier, parked);
                         match self_for {
                             SelfFor::Ty(self_ty) if names_self => {
                                 let mut fill = SelfParam {
                                     index: u32::MAX,
                                     self_ty,
+                                    inside: 0,
                                 };
                                 fill.fold_ty(tcx, lowered)
                             }
@@ -1291,7 +1300,7 @@ impl<'a, 'pkg> Lowerer<'a, 'pkg> {
         self.stack.push(id);
         let body_ty = self.ty(id, body);
         self.stack.pop();
-        substs.subst(self.ctxt.tcx(), body_ty)
+        shiba_types::subst_alias(self.ctxt.tcx(), &substs, body_ty)
     }
 
     // ---- items ------------------------------------------------------------
