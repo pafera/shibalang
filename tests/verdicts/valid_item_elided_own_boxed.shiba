@@ -1,0 +1,8 @@
+//! rust: ok
+//! known: refused: the lifetime of the `dyn Fn` itself is not known to be that of the call
+trait D { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; } struct B;
+impl D for B { type O<'a> = Box<dyn Fn(&'a str) -> usize + 'a>; fn mk<'a>(x: &'a str) -> Box<dyn Fn(&'a str) -> usize + 'a> { Box::new(move |s| s.len() + x.len()) } }
+fn dh<T: D>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+fn any(s: &str) -> usize { s.len() }
+fn rund<T: D>(w: T, g: fn(&str) -> T::O<'_>) { let s = String::from("a"); let _h = g(&s); }
+fn main() { rund(B, |x| Box::new(any)); }

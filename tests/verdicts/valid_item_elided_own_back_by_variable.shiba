@@ -1,0 +1,13 @@
+//! rust: ok
+trait K { type O<'a>; fn mk<'a>(x: &'a str) -> Self::O<'a>; fn call<'a>(h: Self::O<'a>, s: &'a str) -> &'static str; }
+struct B;
+impl K for B {
+    type O<'a> = fn(&'a str) -> &'static str;
+    fn mk<'a>(x: &'a str) -> fn(&'a str) -> &'static str { |s| "" }
+    fn call<'a>(h: fn(&'a str) -> &'static str, s: &'a str) -> &'static str { h(s) }
+}
+fn same(s: &'static str) -> &'static str { s }
+fn lit(s: &str) -> &'static str { "lit" }
+fn mk<T: K>(w: T, x: &str) -> T::O<'_> { T::mk(x) }
+fn go<T: K>(w: T, g: fn(&str) -> T::O<'_>) -> &'static str { let s = String::from("dangling text"); T::call(g(&s), &s) }
+fn main() { println!("{}", go(B, |x| { let mut h = mk(B, x); h = lit; h })); }

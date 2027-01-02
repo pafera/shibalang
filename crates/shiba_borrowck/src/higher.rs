@@ -490,12 +490,15 @@ pub fn check_fn_types(
             && (shiba_typeck::strengthens(ctxt, owner, want, have)
                 || facts.leaks_as(ctxt.tcx(), want, have))
     };
+    // What a closure gives back may be in any variable first, one of an outer closure too.
+    let in_closure = owner.is_some_and(|id| ctxt.pkg().def(id).kind == shiba_hir::DefKind::Closure);
     // One that is refused where it is put in a temporary is told of there. The
     // temporary then has its own type.
     for (local, found) in &mut items {
         *found = found.filter(|&item| {
-            let ty = Known(ctxt, 0).fold_ty(ctxt.tcx(), body.local(*local).ty);
-            !wrong(ty, item)
+            let ty = body.local(*local).ty;
+            let known = || Known(ctxt, 0).fold_ty(ctxt.tcx(), ty);
+            !wrong(if in_closure { ty } else { known() }, item)
         });
     }
     let of_call = of_calls(body);
@@ -575,7 +578,7 @@ pub fn check_fn_types(
                      into: Option<&Place>,
                      given_back: bool| {
         // What the body gives back is for a caller, who has its own.
-        let want = if given_back {
+        let want = if given_back || in_closure {
             want
         } else {
             Known(ctxt, 0).fold_ty(tcx, want)
